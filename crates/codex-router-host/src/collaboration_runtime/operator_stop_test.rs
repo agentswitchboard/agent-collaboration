@@ -168,7 +168,8 @@ async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_sa
         deadlines: HostDeadlines::production(),
     })
     .with_collaboration_directory(collaboration.clone(), home)
-    .with_collaboration_peer_registry_directory(peers);
+    .with_collaboration_peer_registry_directory(peers)
+    .with_own_program_policy(super::runtime_start_entrypoints::runtime_test_own_program_policy());
     let gate = SaveGate::default();
     let (sender, mut warnings) = mpsc::unbounded_channel();
     let _subscriber =

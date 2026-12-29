@@ -5,7 +5,10 @@
 //! follow. Opening an existing log applies pending migrations before serving reads.
 
 mod approval_view;
+pub mod attachment_records;
 mod body_blobs;
+#[cfg(test)]
+mod command_cost_test;
 mod command_events;
 mod command_projection;
 mod command_store;
@@ -18,18 +21,23 @@ mod position_capture_test;
 mod restart_recovery;
 mod schema;
 mod search_index;
+mod session_attachments;
 mod session_log_commit;
 mod session_log_error;
 mod session_log_ids;
 mod session_log_probe;
 mod session_log_reader;
-pub use session_log_reader::SessionLogReader;
+pub use session_log_reader::{OpenApprovalWaitRow, SessionLogReader};
+#[cfg(test)]
+mod item_agent_message_id_test;
 mod session_log_store;
 #[cfg(test)]
 mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
+mod store_refill;
 mod waiting_list;
+mod waiting_rows;
 mod writer_connection;
 
 pub use approval_view::{
@@ -51,7 +59,9 @@ pub use event_codec::{
     TurnEndOutcome, WaitCloseState,
 };
 pub use pinned_reads::{CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow};
-pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
+pub use restart_recovery::{
+    RepairedTurn, SessionLogRepairReport, UnreadableLogRow, with_saved_text,
+};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
     SessionLogDurability, TurnState, WaitLocalState,
@@ -61,7 +71,9 @@ pub use session_log_commit::{
     NewSessionLogEvent, SavedSessionLogEvent, SessionLogEventContext, SessionLogEventRefusal,
     SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
 };
-pub use session_log_error::{SessionLogStoreError, SessionLogTrouble, UnknownStoredKind};
+pub use session_log_error::{
+    SessionLogFault, SessionLogStoreError, SessionLogTrouble, UnknownStoredKind,
+};
 pub use session_log_ids::{
     SessionLogEventId, SessionLogHistoryId, SessionLogIdMint, SessionLogKey,
 };

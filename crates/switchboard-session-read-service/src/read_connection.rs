@@ -5,27 +5,26 @@ use std::sync::Arc;
 
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowRequest, FollowStart, InspectBody, InspectRequest,
-    InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector, SearchRequest,
-    SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadiness,
-    SessionTargetError, StartAgainReason, UnavailableReason, WaitingApprovalsRequest,
-    WaitingApprovalsResponse, WaitingPromptSummary,
+    InspectResponse, PageRequest, PageResponse, PageSelector, ReadContractVersion,
+    SessionCallResponse, SessionPosition, SessionReadiness, SessionTargetError, StartAgainReason,
+    UnavailableReason,
 };
 use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
 use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
-use crate::approval_history::WaitsCut;
+#[path = "read_connection_queries.rs"]
+mod read_connection_queries;
 use crate::captured_position::CapturedPosition;
 use crate::follow_queue::StreamEnding;
 use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow, ReceiptDetail};
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
-use crate::read_authorization::{authorize_search, authorize_session_for};
+use crate::read_authorization::authorize_session_for;
 use crate::read_core::{
     AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending,
-    failed_store_read, refused, serves, unavailable_reason,
+    failed_store_read, refused, unavailable_reason,
 };
-use crate::search_reader::wire_hits;
 
 /// One reader connection. Its pins are released when it drops.
 pub struct ReadConnection {
@@ -53,12 +52,13 @@ fn keep_pin_if_answered<Body>(
 
 fn ok<Body>(
     address: &SessionReadAddress,
-    waiting_prompts: Vec<WaitingPromptSummary>,
+    position: &CapturedPosition,
     body: Body,
 ) -> SessionCallResponse<Body> {
     SessionCallResponse::Ok {
         address: address.clone(),
-        waiting_prompts,
+        waiting_prompts: position.waiting.to_vec(),
+        unreadable_waiting: position.unreadable_waiting,
         body,
     }
 }
@@ -162,6 +162,43 @@ impl ReadConnection {
         }
     }
 
+    fn receipt_detail(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        admitted: &AdmittedSession,
+        version: ReadContractVersion,
+    ) -> ReceiptDetail {
+        if authorize_session_for(
+            principal,
+            admitted.head.workspace_id.as_ref(),
+            &self.core.gate,
+            &[WorkspaceSessionPermission::DriveSessions],
+        )
+        .is_some()
+        {
+            ReceiptDetail::Status(version)
+        } else {
+            ReceiptDetail::StepOnly(version)
+        }
+    }
+
+    fn visible_position(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        admitted: &AdmittedSession,
+        version: ReadContractVersion,
+        position: CapturedPosition,
+    ) -> CapturedPosition {
+        let detail = self.receipt_detail(principal, admitted, version);
+        let wait = self
+            .core
+            .waits
+            .as_ref()
+            .filter(|_| detail.shows_reasons())
+            .and_then(|port| port.subscribe(&admitted.entry.log_key).borrow().clone());
+        detail.project(position, wait.as_ref())
+    }
+
     async fn inspect_now(
         &self,
         principal: &VerifiedReadPrincipal,
@@ -199,7 +236,7 @@ impl ReadConnection {
             &admitted,
             ok(
                 address,
-                position.waiting.to_vec(),
+                &self.visible_position(principal, &admitted, request.read_version, position),
                 InspectBody { readiness },
             ),
         )
@@ -224,7 +261,7 @@ impl ReadConnection {
         // A fresh page's pin counts against the caps while the page is read, and is given back
         // unless the page is delivered.
         let mut reservation = None;
-        let (found, slice) = match &request.selector {
+        let (mut found, slice) = match &request.selector {
             PageSelector::Newest => {
                 let position = match self.core.capture_position(&admitted, address).await {
                     Ok(position) => position,
@@ -260,12 +297,14 @@ impl ReadConnection {
                     .await;
             }
         };
+        found.position =
+            self.visible_position(principal, &admitted, request.read_version, found.position);
         let outcome = self
             .page_cut(&request, &admitted, &found.pin_id, &found.position)
             .read(&self.core.writer, slice)
             .await;
         let response = match outcome {
-            Ok(PageOutcome::Page(body)) => ok(address, found.position.waiting.to_vec(), body),
+            Ok(PageOutcome::Page(body)) => ok(address, &found.position, body),
             Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
@@ -285,6 +324,8 @@ impl ReadConnection {
         position: &'cut CapturedPosition,
     ) -> PageCut<'cut> {
         PageCut {
+            include_open_turn: request.read_version == ReadContractVersion::V2
+                && matches!(request.selector, PageSelector::Newest),
             address: &request.address,
             pin_id,
             position,
@@ -316,8 +357,10 @@ impl ReadConnection {
             Ok(position) => position,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
+        let visible =
+            self.visible_position(principal, admitted, request.read_version, position.clone());
         let outcome = self
-            .page_cut(request, admitted, &pin_id, &position)
+            .page_cut(request, admitted, &pin_id, &visible)
             .around(&self.core.writer, target)
             .await;
         let (response, reservation) = match outcome {
@@ -336,60 +379,13 @@ impl ReadConnection {
                 else {
                     return refused();
                 };
-                (ok(address, position.waiting.to_vec(), body), Some(reserved))
+                (ok(address, &visible, body), Some(reserved))
             }
             Err(error) => (authorized_ending(failed_store_read(address, error)), None),
         };
         let response = self.release(admitted, response).await;
         keep_pin_if_answered(reservation, &response);
         response
-    }
-
-    async fn waiting_now(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: WaitingApprovalsRequest,
-        admitted_under: &AdmittedAuthority,
-    ) -> WaitingApprovalsResponse {
-        let address = &request.address;
-        let admitted = match self
-            .core
-            .admit(principal, address, request.read_version, admitted_under)
-            .await
-        {
-            Ok(admitted) => admitted,
-            Err(ended) => return self.core.ending_reply(ended).await,
-        };
-        let found = match self.continue_pin(principal, address, &admitted, &request.pin_id) {
-            Ok(found) => found,
-            Err(ended) => return self.core.ending_reply(ended).await,
-        };
-        let cut = WaitsCut {
-            pin_id: &found.pin_id,
-            history_id: &found.position.history_id,
-            wire_history: &admitted.wire_history,
-            as_of: found.position.cut.event_number,
-            replay_batch: self.core.limits.replay_batch_events,
-        };
-        let read = cut
-            .read(&self.core.writer, principal, self.core.disclosure.as_ref())
-            .await;
-        match read {
-            Ok(body) => {
-                self.release(
-                    &admitted,
-                    ok(address, found.position.waiting.to_vec(), body),
-                )
-                .await
-            }
-            Err(error) => {
-                self.release(
-                    &admitted,
-                    authorized_ending(failed_store_read(address, error)),
-                )
-                .await
-            }
-        }
     }
 
     async fn release<Body>(
@@ -402,92 +398,6 @@ impl ReadConnection {
             .release(&admitted.fence, response)
             .await
             .unwrap_or_else(|_| refused())
-    }
-
-    async fn search_now(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: SearchRequest,
-        admitted_under: &AdmittedAuthority,
-    ) -> SearchResponse {
-        let refused = SearchResponse::Ending {
-            ending: MachineReadEnding::Refused,
-        };
-        if !serves(request.read_version) || request.machine_id != self.core.machine_id {
-            return refused;
-        }
-        if !self.core.readiness.is_ready() {
-            return self.search_unavailable(UnavailableReason::Recovering);
-        }
-        let Some(authority) = authorize_search(principal, &self.core.gate) else {
-            return refused;
-        };
-        let _first_admission = admitted_under.set(authority.fence.clone());
-        let now = self.core.now();
-        let limits = &self.core.limits;
-        let body = match request.selector {
-            SearchSelector::Words { words } => {
-                let fetch =
-                    u32::try_from(limits.search_hit_cap.saturating_add(1)).unwrap_or(u32::MAX);
-                let logged = match self
-                    .core
-                    .writer
-                    .search(words.as_str(), &authority.scope, fetch)
-                    .await
-                {
-                    Ok(logged) => logged,
-                    Err(error) => return self.search_unavailable(unavailable_reason(error)),
-                };
-                let hits =
-                    wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref()).await;
-                let Some(result_id) = self.mint::<workspace_ids::SearchResultId>() else {
-                    return refused;
-                };
-                self.core.searches.keep(
-                    result_id.clone(),
-                    authority.digest.clone(),
-                    hits,
-                    now,
-                    limits,
-                );
-                self.core.searches.page(
-                    &result_id,
-                    &authority.digest,
-                    0,
-                    request.limit.get(),
-                    now,
-                    limits,
-                )
-            }
-            SearchSelector::Next {
-                result_id,
-                from_hit,
-            } => self.core.searches.page(
-                &result_id,
-                &authority.digest,
-                from_hit,
-                request.limit.get(),
-                now,
-                limits,
-            ),
-        };
-        let Ok(body) = body else {
-            return refused;
-        };
-        self.core
-            .gate
-            .release(&authority.fence, SearchResponse::Ok { body })
-            .await
-            .unwrap_or(refused)
-    }
-
-    fn search_unavailable(&self, reason: UnavailableReason) -> SearchResponse {
-        SearchResponse::Ending {
-            ending: MachineReadEnding::Unavailable {
-                machine_id: self.core.machine_id.clone(),
-                reason,
-            },
-        }
     }
 
     async fn follow_now(
@@ -513,6 +423,13 @@ impl ReadConnection {
             ReadFollow::ended(address.clone(), ending, Some(self.release_under(&admitted)))
         };
         let max_bytes = usize::try_from(request.max_bytes.get()).unwrap_or(usize::MAX);
+        let receipt_detail = self.receipt_detail(principal, &admitted, request.read_version);
+        let waiting_changes = self
+            .core
+            .waits
+            .as_ref()
+            .filter(|_| receipt_detail.shows_reasons())
+            .map(|port| port.subscribe(&admitted.entry.log_key));
         let join = match crate::follow_stream::FollowJoin::capture(
             &self.core.writer,
             &admitted.entry.log_key,
@@ -542,20 +459,8 @@ impl ReadConnection {
             Ok(from) => from,
             Err(ending) => return ended(ending),
         };
-        // A receipt's detail goes only to a follower who may drive the session (R80, D43).
-        let receipt_detail = if authorize_session_for(
-            principal,
-            admitted.head.workspace_id.as_ref(),
-            &self.core.gate,
-            &[WorkspaceSessionPermission::DriveSessions],
-        )
-        .is_some()
-        {
-            ReceiptDetail::Status
-        } else {
-            ReceiptDetail::StepOnly
-        };
         ReadFollow::start(AdmittedFollow {
+            waiting_changes,
             receipt_detail,
             writer: Arc::clone(&self.core.writer),
             gate: Arc::clone(&self.core.gate),

@@ -23,14 +23,25 @@ fn installation() -> Result<Installation, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(peer.join("@anthropic-ai"))?;
     std::fs::write(
         package.join("package.json"),
-        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.81.0","type":"module","bin":{"claude-agent-acp":"dist/index.js"},"exports":{".":{"import":"./dist/lib.js"}}}"#,
+        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.117.0","type":"module","bin":{"claude-agent-acp":"dist/index.js"},"exports":{".":{"import":"./dist/lib.js"}}}"#,
     )?;
     std::fs::write(
         sdk.join("package.json"),
-        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.280","type":"module","exports":{".":"./sdk.mjs"}}"#,
+        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341","type":"module","exports":{".":"./sdk.mjs"}}"#,
     )?;
     std::fs::write(sdk.join("sdk.mjs"), "export function resolveSettings() {}")?;
-    std::fs::write(package.join("dist/lib.js"), "export function runAcp() {}")?;
+    std::fs::write(package.join("dist/lib.js"), "export function serveAcp() {}")?;
+    std::fs::write(
+        package.join("dist/serve.js"),
+        "export function acpProtocolRouter() {}",
+    )?;
+    let protocol = peer.join("@agentclientprotocol/sdk");
+    std::fs::create_dir_all(&protocol)?;
+    std::fs::write(
+        protocol.join("package.json"),
+        r#"{"type":"module","exports":{"./experimental/v2":"./v2.js"}}"#,
+    )?;
+    std::fs::write(protocol.join("v2.js"), "export function ndJsonStream() {}")?;
     std::fs::write(package.join("dist/index.js"), "#!/usr/bin/env node\n")?;
     std::os::unix::fs::symlink(&sdk, peer.join("@anthropic-ai/claude-agent-sdk"))?;
     let logical = root.join("global/node_modules/@agentclientprotocol");
@@ -100,6 +111,15 @@ async fn official_direct_and_pnpm_shim_use_canonical_peer_sdk_and_preserve_envir
                 .iter()
                 .any(|argument| argument.contains("sessionUpdate"))
         );
+        let modules = &prepared.launch.arguments[4..];
+        assert_eq!(modules.len(), 3);
+        assert_eq!(
+            modules[0],
+            url::Url::from_file_path(identity.library.with_file_name("serve.js"))
+                .expect("absolute serve URL")
+                .as_str()
+        );
+        assert!(modules[1].ends_with("/@agentclientprotocol/sdk/v2.js"));
         assert!(prepared.launch.arguments.last().is_some_and(|argument| {
             argument.starts_with("file:") && argument.ends_with("/sdk.mjs")
         }));
@@ -173,18 +193,18 @@ fn installed_package_version_is_read_through_entry_shim_and_link_without_running
         .parent()
         .expect("package")
         .join("package.json");
-    std::fs::write(&manifest, r#"{"name":"other-package","version":"0.81.0"}"#)
+    std::fs::write(&manifest, r#"{"name":"other-package","version":"0.117.0"}"#)
         .expect("foreign package");
     assert_eq!(inspect_claude_acp_package_version(&fixture.shim), None);
     std::fs::write(
         &manifest,
-        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.117.0"}"#,
+        r#"{"name":"@agentclientprotocol/claude-agent-acp","version":"0.118.0"}"#,
     )
     .expect("newer package");
     for shim in [&fixture.shim, &fixture.relative_shim] {
         assert_eq!(
             inspect_claude_acp_package_version(shim).as_deref(),
-            Some("0.117.0"),
+            Some("0.118.0"),
             "{}",
             shim.display()
         );
@@ -222,6 +242,22 @@ async fn an_empty_or_dangling_shim_target_names_no_package() {
 }
 
 #[tokio::test]
+async fn qualification_requires_the_v1_router_and_stream_encoder() {
+    for module in ["dist/serve.js", "../sdk/v2.js"] {
+        let fixture = installation().expect("installation");
+        let package = fixture.library.parent().unwrap().parent().unwrap();
+        std::fs::write(package.join(module), "export function unrelated() {}").unwrap();
+        let original = launch(&fixture.entry);
+        let prepared = prepare_claude_launch(original.clone(), |_| std::future::pending()).await;
+        assert_eq!(
+            prepared.qualification,
+            Err(acp_provider_adapters::ClaudeLaunchUnavailable::PublicApiUnavailable)
+        );
+        assert_eq!(prepared.launch, original);
+    }
+}
+
+#[tokio::test]
 async fn qualification_requires_the_qualified_sdk_release() {
     let fixture = installation().expect("installation");
     let sdk_manifest = fixture
@@ -230,7 +266,7 @@ async fn qualification_requires_the_qualified_sdk_release() {
         .join("store/sdk/node_modules/@anthropic-ai/claude-agent-sdk/package.json");
     std::fs::write(
         &sdk_manifest,
-        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341","type":"module","exports":{".":"./sdk.mjs"}}"#,
+        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.342","type":"module","exports":{".":"./sdk.mjs"}}"#,
     )
     .expect("newer sdk");
     let prepared = prepare_claude_launch(launch(&fixture.entry), |_| std::future::pending()).await;
@@ -252,10 +288,10 @@ async fn stalled_qualification_does_not_block_another_provider_and_keeps_origina
 
     let stalled = installation().expect("stalled fixture");
     std::fs::write(
-        &stalled.library,
+        stalled.library.with_file_name("serve.js"),
         r"import { createServer } from 'node:net';
            const held = createServer().listen(0, '127.0.0.1');
-           await new Promise(() => {}); export function runAcp() {}",
+           await new Promise(() => {}); export function acpProtocolRouter() {}",
     )
     .expect("held import");
     let healthy = installation().expect("healthy fixture");

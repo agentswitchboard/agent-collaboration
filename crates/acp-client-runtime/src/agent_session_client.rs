@@ -1,9 +1,12 @@
 //! ACP provider process admission and connection lifetime.
 
 mod external_approval_dispatch;
+mod managed_refusal_reason;
 mod permission_answer_without_person;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
+mod ephemeral_side_question;
+pub use ephemeral_side_question::EphemeralForkCustody;
 mod provider_auth_status_update;
 mod provider_client_initialization;
 mod provider_client_operations;
@@ -38,7 +41,6 @@ pub(crate) use crate::provider_frame_observation::ProviderFrameObservation;
 #[cfg(any(test, feature = "test-observation"))]
 pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for_test;
 use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
-use agent_client_protocol::schema::v1::RequestPermissionRequest;
 use agent_client_protocol::{AcpAgent, Client, Lines};
 use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;
@@ -66,15 +68,22 @@ pub enum StartWait {
     /// program is stopped, and the start ends when it is gone.
     UntilStopped(CancellationToken),
 }
-/// ACP JSON-RPC frames are capped at 64 MiB to allow large tool results while
-/// keeping each provider connection's transport memory bounded.
-pub(crate) const MAX_ACP_FRAME_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) use switchboard_session_payloads::session_client::MAX_ACP_FRAME_BYTES;
 
-struct ProviderCommand {
-    cwd: Option<PathBuf>,
-    reply: tokio::sync::oneshot::Sender<
-        Result<Vec<ProviderSessionSummary>, ExternalProviderRuntimeError>,
-    >,
+enum ProviderCommand {
+    SideQuestion(Box<ephemeral_side_question::SideQuestion>),
+    Fork(
+        Box<switchboard_harness_contracts::ForkOpening>,
+        tokio::sync::oneshot::Sender<switchboard_harness_contracts::ForkReply>,
+    ),
+    Discard(String, tokio::sync::oneshot::Sender<()>),
+    DeleteSession(String, tokio::sync::oneshot::Sender<bool>),
+    List {
+        cwd: Option<PathBuf>,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Vec<ProviderSessionSummary>, ExternalProviderRuntimeError>,
+        >,
+    },
 }
 /// Owns the provider process and ACP connection independently of caller tasks.
 pub struct AgentSessionClient<P: AcpRequestPayloads> {

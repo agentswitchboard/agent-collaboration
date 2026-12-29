@@ -8,14 +8,13 @@ use std::{io, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct CollaborationLifecycle {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     directory: PathBuf,
     message_roots: Option<crate::collaboration_runtime::HostMessageStartup>,
     codex_home: PathBuf,
     peer_registry_directory: Option<PathBuf>,
     antigravity_conversations_directory: Option<PathBuf>,
-    /// The person's own programs, with the Router's folder that remembers what was added there.
-    personal_settings: Option<(PathBuf, switchboard_harness_setup::PersonalSettings)>,
     backend_socket: PathBuf,
     mcp_bind: std::net::SocketAddr,
     mcp_stdio_bridge: Option<crate::McpStdioBridge>,
@@ -24,6 +23,7 @@ pub(super) struct CollaborationLifecycle {
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
     harness_accounts_v2: bool,
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
+    own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     remote_control_server_name: Option<RemoteControlServerName>,
     router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
     clock: Arc<router_clock::SystemRuntimeClock>,
@@ -55,12 +55,7 @@ impl CollaborationLifecycle {
         let router_secret_root = config.coordination_paths().router_secret_root();
         let external_provider_startups =
             crate::claude_provider_launch_environment::provider_launches_for_accounts_mode(
-                config
-                    .external_provider_startups()
-                    .iter()
-                    .cloned()
-                    .map(|startup| startup.with_personal_settings(config.personal_settings()))
-                    .collect(),
+                config.provider_launches(),
                 config.harness_accounts_v2(),
                 config.router_endpoint(),
                 router_secret_root.as_deref(),
@@ -72,6 +67,7 @@ impl CollaborationLifecycle {
             clock.as_ref(),
         );
         let mut owner = Self {
+            agent_skills: config.agent_skills().cloned(),
             owner_human_id: config.owner_human_id().cloned(),
             directory: directory.to_owned(),
             message_roots: config
@@ -86,6 +82,8 @@ impl CollaborationLifecycle {
                     .with_session_read_facts(session_read_facts);
                     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
                     let startup = startup.with_fixture(config.message_system_fixture());
+                    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+                    let startup = with_configured_session_custody(startup, config);
                     startup
                 }),
             codex_home: config
@@ -98,11 +96,6 @@ impl CollaborationLifecycle {
             antigravity_conversations_directory: config
                 .collaboration_antigravity_conversations_directory()
                 .map(PathBuf::from),
-            personal_settings: config
-                .coordination_paths()
-                .router_root()
-                .map(PathBuf::from)
-                .zip(config.personal_settings().cloned()),
             backend_socket: config.app_server_socket().to_owned(),
             mcp_bind: config.mcp_bind(),
             mcp_stdio_bridge: config.mcp_stdio_bridge.clone(),
@@ -111,6 +104,7 @@ impl CollaborationLifecycle {
             external_provider_startups,
             harness_accounts_v2: config.harness_accounts_v2(),
             provider_operation_retention_days: config.provider_operation_retention_days(),
+            own_program_policy: config.own_program_policy().clone(),
             remote_control_server_name,
             router_executable_check,
             clock,
@@ -209,6 +203,7 @@ impl CollaborationLifecycle {
                     remote_access: self.remote_access,
                     harness_accounts_v2: self.harness_accounts_v2,
                     provider_operation_retention_days: self.provider_operation_retention_days,
+                    own_program_policy: self.own_program_policy.clone(),
                 },
                 self.external_provider_startups.clone(),
                 std::sync::Arc::clone(&self.router_executable_check),
@@ -224,10 +219,10 @@ impl CollaborationLifecycle {
             ) {
                 tracing::warn!(%error, "scratch sweep not started; folders are kept");
             }
-            if let Some((root, settings)) = self.personal_settings.clone() {
-                let clock: Arc<dyn router_clock::RuntimeClock> = self.clock.clone();
-                let claude = crate::claude_servers_of(&settings, clock);
-                runtime.start_harness_setup(root, settings, claude);
+            if let Some(skills) = self.agent_skills.take() {
+                drop(crate::collaboration_runtime::agent_skill_startup::start(
+                    skills,
+                ));
             }
             self.runtime = Some(runtime);
             self.schema_digest = digest;
@@ -288,6 +283,18 @@ impl CollaborationLifecycle {
         Ok(())
     }
 }
+/// Hands a debug launcher's custody to the message services in place of the login Keychain's.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+fn with_configured_session_custody(
+    startup: crate::collaboration_runtime::HostMessageStartup,
+    config: &HostConfig,
+) -> crate::collaboration_runtime::HostMessageStartup {
+    match config.session_key_custody_fixture() {
+        Some(fixture) => startup.with_session_key_custody_fixture(fixture.custody()),
+        None => startup,
+    }
+}
+
 pub(super) async fn wait_failure(
     owner: &mut Option<CollaborationLifecycle>,
 ) -> crate::CollaborationFailure {

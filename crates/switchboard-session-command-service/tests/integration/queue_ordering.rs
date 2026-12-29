@@ -7,7 +7,7 @@ use super::{
 use switchboard_session_payloads::CommandReceiptState;
 
 #[tokio::test]
-async fn a_current_log_retries_one_hand_back_and_parks_the_second() {
+async fn a_second_agent_recording_delay_needs_a_manual_release() {
     for twice in [false, true] {
         let rig = Rig::open().await;
         let (session, ids) = waiting_pastes(&rig, 2).await;
@@ -19,9 +19,15 @@ async fn a_current_log_retries_one_hand_back_and_parks_the_second() {
 
         assert!(rig.agent.answered_all());
         if twice {
-            check_pastes(&rig, &session, &ids, None).await;
             let waiting = rig.waiting(&session).await;
+            assert_eq!(waiting, rig.rebuilt(&session).await);
+            assert!(
+                waiting.iter().all(|e| e.hold_reason
+                    == Some(switchboard_session_payloads::WaitingReason::AgentGone))
+            );
             assert_eq!(waiting.first().expect("first").version, 4);
+            rig.service.dispatch_waiting(&session.key).await;
+            check_pastes(&rig, &session, &ids, None).await;
             issue(&rig, &session, CommandAction::ResumeQueue).await;
         }
         for (seed, id) in (0..2).zip(&ids) {
@@ -56,15 +62,17 @@ async fn refusal_after_busy_leaves_the_next_entry_its_own_retry() {
         .await
         .expect("read")
         .expect("receipt");
-    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
-    assert_eq!(receipt.refusal, Some(Code::ContentUnsupported));
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert_eq!(receipt.refusal, None);
     assert_eq!(
         rig.agent.prompt_for(second).expect("second started").text,
         two_kib_body(1)
     );
     assert_eq!(rig.agent.prompt_calls_for(second), 1);
     assert!(rig.agent.answered_all());
-    assert!(rig.waiting(&session).await.is_empty());
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [entry] if entry.request_id==*first && entry.hold_reason == Some(switchboard_session_payloads::WaitingReason::ContentUnsupported))
+    );
 }
 
 #[tokio::test]
@@ -140,13 +148,21 @@ async fn a_stop_that_could_not_be_recorded_supersedes_a_release_unless_it_was_re
             .expect("the log can save again");
         rig.end_turn(&session).await;
 
-        assert!(matches!(
-            result,
-            CommandEnding::StopRequestedRecordingUnavailable { .. }
-        ));
         if refused {
+            assert!(matches!(
+                result,
+                CommandEnding::Refused {
+                    reason: Code::TurnAlreadyEnded,
+                    event_number: None,
+                    ..
+                }
+            ));
             assert_eq!(rig.agent.prompt_calls_for(ids.first().expect("first")), 1);
         } else {
+            assert!(matches!(
+                result,
+                CommandEnding::StopRequestedRecordingUnavailable { .. }
+            ));
             check_pastes(&rig, &session, &ids, None).await;
         }
     }
@@ -352,6 +368,15 @@ async fn start_before_outside_end(explicit: bool, fail_pause: bool) {
         assert_eq!(
             rig.waiting(&session).await.first().expect("old").state,
             WaitingState::Queued
+        );
+        use switchboard_session_read_service::WaitingReasonPort;
+        assert_eq!(
+            rig.service
+                .subscribe(&session.key)
+                .borrow()
+                .as_ref()
+                .map(|wait| wait.reason),
+            Some(switchboard_session_payloads::WaitingReason::RecordingBehind)
         );
         alter_log(&rig, REPAIR_PAUSE).await;
     } else {

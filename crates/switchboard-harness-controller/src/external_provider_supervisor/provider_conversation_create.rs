@@ -15,10 +15,10 @@ use provider_session_machines::{
 
 use super::{
     ExternalProviderSupervisor, OperationFailureCause, PreparedOperation,
-    ProviderConversationFuture, ProviderOperationCompletion, admitted_submission,
+    ProviderConversationFuture, ProviderOperationCompletion, admitted_submission, create_failure,
     effective_settings, existing_submission, failure, invalid_setting_failure,
     provider_applied_setting, provider_create_result::project_owner_create,
-    provider_failed_setting, provider_session_record, runtime_failure,
+    provider_failed_setting, provider_session_record,
 };
 use crate::session_owner_door::OwnerCreateFailure;
 
@@ -280,7 +280,7 @@ impl ExternalProviderSupervisor {
                                             ConversationOperationFailureKind::Unavailable,
                                             ConversationOperationFailureStage::Settlement,
                                             ProviderOperationEffect::Applied,
-                                            "the provider created the session but could not activate it. Load or resume the recorded session",
+                                            "the provider created the session but could not activate it. Send the recorded session a prompt to load it",
                                             operation_id,
                                             Some(target.clone()),
                                         ),
@@ -435,9 +435,8 @@ impl ExternalProviderSupervisor {
                                         _ => ProviderOperationCompletion::Failure(failure),
                                     }
                                 }
-                                Err(error) => ProviderOperationCompletion::Failure(runtime_failure(
+                                Err(error) => ProviderOperationCompletion::Failure(create_failure(
                                     operation_id,
-                                    None,
                                     error,
                                 )),
                             }

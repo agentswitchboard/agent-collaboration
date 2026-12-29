@@ -9,7 +9,7 @@ use std::{path::Path, time::Duration};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-const EXPECTED_COLUMNS: [&str; 15] = [
+const EXPECTED_COLUMNS: [&str; 18] = [
     "operation_id",
     "operation_kind",
     "binding_json",
@@ -25,6 +25,9 @@ const EXPECTED_COLUMNS: [&str; 15] = [
     "updated_at_ms",
     "terminal_stop_reason",
     "antigravity_account_id",
+    "caller_central_session_id",
+    "turn_id",
+    "history_id",
 ];
 
 pub(super) async fn open_migrated_connection(

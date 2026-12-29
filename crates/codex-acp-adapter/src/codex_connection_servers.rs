@@ -44,6 +44,7 @@ pub(crate) fn unavailable(id: Value, reason: &str) -> Value {
 }
 
 pub(crate) struct ConnectionServers {
+    turn_observer: Option<std::sync::Arc<dyn crate::CodexPromptTurnObserver>>,
     active: BTreeMap<ServerKey, ActiveServer>,
     /// The server that takes calls without a session.
     shared: Option<ServerKey>,
@@ -62,10 +63,12 @@ impl ConnectionServers {
         output: AcpOutputSender,
         connection_closed: CancellationToken,
         service_id: UuidIdentity,
+        turn_observer: Option<std::sync::Arc<dyn crate::CodexPromptTurnObserver>>,
         frontend_close: &AcpFrontendClose,
     ) -> (Self, mpsc::Receiver<ServerEvent>) {
         let (events, received) = mpsc::channel(1024);
         let servers = Self {
+            turn_observer,
             active: BTreeMap::new(),
             shared: None,
             retired_sessions: BTreeSet::new(),
@@ -137,10 +140,11 @@ impl ConnectionServers {
         let disposal = crate::test_support::binding_preservation::ObserveGenerationDisposal(
             crate::test_support::binding_preservation::current(),
         );
+        let turn_observer = self.turn_observer.clone();
         let route = async move {
             #[cfg(feature = "test-support")]
             let _disposal = disposal;
-            let run = route_codex_sessions(inner, inputs, Some(service_id));
+            let run = route_codex_sessions(inner, inputs, Some(service_id), turn_observer);
             let forward = async {
                 while let Some(frame) = output_receiver.recv().await {
                     let frame = ServerEvent::Frame {

@@ -143,6 +143,7 @@ impl ProviderBehavior for AntigravityAcpBehavior {
     }
 
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        let offered_commands = crate::offered_commands::offered_commands(&update, |_| true);
         let skill_view = match update {
             ProviderUpdate::SessionAdmitted | ProviderUpdate::Commands { .. } => Some(
                 SkillView::Unavailable(SkillSourceError::UnestablishedClassification),
@@ -151,6 +152,7 @@ impl ProviderBehavior for AntigravityAcpBehavior {
             ProviderUpdate::ToolStatus { .. } => None,
         };
         Ok(ProviderFacts {
+            offered_commands,
             skill_view,
             compaction: None,
         })

@@ -67,6 +67,7 @@ async fn assert_exposure_failure_cleanup(provider_launches: Vec<crate::ExternalP
             None,
             None,
             true,
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
             &CancellationToken::new(),
         ),
     )

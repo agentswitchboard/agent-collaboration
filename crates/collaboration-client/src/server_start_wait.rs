@@ -39,10 +39,19 @@ pub(crate) async fn answer_or_starting<T>(
     answer: impl Future<Output = T>,
     is_starting: impl Fn() -> BoxFuture<'static, bool> + Send,
 ) -> Result<T, Unanswered> {
+    answer_with_limit(clock, ANSWER_LIMIT, answer, is_starting).await
+}
+
+pub(crate) async fn answer_with_limit<T>(
+    clock: &dyn RuntimeClock,
+    limit: Duration,
+    answer: impl Future<Output = T>,
+    is_starting: impl Fn() -> BoxFuture<'static, bool> + Send,
+) -> Result<T, Unanswered> {
     let mut answer = std::pin::pin!(answer);
     let mut unanswered = Duration::ZERO;
     let mut told = false;
-    while unanswered < ANSWER_LIMIT {
+    while unanswered < limit {
         tokio::select! {
             biased;
             answer = &mut answer => return Ok(answer),

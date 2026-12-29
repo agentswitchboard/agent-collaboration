@@ -369,3 +369,7 @@ pub fn antigravity_rules_in(settings: &PersonalSettings) -> Result<Value, String
     };
     read().map_err(|problem: FileProblem| format!("{}: {problem}", settings.shown(&path)))
 }
+
+#[cfg(test)]
+#[path = "setup_report_test.rs"]
+mod tests;

@@ -2,14 +2,16 @@ name: Validate changes
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
 
 # A newer push to the same PR makes the older run obsolete.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('mq-{0}', github.ref)) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 permissions:
   contents: read
@@ -24,10 +26,10 @@ env:
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
-# Full runs have up to 8 Wave 1 jobs and up to 13 Wave 2 jobs
-# (6 Rust workspace shards, 6 workerd partitions and worker-ts).
-# test-builder and wasm-test-builder finish before their respective consumers
-# start, so at most 19 jobs run at once (6 + 13), wherever test-builder runs.
+# Full runs have up to 9 Wave 1 jobs and up to 10 Wave 2 jobs
+# (6 Rust workspace shards, 3 workerd partitions and worker-ts).
+# The two archive builders finish before their shards start. worker-ts also
+# waits for deploy-wasm, so at most 6 + 10 = 16 jobs can run at once.
 # ci-gate joins both waves, including the independent production WASM build.
 jobs:
   plan:
@@ -38,6 +40,9 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       run_ts: ${{ steps.plan.outputs.run_ts }}
+      run_variants: ${{ steps.plan.outputs.run_variants }}
+      quarantine_exclude_filter: ${{ steps.plan.outputs.quarantine_exclude_filter }}
+      quarantine_include_filter: ${{ steps.plan.outputs.quarantine_include_filter }}
       run_rust: ${{ steps.plan.outputs.run_rust }}
       run_worker: ${{ steps.plan.outputs.run_worker }}
       run_quota: ${{ steps.plan.outputs.run_quota }}
@@ -78,6 +83,7 @@ jobs:
       - name: Evaluate path precheck
         id: precheck
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -91,6 +97,7 @@ jobs:
       - name: Compute Cargo graph CI plan
         id: plan
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -116,9 +123,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - if: needs.plan.outputs.run_rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -284,6 +296,11 @@ jobs:
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
           cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
+      - name: Lint the non-default preview launcher
+        if: needs.plan.outputs.run_rust == 'true'
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-tui-input-ownership.ts
@@ -313,12 +330,12 @@ jobs:
           path: ${{ steps.store.outputs.path }}
           key: ${{ steps.pnpm_cache.outputs.cache-primary-key }}
 
-  checks-sqlx-e2e:
-    name: "Checks: SQLx and Local E2E"
+  checks-sqlx:
+    name: "Checks: SQLx"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true' || needs.plan.outputs.run_e2e == 'true'
+    if: needs.plan.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -327,14 +344,21 @@ jobs:
       CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
       - name: Free runner disk space
         background: true
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -344,22 +368,8 @@ jobs:
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
           shared-key: static
           save-if: false
-      - name: Restore pinned Rust tools
-        id: rust_tools
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
-      - name: Verify and install pinned Rust tools
-        uses: ./.github/actions/install-ci-tools
-        with:
-          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
       - name: Restore pinned SQLx tool
         id: sqlx_tools
-        if: needs.plan.outputs.run_rust == 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -388,22 +398,95 @@ jobs:
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
         wait-all:
+      - name: Check new SQLx migration filenames
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/check-sqlx-migration-names.ts
       - name: Check SQLx query metadata against native migrations
         id: sqlite_metadata
-        if: needs.plan.outputs.run_rust == 'true'
         run: |
           scripts/tooling/bootstrap-tools.sh sqlx
           node verification/tooling/prepare-sqlx.ts --check
       - name: Save pinned SQLx tool
-        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             tmp/rust-tools/bin/sqlx
             tmp/rust-tools/bin/cargo-sqlx
           key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
+
+  checks-local-e2e:
+    name: "Checks: Local E2E"
+    needs: plan
+    if: needs.plan.outputs.run_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          shared-key: static
+          save-if: false
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install TypeScript guard dependencies
+        run: pnpm --dir verification install --frozen-lockfile
       - name: Prepare E2E runtime roots and build local entry points
-        if: needs.plan.outputs.run_e2e == 'true'
         env:
           TMPDIR: /tmp
           CODEX_ROUTER_E2E_HOST_BINARY: ${{ github.workspace }}/target/debug/board-debug-runtime
@@ -422,7 +505,6 @@ jobs:
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
           cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
       - name: Run deterministic local process journeys
-        if: needs.plan.outputs.run_e2e == 'true'
         env:
           TMPDIR: /tmp
           CODEX_ROUTER_E2E_HOST_BINARY: ${{ github.workspace }}/target/debug/board-debug-runtime
@@ -440,7 +522,7 @@ jobs:
             exit 1
           fi
       - name: Retain failed E2E process evidence
-        if: failure() && needs.plan.outputs.run_e2e == 'true'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: rust-local-e2e-failures
@@ -450,7 +532,7 @@ jobs:
   variants-cycles:
     name: "Variants: Layers, Cycles and TLS"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -465,9 +547,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -574,7 +661,7 @@ jobs:
   variants-bins-guard:
     name: "Variants: Binaries, Native SQL and Quota"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -589,9 +676,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -654,6 +746,10 @@ jobs:
           df -h /
       - name: Reject fixture SQL from the native Central production graph
         run: node verification/tooling/check-central-native-artifacts.ts "$RUNNER_TEMP"
+      - name: Test the preview launcher
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
+          cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
       - if: needs.plan.outputs.run_quota == 'true'
         uses: actions/setup-node@v5
         with:
@@ -709,9 +805,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -792,14 +893,20 @@ jobs:
       # an empty full run or an empty cutover selection fails here.
       - name: Select non-empty test shards
         id: shards
+        if: needs.plan.outputs.mode != 'cache_warm'
         env:
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
           CI_MODE: ${{ needs.plan.outputs.mode }}
           MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
           TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
           NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
-        run: node verification/tooling/select-test-shards.ts
+        run: |
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            export WORKSPACE_TEST_FILTER="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
+          node verification/tooling/select-test-shards.ts
       - name: Upload workspace test archive for Wave 2 shards
-        if: steps.shards.outputs.has_runnable_tests == 'true'
+        if: needs.plan.outputs.mode != 'cache_warm' && steps.shards.outputs.has_runnable_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.TEST_ARCHIVE_NAME }}
@@ -828,9 +935,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -978,7 +1090,7 @@ jobs:
   test-shards:
     name: Test Rust workspace (${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }})
     needs: [plan, test-builder]
-    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true'
+    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -996,9 +1108,14 @@ jobs:
         shell: bash
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')"
+          if (( avail_gb < 45 )); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+            sudo docker image prune --all --force > /dev/null
+            df -h /
+          else
+            echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
+          fi
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -1099,10 +1216,22 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
           rm -f "$RUNNER_TEMP/workspace-tests.tar.zst"
       - name: Run workspace test partition
+        env:
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
         run: |
+          effective_filter="$WORKSPACE_TEST_FILTER"
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            effective_filter="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
           # Exercise private fixture setup under the ordinary Unix mask.
           umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$effective_filter" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+      - name: Quarantined workspace tests (watch)
+        if: matrix.shard == 1 && needs.plan.outputs.quarantine_include_filter != ''
+        env:
+          QUARANTINE_INCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_include_filter }}
+        run: |
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed or matched no tests"
       - name: Test isolated default Router port cutover
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
@@ -1199,6 +1328,7 @@ jobs:
           wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build-link/index_bg.wasm crates/collaboration-central-cloudflare/build-link/index_bg.wasm
           node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
       - name: Upload optimized production bundles for workerd
+        if: needs.plan.outputs.mode != 'cache_warm'
         id: production_upload
         uses: actions/upload-artifact@v4
         with:
@@ -1340,6 +1470,7 @@ jobs:
             echo "bundles_sha256=$bundles_sha256"
           } >> "$GITHUB_OUTPUT"
       - name: Upload Worker bundles and test archive
+        if: needs.plan.outputs.mode != 'cache_warm'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.WORKER_ARTIFACT_NAME }}
@@ -1361,15 +1492,15 @@ jobs:
           key: ${{ steps.node_tools.outputs.cache-primary-key }}
 
   worker-shards:
-    name: Central Worker workerd (${{ matrix.partition }}/6)
+    name: Central Worker workerd (${{ matrix.partition }}/3)
     needs: [plan, wasm-test-builder]
-    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4, 5, 6]
+        partition: [1, 2, 3]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -1442,7 +1573,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/6" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/3" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1
@@ -1458,7 +1589,7 @@ jobs:
   worker-ts:
     name: Test TypeScript workerd targets
     needs: [plan, wasm-test-builder, deploy-wasm]
-    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1518,7 +1649,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, variants-cycles, variants-bins-guard, deploy-wasm, test-builder, wire-contracts-doctests, test-shards, wasm-test-builder, worker-shards, worker-ts]
+    needs: [plan, checks-clippy-ts, checks-sqlx, checks-local-e2e, variants-cycles, variants-bins-guard, deploy-wasm, test-builder, wire-contracts-doctests, test-shards, wasm-test-builder, worker-shards, worker-ts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1528,6 +1659,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
+          RUN_VARIANTS: ${{ needs.plan.outputs.run_variants }}
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
           RUN_WIRE: ${{ needs.plan.outputs.run_wire_contracts }}
           RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
@@ -1536,7 +1668,8 @@ jobs:
           RUN_E2E: ${{ needs.plan.outputs.run_e2e }}
           HAS_RUNNABLE_TESTS: ${{ needs.test-builder.outputs.has_runnable_tests }}
           CLIPPY_RESULT: ${{ needs.checks-clippy-ts.result }}
-          SQLX_RESULT: ${{ needs.checks-sqlx-e2e.result }}
+          SQLX_RESULT: ${{ needs.checks-sqlx.result }}
+          E2E_RESULT: ${{ needs.checks-local-e2e.result }}
           CYCLES_RESULT: ${{ needs.variants-cycles.result }}
           BINS_RESULT: ${{ needs.variants-bins-guard.result }}
           DEPLOY_RESULT: ${{ needs.deploy-wasm.result }}
@@ -1554,15 +1687,15 @@ jobs:
           }
           [[ "$PLAN_RESULT" == "success" ]] || fail "Select CI plan did not succeed: '$PLAN_RESULT'"
           case "$MODE" in
-            docs|ts_only|scoped|full) ;;
+            docs|ts_only|scoped|cache_warm|full) ;;
             *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
           esac
-          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
             value="${!flag}"
             [[ "$value" == "true" || "$value" == "false" ]] || fail "Select CI plan returned $flag='$value'"
           done
           # Each Rust obligation runs inside a job that run_rust starts.
-          for flag in RUN_TESTS RUN_WORKER RUN_QUOTA; do
+          for flag in RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA; do
             if [[ "${!flag}" == "true" && "$RUN_RUST" != "true" ]]; then
               fail "Select CI plan set $flag without RUN_RUST"
             fi
@@ -1570,12 +1703,26 @@ jobs:
           expected_run_ts=true
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
-          if [[ "$MODE" == "full" ]]; then
-            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          if [[ "$GITHUB_EVENT_NAME" == "merge_group" && "$MODE" != "full" ]]; then
+            fail "A merge group requires a full plan"
+          fi
+          if [[ "$MODE" == "cache_warm" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == "push" ]] || fail "Only a push can warm caches"
+            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER; do
+              [[ "${!flag}" == "true" ]] || fail "A cache_warm plan must set $flag"
+            done
+            for flag in RUN_VARIANTS RUN_WIRE RUN_QUOTA RUN_E2E; do
+              [[ "${!flag}" == "false" ]] || fail "A cache_warm plan must not set $flag"
+            done
+            for result in TEST_SHARDS_RESULT WORKER_SHARDS_RESULT WORKER_TS_RESULT; do
+              [[ "${!result}" == "skipped" ]] || fail "A cache_warm plan requires $result=skipped"
+            done
+          elif [[ "$MODE" == "full" ]]; then
+            for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
             done
           elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
-            for flag in RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+            for flag in RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "false" ]] || fail "A $MODE plan must not set $flag"
             done
           fi
@@ -1593,18 +1740,20 @@ jobs:
             fail "Select CI plan set RUN_WIRE without RUN_TESTS"
           fi
           require_clippy=false
-          require_sqlx=false
           if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" ]]; then require_clippy=true; fi
-          if [[ "$RUN_RUST" == "true" || "$RUN_E2E" == "true" ]]; then require_sqlx=true; fi
           check_job "checks-clippy-ts" "$require_clippy" "$CLIPPY_RESULT"
-          check_job "checks-sqlx-e2e" "$require_sqlx" "$SQLX_RESULT"
-          check_job "variants-cycles" "$RUN_RUST" "$CYCLES_RESULT"
-          check_job "variants-bins-guard" "$RUN_RUST" "$BINS_RESULT"
+          check_job "checks-sqlx" "$RUN_RUST" "$SQLX_RESULT"
+          check_job "checks-local-e2e" "$RUN_E2E" "$E2E_RESULT"
+          check_job "variants-cycles" "$RUN_VARIANTS" "$CYCLES_RESULT"
+          check_job "variants-bins-guard" "$RUN_VARIANTS" "$BINS_RESULT"
           check_job "deploy-wasm" "$RUN_WORKER" "$DEPLOY_RESULT"
           check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
           check_job "wire-contracts-doctests" "$RUN_WIRE" "$WIRE_CONTRACTS_RESULT"
           require_test_shards=false
-          if [[ "$RUN_TESTS" == "true" ]]; then
+          require_worker_consumers="$RUN_WORKER"
+          if [[ "$MODE" == "cache_warm" ]]; then
+            require_worker_consumers=false
+          elif [[ "$RUN_TESTS" == "true" ]]; then
             case "$HAS_RUNNABLE_TESTS" in
               true) require_test_shards=true ;;
               false)
@@ -1616,8 +1765,8 @@ jobs:
           fi
           check_job "test-shards" "$require_test_shards" "$TEST_SHARDS_RESULT"
           check_job "wasm-test-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
-          check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
-          check_job "worker-ts" "$RUN_WORKER" "$WORKER_TS_RESULT"
+          check_job "worker-shards" "$require_worker_consumers" "$WORKER_SHARDS_RESULT"
+          check_job "worker-ts" "$require_worker_consumers" "$WORKER_TS_RESULT"
           printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, has_runnable_tests=%s, run_worker=%s, run_quota=%s, run_e2e=%s)\n' \
             "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "${HAS_RUNNABLE_TESTS:-n/a}" "$RUN_WORKER" "$RUN_QUOTA" "$RUN_E2E"
 
@@ -1625,7 +1774,7 @@ jobs:
     name: Prune superseded main caches
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
     # Waits for all main rust-cache producers and gate before pruning.
-    needs: [plan, checks-clippy-ts, checks-sqlx-e2e, test-builder, wire-contracts-doctests, wasm-test-builder, deploy-wasm, ci-gate]
+    needs: [plan, checks-clippy-ts, checks-sqlx, test-builder, wire-contracts-doctests, wasm-test-builder, deploy-wasm, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

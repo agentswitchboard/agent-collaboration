@@ -41,6 +41,8 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
     // The native-only owner of each process's rustls provider: a leaf that only
     // native entrypoints and hosts depend on, never a Worker crate.
     ("switchboard-outbound-tls", &[]),
+    // The texts of the skills and their place in a person's programs. It knows no Router part.
+    ("switchboard-agent-skill", &[]),
     (
         "workspace-model",
         &[
@@ -466,6 +468,7 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
             "workspace-model",
             "sqlite-storage-maintenance",
             "router-clock",
+            "switchboard-local-peer-auth",
         ],
     ),
     (
@@ -510,6 +513,7 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
     (
         "agent-collaboration",
         &[
+            "switchboard-agent-skill",
             "agent-session-inventory",
             "agent-session-tui",
             "agent-collaboration-tui",
@@ -518,6 +522,8 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
             "collaboration-service",
             // Its binaries install the post-quantum TLS provider first.
             "switchboard-outbound-tls",
+            // Its binary makes the clock that bounds the Rex pane announcement.
+            "router-clock",
         ],
     ),
     session_owner_layers::SESSION_STORE_CONTRACTS,
@@ -590,8 +596,13 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
         &[
             "switchboard-connector-relay",
             "switchboard-harness-account-link",
+            "switchboard-agent-skill",
+            // Which program calls the tool listener for this Mac.
+            "switchboard-local-peer-auth",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
+            workspace_boundaries::HARNESS_BASELINE.0,
+            workspace_boundaries::HARNESS_SETUP.0,
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "switchboard-account-contracts",
             "switchboard-account-store",
@@ -604,8 +615,6 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
             "antigravity-account-adapter",
             "grok-account-adapter",
             "cursor-account-adapter",
-            workspace_boundaries::HARNESS_BASELINE.0,
-            workspace_boundaries::HARNESS_SETUP.0,
             "switchboard-credential-custody",
             workspace_boundaries::WORKSPACE_EXTENSIONS.0,
             "switchboard-rex-delivery",
@@ -639,6 +648,8 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
         &[
             // `setup` and `doctor` show and change our entries in the person's programs.
             workspace_boundaries::HARNESS_BASELINE.0,
+            "switchboard-agent-skill",
+            // Names the home whose settings the started programs read too.
             workspace_boundaries::HARNESS_SETUP.0,
             "switchboard-account-contracts",
             "switchboard-account-store",

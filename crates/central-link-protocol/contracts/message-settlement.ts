@@ -6,10 +6,35 @@ export type AttachmentGeneration = number;
 export type MessageId = string;
 
 /**
- *  How a direct message ended, when the sender is told. A normal delivery
- *  sends nothing: the sender's receipt already covers it.
+ *  What the sender is told about a direct message: once that it still waits, and
+ *  how it ended. A normal delivery sends nothing: the sender's receipt already
+ *  covers it.
  */
-export type MessageOutcome = { kind: "refused"; reason: MessageRefusal } | { kind: "deliveryNotConfirmed" } | { kind: "deliveredSeenNotConfirmed"; arrivedAt: string };
+export type MessageOutcome = MessageOutcome_Serialize | MessageOutcome_Deserialize;
+
+/**
+ *  What the sender is told about a direct message: once that it still waits, and
+ *  how it ended. A normal delivery sends nothing: the sender's receipt already
+ *  covers it.
+ */
+export type MessageOutcome_Deserialize = { kind: "refused"; reason: MessageRefusal } | { kind: "deliveryNotConfirmed" } | { kind: "deliveredSeenNotConfirmed"; arrivedAt: string } |
+/**
+ *  Not an ending: Central keeps offering the message until `cutoff`.
+ *  `arrived_at` is null while the recipient's Mac has not taken it.
+ */
+{ kind: "stillWaiting"; arrivedAt: string | null; cutoff: string };
+
+/**
+ *  What the sender is told about a direct message: once that it still waits, and
+ *  how it ended. A normal delivery sends nothing: the sender's receipt already
+ *  covers it.
+ */
+export type MessageOutcome_Serialize = { kind: "refused"; reason: MessageRefusal } | { kind: "deliveryNotConfirmed" } | { kind: "deliveredSeenNotConfirmed"; arrivedAt: string } |
+/**
+ *  Not an ending: Central keeps offering the message until `cutoff`.
+ *  `arrived_at` is null while the recipient's Mac has not taken it.
+ */
+{ kind: "stillWaiting"; arrivedAt: string | null; cutoff: string };
 
 /**  Why the recipient refused a message. */
 export type MessageRefusal = "sessionClosed" |

@@ -117,6 +117,7 @@ impl SessionOwnerState {
             }
         }
         SessionSnapshot {
+            settings_catalogue: self.ports.settings_catalogue.clone(),
             owner: self.ports.address,
             lifecycle: self.lifecycle(),
             turn,
@@ -174,6 +175,7 @@ impl SessionOwnerState {
                 .filter(|pending| pending.is_unconfirmed())
                 .map(|pending| pending.input.clone()),
             provider_started_turn: self.ports.provider_started_turn.clone(),
+            own_turn: self.ports.own_turn.map(|own| own.observed),
             projection: self.project_snapshot(turn),
             queue: self
                 .prompts
@@ -182,6 +184,7 @@ impl SessionOwnerState {
                     sequence,
                     input: pending.input.clone(),
                     started: pending.wait == InputWait::Wire,
+                    recording: pending.recording,
                 })
                 .collect(),
         }
@@ -256,9 +259,7 @@ impl OwnerTransition {
                     self.prompt_deadline(&input, InputWait::DispatchStore)
                 }
             }
-            OwnerDeadline::UndoStore { input } => {
-                self.dispatch_unmarked(&input, super::super::EffectOutcome::Unknown)
-            }
+            OwnerDeadline::UndoStore { input } => self.undo_expired(&input),
             OwnerDeadline::SettingWire(setting) => {
                 self.setting_deadline(setting, SettingWait::Wire)
             }
@@ -306,6 +307,14 @@ impl OwnerTransition {
                 RestoreVia::Resume => HistoryAvailability::Unavailable,
             };
             facts.push(match via {
+                RestoreVia::Load
+                    if matches!(
+                        self.next.ports.replay_completeness,
+                        Some(switchboard_harness_contracts::ReplayCompleteness::Incomplete { .. })
+                    ) =>
+                {
+                    PublicationFact::PartialReplayBoundary(*run)
+                }
                 RestoreVia::Load => PublicationFact::ReplayBoundary(*run),
                 RestoreVia::Resume => PublicationFact::HistoryUnavailable(*run),
             });

@@ -210,6 +210,7 @@ fn handover_outcome(
                     | Some(
                         RevokeReason::EarlierOutcomeUnknown { .. }
                         | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::BeingClosed
                         | RevokeReason::RestoreDidNotActivate
                         | RevokeReason::NotLoaded
                         | RevokeReason::QueueCancelled

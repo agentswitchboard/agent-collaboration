@@ -174,7 +174,7 @@ impl InteractiveSessionCredentials {
         })
     }
 
-    async fn read_proof_binding(
+    pub(crate) async fn read_proof_binding(
         &self,
         address: &workspace_ids::SessionRef,
     ) -> Result<Option<(StoredSessionCredential, RegisteredWorkLink)>, WakeToolRefusal> {

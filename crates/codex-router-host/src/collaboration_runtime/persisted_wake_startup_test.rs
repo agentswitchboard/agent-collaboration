@@ -431,6 +431,7 @@ async fn register_and_persist(
 
 fn launch_facts() -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Claude,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

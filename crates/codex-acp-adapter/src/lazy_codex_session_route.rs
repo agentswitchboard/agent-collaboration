@@ -26,6 +26,9 @@ pub trait CodexAdmissionSource: Send + Sync {
     fn managed_access(&self) -> Option<&dyn CodexSessionAccess> {
         None
     }
+    fn turn_observer(&self) -> Option<Arc<dyn crate::CodexPromptTurnObserver>> {
+        None
+    }
 }
 
 /// The private ACP socket has no proof of the creating session. Authenticated starts
@@ -50,6 +53,14 @@ pub trait CodexSessionAccess: Send + Sync {
         &'a self,
         session_id: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
+    /// What a thread of the Router is given when Codex loads it: worked out now, with the
+    /// session's own credential. `None` for a chat that a person opened.
+    fn thread_servers<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = io::Result<Option<crate::RouterThreadServers>>> + Send + 'a>,
+    >;
 }
 
 pub fn lazy_codex_session_route(
@@ -113,6 +124,7 @@ async fn serve_lazy_codex_sessions(
         router.output.clone(),
         router.closed.clone(),
         service_id,
+        admission.turn_observer(),
         &frontend_close,
     );
     // A server may have to start first. Each acquisition runs beside the connection, so

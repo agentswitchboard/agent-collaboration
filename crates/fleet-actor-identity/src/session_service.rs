@@ -463,6 +463,8 @@ pub(crate) fn ended_at(at_millis: i64) -> Result<EngineTime, StoreFailure> {
         .ok_or_else(|| corrupt("actor_machine_sessions.enrollment_end"))
 }
 
+#[path = "remote_session_authority.rs"]
+mod remote_session_authority;
 #[path = "session_admission_approval.rs"]
 mod session_admission_approval;
 #[path = "session_close_reopen_service.rs"]
@@ -475,6 +477,7 @@ mod session_owner_create;
 mod session_owner_gate;
 #[path = "session_read_and_revoke_service.rs"]
 mod session_read_and_revoke_service;
+pub use remote_session_authority::RemoteSessionDenial;
 #[path = "session_reattach_service.rs"]
 mod session_reattach_service;
 #[path = "session_register_service.rs"]

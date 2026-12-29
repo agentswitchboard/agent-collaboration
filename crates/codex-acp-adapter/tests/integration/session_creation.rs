@@ -143,6 +143,7 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
             AcpSessionBinding::create(
                     &mut catalog,
                     SessionSetupInputs {
+actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: std::sync::Arc::new(crate::recording_scratch_scopes::RecordingScratchScopes::default()),
             operation_id: None,
                         recorder: Arc::new(AcceptingConversationRecorder),
@@ -157,6 +158,7 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
             AcpSessionBinding::load_existing(
                 &mut catalog,
                 SessionSetupInputs {
+                    actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                     scratch_scopes: std::sync::Arc::new(
                         crate::recording_scratch_scopes::RecordingScratchScopes::default(),
                     ),
@@ -213,13 +215,14 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
                     &mut catalog,
                     &replaced,
                     &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[]}),
+                    None,
                 )
                 .await;
             assert!(matches!(
                 mismatched,
                 Err(SessionSetupError::ConfigurationMismatch)
             ));
-            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]})).await;
+            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]}), None).await;
             assert!(matches!(
                 changed_settings,
                 Err(SessionSetupError::ConfigurationMismatch)
@@ -292,6 +295,7 @@ async fn aggregate_cold_load_skips_history_larger_than_adapter_replay_capacity()
     let result = AcpSessionBinding::load_existing(
         &mut catalog,
         SessionSetupInputs {
+            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: Arc::clone(&scratch_scopes)
                 as Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
             operation_id: None,
@@ -453,6 +457,7 @@ async fn fork_session_sends_exact_model_choice_to_native_runtime() {
         let session = AcpSessionBinding::create(
         &mut catalog,
         SessionSetupInputs {
+actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: Arc::clone(&scratch_scopes) as Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
             operation_id: None,
             recorder: Arc::new(AcceptingConversationRecorder),

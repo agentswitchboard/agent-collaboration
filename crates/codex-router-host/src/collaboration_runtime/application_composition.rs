@@ -1,5 +1,10 @@
 //! Wire `CollaborationApplication` from composed Host ports.
 
+use collaboration_contracts::AuthenticatedSessionCreator;
+use collaboration_protocol::remote_sessions::{
+    ListWorkspaceSessionsReply, RemoteControlResult, RemotePromptInput, RemotePromptResult,
+    RemoteSessionAction, RemoteSessionError, WorkspaceSessionsInput,
+};
 use std::sync::Arc;
 
 use collaboration_contracts::{ProviderConversationBackend, RouterIdentity, SessionEventHub};
@@ -27,7 +32,7 @@ pub(super) struct CollaborationApplicationInputs {
     pub endpoint_directory: EndpointDirectory,
     pub codex_servers: Arc<dyn CodexBackendDirectory>,
     pub codex_recorder: Option<Arc<CodexConversationOperationRecorder>>,
-    pub provider_conversations: Option<Arc<dyn ProviderConversationBackend>>,
+    pub provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub provider_store: Option<Arc<Mutex<ProviderOperationStore>>>,
     pub provider_session_hub: Option<Arc<ProviderSessionEventHub>>,
     pub claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
@@ -35,21 +40,47 @@ pub(super) struct CollaborationApplicationInputs {
     pub clock: Arc<dyn RuntimeClock>,
 }
 
+pub(crate) fn saved_session_control(
+    registration: super::managed_codex_composition::RegistrationSlot,
+    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    codex_acp_path: NonEmptyText,
+    codex: impl Into<Arc<dyn CodexBackendDirectory>>,
+    supervisor: Option<&crate::ExternalProviderSupervisor>,
+    hub: Option<Arc<ProviderSessionEventHub>>,
+    clock: Arc<dyn RuntimeClock>,
+) -> collaboration_service::collaboration_application::SavedSessionControl {
+    use codex_acp_adapter::UnmaterializedBindingStore as _;
+    use collaboration_service::collaboration_application::{
+        SavedProviderClose, SavedSessionControl,
+    };
+    SavedSessionControl {
+        tasks: holder.host_tasks(),
+        clock,
+        port: Arc::new(SessionControlAdapter {
+            registration,
+            holder,
+            codex_acp_path,
+            codex: codex.into(),
+        }),
+        close_provider: supervisor.map(|provider| {
+            Arc::new(provider.reversible_close_callback()) as Arc<SavedProviderClose>
+        }),
+        hub,
+    }
+}
+
 pub(super) fn compose_collaboration_application(
     inputs: CollaborationApplicationInputs,
 ) -> CollaborationApplication {
-    use codex_acp_adapter::UnmaterializedBindingStore as _;
-    let control = collaboration_service::collaboration_application::SavedSessionControl {
-        tasks: inputs.holder.host_tasks(),
-        clock: inputs.clock.clone(),
-        port: Arc::new(SessionControlAdapter {
-            registration: inputs.registration,
-            holder: inputs.holder,
-            codex_acp_path: inputs.codex_acp_path,
-            codex: inputs.codex_servers.clone(),
-        }),
-        hub: inputs.provider_session_hub.clone(),
-    };
+    let control = saved_session_control(
+        inputs.registration,
+        inputs.holder,
+        inputs.codex_acp_path,
+        inputs.codex_servers.clone(),
+        inputs.provider_supervisor.as_deref(),
+        inputs.provider_session_hub.clone(),
+        inputs.clock.clone(),
+    );
     let native_control = NativeSessionControl::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
@@ -94,7 +125,9 @@ pub(super) fn compose_collaboration_application(
     );
     let conversations = ConversationOperations::new(
         inputs.identity.clone(),
-        inputs.provider_conversations,
+        inputs
+            .provider_supervisor
+            .map(|provider| provider as Arc<dyn ProviderConversationBackend>),
         inputs.provider_store,
         inputs.codex_recorder,
         inputs.endpoint_directory.clone(),
@@ -127,6 +160,68 @@ struct SessionControlAdapter {
 }
 
 impl SavedSessionControlPort for SessionControlAdapter {
+    fn remote_start(
+        &self,
+        request: collaboration_protocol::ConversationCreateRequest,
+        creator: AuthenticatedSessionCreator,
+        workspace: Option<collaboration_protocol::WorkspaceId>,
+        timeout: std::time::Duration,
+    ) -> Option<
+        collaboration_contracts::ProviderConversationFuture<
+            '_,
+            collaboration_protocol::ConversationCreateOutcome,
+        >,
+    > {
+        let registration = self.registration.get()?;
+        Some(Box::pin(async move {
+            registration
+                .submit_remote_create_from_session(&request, creator.session(), workspace, timeout)
+                .await
+        }))
+    }
+
+    fn workspace_sessions_list(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: WorkspaceSessionsInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<ListWorkspaceSessionsReply, RemoteSessionError>>
+    {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .workspace_sessions_list(caller.session(), input)
+                .await
+        })
+    }
+    fn control_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        target: workspace_ids::SessionRef,
+        action: RemoteSessionAction,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemoteControlResult, RemoteSessionError>> {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .control_remote_session(caller.session(), target, action)
+                .await
+        })
+    }
+    fn prompt_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: RemotePromptInput,
+        timeout: std::time::Duration,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemotePromptResult, RemoteSessionError>> {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .prompt_remote_session(caller.session(), input, timeout)
+                .await
+        })
+    }
     fn require_open<'a>(
         &'a self,
         target: &'a SessionRef,

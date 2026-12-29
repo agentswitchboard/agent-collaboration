@@ -1,5 +1,6 @@
 //! Read-only custody evidence for exact Codex thread IDs.
 
+use crate::recipient_inventory_readability::InventoryReadabilityLog;
 use codex_acp_adapter::CodexSessionPresence;
 use codex_native_integration::{NativeOperation, NativeProtocolConnection, StoredThreadCatalog};
 use collaboration_protocol::SessionRef;
@@ -9,16 +10,27 @@ use collaboration_runtime::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{path::Path, sync::Arc};
-use switchboard_message_custody::recipient_sessions::{
-    InventoryRead, SessionId, SessionInventory, SessionInventoryAnswer,
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
 };
+use switchboard_message_custody::recipient_sessions::{
+    InventoryRead, SessionId, SessionInventory, SessionInventoryAnswer, SessionInventoryPart,
+    SessionInventorySource,
+};
+
+const STAGE_NONE: u8 = 0;
+const STAGE_STORED: u8 = 1;
+const STAGE_APP_SERVER: u8 = 2;
 
 #[derive(Clone, Copy)]
 enum ThreadObservation {
     Found,
     Absent,
-    Incomplete,
+    Incomplete(&'static str),
 }
 
 impl ThreadObservation {
@@ -26,7 +38,7 @@ impl ThreadObservation {
         match self {
             Self::Found => SessionInventoryAnswer::Complete(1),
             Self::Absent => SessionInventoryAnswer::Complete(0),
-            Self::Incomplete => SessionInventoryAnswer::AtLeast(0),
+            Self::Incomplete(_) => SessionInventoryAnswer::AtLeast(0),
         }
     }
 }
@@ -38,6 +50,8 @@ impl ThreadObservation {
 pub struct CodexSessionInventory {
     servers: Arc<dyn CodexBackendDirectory>,
     session_presence: CodexSessionPresence,
+    stored_catalog_readability: InventoryReadabilityLog,
+    app_server_readability: InventoryReadabilityLog,
 }
 
 impl CodexSessionInventory {
@@ -49,6 +63,8 @@ impl CodexSessionInventory {
         Self {
             servers: servers.into(),
             session_presence: unmaterialized_threads.session_presence(),
+            stored_catalog_readability: InventoryReadabilityLog::new("codex_stored_catalog"),
+            app_server_readability: InventoryReadabilityLog::new("codex_app_server"),
         }
     }
 
@@ -57,11 +73,11 @@ impl CodexSessionInventory {
             .is_ok_and(|native_id| self.session_presence.contains(&native_id))
     }
 
-    async fn lookup(&self, session_id: &SessionId) -> ThreadObservation {
+    async fn lookup(&self, session_id: &SessionId, stage: &AtomicU8) -> ThreadObservation {
         if self.has_binding(session_id) {
             return ThreadObservation::Found;
         }
-        let stored = self.lookup_stored(session_id).await;
+        let stored = self.lookup_stored(session_id, stage).await;
         if matches!(stored, ThreadObservation::Found) || self.has_binding(session_id) {
             return ThreadObservation::Found;
         }
@@ -83,77 +99,124 @@ impl CodexSessionInventory {
             // A stopped server has nothing loaded, so the catalogues are the whole answer.
             Err(CodexBackendRefusal::NotRunning | CodexBackendRefusal::Starting) => return stored,
             Err(CodexBackendRefusal::Account(_) | CodexBackendRefusal::Unavailable) => {
-                return ThreadObservation::Incomplete;
+                self.app_server_readability
+                    .record_unreadable("app_server_unavailable");
+                return ThreadObservation::Incomplete("app_server_unavailable");
             }
         };
         let Ok(admission) = admission else {
-            return ThreadObservation::Incomplete;
+            self.app_server_readability
+                .record_unreadable("app_server_unavailable");
+            return ThreadObservation::Incomplete("app_server_unavailable");
         };
+        stage.store(STAGE_APP_SERVER, Ordering::Release);
         let retired = admission.retirement();
-        let observation = tokio::select! {
+        let loaded = tokio::select! {
             biased;
-            () = retired.cancelled() => ThreadObservation::Incomplete,
-            observation = self.lookup_under_admission(session_id, &admission) => observation,
+            () = retired.cancelled() => {
+                stage.store(STAGE_NONE, Ordering::Release);
+                self.app_server_readability
+                    .record_unreadable("app_server_retired");
+                return ThreadObservation::Incomplete("app_server_retired");
+            }
+            loaded = lookup_loaded(session_id, &admission) => {
+                stage.store(STAGE_NONE, Ordering::Release);
+                loaded
+            }
         };
         if retired.is_cancelled() {
-            ThreadObservation::Incomplete
-        } else {
-            observation
+            self.app_server_readability
+                .record_unreadable("app_server_retired");
+            return ThreadObservation::Incomplete("app_server_retired");
         }
-    }
-
-    async fn lookup_under_admission(
-        &self,
-        session_id: &SessionId,
-        admission: &NativeAdmission,
-    ) -> ThreadObservation {
-        match lookup_loaded(session_id, admission).await {
+        match loaded {
+            ThreadObservation::Found => {
+                self.app_server_readability.record_readable();
+                ThreadObservation::Found
+            }
             ThreadObservation::Absent => {
+                self.app_server_readability.record_readable();
                 // The thread may have materialized and unloaded after the
                 // first catalogue read. Recheck both views after the list.
-                let stored_after_list = self.lookup_stored(session_id).await;
+                let stored_after_list = self.lookup_stored(session_id, stage).await;
                 if self.has_binding(session_id) {
                     ThreadObservation::Found
                 } else {
                     stored_after_list
                 }
             }
-            observed => observed,
+            ThreadObservation::Incomplete(failure) => {
+                self.app_server_readability.record_unreadable(failure);
+                ThreadObservation::Incomplete(failure)
+            }
         }
     }
 
-    /// Look in every Codex folder. One that cannot be read hides what the others lack.
-    async fn lookup_stored(&self, session_id: &SessionId) -> ThreadObservation {
+    async fn lookup_stored(&self, session_id: &SessionId, stage: &AtomicU8) -> ThreadObservation {
+        stage.store(STAGE_STORED, Ordering::Release);
+        let observation = self.lookup_stored_inner(session_id).await;
+        stage.store(STAGE_NONE, Ordering::Release);
+        observation
+    }
+
+    async fn lookup_stored_inner(&self, session_id: &SessionId) -> ThreadObservation {
         let Ok(catalogues) = self.servers.catalogues().await else {
-            return ThreadObservation::Incomplete;
+            self.stored_catalog_readability
+                .record_unreadable("catalogues_unavailable");
+            return ThreadObservation::Incomplete("catalogues_unavailable");
         };
         let mut seen = ThreadObservation::Absent;
         for catalogue in catalogues {
-            match lookup_catalogue(&catalogue.codex_home, session_id).await {
+            match self
+                .lookup_catalogue(&catalogue.codex_home, session_id)
+                .await
+            {
                 ThreadObservation::Found => return ThreadObservation::Found,
-                ThreadObservation::Incomplete => seen = ThreadObservation::Incomplete,
+                incomplete @ ThreadObservation::Incomplete(_) => seen = incomplete,
                 ThreadObservation::Absent => {}
             }
         }
         seen
     }
-}
-
-async fn lookup_catalogue(codex_home: &Path, session_id: &SessionId) -> ThreadObservation {
-    match tokio::fs::try_exists(codex_home.join("state_5.sqlite")).await {
-        Ok(false) => return ThreadObservation::Absent,
-        Ok(true) => {}
-        Err(_) => return ThreadObservation::Incomplete,
-    }
-    let Ok(catalog) = StoredThreadCatalog::open_with_short_wait(codex_home).await else {
-        return ThreadObservation::Incomplete;
-    };
-    let found = catalog.contains_active_thread(session_id.as_str()).await;
-    catalog.close().await;
-    match found {
-        Ok(true) => ThreadObservation::Found,
-        Ok(false) => ThreadObservation::Absent,
-        Err(_) => ThreadObservation::Incomplete,
+    async fn lookup_catalogue(
+        &self,
+        codex_home: &Path,
+        session_id: &SessionId,
+    ) -> ThreadObservation {
+        match tokio::fs::try_exists(codex_home.join("state_5.sqlite")).await {
+            Ok(false) => {
+                self.stored_catalog_readability.record_readable();
+                return ThreadObservation::Absent;
+            }
+            Ok(true) => {}
+            Err(_) => {
+                self.stored_catalog_readability
+                    .record_unreadable("stored_catalog_exists_check_failed");
+                return ThreadObservation::Incomplete("stored_catalog_exists_check_failed");
+            }
+        }
+        let Ok(catalog) = StoredThreadCatalog::open_with_short_wait(codex_home).await else {
+            self.stored_catalog_readability
+                .record_unreadable("stored_catalog_open_failed");
+            return ThreadObservation::Incomplete("stored_catalog_open_failed");
+        };
+        let found = catalog.contains_active_thread(session_id.as_str()).await;
+        catalog.close().await;
+        match found {
+            Ok(true) => {
+                self.stored_catalog_readability.record_readable();
+                ThreadObservation::Found
+            }
+            Ok(false) => {
+                self.stored_catalog_readability.record_readable();
+                ThreadObservation::Absent
+            }
+            Err(_) => {
+                self.stored_catalog_readability
+                    .record_unreadable("stored_catalog_query_failed");
+                ThreadObservation::Incomplete("stored_catalog_query_failed")
+            }
+        }
     }
 }
 
@@ -162,7 +225,35 @@ impl SessionInventory for CodexSessionInventory {
         &'lookup self,
         session_id: &'lookup SessionId,
     ) -> InventoryRead<'lookup> {
-        Box::pin(async move { self.lookup(session_id).await.answer() })
+        Box::pin(async move {
+            let stage = AtomicU8::new(STAGE_NONE);
+            self.lookup(session_id, &stage).await.answer()
+        })
+    }
+
+    fn lookup_parts<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        _deadline: Option<router_clock::ClockInstant>,
+    ) -> Vec<SessionInventoryPart<'lookup>> {
+        let stage = Arc::new(AtomicU8::new(STAGE_NONE));
+        let timeout_stage = Arc::clone(&stage);
+        vec![SessionInventoryPart {
+            source: SessionInventorySource::CodexCatalog,
+            observed: SessionInventoryAnswer::AtLeast(0),
+            read: Box::pin(async move { self.lookup(session_id, &stage).await.answer() }),
+            on_timeout: Some(Box::new(move || {
+                match timeout_stage.load(Ordering::Acquire) {
+                    STAGE_STORED => self
+                        .stored_catalog_readability
+                        .record_unreadable("no_answer_in_time"),
+                    STAGE_APP_SERVER => self
+                        .app_server_readability
+                        .record_unreadable("no_answer_in_time"),
+                    _ => {}
+                }
+            })),
+        }]
     }
 }
 
@@ -175,19 +266,19 @@ struct LoadedThreads {
 
 async fn lookup_loaded(session_id: &SessionId, admission: &NativeAdmission) -> ThreadObservation {
     let Some(schemas) = admission.schemas() else {
-        return ThreadObservation::Incomplete;
+        return ThreadObservation::Incomplete("app_server_schemas_unavailable");
     };
     let Ok(mut native) = NativeProtocolConnection::connect(admission.backend_path()).await else {
-        return ThreadObservation::Incomplete;
+        return ThreadObservation::Incomplete("app_server_connect_failed");
     };
     let Ok(page) = native
         .request_validated(&schemas, NativeOperation::ListLoadedThreads, json!({}))
         .await
     else {
-        return ThreadObservation::Incomplete;
+        return ThreadObservation::Incomplete("app_server_list_failed");
     };
     let Ok(page) = serde_json::from_value::<LoadedThreads>(page) else {
-        return ThreadObservation::Incomplete;
+        return ThreadObservation::Incomplete("app_server_invalid_response");
     };
     if page.next_cursor.is_some()
         || page
@@ -195,7 +286,7 @@ async fn lookup_loaded(session_id: &SessionId, admission: &NativeAdmission) -> T
             .iter()
             .any(|id| uuid::Uuid::parse_str(id).is_err())
     {
-        return ThreadObservation::Incomplete;
+        return ThreadObservation::Incomplete("app_server_invalid_response");
     }
     if page.data.iter().any(|id| id == session_id.as_str()) {
         ThreadObservation::Found

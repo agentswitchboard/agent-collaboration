@@ -8,7 +8,7 @@ use crate::binding_dispatch_permit::{BindingOutcomes, PendingDispatch};
 use crate::binding_dispatch_permit::{BindingUncertainty, lock};
 use crate::provider_operation_custody::LaneWriteCustody;
 use collaboration_protocol::{OperationId, ProviderOperationStage};
-use provider_session_machines::session_owner::{OwnerIncarnation, OwnerInput};
+use provider_session_machines::session_owner::{DispatchHolder, OwnerIncarnation, OwnerInput};
 use router_clock::{ClockInstant, RuntimeClock};
 use std::sync::Arc;
 use switchboard_session_store_contracts::SessionStoreError;
@@ -131,7 +131,9 @@ impl SessionStoreLane {
                 .find(|held| *held != operation)
             {
                 return Err(SessionStoreOfferError::DispatchBusy {
-                    operation: key(blocker)?,
+                    holder: DispatchHolder::Send {
+                        operation: key(blocker)?,
+                    },
                     wait_for_eligibility: true,
                 });
             }
@@ -141,7 +143,13 @@ impl SessionStoreLane {
                 .and_then(|gate| gate(operation, &self.inner.target, ended_turn))
             {
                 return Err(SessionStoreOfferError::DispatchBusy {
-                    operation: key(&blocker.operation)?,
+                    holder: if blocker.is_close {
+                        DispatchHolder::Close
+                    } else {
+                        DispatchHolder::Send {
+                            operation: key(&blocker.operation)?,
+                        }
+                    },
                     wait_for_eligibility: blocker.wait_for_eligibility,
                 });
             }

@@ -98,6 +98,9 @@ async fn run_schedule_calls_with_reporter(
     make_reporter: impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
 ) {
     let mut driver = AttemptDriver::new(executor, clock, attempt_store);
+    let initial_store = driver.attempt_store.clone();
+    let mut recovery = initial_store.accepted_without_terminal();
+    let mut scanning = true;
     let mut next_prune = driver.clock.monotonic_now();
     let mut next_resume = driver.clock.monotonic_now();
     loop {
@@ -107,6 +110,20 @@ async fn run_schedule_calls_with_reporter(
                 calls.refuse_the_rest();
                 driver.finish_on_stop(&make_reporter).await;
                 return;
+            }
+            rows = &mut recovery, if scanning => {
+                match rows {
+                    Ok(rows)=>{driver.recover(rows); scanning=false;},
+                    Err(_)=> {
+                        tracing::warn!("retrying scheduled recovery scan");
+                        let clock=driver.clock.clone();
+                        let store=initial_store.clone();
+                        recovery=Box::pin(async move {
+                            clock.sleep_until(clock.monotonic_now().after(REPORT_RESUME_BACKOFF)).await;
+                            store.accepted_without_terminal().await
+                        });
+                    }
+                }
             }
             // Before the jobs: a run's last outcome is heard before the run counts as over.
             Some(heard) = driver.heard_rx.recv() => driver.hear(heard),
@@ -174,7 +191,15 @@ struct AdmittedCall {
     admission: Result<StartAdmission, ScheduleAttemptStoreError>,
 }
 
+#[path = "schedule_startup_recovery.rs"]
+mod recovery;
+
 struct AttemptDriver {
+    targets: BTreeMap<
+        ReportKey,
+        watch::Receiver<Option<switchboard_machine_core_store::AcceptedTurnContext>>,
+    >,
+    revised: HashSet<ReportKey>,
     executor: Arc<dyn ScheduleRunExecutionPort>,
     clock: Arc<dyn RuntimeClock>,
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
@@ -211,6 +236,8 @@ impl AttemptDriver {
             clock,
             attempt_store,
             jobs: JoinSet::new(),
+            targets: BTreeMap::new(),
+            revised: HashSet::new(),
             dispatched_handoffs: BTreeMap::new(),
             admit_tasks: JoinSet::new(),
             save_tasks: JoinSet::new(),
@@ -277,13 +304,8 @@ impl AttemptDriver {
     }
 
     fn hear(&mut self, (key, outcome): HeardOutcome) {
-        self.kept.heard(key, outcome);
+        self.keep_observation(key, outcome);
         self.spawn_save();
-    }
-
-    fn finish_job(&mut self, key: &ReportKey) {
-        self.dispatched_handoffs.remove(key);
-        self.kept.run_ended(key);
     }
 
     fn spawn_save(&mut self) {
@@ -311,7 +333,9 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
         for (key, count) in saved {
-            self.kept.saved(&key, count);
+            if !self.revised.remove(&key) {
+                self.kept.saved(&key, count);
+            }
             // Saved whole and let go: from here the disk's own list is what Central hears.
             if self.kept.untold(&key).is_none() {
                 self.schedule_delivery_for(key, make_reporter, Vec::new());
@@ -335,13 +359,6 @@ impl AttemptDriver {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
         done.progressed
-    }
-
-    fn keep_unstarted_claim(&mut self, key: ReportKey) {
-        let failed = ScheduleRunOutcome::StartFailed {
-            reason: StartFailureReason::MacOffline,
-        };
-        self.kept.heard(key, failed);
     }
 
     /// Ends every run's observer and brings what is known to the disk or to Central, all within
@@ -378,7 +395,7 @@ impl AttemptDriver {
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
         while let Ok((key, outcome)) = self.heard_rx.try_recv() {
-            self.kept.heard(key, outcome);
+            self.keep_observation(key, outcome);
         }
         // Claims proven never to have entered provider execution.
         for (key, invoked) in std::mem::take(&mut self.dispatched_handoffs) {
@@ -570,49 +587,6 @@ impl AttemptDriver {
         }
         for key in keys {
             self.schedule_delivery_for(key, make_reporter, Vec::new());
-        }
-    }
-
-    fn dispatch(
-        &mut self,
-        start: StartScheduleRun,
-        admission: StartAdmission,
-        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
-    ) {
-        let key = (start.run_id.clone(), start.attempt);
-        match admission {
-            StartAdmission::Execute => {
-                let heard = self.heard_tx.clone();
-                let (accepted, deadline) = watch::channel(None);
-                let timeout = Duration::from_secs(u64::from(start.run_timeout_seconds.seconds()));
-                let executor = self.executor.clone();
-                let clock = self.clock.clone();
-                let invoked = Arc::new(AtomicBool::new(false));
-                self.dispatched_handoffs
-                    .insert(key.clone(), Arc::clone(&invoked));
-                let job_key = key;
-                self.jobs.spawn(async move {
-                    observe_attempt(
-                        executor.as_ref(),
-                        start,
-                        clock.as_ref(),
-                        heard,
-                        accepted,
-                        deadline,
-                        timeout,
-                        invoked,
-                    )
-                    .await;
-                    job_key
-                });
-            }
-            StartAdmission::Replay(outcomes) => {
-                self.kept.tell_again(&key);
-                if !outcomes.is_empty() || self.kept.untold(&key).is_some() {
-                    self.schedule_delivery_for(key, make_reporter, outcomes);
-                }
-            }
-            StartAdmission::StoreBusy => {}
         }
     }
 }

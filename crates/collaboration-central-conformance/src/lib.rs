@@ -21,6 +21,18 @@ pub mod approval_machine_provenance_scenarios;
 pub mod approval_provider_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_seed;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod approval_uncapped_scale_scenarios;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod approval_uncapped_scenarios;
 #[cfg(feature = "crypto-port-vectors")]
 pub mod crypto_port_known_answers;
 #[cfg(feature = "crypto-port-vectors")]
@@ -37,6 +49,8 @@ pub mod due_drain_scenarios;
 ))]
 pub mod harness_accounts_scenarios;
 mod machine_allowance_fixture;
+#[cfg(feature = "signin-test-support")]
+pub mod mail_message_columns;
 #[cfg(feature = "session-link-test-support")]
 pub mod message_wait_rpc_scenarios;
 #[cfg(all(feature = "session-link-test-support", not(target_arch = "wasm32")))]
@@ -70,6 +84,8 @@ pub mod session_link_scenarios;
 pub mod session_recipient_timer_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_send_end_scenario;
+#[cfg(feature = "session-link-test-support")]
+pub mod thread_post_join_scenarios;
 #[cfg(feature = "crypto-port-vectors")]
 pub mod ticket_v1_conformance;
 #[cfg(feature = "session-link-test-support")]

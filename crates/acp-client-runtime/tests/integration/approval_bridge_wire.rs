@@ -101,22 +101,23 @@ async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuse
     }))
     .await;
     let waits = custody.wait_admitted(2).await;
-    let q_outcome = harness.submit_started_reply(custody_values.started_reply_submission(
-        waits[1].clone(),
-        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
-            ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![QuestionFieldAnswer {
+    let q_outcome = harness.submit_started_reply(
+        custody_values.started_reply_submission(
+            waits[1].clone(),
+            ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+                ending: HolderEnding::Decided {
+                    answer: QuestionAnswer::answered(vec![QuestionFieldAnswer {
                         field_id: QuestionFieldId::new(1).expect("f1"),
                         value: approval_request_protocol::QuestionAnswerValue::SelectedOptions {
                             selected_option_ids: vec![OfferedOptionId::new(1).expect("o1")],
                         },
-                    }],
+                    }])
+                    .expect("answer"),
+                    by: decider.clone(),
                 },
-                by: decider.clone(),
-            },
-        }),
-    ));
+            }),
+        ),
+    );
     assert_eq!(
         q_outcome.kind(),
         ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
@@ -147,7 +148,7 @@ async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuse
         waits[2].clone(),
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered { fields: Vec::new() },
+                answer: QuestionAnswer::answered(Vec::new()).expect("empty answer"),
                 by: decider,
             },
         }),
@@ -250,7 +251,7 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     assert_eq!(release.kind(), WaitReleaseKind::ReleasedWithoutReply);
     let late = harness.submit_started_reply(custody_values.started_reply_submission(
         waits[0].clone(),
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(late.kind(), ReplySubmissionKind::SlotGoneBeforeSubmission);
 

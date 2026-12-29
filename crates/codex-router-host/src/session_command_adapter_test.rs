@@ -7,11 +7,15 @@ use collaboration_protocol::{
     ConversationOperationFailure, ConversationOperationFailureKind as Kind,
     ConversationOperationFailureStage, ProviderOperationEffect as Effect,
 };
-use provider_session_machines::session_owner::{PromptRecordingHold, RevokeReason};
+use provider_session_machines::session_owner::{PromptRecordingHold, RecordingWait, RevokeReason};
 
 #[test]
 fn late_recording_refusal_keeps_its_command_reason() {
-    let reason = RevokeReason::RecordingBehind(PromptRecordingHold::OverdueRecords);
+    let reason = RevokeReason::RecordingBehind(RecordingWait {
+        hold: PromptRecordingHold::OverdueRecords,
+        since_ms: None,
+        behind_for: None,
+    });
 
     let refusal = unsent_reason(Some(reason));
 
@@ -79,6 +83,7 @@ fn the_owner_can_return_unsent_input_but_never_uncertain_input() {
 #[test]
 fn only_a_failure_without_effect_can_be_handed_back() {
     for (kind, expected) in [
+        (Kind::AuthenticationRequired, Taken::AgentSignInRequired),
         (Kind::Busy, Taken::NotNow(Code::TurnRunning)),
         (Kind::SessionClosed, Taken::NotNow(Code::SessionClosed)),
         (Kind::SessionArchived, Taken::NotNow(Code::SessionArchived)),

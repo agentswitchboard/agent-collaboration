@@ -14,7 +14,7 @@ pub(super) async fn initialize_provider_connection(
     connection: &ConnectionTo<Agent>,
     model_picker: crate::ProviderModelPicker,
     authentication: ProviderInitializationAuthentication,
-) -> Result<InitializeResponse, ExternalProviderRuntimeError> {
+) -> Result<(InitializeResponse, bool), ExternalProviderRuntimeError> {
     let mut capabilities = serde_json::Map::from_iter([
         ("auth".to_owned(), json!({"terminal": false})),
         ("elicitation".to_owned(), json!({"form": {}})),
@@ -46,6 +46,9 @@ pub(super) async fn initialize_provider_connection(
     } else {
         None
     };
+    let supports_delete = response
+        .pointer("/agentCapabilities/sessionCapabilities/delete")
+        .is_some_and(|value| !value.is_null());
     let initialized = serde_json::from_value(response)
         .map_err(|_| initialization_error(Error::internal_error()))?;
     if let Some(request) = authenticate {
@@ -61,7 +64,7 @@ pub(super) async fn initialize_provider_connection(
                 ))
             })?;
     }
-    Ok(initialized)
+    Ok((initialized, supports_delete))
 }
 
 fn initialization_error(error: Error) -> ExternalProviderRuntimeError {

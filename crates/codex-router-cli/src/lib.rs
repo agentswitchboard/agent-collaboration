@@ -199,7 +199,7 @@ pub async fn run_async() -> i32 {
         _ => telemetry::TelemetryMode::EnvironmentOnly,
     };
     let telemetry_guard = telemetry::init_from_env(telemetry_mode);
-    let telemetry_shutdown = telemetry_guard.shutdown_handle();
+    let telemetry_flush = telemetry_guard.flush_handle();
     let run_span = telemetry::run_span();
     let _run_span_guard = run_span.enter();
     let mut stdout = std::io::stdout();
@@ -209,7 +209,7 @@ pub async fn run_async() -> i32 {
         &context,
         &mut stdout,
         &mut stderr,
-        Some(telemetry_shutdown),
+        Some(telemetry_flush),
     ))
     .await
     {
@@ -285,7 +285,7 @@ async fn run_with_io_async_with_telemetry<W, E>(
     context: &CliContext,
     stdout: &mut W,
     stderr: &mut E,
-    telemetry_shutdown: Option<telemetry::TelemetryShutdownHandle>,
+    telemetry_flush: Option<telemetry::TelemetryFlushHandle>,
 ) -> Result<(), CliError>
 where
     W: std::io::Write + Send,
@@ -341,7 +341,7 @@ where
                 stdout,
                 command,
                 context,
-                telemetry_shutdown,
+                telemetry_flush,
             ))
             .await?;
             stderr.flush().map_err(CliError::Stderr)

@@ -1,6 +1,19 @@
 //! N6 tap cases for metadata updates, the decode-level unknown kind and other transitions.
 
-use super::*;
+use super::{
+    AcpToolCallStatus, AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, ContentBlock,
+    ContentChunk, ExpectedEvent, Harness, NO_STATE, PlanEntryStatus, ProviderItemProjection,
+    ScriptedBehavior, SessionInfoUpdate, SessionUpdate, SkillView, TextContent, ToolKind,
+    UsageUpdate, VOLATILE_ID, agent_message, completed, expectation,
+    harness_with_completed_compaction, json, plain_kind, plan, started, state, tool_call,
+    tool_kind_json, updated,
+};
+use crate::owner_session_stream::{ProjectionBuffer, StreamFact};
+use session_event_model::{
+    DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
+};
+use std::{collections::BTreeSet, sync::Arc};
+use switchboard_session_payloads::{AssistantBody, BoundedText};
 
 // --- Typed-payload rows (D2) -----------------------------------------------
 
@@ -294,6 +307,74 @@ fn node_tap_turn_boundary_clears_turn_cursors_but_keeps_tool_items() {
         ),
     );
     case.finish(&row).assert_settled();
+}
+
+#[test]
+fn yielding_own_turn_preserves_only_named_text_drafts_and_keeps_tool_items() {
+    let buffer = Arc::new(ProjectionBuffer::default());
+    let mut projection = ProviderItemProjection::new(
+        "session".to_owned(),
+        buffer.clone(),
+        Arc::new(crate::test_behavior::TestProviderBehavior),
+    );
+    let prefix = "Patience is often treated as the passive cousin of effort, something we end";
+    for update in [
+        agent_message(prefix, "msg_own"),
+        plan(&[("step", PlanEntryStatus::Pending)]),
+        tool_call(
+            "t1",
+            "Read file",
+            ToolKind::Read,
+            AcpToolCallStatus::Pending,
+        ),
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+            "local only",
+        )))),
+    ] {
+        projection.observe(&update, None).unwrap();
+    }
+    assert_eq!(projection.typed_texts.len(), 2);
+    assert!(projection.plan_correlation.is_some());
+    assert!(projection.active_text.is_some());
+    let _initial = buffer.take();
+
+    let retained = projection.yield_own_turn_cursors();
+
+    assert_eq!(retained, BTreeSet::from(["msg_own".to_owned()]));
+    assert_eq!(projection.typed_texts.len(), 1);
+    assert!(projection.active_text.is_none());
+    assert!(projection.plan_item.is_none());
+    assert!(projection.plan_correlation.is_none());
+    assert!(projection.tool_order.is_empty());
+    assert!(projection.has_tool_item("t1"));
+
+    let suffix = "ure while nothing seems to happen.\n\nFERTIG";
+    for (id, chunk, expected) in [
+        ("msg_own", suffix, format!("{prefix}{suffix}")),
+        ("msg_queued", "VIER", "VIER".to_owned()),
+    ] {
+        projection.observe(&agent_message(chunk, id), None).unwrap();
+        let drafts: Vec<_> = buffer
+            .take()
+            .into_iter()
+            .filter_map(|fact| match fact {
+                StreamFact::Item(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drafts,
+            [TypedItemFact::Drafted {
+                correlation: ItemCorrelation {
+                    family: ItemFamily::AgentMessage,
+                    source_key: SourceItemKey::AgentNamed(id.to_owned()),
+                },
+                body: DraftItemBody::Assistant(AssistantBody::Message {
+                    text: BoundedText::whole(expected),
+                }),
+            }]
+        );
+    }
 }
 
 #[test]

@@ -140,6 +140,7 @@ async fn binding_with_codex_script(
     let (binding, _history) = AcpSessionBinding::load_existing(
         catalog,
         SessionSetupInputs {
+actor_policy: crate::CreateActorPolicy::LocalSessions,
             scratch_scopes: Arc::new(IgnoredScratchScopes),
             operation_id: None,
             recorder: Arc::new(AcceptingRecorder),
@@ -218,16 +219,6 @@ fn record_prompt_event(case: &mut TapCase, event: &PromptEvent) {
                     .or_else(|| value["kind"].as_str())
                     .unwrap_or("unknown")
             ),
-            value.clone(),
-        ),
-        PromptEvent::InteractionRefused { .. } => {
-            panic!("unexpected refusal in a non-interaction case")
-        }
-        PromptEvent::NativeCallback(value) => case.produced_with(
-            RecordLayer::TypedOutcome,
-            family,
-            counterpart,
-            &format!("native-callback:{}", value["method"].as_str().unwrap_or("")),
             value.clone(),
         ),
     }

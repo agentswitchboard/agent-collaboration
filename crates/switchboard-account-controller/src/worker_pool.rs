@@ -33,13 +33,13 @@ pub enum WorkerPoolError {
     /// The account controller's own refusal.
     #[error("{0}")]
     Accounts(String),
-    #[error("this {} session is not loaded on its account's worker; load it first", .0.display_name())]
+    #[error("this {} session is not loaded on its account's worker; send it a prompt to load it", .0.display_name())]
     NotLoaded(AccountHarnessKind),
     #[error("this {} session is already being loaded", .0.display_name())]
     LoadInProgress(AccountHarnessKind),
-    #[error("the {} account's worker exited; load the session again", .0.display_name())]
+    #[error("the {} account's worker exited; send it a prompt to load it again", .0.display_name())]
     WorkerExited(AccountHarnessKind),
-    #[error("this load of the {} session was abandoned; load the session again", .0.display_name())]
+    #[error("this load of the {} session was abandoned; send it a prompt to load it again", .0.display_name())]
     LoadAbandoned(AccountHarnessKind),
     #[error("the {} endpoint is shutting down", .0.display_name())]
     ShuttingDown(AccountHarnessKind),
@@ -694,7 +694,7 @@ mod create;
 pub use create::{CreateOnAccount, CreatePlacement, CreateTicket};
 #[path = "worker_pool_placement.rs"]
 mod placement;
-pub use placement::PlacedWork;
+pub use placement::{ForkWork, PlacedWork};
 #[path = "worker_pool_sign_in.rs"]
 mod sign_in;
 pub use sign_in::{WorkerGone, WorkerStopper};

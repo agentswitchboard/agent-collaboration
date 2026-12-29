@@ -446,6 +446,15 @@ impl SessionOwnerDoor {
             .map(|(target, _)| String::from(target.session_id.clone()))
     }
 
+    pub(crate) fn existing_owners(&self) -> Vec<(SessionRef, Arc<SessionOwnerAddress>)> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(target, owner)| (target.clone(), Arc::clone(owner)))
+            .collect()
+    }
+
     pub fn existing(&self, target: &SessionRef) -> Option<Arc<SessionOwnerAddress>> {
         self.sessions
             .lock()
@@ -460,9 +469,10 @@ impl SessionOwnerDoor {
             use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
             if let Some(owner) = self.existing(target)
-                && let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle
+                && let SessionLifecycle::Loading { generation, .. } | SessionLifecycle::Live { generation } =
+                    owner.snapshots().borrow().lifecycle
             {
-                let _reported = owner.report_event(OwnerEvent::RunLost(generation));
+                let _reported = owner.report_event(OwnerEvent::SessionSettled(generation));
             }
             let registration = self
                 .store

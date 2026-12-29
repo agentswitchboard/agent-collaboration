@@ -87,6 +87,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
             },
             &attachment,
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
                 session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,

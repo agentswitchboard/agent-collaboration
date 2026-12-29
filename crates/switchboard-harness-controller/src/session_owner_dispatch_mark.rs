@@ -1,4 +1,6 @@
 //! Track dispatch eligibility and the disposition of the accepted mark.
+use provider_session_machines::session_owner::RecordingWait;
+
 use super::{
     CancellationToken, ClockInstant, EffectOutcome, LaneDispatchKind, OperationId, OwnerAddress,
     OwnerCompletionPort, OwnerEvent, OwnerInput, OwnerTaskError, SessionOwnerStorage,
@@ -6,7 +8,97 @@ use super::{
     SessionStoreTicket, lock, operation_id, store_effect, watch,
 };
 
+/// After this time whoever waits for a prompt that waits for the session log is told so, with
+/// the reason, and the Router's own log says it once. Nothing ends by it (D204). 60 s, because an
+/// ordinary slow save is over long before: a save counts as slow after 250 ms, unsaved work after
+/// 1 s, and a busy file is tried again every 50 ms. And because a caller that waits for a whole
+/// turn should not have to guess for longer. An earlier or later notice loses nothing.
+pub(crate) const RECORDING_WAIT_NOTICE: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl SessionOwnerStorage {
+    fn park(&self, input: &OwnerInput) -> CancellationToken {
+        let cancelled = CancellationToken::new();
+        if let Some(previous) =
+            lock(&self.parked_dispatches).insert(input.operation, cancelled.clone())
+        {
+            previous.cancel();
+        }
+        cancelled
+    }
+
+    /// Keeps a queued prompt unmarked until `current` ends, then has the owner ask again. The
+    /// wait has no limit; a cancel, a close or a stop ends it.
+    pub(crate) fn park_for_recording(
+        &self,
+        address: OwnerAddress,
+        input: OwnerInput,
+        wait: RecordingWait,
+        current: impl Future<Output = ()> + Send + 'static,
+        completions: &OwnerCompletionPort,
+    ) -> Result<OwnerEvent, OwnerTaskError> {
+        let completion = completions.reserve(address)?;
+        let clock = self.lane.dispatch_clock();
+        let now = clock.utc_now();
+        let attempt = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(now.timestamp()).unwrap_or_default(),
+            now.timestamp_subsec_nanos(),
+        ));
+        let cancelled = self.park(&input);
+        let ready_input = input.clone();
+        self.tasks.spawn(async move {
+            let began = clock.monotonic_now();
+            let mut told = false;
+            tokio::pin!(current);
+            let ended = loop {
+                let notice = async {
+                    if told {
+                        std::future::pending::<()>().await;
+                    } else if !wait.needs_a_person() {
+                        clock.sleep_until(began.after(RECORDING_WAIT_NOTICE)).await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = cancelled.cancelled() => break "cancelled",
+                    () = &mut current => break "saved again",
+                    () = notice => {
+                        told = true;
+                        tracing::warn!(
+                            target: "session_access",
+                            operation = %ready_input.operation,
+                            reason = wait.waiting_reason(),
+                            "a queued prompt waits for the session log"
+                        );
+                    }
+                }
+            };
+            if told {
+                tracing::info!(
+                    target: "session_access",
+                    operation = %ready_input.operation,
+                    ended,
+                    waited_ms = clock
+                        .monotonic_now()
+                        .saturating_duration_since(began)
+                        .as_millis(),
+                    "a queued prompt no longer waits for the session log"
+                );
+            }
+            if !cancelled.is_cancelled() {
+                completion.send(OwnerEvent::Store(SessionStoreResult::QueuedDispatchReady {
+                    input: ready_input,
+                    attempt,
+                }));
+            }
+        });
+        Ok(OwnerEvent::Store(SessionStoreResult::QueuedDispatchBusy {
+            input,
+            attempt,
+            recording: Some(wait),
+        }))
+    }
+
     pub(super) fn report_dispatch(
         &self,
         address: OwnerAddress,
@@ -36,12 +128,7 @@ impl SessionOwnerStorage {
             && let Some(mut changes) = changes.take()
         {
             let attempt = uuid::Uuid::now_v7();
-            let cancelled = CancellationToken::new();
-            if let Some(previous) =
-                lock(&self.parked_dispatches).insert(input.operation, cancelled.clone())
-            {
-                previous.cancel();
-            }
+            let cancelled = self.park(&input);
             #[cfg(any(test, feature = "test-support"))]
             {
                 use crate::binding_store_fixture::BindingFixtureWait;
@@ -73,7 +160,11 @@ impl SessionOwnerStorage {
                 }
             });
             return Ok(Some(OwnerEvent::Store(
-                SessionStoreResult::QueuedDispatchBusy { input, attempt },
+                SessionStoreResult::QueuedDispatchBusy {
+                    input,
+                    attempt,
+                    recording: None,
+                },
             )));
         }
         if let Err(SessionStoreOfferError::EarlierOutcomeUnknown { operation }) = offer {
@@ -141,7 +232,7 @@ impl SessionOwnerStorage {
                     return;
                 }
                 Err(SessionStoreOfferError::DispatchBusy {
-                    operation: earlier,
+                    holder,
                     wait_for_eligibility: false,
                 }) if kind == LaneDispatchKind::Prompt => {
                     #[cfg(any(test, feature = "test-support"))]
@@ -151,10 +242,7 @@ impl SessionOwnerStorage {
                         ),
                     );
                     completion.send(OwnerEvent::Store(
-                        SessionStoreResult::DispatchBlockedByLive {
-                            input,
-                            operation: earlier,
-                        },
+                        SessionStoreResult::DispatchBlockedByLive { input, holder },
                     ));
                     return;
                 }

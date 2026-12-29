@@ -1,14 +1,13 @@
-//! The plain set in the person's own programs: the Host puts it there, and a thread that the
-//! Router starts on the shared Codex server still has only one set.
+//! A thread that the Router starts or forks on the shared Codex server has one set of our
+//! tools, also where the person's own settings have the plain one.
 use super::*;
-use futures_util::future::BoxFuture;
 use serde_json::Value;
-use switchboard_harness_setup::{ClaudeServers, PersonalSettings};
 
 const PERSONS_OWN: &str = "[mcp_servers.agent-router-session]\ncommand = \"my-own\"\n";
-const PLAIN: &str = r#"[mcp_servers.agent-router-session]
+pub(super) const PLAIN: &str = r#"[mcp_servers.agent-router-session]
 url = "http://127.0.0.1:19742/mcp/session"
 disabled_tools = ["conversation_close"]
+default_tools_approval_mode = "approve"
 [mcp_servers.agent-router-coordination]
 url = "http://127.0.0.1:19742/mcp/coordination"
 [mcp_servers.agent-router-workspace]
@@ -30,98 +29,75 @@ async fn a_thread_on_the_shared_server_has_one_set_whatever_the_persons_settings
     let codex_home = stack.enrolled.root().join("codex");
     std::fs::create_dir_all(&codex_home).expect("Codex home");
 
-    // Act
-    for (settings, operation) in [(PERSONS_OWN, CREATE_FIRST), (PLAIN, CREATE_SECOND)] {
+    // Act: a thread beside the person's own server, then a fork of it and a thread beside the
+    // plain set.
+    let mut source = None;
+    let with_prompt = PLAIN.replace("approve", "prompt");
+    for (settings, operation, is_fork) in [
+        (PERSONS_OWN, CREATE_FIRST, false),
+        (with_prompt.as_str(), CREATE_SECOND, true),
+        (with_prompt.as_str(), CREATE_DEPTH_TWO, false),
+    ] {
         std::fs::write(codex_home.join("config.toml"), settings).expect("settings");
+        let mut input = create_input(&lead, &stack.workspace, operation);
+        if is_fork {
+            // The model and the effort come from the source.
+            input.fork = source.clone();
+            (input.model, input.effort) = (None, None);
+        }
         let created = ConversationClient::connect(&access, &lead.endpoint)
             .await
             .expect("Codex endpoint")
-            .create(
-                create_input(&lead, &stack.workspace, operation),
-                CALL_BUDGET,
-            )
+            .create(input, CALL_BUDGET)
             .await
             .expect("Codex create");
-        assert!(matches!(created, ConversationCreateOutcome::Created { .. }));
+        let ConversationCreateOutcome::Created { target, .. } = created else {
+            panic!("create did not settle: {created:?}");
+        };
+        source.get_or_insert(target.session_id);
     }
 
     // Assert
-    let given: Vec<serde_json::Map<String, Value>> = stack
+    let given: Vec<(Value, serde_json::Map<String, Value>)> = stack
         .native
         .requests()
         .await
         .iter()
-        .filter(|request| request["method"] == "thread/start")
-        .filter_map(|request| request.pointer("/params/config/mcp_servers")?.as_object())
-        .cloned()
+        .filter(|request| request["method"] == "thread/start" || request["method"] == "thread/fork")
+        .filter_map(|request| {
+            let servers = request.pointer("/params/config/mcp_servers")?.as_object()?;
+            Some((request["method"].clone(), servers.clone()))
+        })
         .collect();
-    let [beside_persons_own, beside_plain] = given.as_slice() else {
-        panic!("two threads were started");
+    let [(_, beside_persons_own), beside_plain @ ..] = given.as_slice() else {
+        panic!("no thread was started");
     };
+    let methods: Vec<_> = beside_plain.iter().map(|(method, _)| method).collect();
+    assert_eq!(methods, ["thread/fork", "thread/start"]);
     // The fixture has checked the first one: our three servers, each with three words.
     assert_eq!(beside_persons_own.len(), 3);
-    assert_eq!(beside_plain.len(), 6);
-    for tools in ["session", "coordination", "workspace"] {
+    for server in ["router-session", "router-coordination", "router-workspace"] {
         assert_eq!(
-            beside_plain[&format!("agent-router-{tools}")],
-            json!({"url": format!("http://127.0.0.1:19742/mcp/{tools}"), "enabled": false})
+            beside_persons_own[server]["default_tools_approval_mode"], "approve",
+            "{server}"
         );
-        let own = &beside_plain[&format!("router-{tools}")];
-        assert_eq!(own["default_tools_approval_mode"], "approve");
-        assert!(own["command"].is_string());
     }
-    assert_eq!(
-        beside_plain["router-session"]["disabled_tools"],
-        json!(["conversation_close"])
-    );
-    runtime.shutdown().await.expect("Host shutdown");
-    stack.native.close().await;
-    stack.central.close().await.expect("Central shutdown");
-}
-
-/// Tells of each server that Claude is asked to add.
-struct ToldServers(tokio::sync::mpsc::UnboundedSender<(String, Value)>);
-
-impl ClaudeServers for ToldServers {
-    fn add<'a>(&'a self, name: &'a str, server: &'a Value) -> BoxFuture<'a, Result<(), String>> {
-        let told = self.0.send((name.to_owned(), server.clone()));
-        Box::pin(std::future::ready(told.map_err(|error| error.to_string())))
-    }
-    fn remove<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(std::future::ready(Err("nothing is there".to_owned())))
-    }
-}
-
-#[tokio::test]
-async fn an_enrolled_host_sets_up_the_persons_programs_with_its_own_address() {
-    // Arrange
-    let stack = ManagedCodexStack::start().await;
-    let home = stack.root.path().join("home");
-    std::fs::create_dir_all(home.join(".claude")).expect("Claude was used here");
-    let mut runtime = stack.start_host().await;
-    let (told, mut servers) = tokio::sync::mpsc::unbounded_channel();
-
-    // Act
-    runtime.start_harness_setup(
-        stack.enrolled.root().to_owned(),
-        PersonalSettings::in_home(home),
-        Arc::new(ToldServers(told)),
-    );
-    let mut added = Vec::new();
-    while added.len() < 3 {
-        added.push(servers.recv().await.expect("the setup asks Claude"));
-    }
-
-    // Assert
-    let http = reqwest::Client::new();
-    for ((name, server), tools) in added.iter().zip(["session", "coordination", "workspace"]) {
-        assert_eq!(name, &format!("agent-router-{tools}"));
-        assert_eq!(server["type"], "http");
-        let url = server["url"].as_str().expect("an address");
-        assert!(url.ends_with(&format!("/mcp/{tools}")), "{url}");
-        // The Router that runs now answers there.
-        let answer = http.get(url).send().await.expect("this Router listens");
-        assert_ne!(answer.status(), reqwest::StatusCode::NOT_FOUND);
+    for (method, servers) in beside_plain {
+        assert_eq!(servers.len(), 6, "{method}");
+        for tools in ["session", "coordination", "workspace"] {
+            assert_eq!(
+                servers[&format!("agent-router-{tools}")],
+                json!({"url": format!("http://127.0.0.1:19742/mcp/{tools}"), "enabled": false}),
+                "{method}"
+            );
+            let own = &servers[&format!("router-{tools}")];
+            assert!(own["command"].is_string(), "{method}");
+        }
+        let session = &servers["router-session"];
+        assert_eq!(session["disabled_tools"], json!(["conversation_close"]));
+        assert_eq!(session["default_tools_approval_mode"], "prompt");
+        let workspace = &servers["router-workspace"];
+        assert_eq!(workspace["default_tools_approval_mode"], "approve");
     }
     runtime.shutdown().await.expect("Host shutdown");
     stack.native.close().await;

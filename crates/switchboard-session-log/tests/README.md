@@ -12,6 +12,9 @@ mixed-width Append case is checked as saved and as recovered after a
 restart), the refusal of a stored id with version 7 but not the RFC 4122
 variant, one forced group's atomicity,
 restart repair (which recovers a cut draft as cut, with its full size),
+the pieces a restart cannot read (each broken link, and drawn mixes of whole and
+damaged sessions with a reach count for each kind), the notice a page shows in
+an unreadable item's place,
 the approval view merger, and the title reads: one session's title and the
 titles owed to Central cost the same SQLite steps beside 100 or 5,000 others,
 the owed ones are read through their partial index, and a damaged title row,
@@ -23,11 +26,12 @@ out and named; changes to an item's place are rejected. The pinned read and foll
 VM steps at 100 and 5,000 rows. Follow replay is measured separately from
 the baseline.
 
-`schema_upgrade_test.rs` fills three sessions using the three migrations shipped
-in 0.1.254. It compares the saved histories, views, older page, queues, receipts,
+`schema_upgrade_test.rs` fills three sessions using the five migrations shipped
+in 0.1.256. It checks that those migrations remain the start of the chain,
+then compares the saved histories, views, older page, queues, receipts,
 draft, title and approval waits after upgrading and reopening, then checks that
 the upgraded log accepts and returns another item and queued prompt. One
-history reproduces an item moved by 0.1.254 and checks both event versions
+history reproduces an item moved by an older writer and checks both event versions
 and a subsequent correction at the stored place.
 
 The draft cut's marker and full size were added by their own migration
@@ -39,6 +43,9 @@ below still opens with its recorded migration checksum.
 The store's public API on real SQLite files. Shared builders live in
 `tests/support/session_log_fixtures.rs`.
 
+- `upgrade_0_1_256` checks released receipts and queue history through upgrade,
+  reopening and archive. It includes a hand-back, an authority pause and a
+  damaged waiting row between two readable prompts.
 - `v24_search_index`: V24's index half. The chosen kinds are found with their
   speaker and nothing else is; a finished tool, a correction and a replaced
   history change what is found; a correction is found at exactly its
@@ -62,6 +69,10 @@ The store's public API on real SQLite files. Shared builders live in
   never a deleted entry; a waiting row whose queued event is not a queued
   prompt is refused, not counted; the restart sweep keeps a pulled-back
   prompt's body readable and releases a cancelled one's.
+- `stored_values_of_another_type`: every column of every table of a filled log
+  takes bytes, text and a negative number in turn. Every read answers or blames
+  one row, the next saves do too, another session keeps saving, and the log
+  still starts.
 
 ## `e2e` (`tests/e2e/main.rs`)
 

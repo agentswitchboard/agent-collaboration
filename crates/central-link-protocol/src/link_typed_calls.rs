@@ -1,4 +1,5 @@
 //! Registered RPC calls carried by an authenticated Central link.
+#![deny(clippy::wildcard_enum_match_arm)]
 use crate::harness_accounts_mac_rpc::{
     ApplyMachineProfilePolicyRpc, BeginMachineOnboardingRpc, CancelMachineOnboardingRpc,
     PublishMachineHarnessSnapshotRpc, RegisterMachineHandoffKeyRpc,
@@ -41,6 +42,12 @@ use crate::{
         AuthorizeSessionReattachmentRpc, CloseSessionRpc, EndFleetSessionRpc,
         EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
         RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+    },
+    session_remote_ops_rpc::{
+        ControlRemoteSessionRpc, ControlSessionRpc, DeliverRemotePromptOutcomeRpc,
+        ListWorkspaceSessionsRpc, PromptRemoteSessionRpc, PromptSessionRpc,
+        ReadMachineSessionControlStateRpc, ReadPromptPartRpc, ReadRemotePromptPartRpc,
+        ReportRemotePromptOutcomeRpc, StagePromptPartRpc, StageRemotePromptPartRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -379,6 +386,13 @@ register_calls! {
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
     "updateSessionTitle" => UpdateSessionTitle(UpdateSessionTitleRpc),
+    "listWorkspaceSessions" => ListWorkspaceSessions(ListWorkspaceSessionsRpc),
+    "controlRemoteSession" => ControlRemoteSession(ControlRemoteSessionRpc),
+    "readMachineSessionControlState" => ReadMachineSessionControlState(ReadMachineSessionControlStateRpc),
+    "stageRemotePromptPart" => StageRemotePromptPart(StageRemotePromptPartRpc),
+    "promptRemoteSession" => PromptRemoteSession(PromptRemoteSessionRpc),
+    "readRemotePromptPart" => ReadRemotePromptPart(ReadRemotePromptPartRpc),
+    "reportRemotePromptOutcome" => ReportRemotePromptOutcome(ReportRemotePromptOutcomeRpc),
     "createSession" => CreateSession(CreateSessionRpc),
     "authorizeSessionReattachment" => AuthorizeSessionReattachment(AuthorizeSessionReattachmentRpc),
     "reattachSession" => ReattachSession(ReattachSessionRpc),
@@ -402,9 +416,94 @@ register_calls! {
     "deliverEnding" => DeliverEnding(DeliverEndingRpc),
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
     "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
+    "controlSession" => ControlSession(ControlSessionRpc),
+    "promptSession" => PromptSession(PromptSessionRpc),
+    "stagePromptPart" => StagePromptPart(StagePromptPartRpc),
+    "readPromptPart" => ReadPromptPart(ReadPromptPartRpc),
+    "deliverRemotePromptOutcome" => DeliverRemotePromptOutcome(DeliverRemotePromptOutcomeRpc),
     "createSession" => CreateSession(ExecuteCreateSessionRpc),
     "sessionAdmissionApproved" => SessionAdmissionApproved(SessionAdmissionApprovedRpc),
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
+}
+
+impl CentralCall {
+    /// Calls that await a Mac must leave the socket reader free to receive its reply.
+    #[must_use]
+    pub const fn runs_off_socket_loop(&self) -> bool {
+        match self {
+            Self::CreateSession(_)
+            | Self::ControlRemoteSession(_)
+            | Self::StageRemotePromptPart(_)
+            | Self::PromptRemoteSession(_)
+            | Self::ReadRemotePromptPart(_)
+            | Self::SetMachineProfilePolicy(_)
+            | Self::MachineOnboarding(_)
+            | Self::WorkspaceExtensions(_)
+            | Self::ReportRemotePromptOutcome(_) => true,
+            Self::ListOrganizationWorkspaces(_)
+            | Self::CreateOrganizationWorkspace(_)
+            | Self::LookupOrganizationWorkspace(_)
+            | Self::OrganizationTicketSigningKeys(_)
+            | Self::ReadOrganizationChangeRecords(_)
+            | Self::RevokeOrganizationMachineEnrollment(_)
+            | Self::EngineRepair(_)
+            | Self::ListOrganizationMachines(_)
+            | Self::SetMachineWorkspaceAllowance(_)
+            | Self::ListPersonApprovals(_)
+            | Self::ReadPersonApproval(_)
+            | Self::DecidePersonApproval(_)
+            | Self::RecordOwnerDecision(_)
+            | Self::WorkspaceCollaboration(_)
+            | Self::WorkspaceBot(_)
+            | Self::WorkspaceMembership(_)
+            | Self::WorkspaceJoinRequest(_)
+            | Self::UpdateOrgWorkspaceSettings(_)
+            | Self::PersonSessionApproval(_)
+            | Self::ListPersonSessions(_)
+            | Self::IssueMachineCapabilityTicket(_)
+            | Self::ListWorkspaceThreads(_)
+            | Self::ListThreadPosts(_)
+            | Self::PostToThread(_)
+            | Self::FetchPersonInbox(_)
+            | Self::SendPersonDirectNudge(_)
+            | Self::SessionActionApproval(_)
+            | Self::RegisterRun(_)
+            | Self::Raise(_)
+            | Self::Stop(_)
+            | Self::ListApprovalsForSession(_)
+            | Self::ReadApprovalForSession(_)
+            | Self::DecideApprovalAsSession(_)
+            | Self::PassOnApproval(_)
+            | Self::ReadMachineWorkspaces(_)
+            | Self::CheckSessionStartEligibility(_)
+            | Self::RegisterFleetSession(_)
+            | Self::CloseSession(_)
+            | Self::ReopenSession(_)
+            | Self::ListClosedMachineSessions(_)
+            | Self::EndFleetSession(_)
+            | Self::EndedSessionsSince(_)
+            | Self::UpdateSessionTitle(_)
+            | Self::ListWorkspaceSessions(_)
+            | Self::ReadMachineSessionControlState(_)
+            | Self::AuthorizeSessionReattachment(_)
+            | Self::ReattachSession(_)
+            | Self::ScheduleCommand(_)
+            | Self::ReportScheduleRunOutcome(_)
+            | Self::ReportMessageWaits(_)
+            | Self::MessageStatusDetail(_)
+            | Self::WakeCommand(_)
+            | Self::WaitWakeFirstFire(_)
+            | Self::KeepWarmCommand(_)
+            | Self::ListMachineHarnessSnapshots(_)
+            | Self::ReadWorkspaceHarnessUsage(_)
+            | Self::RegisterMachineHandoffKey(_)
+            | Self::PublishMachineHarnessSnapshot(_)
+            | Self::ReportMachineOnboardingChallenge(_)
+            | Self::SettleMachineOnboardingCeremony(_)
+            | Self::ReportWorkspaceExtensionProjection(_)
+            | Self::McpPerson(_) => false,
+        }
+    }
 }
 
 impl MacCall {
@@ -424,6 +523,13 @@ impl MacCall {
             Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
             Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),
+            Self::ControlSession(_) => Some(crate::MacCallKind::ControlSession),
+            Self::PromptSession(_) => Some(crate::MacCallKind::PromptSession),
+            Self::StagePromptPart(_) => Some(crate::MacCallKind::StagePromptPart),
+            Self::ReadPromptPart(_) => Some(crate::MacCallKind::ReadPromptPart),
+            Self::DeliverRemotePromptOutcome(_) => {
+                Some(crate::MacCallKind::DeliverRemotePromptOutcome)
+            }
             Self::CreateSession(_) => Some(crate::MacCallKind::CreateSession),
             Self::SessionAdmissionApproved(_) => Some(crate::MacCallKind::SessionAdmissionApproved),
             #[cfg(any(test, feature = "test-support"))]
@@ -433,61 +539,8 @@ impl MacCall {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod test_calls {
-    use fleet_rpc::{IndependentReplyRpc, Rpc};
-    use serde::{Deserialize, Deserializer, Serialize};
-    use workspace_ids::MachineId;
-
-    pub struct MacProbe;
-
-    impl IndependentReplyRpc for MacProbe {}
-
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
-    #[serde(deny_unknown_fields)]
-    pub struct ProbeRequest {
-        pub sequence: u32,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
-    #[serde(deny_unknown_fields)]
-    pub struct ProbeReply {
-        pub echoed: u32,
-    }
-
-    impl<'de> Deserialize<'de> for ProbeRequest {
-        fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct NamedRequest {
-                sequence: u32,
-            }
-            let request: NamedRequest = super::named_map(input)?;
-            Ok(Self {
-                sequence: request.sequence,
-            })
-        }
-    }
-
-    impl<'de> Deserialize<'de> for ProbeReply {
-        fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct NamedReply {
-                echoed: u32,
-            }
-            let reply: NamedReply = super::named_map(input)?;
-            Ok(Self {
-                echoed: reply.echoed,
-            })
-        }
-    }
-
-    impl Rpc for MacProbe {
-        type Target = MachineId;
-        type Request = ProbeRequest;
-        type Reply = ProbeReply;
-    }
-}
+#[path = "mac_probe_rpc.rs"]
+pub mod test_calls;
 
 pub(crate) fn named_map<'de, Input: Deserializer<'de>, Value: Deserialize<'de>>(
     input: Input,

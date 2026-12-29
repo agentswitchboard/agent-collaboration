@@ -33,6 +33,7 @@ async fn saved_state_survives_an_empty_hub_and_overrides_stale_live_events() {
             workspace_id: WORKSPACE.parse().unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: harness,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

@@ -5,12 +5,14 @@
 
 pub mod approval_notice_history;
 pub mod approval_notice_queue;
+pub mod approval_notice_wake;
 pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;
 pub mod monotonic_instant;
 pub mod native_scheduled_prompt;
 pub mod operation_scope;
+pub mod prompt_before_load_machine;
 mod provider_model_reasoning;
 mod provider_setting_choice;
 pub mod provider_setting_kind;

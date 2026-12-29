@@ -1,8 +1,13 @@
 //! Every R5, R9, R10 and R15 row of the delivery machine, and its declared table.
-use super::*;
+use super::{
+    DeliveryEffect, DeliveryEvent, DeliveryState, DeliveryView, HandoffOutcome, PermanentFailure,
+    RearmApproval, TemporaryFailure, TransitionError, WakeCaller, WakeDelivery,
+    WakeDeliveryMachine, WakeRefusal,
+};
 use crate::s4a_test_fixtures::{
     SequenceIds, as_session, at, context, handoff, owner, receipt, session,
 };
+use central_engine_model::Machine;
 use central_engine_model::check_transitions;
 
 type Outcome = Result<(WakeDelivery, Vec<DeliveryEffect>), TransitionError<WakeRefusal>>;
@@ -14,7 +19,10 @@ pub(super) fn delivery(state: DeliveryState) -> WakeDelivery {
     WakeDelivery {
         state,
         ..WakeDelivery::pending(
-            DELIVERY.to_owned().try_into().unwrap(),
+            DELIVERY
+                .to_owned()
+                .try_into()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
             as_session("creator").as_creator(),
             handoff(),
         )
@@ -24,7 +32,10 @@ pub(super) fn delivery(state: DeliveryState) -> WakeDelivery {
 /// An approval for the fixture delivery, as the coordinated re-arm decision issues one.
 pub(super) fn approve(by: WakeCaller) -> RearmApproval {
     RearmApproval {
-        delivery_id: DELIVERY.to_owned().try_into().unwrap(),
+        delivery_id: DELIVERY
+            .to_owned()
+            .try_into()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         by,
     }
 }
@@ -38,7 +49,10 @@ fn step(state: DeliveryState, event: DeliveryEvent, now: &str) -> Outcome {
 }
 
 fn lands(state: DeliveryState, event: DeliveryEvent) -> DeliveryState {
-    step(state, event, NOW).unwrap().0.state
+    step(state, event, NOW)
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"))
+        .0
+        .state
 }
 
 fn dispatching(attempt: u32, discard_on_failure: bool) -> DeliveryState {
@@ -456,10 +470,59 @@ fn the_wake_learns_one_view_per_delivery_state() {
             DeliveryState::Accepted { receipt: receipt() },
             DeliveryView::Accepted,
         ),
-        (retired(2), DeliveryView::NotDelivered),
-        (discarded(false), DeliveryView::NotDelivered),
+        (
+            DeliveryState::Failed {
+                reason: PermanentFailure::SessionClosed,
+            },
+            DeliveryView::NotDelivered {
+                reason: Some(
+                    workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::SessionClosed,
+                ),
+            },
+        ),
+        (
+            retired(2),
+            DeliveryView::NotDelivered {
+                reason: Some(
+                    workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::MachineNotConnected,
+                ),
+            },
+        ),
+        (
+            discarded(false),
+            DeliveryView::NotDelivered {
+                reason: Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::Discarded),
+            },
+        ),
         (discarded(true), DeliveryView::DiscardedPossiblyDelivered),
     ] {
         assert_eq!(state.wake_view(), view);
+    }
+}
+
+#[test]
+fn delivery_refusals_reach_the_wire_and_old_links_still_decode() {
+    use crate::s4a_delivery_store_rows::DeliveryRecord;
+    use workspace_model::s4a_wake_wire::WakeDeliveryFailureReason as Reason;
+    let now = at(NOW);
+    for (state, reason) in [
+        (retired(2), Reason::MachineNotConnected),
+        (
+            DeliveryState::Failed {
+                reason: PermanentFailure::SessionClosed,
+            },
+            Reason::SessionClosed,
+        ),
+    ] {
+        let view = crate::s4a_wake_views::delivery(&DeliveryRecord {
+            delivery: delivery(state),
+            covered_through_at: now,
+            created_at: now,
+            updated_at: now,
+        });
+        assert_eq!(view.failure_reason, Some(reason));
+        let legacy = serde_json::json!({"deliveryId":view.delivery_id,"occurrenceId":view.occurrence_id,"coveredThroughAt":NOW,"view":"notDelivered"});
+        let link: crate::s4a_wake_model::WakeDeliveryLink = serde_json::from_value(legacy).unwrap();
+        assert_eq!(link.view, DeliveryView::NotDelivered { reason: None });
     }
 }

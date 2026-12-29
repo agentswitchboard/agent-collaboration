@@ -137,6 +137,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
         workspace_id: workspace,
     };
     let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
         session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

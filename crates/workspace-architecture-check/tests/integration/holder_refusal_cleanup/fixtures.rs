@@ -1,7 +1,7 @@
 use approval_request_protocol::{
     ApprovalOffer, CentralTime, Label, OfferedOption, OfferedOptionId, OfferedOptions,
-    OptionEffect, OptionLifetime, ProviderHolder, ProviderStopCause, Raise, RaiseReply,
-    RegisterRunReply, RetainedOptionStorage, StopReply, StopRequest, Title,
+    OptionEffect, OptionLifetime, ProviderHolder, Raise, RaiseReply, RegisterRunReply,
+    RetainedOptionStorage, StopReply, Title,
 };
 use central_engine_model::{Context, IdSource};
 use fleet_approvals::{
@@ -62,12 +62,7 @@ pub(super) fn provider(
             session_id: requester.session_id.clone(),
             router_run: key.run.router_run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new(title).unwrap(),
-            description: None,
-            subject: None,
-            options: options(),
-        },
+        offer: ApprovalOffer::new(Title::new(title).unwrap(), None, None, options()).unwrap(),
     }
 }
 
@@ -213,14 +208,5 @@ pub(super) fn reply(effects: &[ApprovalCollectionEffect]) -> ObservedReply {
         ApprovalReceipt::Decide(_) | ApprovalReceipt::Read(_) | ApprovalReceipt::PassOn(_) => {
             panic!("expected a Raise or Stop reply, got {effects:?}")
         }
-    }
-}
-
-pub(super) fn provider_stop(raise: &Raise) -> StopRequest {
-    StopRequest::Provider {
-        request_id: raise.request_id().clone(),
-        router_run: raise.router_run().clone(),
-        contents_digest: raise.contents_digest().unwrap(),
-        cause: ProviderStopCause::AskReplaced,
     }
 }

@@ -80,7 +80,7 @@ async fn model_default_save_receipt_preserves_the_applied_session_settings()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .map_err(std::io::Error::other)
     });
@@ -192,7 +192,7 @@ async fn native_consumer_reads_differing_injected_outputs_only_for_its_bound_ses
         ));
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
-            serve_router_session_app_server_connection(stream, context)
+            serve_test_app_server_connection(stream, context)
                 .await
                 .map_err(std::io::Error::other)
         });
@@ -260,7 +260,7 @@ async fn unbound_model_list_never_borrows_another_sessions_catalogue()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .map_err(std::io::Error::other)
     });
@@ -306,7 +306,7 @@ async fn malformed_model_refuses_before_creating_a_provider_session()
     ));
     let serving = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve request");
     });
@@ -519,7 +519,15 @@ async fn native_model_list_distinguishes_missing_from_unavailable() {
         let (dispatched, mut dispatches) = mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("native peer");
-            super::serve_app_server_connection(stream, context, Some(dispatched)).await
+            super::serve_app_server_connection(
+                stream,
+                context,
+                super::test_app_server_policy(),
+                Arc::new(super::PeerVerificationTracker::new()),
+                true,
+                Some(dispatched),
+            )
+            .await
         });
         let (mut client, _) = client_async(
             "ws://localhost/rpc",

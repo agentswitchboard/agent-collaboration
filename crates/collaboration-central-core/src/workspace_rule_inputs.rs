@@ -5,6 +5,33 @@ use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
 use workspace_model as m;
 use workspace_rules as rules;
 
+/// The rows a thread rule reads for the caller and, when a command names one, its target.
+pub(crate) fn thread_reads<'rows>(
+    context: &rules::WriteContext,
+    command: &m::ThreadCommand,
+    resolved: &'rows ResolvedOperation,
+    rows: &'rows WorkspaceRows,
+) -> rules::ThreadReads<'rows> {
+    let target = match command {
+        m::ThreadCommand::AddThreadMember { actor, .. } => actor,
+        _ => &context.actor,
+    };
+    let joined = |actor: &m::ActorIdentityId| {
+        rows.members
+            .iter()
+            .find(|row| row.actor_identity_id == *actor && row.state == m::MembershipState::Joined)
+    };
+    rules::ThreadReads {
+        post_addressee_ids: &resolved.post_addressee_ids,
+        area: rows.areas.first(),
+        thread: rows.threads.first(),
+        caller_member: joined(&context.actor),
+        target_member: joined(target),
+        project_roles: &rows.project_roles,
+        deliverable_roles: &rows.deliverable_roles,
+    }
+}
+
 pub(crate) fn run_rule(
     context: &rules::WriteContext,
     resolved: &ResolvedOperation,
@@ -103,30 +130,11 @@ pub(crate) fn run_rule(
                 },
             )
         }
-        m::WorkspaceCommand::Thread(command) => {
-            let target = match command {
-                m::ThreadCommand::AddThreadMember { actor, .. } => actor,
-                _ => &context.actor,
-            };
-            rules::change_thread(
-                context,
-                command,
-                rules::ThreadReads {
-                    post_addressee_ids: &resolved.post_addressee_ids,
-                    area: rows.areas.first(),
-                    thread: rows.threads.first(),
-                    caller_member: rows.members.iter().find(|row| {
-                        row.actor_identity_id == context.actor
-                            && row.state == m::MembershipState::Joined
-                    }),
-                    target_member: rows.members.iter().find(|row| {
-                        row.actor_identity_id == *target && row.state == m::MembershipState::Joined
-                    }),
-                    project_roles: &rows.project_roles,
-                    deliverable_roles: &rows.deliverable_roles,
-                },
-            )
-        }
+        m::WorkspaceCommand::Thread(command) => rules::change_thread(
+            context,
+            command,
+            thread_reads(context, command, resolved, rows),
+        ),
         m::WorkspaceCommand::Dependency(command) => rules::change_dependency(
             context,
             command,

@@ -42,6 +42,10 @@ mod admitted_chat_mcp_startup;
 #[path = "interactive_admission_cli_startup_test.rs"]
 mod interactive_admission_cli_startup;
 
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "rex_pane_journey_test.rs"]
+mod rex_pane_journey;
+
 fn private_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("isolated Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
@@ -88,6 +92,8 @@ async fn start_host_with_providers(
             remote_access: None,
             harness_accounts_v2: false,
             provider_operation_retention_days: None,
+            own_program_policy:
+                super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(),
         },
         providers,
         Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

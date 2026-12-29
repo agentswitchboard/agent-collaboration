@@ -164,13 +164,21 @@ impl CommandCore {
         let now = self.now_ms();
         let stage = self.live_stage(state, admitted, stage_id, now)?;
         let piece_len = u64::try_from(piece.len()).unwrap_or(u64::MAX);
-        if offset != stage.received_bytes()
+        if (matches!(stage.manifest.verb, StagedVerb::Attachment)
+            && (!piece.len().is_multiple_of(4) || !piece.is_ascii()))
+            || offset != stage.received_bytes()
             || piece.len() > switchboard_session_calls::STAGE_PIECE_MAX_BYTES
             || stage.received_bytes().saturating_add(piece_len) > stage.manifest.encoded_len.get()
         {
             return Err(StageRefusal::BadPiece);
         }
         stage.body.extend_from_slice(piece.as_bytes());
+        #[cfg(feature = "test-support")]
+        self.steps.stage_buffer(
+            stage.body.as_ptr().addr(),
+            stage.body.len(),
+            stage.body.capacity(),
+        );
         Ok(stage.received_bytes())
     }
 
@@ -226,6 +234,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         stage_id: &StageId,
+        closed_count: u64,
     ) -> Result<CommandEnding, CommandRefusalCode> {
         let now = self.now_ms();
         if self.live_stage(state, admitted, stage_id, now).is_err() {
@@ -248,6 +257,11 @@ impl CommandCore {
                 )
                 .await);
         }
+        let files = self
+            .resolve_attachments(admitted, &manifest.attachments, manifest.read_version)
+            .await?;
+        let text = String::from_utf8_lossy(&stage.body);
+        crate::attachment_upload::check_prompt_frame(&admitted.log_key, &files, &text)?;
         let blob_id = self
             .mint()
             .parse()
@@ -261,7 +275,6 @@ impl CommandCore {
             part_order: 0,
         };
         let preview = if manifest.is_text {
-            let text = String::from_utf8_lossy(&stage.body);
             let mut end = PREVIEW_BYTES.min(text.len());
             while !text.is_char_boundary(end) {
                 end -= 1;
@@ -286,6 +299,7 @@ impl CommandCore {
             .map_err(|_| CommandRefusalCode::RecordingBehind)?;
         self.step(CommandStep::BodyFlushed);
         let ask = match &manifest.verb {
+            StagedVerb::Attachment => return Err(CommandRefusalCode::ContentUnsupported),
             StagedVerb::Auto => PromptAsk::Auto,
             StagedVerb::ExplicitStart {
                 expected_idle_state,
@@ -300,10 +314,13 @@ impl CommandCore {
                 state,
                 admitted,
                 NewPrompt {
+                    closed_count,
                     request_id: stage.request_id.clone(),
                     digest: stage.digest.clone(),
                     ask,
-                    parts: vec![AdmittedPart::ByReference { body_ref, preview }],
+                    parts: std::iter::once(AdmittedPart::ByReference { body_ref, preview })
+                        .chain(files)
+                        .collect(),
                     model: manifest.settings.model.clone(),
                     mode: manifest.settings.mode.clone(),
                     display_alias: manifest.display_alias.clone(),

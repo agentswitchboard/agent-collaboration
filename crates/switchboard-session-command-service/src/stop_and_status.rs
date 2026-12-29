@@ -5,6 +5,7 @@
 //! decided by the owner too: it answers from the log, never calls the agent, and the only
 //! thing it may write is the retirement of a request with no receipt.
 
+use crate::owner_state_machine::GateEvent;
 use switchboard_session_calls::RequestStanding;
 use switchboard_session_calls::{CommandEnding, RequestStatusOutcome, StageEndReason};
 use switchboard_session_events::{RecordingBehindReason, SessionLogCommitFailure};
@@ -14,9 +15,7 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
-use crate::command_core::{
-    Admitted, AfterStop, CommandCore, EffectCheck, OwnerState, UnrecordedStop,
-};
+use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState, UnrecordedStop};
 use crate::command_ports::StopOutcome;
 use crate::command_steps::CommandStep;
 use crate::command_values::{command, stage_end_reason};
@@ -192,10 +191,17 @@ impl CommandCore {
                 turn_id: target.clone(),
             },
         );
-        self.stop_fenced_turn(state, admitted, target).await;
-        CommandEnding::StopRequestedRecordingUnavailable {
-            turn_id: target.clone(),
-        }
+        let reason = match self.stop_fenced_turn(state, admitted, target).await {
+            StopOutcome::TurnAlreadyEnded => CommandRefusalCode::TurnAlreadyEnded,
+            StopOutcome::Unsupported => CommandRefusalCode::ContentUnsupported,
+            StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::Lost => {
+                return CommandEnding::StopRequestedRecordingUnavailable {
+                    turn_id: target.clone(),
+                };
+            }
+        };
+        state.unrecorded_stops.remove(request_id);
+        crate::command_values::unrecorded(reason)
     }
 
     /// Fences the next turn, then stops `target`. A stop that may have reached the turn is
@@ -207,15 +213,19 @@ impl CommandCore {
         admitted: &Admitted,
         target: &TurnId,
     ) -> StopOutcome {
-        let previous = state.stop_fence.replace(target.clone());
+        let previous = state.gate.stop_fence.clone();
+        state.advance_gate(GateEvent::BeginStopFence(target.clone()));
         let outcome = self.agent.interrupt_turn(&admitted.log_key, target).await;
         match outcome {
             StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::Lost => {
-                state.authority_wait = None;
-                state.after_stop = AfterStop::Pause;
+                state.advance_gate(GateEvent::ConfirmStopFence);
+                self.report_wait(
+                    &admitted.log_key,
+                    Some(switchboard_session_payloads::WaitingReason::StopSettling),
+                );
             }
             StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported => {
-                state.stop_fence = previous;
+                state.advance_gate(GateEvent::RollbackStopFence(previous));
             }
         }
         outcome
@@ -251,7 +261,35 @@ impl CommandCore {
             if receipt.state == CommandReceiptState::Retired {
                 return self.retired_answer(admitted, request_id).await;
             }
+            let waiting_reason = if matches!(
+                receipt.state,
+                CommandReceiptState::Queued
+                    | CommandReceiptState::Paused
+                    | CommandReceiptState::Claimed
+            ) {
+                let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
+                    return Some(RequestStatusOutcome::CannotTellYet);
+                };
+                waiting
+                    .entries
+                    .iter()
+                    .find(|entry| entry.request_id.as_str() == request_id)
+                    .and_then(|entry| {
+                        entry.hold_reason.or_else(|| {
+                            self.waiting_updates(&admitted.log_key)
+                                .borrow()
+                                .as_ref()
+                                .and_then(|wait| {
+                                    (entry.state == switchboard_session_log::WaitingState::Queued)
+                                        .then_some(wait.reason)
+                                })
+                        })
+                    })
+            } else {
+                None
+            };
             return Some(RequestStatusOutcome::OnRecord {
+                waiting_reason,
                 event_number: receipt.receipt_event_number,
                 standing: RequestStanding::from_receipt(receipt.state),
                 refusal: receipt.refusal,

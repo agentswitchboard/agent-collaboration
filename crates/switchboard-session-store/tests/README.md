@@ -24,6 +24,13 @@ check that an invalid stored registration fails closed.
 `antigravity_legacy_pin` checks that inventory skips an Antigravity session
 without the older account pool's id. Direct reads and writes accept it, and a
 direct read refuses it once its timestamp is corrupt.
+`upgrade_0_1_256` fills all ten released migrations before opening the store
+with the archive-generation migration. It checks the registration states and
+visibility of each row, including a damaged registration.
+
+`antigravity_legacy_pin` checks that inventory skips an otherwise valid
+Antigravity session without an account pin. Direct reads and writes reject it,
+and a corrupt timestamp still fails the inventory read.
 
 The registration cases also race Central and provider address writes to the
 same neutral account pin, then verify durability and refusal of invalid UUIDs.

@@ -77,6 +77,16 @@ fn state_phrase(state: &SessionLifecycle) -> &'static str {
     }
 }
 
+/// What a caller is told to do. The Router loads the session for a prompt, so that comes
+/// before the machine's own moves.
+fn advised_steps(state: &SessionLifecycle) -> String {
+    let mut steps = next_steps(state);
+    if matches!(state, SessionLifecycle::NotLoaded { .. }) {
+        steps.insert(0, CallerStep::Prompt);
+    }
+    joined(&steps)
+}
+
 fn joined(steps: &[CallerStep]) -> String {
     match steps {
         [] => "nothing can be done right now".to_owned(),
@@ -95,13 +105,13 @@ fn joined(steps: &[CallerStep]) -> String {
 /// The session's state and its valid next steps, for a refusal whose
 /// reason the state alone says.
 pub fn state_answer(state: &SessionLifecycle) -> String {
-    format!("{}; {}", state_phrase(state), joined(&next_steps(state)))
+    format!("{}; {}", state_phrase(state), advised_steps(state))
 }
 
 /// The one-line answer for a refusal: the reason where the state alone
 /// doesn't say it, the state, then the valid next steps.
 pub fn refusal_answer(state: &SessionLifecycle, refusal: SessionLifecycleRefusal) -> String {
-    let next = joined(&next_steps(state));
+    let next = advised_steps(state);
     match refusal {
         SessionLifecycleRefusal::DuplicateIdentity => {
             format!(

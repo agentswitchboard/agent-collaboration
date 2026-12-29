@@ -5,11 +5,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use codex_router_host::{HostCoordinationPaths, OperatorRequest, encode_operator_request};
+use codex_router_host::{
+    HostCoordinationPaths, OperatorFrame, OperatorRequest, TerminalClassification,
+};
 use thiserror::Error;
-use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
+use super::operator_client::{
+    OperatorClientError, read_operator_frames, send_operator_request_bytes,
+};
 use super::process_exit_observer::ProcessExitObserver;
 
 pub(super) enum HostStopOutcome {
@@ -42,6 +46,8 @@ pub enum HostStopError {
     PeerIdentity,
     #[error("Host operator socket path is too long for a Unix socket: {}", .path.display())]
     SocketPathTooLong { path: PathBuf },
+    #[error("{0}")]
+    Refused(String),
     #[error("Host stop failed: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -87,20 +93,52 @@ pub(super) async fn stop_host(
             .ok_or(HostStopError::PeerIdentity)?;
         // Register before sending: a fast orderly shutdown must not outrun observation.
         let exit = ProcessExitObserver::observe(process_id)?;
-        stream
-            .write_all(&encode_operator_request(&OperatorRequest::StopHost)?)
-            .await?;
-        stream.shutdown().await?;
-        Ok(Some((exit, stream)))
+        let write_error =
+            send_operator_request_bytes(&mut stream, &OperatorRequest::StopHost).await?;
+        Ok(Some((exit, stream, write_error)))
     })
     .await
     .map_err(|_| HostStopError::RequestDeadline)??;
     // macOS needs the peer to remain connected for a late accept to verify
     // the caller. EOF above ends the request, but keep the read half alive.
-    let Some((exit, _connection)) = pending_stop else {
+    let Some((exit, mut connection, write_error)) = pending_stop else {
         return Ok(HostStopOutcome::NotRunning);
     };
-    exit.wait(deadline_at).await.map_err(|error| {
+    let exit_result = {
+        let exit_wait = exit.wait(deadline_at);
+        tokio::pin!(exit_wait);
+        let response_read = read_operator_frames(&mut connection, write_error, true, |_| {});
+        tokio::pin!(response_read);
+        let mut reading_response = true;
+        loop {
+            tokio::select! {
+                result = &mut exit_wait => break result,
+                read_result = &mut response_read, if reading_response => {
+                    reading_response = false;
+                    match read_result {
+                        Ok((frames, _)) => {
+                            if let Some(message) = failed_terminal_message(&frames) {
+                                return Err(HostStopError::Refused(message.to_owned()));
+                            }
+                        }
+                        Err(OperatorClientError::Write(error)) => {
+                            return Err(HostStopError::Io(error));
+                        }
+                        Err(
+                            OperatorClientError::Read(_)
+                            | OperatorClientError::Protocol(_)
+                            | OperatorClientError::FramesAfterTerminal
+                            | OperatorClientError::MissingTerminal
+                            | OperatorClientError::Timeout
+                            | OperatorClientError::Connect(_)
+                            | OperatorClientError::HostNotRunning,
+                        ) => {}
+                    }
+                }
+            }
+        }
+    };
+    exit_result.map_err(|error| {
         if error.kind() == io::ErrorKind::TimedOut {
             HostStopError::Deadline
         } else {
@@ -109,6 +147,17 @@ pub(super) async fn stop_host(
     })?;
     require_released_lock(paths.instance_lock())?;
     Ok(HostStopOutcome::Stopped)
+}
+
+fn failed_terminal_message(frames: &[OperatorFrame]) -> Option<&str> {
+    frames.iter().find_map(|frame| match frame {
+        OperatorFrame::Terminal(response)
+            if response.classification() == TerminalClassification::Failed =>
+        {
+            Some(response.message())
+        }
+        OperatorFrame::Progress(_) | OperatorFrame::Terminal(_) => None,
+    })
 }
 
 fn require_released_lock(path: &Path) -> Result<(), HostStopError> {

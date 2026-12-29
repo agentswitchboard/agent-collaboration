@@ -15,6 +15,7 @@ pub struct NativeGenerationGate {
 #[derive(Default)]
 struct GenerationState {
     last_generation: Option<CodexGeneration>,
+    approvals: Option<codex_acp_adapter::CodexApprovals>,
     accepting: Option<NativeAdmission>,
 }
 #[derive(Clone)]
@@ -73,6 +74,21 @@ impl NativeGenerationGate {
             ..self.clone()
         }
     }
+    pub(crate) fn track_approvals(
+        &self,
+        approvals: codex_acp_adapter::CodexApprovals,
+    ) -> io::Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("generation admission unavailable"))?;
+        if let Some(generation) = &state.last_generation {
+            approvals.generation_started(generation);
+        }
+        state.approvals = Some(approvals);
+        Ok(())
+    }
+
     pub fn activate(
         &self,
         generation: CodexGeneration,
@@ -96,6 +112,9 @@ impl NativeGenerationGate {
             return Err(io::Error::other(
                 "generation must advance within this service epoch",
             ));
+        }
+        if let Some(approvals) = &state.approvals {
+            approvals.generation_started(&generation);
         }
         state.last_generation = Some(generation.clone());
         state.accepting = Some(NativeAdmission {

@@ -256,6 +256,9 @@ async fn a_thread_codex_is_not_running_is_not_open_and_is_never_written() {
         RoutePresence::Wakeable,
         RoutePresence::NotRunning,
         RoutePresence::NotMine,
+        RoutePresence::NotFound {
+            reason: "Codex thread is missing".to_owned(),
+        },
         RoutePresence::Unreachable {
             reason: "fixture".to_owned(),
         },
@@ -514,5 +517,41 @@ async fn rex_codex_approval_auto_writes_are_final_even_on_refusal() {
         assert!(
             matches!(route.writes().as_slice(),[(_,text,NativeMessageDelivery::Auto)] if text=="only the id")
         );
+    }
+}
+
+#[tokio::test]
+async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    for (presence, expected) in [
+        (
+            RoutePresence::NotFound {
+                reason: "Codex thread is missing".to_owned(),
+            },
+            Answer::NotHere,
+        ),
+        (RoutePresence::NotMine, Answer::NotHere),
+        (RoutePresence::NotRunning, Answer::NotHere),
+        (RoutePresence::Wakeable, Answer::NotHere),
+        (
+            RoutePresence::Unreachable {
+                reason: "Codex down".to_owned(),
+            },
+            Answer::Failed,
+        ),
+        (
+            RoutePresence::LiveElsewhere { detail: None },
+            Answer::Failed,
+        ),
+    ] {
+        let route = ScriptedCodexRoute::new(presence, turn_started);
+        let notice = notice_adapter(route.clone(), manual_clock());
+        assert_eq!(
+            notice
+                .approval(&mail_target(MACHINE), "only the id".to_owned())
+                .await,
+            expected
+        );
+        assert!(route.writes().is_empty());
     }
 }

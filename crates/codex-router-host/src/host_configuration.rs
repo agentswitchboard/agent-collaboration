@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -63,9 +65,52 @@ pub fn router_collaboration_directory(root: &Path) -> PathBuf {
     root.join("agent-communication")
 }
 
+/// The session key custody a debug-only launcher injects; absent from every release build.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[derive(Clone)]
+pub struct HostSessionKeyCustodyFixture(
+    Arc<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
+);
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl HostSessionKeyCustodyFixture {
+    #[must_use]
+    pub fn new(
+        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+    ) -> Self {
+        Self(Arc::new(custody))
+    }
+
+    pub(crate) fn custody(
+        &self,
+    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        self.0.as_ref().clone()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl std::fmt::Debug for HostSessionKeyCustodyFixture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostSessionKeyCustodyFixture")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl PartialEq for HostSessionKeyCustodyFixture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl Eq for HostSessionKeyCustodyFixture {}
+
 /// Validated host inputs with router-owned and Codex-owned paths kept separate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostConfig {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     collaboration_directory: Option<PathBuf>,
     collaboration_codex_home: Option<PathBuf>,
@@ -84,9 +129,12 @@ pub struct HostConfig {
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
     harness_accounts_v2: bool,
     provider_operation_retention_days: Option<NonZeroU32>,
+    own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     deadlines: HostDeadlines,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     message_system_fixture: Option<crate::HostMessageSystemFixture>,
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    session_key_custody_fixture: Option<HostSessionKeyCustodyFixture>,
 }
 
 /// Already-resolved inputs for one host runtime.
@@ -118,6 +166,7 @@ impl HostConfig {
     #[must_use]
     pub fn new(inputs: HostConfigInputs) -> Self {
         Self {
+            agent_skills: None,
             owner_human_id: None,
             collaboration_directory: None,
             collaboration_codex_home: None,
@@ -136,9 +185,12 @@ impl HostConfig {
             external_provider_startups: Vec::new(),
             harness_accounts_v2: false,
             provider_operation_retention_days: None,
+            own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
             deadlines: inputs.deadlines,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             message_system_fixture: None,
+            #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+            session_key_custody_fixture: None,
         }
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -152,10 +204,38 @@ impl HostConfig {
     pub(crate) fn message_system_fixture(&self) -> Option<crate::HostMessageSystemFixture> {
         self.message_system_fixture.clone()
     }
+
+    /// Seals this Host's session secrets with an injected Keychain boundary, never the login one.
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    #[must_use]
+    pub fn with_session_key_custody_fixture(
+        mut self,
+        fixture: HostSessionKeyCustodyFixture,
+    ) -> Self {
+        self.session_key_custody_fixture = Some(fixture);
+        self
+    }
+
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(crate) fn session_key_custody_fixture(&self) -> Option<HostSessionKeyCustodyFixture> {
+        self.session_key_custody_fixture.clone()
+    }
     #[must_use]
     pub fn with_mcp_stdio_bridge(mut self, bridge: crate::McpStdioBridge) -> Self {
         self.mcp_stdio_bridge = Some(bridge);
         self
+    }
+
+    /// The skills that come with this version, for the person's own programs.
+    #[must_use]
+    pub fn with_agent_skills(mut self, skills: switchboard_agent_skill::AgentSkills) -> Self {
+        self.agent_skills = Some(skills);
+        self
+    }
+
+    #[must_use]
+    pub const fn agent_skills(&self) -> Option<&switchboard_agent_skill::AgentSkills> {
+        self.agent_skills.as_ref()
     }
 
     #[must_use]
@@ -224,8 +304,8 @@ impl HostConfig {
             .as_deref()
     }
 
-    /// The person's own settings, which this Router keeps in line. Only the person's installed
-    /// Router names them: any other Host, a debug one or a test, leaves them alone.
+    /// The person's own settings, which the programs that this Router starts also read. They are
+    /// only read here.
     #[must_use]
     pub fn with_personal_settings(
         mut self,
@@ -235,9 +315,14 @@ impl HostConfig {
         self
     }
 
+    /// The configured providers as they are started: each beside the person's own settings.
     #[must_use]
-    pub const fn personal_settings(&self) -> Option<&switchboard_harness_setup::PersonalSettings> {
-        self.personal_settings.as_ref()
+    pub fn provider_launches(&self) -> Vec<crate::ExternalProviderStartup> {
+        self.external_provider_startups
+            .iter()
+            .cloned()
+            .map(|startup| startup.with_personal_settings(self.personal_settings.as_ref()))
+            .collect()
     }
 
     #[must_use]
@@ -309,6 +394,22 @@ impl HostConfig {
     #[must_use]
     pub fn managed_executable(&self) -> &Path {
         &self.managed_executable
+    }
+
+    /// Injects the single local-program verification policy shared by this Host and
+    /// every listener it binds.
+    #[must_use]
+    pub fn with_own_program_policy(
+        mut self,
+        policy: switchboard_local_peer_auth::OwnProgramPolicy,
+    ) -> Self {
+        self.own_program_policy = policy;
+        self
+    }
+
+    #[must_use]
+    pub const fn own_program_policy(&self) -> &switchboard_local_peer_auth::OwnProgramPolicy {
+        &self.own_program_policy
     }
 
     /// Returns bounded runtime deadlines.
@@ -414,3 +515,7 @@ pub enum HostDeadlineError {
     #[error("host runtime deadlines must be greater than zero")]
     Zero,
 }
+
+#[cfg(test)]
+#[path = "host_configuration_test.rs"]
+mod tests;

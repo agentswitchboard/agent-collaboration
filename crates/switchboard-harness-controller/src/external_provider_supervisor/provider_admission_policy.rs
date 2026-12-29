@@ -1,7 +1,11 @@
 //! Directional conflicts between one admission and an existing operation.
 
-use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
-use provider_session_machines::session_owner::earlier_send_in_flight_answer;
+use collaboration_protocol::{
+    ConversationOperationFailureKind, OperationId, ProviderOperationKind, SessionRef,
+};
+use provider_session_machines::session_owner::{
+    BEING_CLOSED, earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DispatchMark {
@@ -41,6 +45,8 @@ pub struct AdmissionMode {
     pub(crate) mark: DispatchMark,
     pub(crate) class: AdmissionClass,
     pub(crate) cancel_target: Option<uuid::Uuid>,
+    /// It loads the session first, so what a load may pass does not hold it.
+    pub(crate) loads_session: bool,
 }
 
 impl AdmissionMode {
@@ -49,6 +55,7 @@ impl AdmissionMode {
         class: AdmissionClass::Independent,
         cancel_target: None,
         account: None,
+        loads_session: false,
     };
 
     pub const fn deferred(class: AdmissionClass) -> Self {
@@ -57,6 +64,7 @@ impl AdmissionMode {
             class,
             cancel_target: None,
             account: None,
+            loads_session: false,
         }
     }
 
@@ -145,7 +153,44 @@ pub struct AdmissionBlockers {
 }
 
 impl AdmissionBlockers {
-    pub fn answer(&self) -> Option<String> {
+    /// While the session is being closed it does not help to wait and send again.
+    pub(crate) fn failure_kind(
+        &self,
+        kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
+    ) -> ConversationOperationFailureKind {
+        let is_close =
+            |operation| kind_of(operation) == Some(ProviderOperationKind::ConversationClose);
+        if self.in_flight.iter().any(is_close) {
+            ConversationOperationFailureKind::SessionClosed
+        } else {
+            ConversationOperationFailureKind::Busy
+        }
+    }
+
+    /// What the caller can do. `kind_of` names an operation's kind where it is known: only a
+    /// prompt's outcome is settled by a reconcile, and a close in flight is no earlier send.
+    pub fn answer(
+        &self,
+        kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
+    ) -> Option<String> {
+        use ProviderOperationKind as Kind;
+        let (mut prompts, mut closings, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        let mut clauses = Vec::new();
+        for operation in &self.unknown {
+            match kind_of(operation) {
+                None => clauses.push(earlier_outcome_unknown_answer(operation.as_str())),
+                Some(Kind::ConversationPrompt) => prompts.push(operation.clone()),
+                Some(Kind::ConversationClose | Kind::ConversationReopen) => {
+                    closings.push(operation.clone());
+                }
+                Some(
+                    Kind::ConversationLoad
+                    | Kind::ConversationResume
+                    | Kind::ConversationCancel
+                    | Kind::ConversationCreate,
+                ) => others.push(operation.clone()),
+            }
+        }
         let ids = |operations: &[OperationId]| {
             operations
                 .iter()
@@ -153,15 +198,34 @@ impl AdmissionBlockers {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let mut clauses = Vec::new();
-        if !self.unknown.is_empty() {
+        if !prompts.is_empty() {
             clauses.push(format!(
                 "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
-                ids(&self.unknown)
+                ids(&prompts)
             ));
         }
-        if !self.in_flight.is_empty() {
-            clauses.push(earlier_send_in_flight_answer(ids(&self.in_flight)));
+        if !closings.is_empty() {
+            clauses.push(format!(
+                "nobody knows whether an earlier close or reopen of this session took effect; close or reopen it again, and if it still waits, it takes work again after its program has restarted ({})",
+                ids(&closings)
+            ));
+        }
+        if !others.is_empty() {
+            clauses.push(format!(
+                "an earlier cancel or restore of this session has an unknown outcome, and a reconcile cannot settle it; the session takes work again after its program has restarted ({})",
+                ids(&others)
+            ));
+        }
+        let (closes, sends): (Vec<_>, Vec<_>) = self
+            .in_flight
+            .iter()
+            .cloned()
+            .partition(|operation| kind_of(operation) == Some(Kind::ConversationClose));
+        if !closes.is_empty() {
+            clauses.push(BEING_CLOSED.to_owned());
+        }
+        if !sends.is_empty() {
+            clauses.push(earlier_send_in_flight_answer(ids(&sends)));
         }
         (!clauses.is_empty()).then(|| clauses.join("; "))
     }

@@ -19,11 +19,11 @@ use switchboard_session_read_service::{
 use workspace_ids::{MachineId, PersonId, RouterRunId, SessionReadAddress};
 
 use crate::agent_output_correlation::AgentOutputCorrelation;
-use crate::command_ports::{
-    AgentLiveState, CentralSessionCommandPort, CommandAgentPort, TurnEnding,
-};
+use crate::command_ports::{CentralSessionCommandPort, CommandAgentPort};
 use crate::command_steps::{CommandStep, CommandStepProbe};
 use crate::command_values::Stage;
+pub(crate) use crate::owner_state_machine::AfterStop;
+use crate::owner_state_machine::{GateEvent, OwnerGateMachine};
 use crate::stage_reservations::StageReservations;
 
 /// The bounds the owner keeps (A20, A21, A22).
@@ -87,96 +87,35 @@ pub struct CommandServiceParts {
     pub steps: Arc<dyn CommandStepProbe>,
 }
 
-/// Explicit releases accepted while a stop is settling. Each named release
-/// keeps the command that caused it for the atomic pause and release.
-#[derive(Clone, Default)]
-pub(crate) enum AfterStop {
-    #[default]
-    Pause,
-    Resume,
-    Named(BTreeMap<String, String>),
-}
-
-impl AfterStop {
-    /// A release saved before the stop's queue-wide pause must survive that pause.
-    pub(crate) fn remember_release(&mut self, target: &str, request: &str) {
-        if matches!(self, Self::Pause) {
-            *self = Self::Named(BTreeMap::new());
-        }
-        if let Self::Named(releases) = self {
-            releases.insert(target.to_owned(), request.to_owned());
-        }
-    }
-}
-
 /// One session's in-memory command state, held under its owner's lock. Nothing here is a
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
-    /// R68: the turn a stop was sent for; no next turn starts until it settles.
-    pub(crate) stop_fence: Option<TurnId>,
-    pub(crate) after_stop: AfterStop,
-    /// The last turn whose end was settled. A missed end is settled early, and its event
-    /// can still arrive: it must not pause what someone has resumed since.
-    pub(crate) settled_turn: Option<TurnId>,
-    /// Followers of this direct start do not inherit the previous turn's stop.
-    pub(crate) started_after_stop: Option<TurnId>,
-    /// A settled stop or unavailable authority parks the queue even if the log is down.
-    pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
+    pub(crate) gate: crate::owner_state_machine::OwnerGateState,
+    /// A refused handover cannot be tried again while its atomic hand-back is unsaved.
+    pub(crate) pending_hold: Option<(
+        workspace_ids::RequestId,
+        Vec<switchboard_session_log::SessionLogEventPayload>,
+    )>,
+
     /// D46: stops sent once while the disk could not write, by request id.
     pub(crate) unrecorded_stops: BTreeMap<String, UnrecordedStop>,
     /// Prompts being sent in pieces, by stage id.
     pub(crate) stages: BTreeMap<String, Stage>,
     /// A release renews only the sender's entries, and only until restart.
     pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
-    pub(crate) authority_wait: Option<AuthorityWait>,
 }
 
 impl OwnerState {
-    /// The person's saved release wins over the last end already visible at
-    /// that point. A turn still stopping keeps its existing settlement rules.
-    pub(crate) fn accept_release(&mut self, live: Option<&AgentLiveState>) {
-        self.authority_wait = None;
-        self.pause_owed = None;
-        let Some(live) = live else { return };
-        if live.running_turn().is_none() {
-            if let Some((turn, _)) = &live.last_ended {
-                self.settled_turn = Some(turn.clone());
-                if self.stop_fence.as_ref() == Some(turn) {
-                    self.stop_fence = None;
-                }
-            }
-        } else if self.stop_fence.is_none() {
-            self.stop_fence = live.stopping_turn().cloned();
-        }
+    pub(crate) fn advance_gate(&mut self, event: GateEvent) {
+        self.gate = OwnerGateMachine::next_state(&self.gate, event);
     }
 
-    /// Both a hub event and a snapshot can settle a stop. Only the first
-    /// observation may park the queue or consume a remembered release.
-    pub(crate) fn settle_end(&mut self, turn: &TurnId, ending: TurnEnding) {
-        if self.settled_turn.as_ref() == Some(turn) {
-            return;
-        }
-        self.started_after_stop = None;
-        self.settled_turn = Some(turn.clone());
-        if self.stop_fence.as_ref() == Some(turn) {
-            self.stop_fence = None;
-            if matches!(self.after_stop, AfterStop::Resume) {
-                self.after_stop = AfterStop::Pause;
-                return;
-            }
-        } else if ending != TurnEnding::Cancelled {
-            return;
-        }
-        self.authority_wait = None;
-        self.pause_owed = Some(switchboard_session_log::QueuePauseReason::UserInterrupt);
+    pub(crate) fn clear_authority_wait(&mut self) -> bool {
+        let waiting = self.gate.authority_wait.is_some();
+        self.advance_gate(GateEvent::SetAuthorityWait(None));
+        waiting
     }
-}
-
-/// Only entries runnable before this outage may be released on reconnect.
-pub(crate) struct AuthorityWait {
-    pub(crate) ready_count: u64,
-    pub(crate) entries: Vec<workspace_ids::RequestId>,
 }
 
 /// A stop sent once while the disk could not write (D46): who sent it, what it said and the
@@ -188,7 +127,23 @@ pub(crate) struct UnrecordedStop {
     pub(crate) turn_id: TurnId,
 }
 
+struct SessionOwner {
+    commands: Arc<tokio::sync::Mutex<OwnerState>>,
+    wait: tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>>,
+}
+
+impl Default for SessionOwner {
+    fn default() -> Self {
+        Self {
+            commands: Arc::default(),
+            wait: tokio::sync::watch::channel(None).0,
+        }
+    }
+}
+
 pub(crate) struct CommandCore {
+    pub(crate) fork_tasks: tokio_util::task::TaskTracker,
+    pub(crate) fork_stop: tokio_util::sync::CancellationToken,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) directory: Arc<dyn ReadSessionDirectory>,
     pub(crate) gate: Arc<RevocationGate>,
@@ -205,11 +160,13 @@ pub(crate) struct CommandCore {
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
     pub(crate) last_skipped_titles: Mutex<switchboard_session_log::SkippedTitles>,
-    owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
+    owners: Mutex<BTreeMap<SessionLogKey, SessionOwner>>,
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
+#[derive(Clone)]
 pub(crate) struct Admitted {
+    pub(crate) generation: workspace_ids::AttachmentGeneration,
     pub(crate) log_key: SessionLogKey,
     pub(crate) head: SessionLogHead,
     pub(crate) fence: ReleaseFence,
@@ -232,8 +189,13 @@ pub(crate) const READ_AND_DRIVE: &[WorkspaceSessionPermission] = &[
 ];
 
 impl CommandCore {
-    pub(crate) fn new(parts: CommandServiceParts) -> Self {
+    pub(crate) fn new(
+        parts: CommandServiceParts,
+        fork_stop: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
+            fork_tasks: tokio_util::task::TaskTracker::new(),
+            fork_stop,
             writer: parts.writer,
             directory: parts.directory,
             gate: parts.gate,
@@ -271,13 +233,44 @@ impl CommandCore {
 
     /// The one owner of `session`: commands for it are decided one at a time.
     pub(crate) fn owner(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<OwnerState>> {
-        Arc::clone(
-            self.owners
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(session.clone())
-                .or_default(),
-        )
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(session.clone())
+            .or_default()
+            .commands
+            .clone()
+    }
+
+    pub(crate) fn waiting_updates(
+        &self,
+        key: &SessionLogKey,
+    ) -> tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .wait
+            .clone()
+    }
+
+    pub(crate) fn report_wait(
+        &self,
+        key: &SessionLogKey,
+        reason: Option<switchboard_session_payloads::WaitingReason>,
+    ) {
+        if reason != Some(switchboard_session_payloads::WaitingReason::TextUnreadable) {
+            self.writer.cancel_text_retry(key, None);
+        }
+        let next = reason.map(|reason| switchboard_session_read_service::PassingWait { reason });
+        self.waiting_updates(key).send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
     }
 
     /// Every session's owner made so far, for a sweep across all of them.
@@ -286,7 +279,7 @@ impl CommandCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(session, owner)| (session.clone(), Arc::clone(owner)))
+            .map(|(session, owner)| (session.clone(), Arc::clone(&owner.commands)))
             .collect()
     }
 
@@ -300,17 +293,22 @@ impl CommandCore {
         version: ReadContractVersion,
         needed: &[WorkspaceSessionPermission],
     ) -> Result<Admitted, NotAdmitted> {
-        if version != ReadContractVersion::FIRST || address.machine_id != self.machine_id {
+        if !version.is_served() || address.machine_id != self.machine_id {
             return Err(NotAdmitted::Refused);
         }
         if !self.writer.readiness().is_ready() {
             return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
         }
-        let entry = self
-            .directory
-            .locate(&address.session_id)
-            .await
-            .ok_or(NotAdmitted::Refused)?;
+        let (entry, history_only) = match self.directory.locate(&address.session_id).await {
+            Some(entry) => (entry, false),
+            None => (
+                self.directory
+                    .history(&address.session_id)
+                    .await
+                    .ok_or(NotAdmitted::Refused)?,
+                true,
+            ),
+        };
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -320,6 +318,12 @@ impl CommandCore {
                 ));
             }
         };
+        // A live log can have been bound since its directory entry was created.
+        // History alone requires a matching, nonempty archived workspace.
+        if history_only && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id)
+        {
+            return Err(NotAdmitted::Refused);
+        }
         let fence =
             authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
                 .ok_or(NotAdmitted::Refused)?;
@@ -327,6 +331,7 @@ impl CommandCore {
             return Err(NotAdmitted::Refused);
         }
         Ok(Admitted {
+            generation: entry.attachment_generation,
             log_key: entry.log_key,
             head,
             fence,

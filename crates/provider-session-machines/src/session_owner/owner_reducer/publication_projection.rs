@@ -21,6 +21,7 @@ pub(in crate::session_owner) struct OwnerProjection {
     capabilities: Option<CapabilityReport>,
     settings: Option<SessionSettings>,
     pub(super) skills: SkillView,
+    offered_commands: Vec<session_event_model::OfferedCommand>,
     pending: BTreeMap<String, PendingInteraction>,
 }
 
@@ -30,6 +31,7 @@ impl Default for OwnerProjection {
             capabilities: None,
             settings: None,
             skills: SkillView::Unknown,
+            offered_commands: Vec::new(),
             pending: BTreeMap::new(),
         }
     }
@@ -47,7 +49,10 @@ impl SessionOwnerState {
                     PendingInteractions::new(projection.pending.values().cloned().collect());
                 if let Some(pending) = pending {
                     SessionState::RequiresAction { pending }
-                } else if turn == SessionTurn::Idle && !self.ports.unattributed_running {
+                } else if turn == SessionTurn::Idle
+                    && !self.ports.unattributed_running
+                    && self.running_own_turn().is_none()
+                {
                     SessionState::Idle
                 } else {
                     SessionState::Running
@@ -59,6 +64,7 @@ impl SessionOwnerState {
             capabilities: projection.capabilities.clone(),
             settings: projection.settings.clone(),
             skills: projection.skills.clone(),
+            offered_commands: projection.offered_commands.clone(),
         }
     }
 }
@@ -66,6 +72,7 @@ impl SessionOwnerState {
 impl OwnerTransition {
     pub(super) fn shows_unattributed_running_event(&self) -> bool {
         self.next.published_turn() == SessionTurn::Idle
+            && self.next.running_own_turn().is_none()
             && self.next.ports.projection.pending.is_empty()
     }
 
@@ -385,9 +392,11 @@ impl OwnerTransition {
     pub(super) fn observe_skill_view(
         &mut self,
         run: SessionGeneration,
-        view: SkillView,
+        offers: session_event_model::ProviderOffers,
     ) -> OwnerResult {
         self.require_live(run)?;
+        let view = offers.skills;
+        self.next.ports.projection.offered_commands = offers.offered_commands;
         self.next.ports.projection.skills = view.clone();
         self.offer_commit(vec![PublicationFact::Skills { run, view }]);
         Ok(())
@@ -410,6 +419,7 @@ impl OwnerTransition {
                 projection.capabilities = None;
                 projection.settings = None;
                 projection.skills = SkillView::Unknown;
+                projection.offered_commands.clear();
             }
             SessionPublication::TurnEnded { generation, .. } => {
                 for (request_id, _) in std::mem::take(&mut projection.pending) {

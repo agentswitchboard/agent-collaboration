@@ -1,7 +1,13 @@
 //! The actual ordered receiver owns every admitted frame until it settles.
 
 use super::route_handover::restore_setting_frame;
-use super::*;
+use super::{
+    AcpFrame, Arc, CancelNotification, CloseAttempt, CloseFact, DispatchAuthorization, InputId,
+    LoadAttempt, NonZeroUsize, OpenReply, OpenRequest, OwnerAcpOutput, OwnerAcpWire,
+    OwnerIncarnation, OwnerSessionOpenSetup, OwnerSetting, OwnerSettingWirePlan, ResponseKind,
+    RestoreVia, RunAttempt, SessionGeneration, SettingCorrelation, SettingFact, SteerIdlePolicy,
+    TransportRun, TurnId, UntypedMessage, mpsc, oneshot,
+};
 use crate::{
     owner_session_open::{OpenReceiptFailure, OwnerOpenConfiguration},
     owner_session_setting::tests::ConnectionCatalogueBehavior,
@@ -136,6 +142,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
                     idle: SteerIdlePolicy::Refuse,
                     completion,
                     wire: crate::SteerWire::RouterExtension,
+                    pickup: None,
                 },
             ),
             _ => {

@@ -13,8 +13,10 @@ use central_link_protocol::{
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::keep_warm_tools::{
-    AdmittedLocalSession, KeepWarmCoordinationPort, KeepWarmOperationFuture, KeepWarmRequest,
-    KeepWarmScopeInput, KeepWarmToolRefusal,
+    AdmittedLocalSession, KeepWarmCoordinationPort, KeepWarmRequest, KeepWarmScopeInput,
+};
+pub use switchboard_coordination_ports::keep_warm_tools::{
+    KeepWarmOperationFuture, KeepWarmToolRefusal,
 };
 
 use crate::wake_tool_port::LocalSessionProofProvider;
@@ -42,6 +44,15 @@ pub type KeepWarmChangeHook = Arc<dyn Fn(&KeepWarmChangeNotice) + Send + Sync>;
 pub type KeepWarmSessionModelSource =
     Arc<dyn Fn(&AdmittedLocalSession) -> Option<KeepWarmModelWire> + Send + Sync>;
 
+/// Resolve the target on the caller's machine without opening its secret.
+pub trait LocalToCentralSessionLookup: Send + Sync {
+    fn central_id<'a>(
+        &'a self,
+        address: &'a workspace_ids::SessionRef,
+        link: &'a RegisteredWorkLink,
+    ) -> KeepWarmOperationFuture<'a, Option<CentralSessionId>>;
+}
+
 /// Coordinates authenticated MCP/CLI keep-warm calls on the enrolled Mac's work link.
 #[derive(Clone)]
 pub struct KeepWarmCoordinator {
@@ -49,6 +60,7 @@ pub struct KeepWarmCoordinator {
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     clock: Arc<dyn RuntimeClock>,
     on_policy_changed: Option<KeepWarmChangeHook>,
+    lookup: Option<Arc<dyn LocalToCentralSessionLookup>>,
     session_model: Option<KeepWarmSessionModelSource>,
 }
 
@@ -65,9 +77,15 @@ impl KeepWarmCoordinator {
             clock,
             on_policy_changed: None,
             session_model: None,
+            lookup: None,
         }
     }
 
+    #[must_use]
+    pub fn with_session_lookup(mut self, lookup: Arc<dyn LocalToCentralSessionLookup>) -> Self {
+        self.lookup = Some(lookup);
+        self
+    }
     #[must_use]
     pub fn with_change_hook(mut self, hook: KeepWarmChangeHook) -> Self {
         self.on_policy_changed = Some(hook);
@@ -253,7 +271,7 @@ impl KeepWarmCoordinationPort for KeepWarmCoordinator {
                     Vec::new()
                 }
             };
-            let operation = resolve_operation(request, enrollment);
+            let operation = resolve_operation(request, &registered, self.lookup.as_deref()).await?;
             let deadline = self.clock.monotonic_now().after(KEEP_WARM_COMMAND_BUDGET);
             // RAII drop guard: if the caller's future is dropped mid-await (for example
             // when an MCP client disconnects after the write was dispatched to Central),
@@ -368,11 +386,13 @@ fn resolve_scope(target: KeepWarmScopeInput, enrollment: &WorkLinkEnrollment) ->
     }
 }
 
-fn resolve_operation(
+async fn resolve_operation(
     request: KeepWarmRequest,
-    enrollment: &WorkLinkEnrollment,
-) -> KeepWarmOperation {
-    match request {
+    registered: &RegisteredWorkLink,
+    lookup: Option<&dyn LocalToCentralSessionLookup>,
+) -> Result<KeepWarmOperation, KeepWarmToolRefusal> {
+    let enrollment = registered.enrollment();
+    Ok(match request {
         KeepWarmRequest::Set {
             scope,
             harness,
@@ -395,12 +415,28 @@ fn resolve_operation(
         },
         KeepWarmRequest::List { after, limit } => KeepWarmOperation::List { after, limit },
         KeepWarmRequest::ResolveEffective { session_id, model } => {
+            let address = workspace_ids::SessionRef {
+                machine_id: enrollment.machine_id.clone(),
+                session_id,
+            };
+            let local = match lookup {
+                Some(owner) => owner.central_id(&address, registered).await?,
+                None => None,
+            };
+            let session_id = local
+                .or_else(|| address.session_id.as_str().parse().ok())
+                .ok_or_else(|| KeepWarmToolRefusal::InvalidArguments {
+                    detail: format!(
+                        "Unknown or unregistered local session {:?}",
+                        address.session_id.as_str()
+                    ),
+                })?;
             KeepWarmOperation::ResolveEffective { session_id, model }
         }
         KeepWarmRequest::SetSessionToggle { enabled, model } => {
             KeepWarmOperation::SetSessionToggle { enabled, model }
         }
-    }
+    })
 }
 
 fn keep_warm_reply(

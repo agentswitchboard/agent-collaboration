@@ -119,6 +119,12 @@ impl ApprovalDeliveryTransport for DummyApprovalTransport {
     ) -> Option<Arc<crate::SocketApprovalRounds>> {
         None
     }
+    fn rounds_for_machine(
+        &self,
+        _: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<Arc<crate::SocketApprovalRounds>> {
+        None
+    }
     fn wait_for_retry(&self) -> LinkCallCompletion {
         panic!("offline fixture cannot retry")
     }
@@ -179,13 +185,25 @@ pub(super) struct ScriptedRemoteCreateTransport {
 }
 
 impl RemoteCreateMacTransport for ScriptedRemoteCreateTransport {
+    fn execute_session_call(
+        &self,
+        _call: central_link_protocol::MacCall,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<central_link_protocol::MacCallReply, fleet_rpc::CallFailure>>
+                + Send
+                + '_,
+        >,
+    > {
+        panic!("unexpected non-create call")
+    }
     fn target_enrollment_for_create<'call>(
         &'call self,
         _organization_id: &'call OrganizationId,
         _target_machine_id: &'call MachineId,
     ) -> RemoteCreateLookupFuture<'call> {
         let enrollment = self.enrollment.clone();
-        Box::pin(async move { Ok(enrollment) })
+        Box::pin(async move { Ok((enrollment, central_link_protocol::MacVocabulary::CURRENT)) })
     }
 
     fn execute_create_session<'call>(

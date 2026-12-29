@@ -11,9 +11,14 @@ Each `mac-vocabulary-<N>.json` file records the canonical JSON Schema of every
   words and `closeSession` / `reopenSession` / `listClosedMachineSessions`
   replies). `v0.1.257` itself does not send the header yet, so Central treats
   it as `0`; the first release that sends `1` is the one after it.
-- `mac-vocabulary-2.json`: adds the harness account calls: Central's answers to the five a Mac
-  makes, and the five Central makes. It has no downgrade step: an answer goes only to the Mac
-  that asked, and a call only to a Mac that announced its kind.
+- `mac-vocabulary-3.json`: what Macs read once sessions on other Macs can be
+  started, prompted and controlled (adds those calls and their answers).
+- `mac-vocabulary-4.json`: what Macs read once a direct message waits seven
+  days (adds the `stillWaiting` outcome). The longer `timeLeft` is a reader
+  limit the schema cannot show; older Macs get at most 900,000 ms.
+
+- `mac-vocabulary-6.json`: adds five harness account answers and five calls.
+  Answers go only to the caller and requests only to a Mac advertising the kind.
 
 ## When `mac_vocabulary_snapshot_matches_current_code` fails
 

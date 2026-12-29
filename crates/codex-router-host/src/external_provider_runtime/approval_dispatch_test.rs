@@ -117,7 +117,7 @@ async fn exercise_managed_acp_callbacks(duplicate_in_flight: bool) {
                     .permission_refusal_reason
                     .as_ref()
                     .map(ExternalProviderApprovalRefusalReason::code),
-                Some("approvalsUnavailableOnBuild"),
+                Some("sessionWithoutApprovals"),
             );
         }
         let next = runtime
@@ -229,7 +229,7 @@ async fn managed_acp_identical_callback_after_reply_is_refused_in_the_next_turn(
             .permission_refusal_reason
             .as_ref()
             .map(ExternalProviderApprovalRefusalReason::code),
-        Some("approvalsUnavailableOnBuild")
+        Some("sessionWithoutApprovals")
     );
 }
 

@@ -3,6 +3,8 @@ use central_engine_test_support::sqlite::database;
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::central_mail::{MessageDelivery, MessageState};
 
+#[path = "direct_still_waiting_store_test.rs"]
+mod direct_still_waiting_store_test;
 #[path = "message_wait_store_test.rs"]
 mod message_wait_store_test;
 

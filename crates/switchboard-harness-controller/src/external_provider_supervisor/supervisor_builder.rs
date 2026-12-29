@@ -147,6 +147,20 @@ impl ExternalProviderSupervisor {
         self.inner.clock.clone()
     }
 
+    pub async fn supports_compaction(&self, target: &SessionRef) -> bool {
+        let Some(binding) = self.inner.for_session(target) else {
+            return false;
+        };
+        binding
+            .connection
+            .prepare_prompt(
+                session_event_model::ProviderTurnInput::Compact,
+                self.observed_capabilities(target),
+            )
+            .await
+            .is_ok()
+    }
+
     pub async fn session_capabilities(&self, target: &SessionRef) -> Option<CapabilityReport> {
         let binding = self.inner.for_session(target)?;
         let observed = self.observed_capabilities(target);
@@ -391,6 +405,13 @@ impl ExternalProviderSupervisorBuilder {
         };
         let uncertainty = UncertaintyCells::default();
         let settings_catalogs = Arc::new(Mutex::new(HashMap::new()));
+        let side_questions = super::side_questions::Questions::default();
+        let recover_forks: Arc<super::account_doors::AttachDoorHook> = {
+            let tasks = operation_tasks.clone();
+            let store = store.clone();
+            let questions = side_questions.clone();
+            Arc::new(move |door| questions.recover_on_attach(&tasks, store.clone(), door))
+        };
         for mut binding in bindings {
             let endpoint = binding.identity.endpoint.clone();
             if endpoints.contains_key(&endpoint) && binding.boot.is_none() {
@@ -427,7 +448,10 @@ impl ExternalProviderSupervisorBuilder {
                 }
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(super::account_doors::EndpointEntry::new(
-                        runtime, sequence, boot,
+                        runtime,
+                        sequence,
+                        boot,
+                        recover_forks.clone(),
                     )?);
                 }
             }
@@ -435,7 +459,8 @@ impl ExternalProviderSupervisorBuilder {
         for ManagedEndpoint { identity, pool } in managed {
             connect_permit(&uncertainty, &identity, &live_operations, &on_custody_end);
             let endpoint = identity.endpoint.clone();
-            let entry = super::account_doors::EndpointEntry::managed(identity, pool);
+            let entry =
+                super::account_doors::EndpointEntry::managed(identity, pool, recover_forks.clone());
             if endpoints.insert(endpoint, entry).is_some() {
                 return Err("external provider endpoint binding must be unique");
             }
@@ -457,7 +482,12 @@ impl ExternalProviderSupervisorBuilder {
                 uncertainty,
                 completions,
                 queued_operations,
+                prompt_session_loader: std::sync::OnceLock::new(),
+                prompts_before_load: Default::default(),
+                side_questions,
+                session_load_turns: Default::default(),
                 prepare_scratch,
+                latest_catalogs: Default::default(),
                 settings_catalogs,
                 started_at_ms,
                 owner_hub,
@@ -485,6 +515,10 @@ impl ExternalProviderSupervisorBuilder {
                 result_published_test_pause: StdMutex::new(None),
             }),
         };
+        for door in supervisor.inner.live_doors() {
+            recover_forks(&door);
+        }
+        supervisor.observe_client_catalogs();
         Ok((
             supervisor.clone(),
             super::controller_ports::StartIntake(supervisor),

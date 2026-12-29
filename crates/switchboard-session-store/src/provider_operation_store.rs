@@ -44,6 +44,8 @@ pub struct ProviderOperationStore {
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
+    /// The due read and the prune pass the same unreadable rows; they are logged once.
+    reported_invalid_retention_ids: bool,
     session_row_writes: Arc<AtomicU64>,
     #[cfg(feature = "test-support")]
     refuse_next_statement: bool,
@@ -99,24 +101,11 @@ where
     }
 }
 
-struct StoredProviderOperationRow {
-    antigravity_account_id: Option<String>,
-    operation_id: String,
-    operation_kind: String,
-    binding_json: String,
-    target_service_id: Option<String>,
-    target_endpoint_id: Option<String>,
-    target_session_id: Option<String>,
-    stage: String,
-    effect: String,
-    reconciliation_state: String,
-    admitted_at_ms: i64,
-    dispatched_at_ms: Option<i64>,
-    terminal_at_ms: Option<i64>,
-    terminal_stop_reason: Option<String>,
-    updated_at_ms: i64,
-}
-
+#[path = "provider_operation_row.rs"]
+mod operation_row;
+use operation_row::{StoredProviderOperationRow, decode_operation_target, decode_record};
+#[path = "remote_prompt_proof.rs"]
+mod remote_prompt_proof;
 impl ProviderOperationStore {
     pub async fn open(path: &Path) -> Result<Self, ProviderOperationStoreError> {
         let mut connection = schema::open_migrated_connection(path).await?;
@@ -139,6 +128,7 @@ impl ProviderOperationStore {
             connection,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            reported_invalid_retention_ids: false,
             session_row_writes,
             #[cfg(feature = "test-support")]
             refuse_next_statement: false,
@@ -314,7 +304,7 @@ impl ProviderOperationStore {
             "SELECT operation_id,operation_kind,binding_json,
                     target_service_id,target_endpoint_id,target_session_id,
                     stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,
-                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id
+                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id,caller_central_session_id,turn_id,history_id
              FROM provider_operations WHERE operation_id=?",
             operation_id.as_str(),
         )
@@ -463,55 +453,6 @@ fn validate_saved_binding(
     Ok(())
 }
 
-fn decode_operation_target(
-    service_id: Option<String>,
-    endpoint_id: Option<String>,
-    session_id: Option<String>,
-) -> Result<Option<SessionRef>, ProviderOperationStoreError> {
-    Ok(match (service_id, endpoint_id, session_id) {
-        (None, None, None) => None,
-        (Some(service_id), Some(endpoint_id), Some(session_id)) => Some(SessionRef {
-            endpoint: collaboration_protocol::EndpointRef {
-                service_id: collaboration_protocol::UuidIdentity::try_from(service_id)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                endpoint_id: collaboration_protocol::EndpointId::try_from(endpoint_id)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            },
-            session_id: collaboration_protocol::SessionId::try_from(session_id)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-        }),
-        _ => return Err(ProviderOperationStoreError::InvalidRecord),
-    })
-}
-
-fn decode_record(
-    row: StoredProviderOperationRow,
-) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-    let target = decode_operation_target(
-        row.target_service_id,
-        row.target_endpoint_id,
-        row.target_session_id,
-    )?;
-    let record = ProviderOperationRecord {
-        antigravity_account_id: decode_pin(row.antigravity_account_id)?,
-        operation_id: OperationId::try_from(row.operation_id)
-            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-        operation_kind: decode_enum(row.operation_kind)?,
-        binding: decode_binding(&row.binding_json)?,
-        target,
-        stage: decode_enum(row.stage)?,
-        effect: decode_enum(row.effect)?,
-        reconciliation_state: decode_enum(row.reconciliation_state)?,
-        admitted_at_ms: row.admitted_at_ms,
-        dispatched_at_ms: row.dispatched_at_ms,
-        terminal_at_ms: row.terminal_at_ms,
-        terminal_stop_reason: row.terminal_stop_reason.map(decode_enum).transpose()?,
-        updated_at_ms: row.updated_at_ms,
-    };
-    validate_record(&record)?;
-    Ok(record)
-}
-
 pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOperationStoreError> {
     let value =
         serde_json::to_value(value).map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
@@ -578,7 +519,19 @@ fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOpera
             && record.stage == ProviderOperationStage::Terminal
             && record.effect == ProviderOperationEffect::Applied
     });
-    if timestamps_valid && state_valid && outcome_valid {
+    let proof_valid = record.history_id.is_some() == record.turn_id.is_some()
+        && record.turn_id.as_ref().is_none_or(|turn| {
+            record.caller_central_session_id.is_some()
+                && record.stage == ProviderOperationStage::Terminal
+                && record.effect == ProviderOperationEffect::Applied
+                && !turn.is_empty()
+                && turn.len() <= 256
+                && !turn.chars().any(char::is_control)
+        })
+        && (record.caller_central_session_id.is_none()
+            || (record.target.is_some()
+                && record.operation_kind == ProviderOperationKind::ConversationPrompt));
+    if proof_valid && timestamps_valid && state_valid && outcome_valid {
         Ok(())
     } else {
         Err(ProviderOperationStoreError::InvalidRecord)

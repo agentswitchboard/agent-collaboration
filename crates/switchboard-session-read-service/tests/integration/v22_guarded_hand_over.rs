@@ -57,7 +57,7 @@ fn page_request(session: &TestSession) -> PageRequest {
         selector: PageSelector::Newest,
         limit: limit(5),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     }
 }
 
@@ -68,7 +68,7 @@ fn search_request(rig: &Rig) -> SearchRequest {
             words: "dunlin".parse().expect("words"),
         },
         limit: limit(10),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     }
 }
 
@@ -276,7 +276,7 @@ async fn refusals_before_authorization_are_unfenced() {
             &outsider,
             InspectRequest {
                 address: in_a.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;

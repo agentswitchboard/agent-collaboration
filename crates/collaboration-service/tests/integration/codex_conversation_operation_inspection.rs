@@ -242,6 +242,7 @@ async fn saved_controls(
     )
     .with_saved_session_control(SavedSessionControl {
         port,
+        close_provider: None,
         clock: Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         tasks: tokio_util::task::TaskTracker::new(),
         hub: None,

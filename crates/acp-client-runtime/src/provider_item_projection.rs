@@ -3,8 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, SessionUpdate, ToolCall, ToolCallStatus as AcpToolCallStatus,
-    ToolCallUpdate, ToolKind,
+    SessionUpdate, ToolCall, ToolCallStatus as AcpToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use session_event_model::{
     ItemCorrelation, ItemFamily, SessionEvent, SessionItem, SessionItemKind, SourceItemKey,
@@ -14,7 +13,7 @@ use session_event_model::{
 use crate::item_size_bounds::MessageTextSoFar;
 use crate::provider_client_contract::MAX_PROMPT_OUTPUT_BYTES;
 use crate::provider_item_drafts::{
-    AcpToolCallRecord, SessionNoteKind, ToolInputReport, plan_body, session_body, text_body,
+    AcpToolCallRecord, SessionNoteKind, ToolInputReport, plan_body, session_body,
 };
 use crate::{EventSinkClosed, SessionEventSink};
 
@@ -50,7 +49,7 @@ struct TypedTextDraft {
 /// byte-for-byte as before, and into typed item changes for the hub (M11).
 pub(crate) struct ProviderItemProjection {
     behavior: Arc<dyn crate::ProviderBehavior>,
-    skill_view: session_event_model::SkillView,
+    offers: session_event_model::ProviderOffers,
     compaction_hints: HashMap<String, crate::ProviderCompactionHint>,
     invalid_compaction: bool,
     session_id: String,
@@ -67,182 +66,20 @@ pub(crate) struct ProviderItemProjection {
     /// Names items the agent did not name; unique for this projection's run.
     next_local_handle: u64,
     tool_input: ToolInputReport,
+    last_usage: Option<crate::provider_usage::ReportedUsage>,
 }
 
 impl ProviderItemProjection {
-    pub(crate) fn admit(&mut self) -> Result<(), ItemProjectionError> {
-        self.apply_provider_update(crate::ProviderUpdate::SessionAdmitted, Vec::new())
-    }
-
-    pub(crate) fn compact_confirmed(&self) -> bool {
-        !self.invalid_compaction
-            && self.compaction_hints.iter().any(|(id, hint)| {
-                matches!(
-                    hint.trigger,
-                    crate::CompactionTrigger::Manual | crate::CompactionTrigger::Unlabelled
-                ) && self.tool_items.get(id).is_some_and(|item| {
-                    matches!(
-                        item.kind,
-                        SessionItemKind::ToolCall {
-                            status: ToolCallStatus::Completed,
-                            ..
-                        }
-                    )
-                })
-            })
-    }
-
-    pub(crate) fn promote_compaction(&mut self) -> Result<(), ItemProjectionError> {
-        let completed = self
-            .compaction_hints
-            .iter()
-            .filter_map(|(id, hint)| {
-                (matches!(
-                    hint.trigger,
-                    crate::CompactionTrigger::Manual | crate::CompactionTrigger::Unlabelled
-                ) && self.tool_items.get(id).is_some_and(|item| {
-                    matches!(
-                        item.kind,
-                        SessionItemKind::ToolCall {
-                            status: ToolCallStatus::Completed,
-                            ..
-                        }
-                    )
-                }))
-                .then_some(id.clone())
-            })
-            .collect::<Vec<_>>();
-        for id in completed {
-            if let Some(item) = self.tool_items.get_mut(&id) {
-                item.kind = SessionItemKind::ToolCall {
-                    tool_kind: "contextCompaction".into(),
-                    status: ToolCallStatus::Completed,
-                };
-                let item = item.clone();
-                self.emit(SessionEvent::ItemUpdated { item })?;
-            }
-        }
-        Ok(())
-    }
-
-    fn apply_provider_update(
+    pub(crate) fn record_tool_call_declined(
         &mut self,
-        update: crate::ProviderUpdate,
-        row_errors: Vec<session_event_model::SkillRowError>,
-    ) -> Result<(), ItemProjectionError> {
-        if let crate::ProviderUpdate::Commands { commands, .. } = &update {
-            let names = commands
-                .iter()
-                .map(|command| command.invocation_name.clone())
-                .collect::<Vec<_>>();
-            self.event_sink
-                .publish_command_list(&self.session_id, &names);
-        }
-        let tool_update = matches!(update, crate::ProviderUpdate::ToolStatus { .. });
-        match self.behavior.observe(update) {
-            Ok(facts) => {
-                if let Some(mut view) = facts.skill_view {
-                    if let session_event_model::SkillView::Available { errors, .. } = &mut view {
-                        errors.extend(row_errors);
-                    }
-                    if self.skill_view != view {
-                        self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
-                    }
-                }
-                if let Some(hint) = facts.compaction {
-                    self.compaction_hints.insert(hint.tool_id.clone(), hint);
-                }
-            }
-            Err(_) if tool_update => self.invalid_compaction = true,
-            Err(_) => {
-                let view = session_event_model::SkillView::Unavailable(
-                    session_event_model::SkillSourceError::MalformedMetadata,
-                );
-                self.event_sink
-                    .publish_skill_view(&self.session_id, view.clone())?;
-                self.skill_view = view;
-            }
-        }
-        Ok(())
+        tool_call_id: &str,
+        message: Option<String>,
+    ) {
+        self.tool_records
+            .entry(tool_call_id.to_owned())
+            .or_insert_with(AcpToolCallRecord::unannounced)
+            .decline(message);
     }
-
-    fn observe_provider_update(
-        &mut self,
-        update: &SessionUpdate,
-        raw: Option<&serde_json::Value>,
-    ) -> Result<(), ItemProjectionError> {
-        let mut row_errors = Vec::new();
-        let neutral = match update {
-            SessionUpdate::AvailableCommandsUpdate(commands) => crate::ProviderUpdate::Commands {
-                commands: if let Some(raw) = raw {
-                    let Some(rows) = raw
-                        .get("availableCommands")
-                        .and_then(serde_json::Value::as_array)
-                    else {
-                        let view = session_event_model::SkillView::Unavailable(
-                            session_event_model::SkillSourceError::MalformedMetadata,
-                        );
-                        self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
-                        return Ok(());
-                    };
-                    rows.iter().filter_map(|raw_row| {
-                        match serde_json::from_value::<agent_client_protocol::schema::v1::AvailableCommand>(raw_row.clone()) {
-                            Ok(row) => Some(crate::ProviderCommand {
-                                invocation_name: row.name,
-                                description: row.description,
-                                input_hint: match row.input { Some(agent_client_protocol::schema::v1::AvailableCommandInput::Unstructured(input)) => Some(input.hint), _ => None },
-                                metadata: raw_row.get("_meta").cloned(),
-                            }),
-                            Err(_) => {
-                                row_errors.push(session_event_model::SkillRowError { advertised_name: raw_row.get("name").and_then(serde_json::Value::as_str).unwrap_or("<invalid>").into(), reason: session_event_model::SkillRowErrorReason::MalformedMetadata });
-                                None
-                            }
-                        }
-                    }).collect()
-                } else {
-                    commands.available_commands.iter().map(|row| crate::ProviderCommand {
-                    invocation_name: row.name.clone(), description: row.description.clone(),
-                    input_hint: match &row.input {
-                        Some(agent_client_protocol::schema::v1::AvailableCommandInput::Unstructured(input)) => Some(input.hint.clone()),
-                        _ => None,
-                    },
-                    metadata: row.meta.clone().map(serde_json::Value::Object),
-                }).collect()
-                },
-                metadata: raw
-                    .and_then(|update| update.get("_meta"))
-                    .cloned()
-                    .or_else(|| commands.meta.clone().map(serde_json::Value::Object)),
-            },
-            SessionUpdate::ToolCall(tool) => crate::ProviderUpdate::ToolStatus {
-                tool_id: tool.tool_call_id.0.to_string(),
-                status: tool_status(tool.status),
-                metadata: tool.meta.clone().map(serde_json::Value::Object),
-            },
-            SessionUpdate::ToolCallUpdate(tool) => {
-                let current_status = self
-                    .tool_items
-                    .get(tool.tool_call_id.0.as_ref())
-                    .and_then(|item| match item.kind {
-                        SessionItemKind::ToolCall { status, .. } => Some(status),
-                        _ => None,
-                    })
-                    .unwrap_or(ToolCallStatus::Pending);
-                crate::ProviderUpdate::ToolStatus {
-                    tool_id: tool.tool_call_id.0.to_string(),
-                    status: tool.fields.status.map_or(current_status, tool_status),
-                    metadata: tool.meta.clone().map(serde_json::Value::Object),
-                }
-            }
-            _ => return Ok(()),
-        };
-        self.apply_provider_update(neutral, row_errors)
-    }
-
     pub(crate) fn new(
         session_id: String,
         event_sink: Arc<dyn SessionEventSink>,
@@ -250,7 +87,7 @@ impl ProviderItemProjection {
     ) -> Self {
         Self {
             behavior,
-            skill_view: session_event_model::SkillView::Unknown,
+            offers: session_event_model::SkillView::Unknown.into(),
             compaction_hints: HashMap::new(),
             invalid_compaction: false,
             session_id,
@@ -264,6 +101,7 @@ impl ProviderItemProjection {
             plan_correlation: None,
             next_local_handle: 0,
             tool_input: ToolInputReport::from_debug_control(),
+            last_usage: None,
         }
     }
 
@@ -363,136 +201,16 @@ impl ProviderItemProjection {
                 SessionItemKind::SessionInfo,
                 serde_json::to_string(info).unwrap_or_default(),
             ),
-            SessionUpdate::UsageUpdate(usage) => self.emit_once(
-                SessionItemKind::Usage,
-                serde_json::to_string(usage).unwrap_or_default(),
-            ),
+            SessionUpdate::UsageUpdate(usage) => {
+                let text = serde_json::to_string(usage).unwrap_or_default();
+                self.emit_usage(&text, &text)
+            }
             SessionUpdate::AvailableCommandsUpdate(commands) => self.emit_once(
                 SessionItemKind::Notice,
                 serde_json::to_string(commands).unwrap_or_default(),
             ),
             _ => self.finish_text(),
         }
-    }
-
-    fn observe_text(
-        &mut self,
-        chunk: &ContentChunk,
-        kind: SessionItemKind,
-    ) -> Result<(), ItemProjectionError> {
-        let ContentBlock::Text(text) = &chunk.content else {
-            self.finish_text()?;
-            return Ok(());
-        };
-        let message_id = chunk.message_id.as_ref().map(|id| id.0.to_string());
-        if self
-            .active_text
-            .as_ref()
-            .is_some_and(|active| active.item.kind != kind || active.message_id != message_id)
-        {
-            self.finish_text()?;
-        }
-        if let Some(active) = &mut self.active_text {
-            let prior = active.item.text.as_deref().unwrap_or_default();
-            if prior.len().saturating_add(text.text.len()) > MAX_PROMPT_OUTPUT_BYTES {
-                return Err(ItemProjectionError::OutputLimit);
-            }
-            active
-                .item
-                .text
-                .get_or_insert_with(String::new)
-                .push_str(&text.text);
-            let updated_item = active.item.clone();
-            let correlation = active.correlation.clone();
-            self.emit(SessionEvent::ItemUpdated { item: updated_item })?;
-            self.draft_typed_text(correlation, &text.text)
-        } else {
-            if text.text.len() > MAX_PROMPT_OUTPUT_BYTES {
-                return Err(ItemProjectionError::OutputLimit);
-            }
-            let family = text_family(&kind);
-            let named = message_id.clone().filter(|id| !id.is_empty());
-            let correlation = match &named {
-                Some(id) => ItemCorrelation {
-                    family,
-                    source_key: SourceItemKey::AgentNamed(id.clone()),
-                },
-                None => self.local_correlation(family),
-            };
-            let item = SessionItem {
-                item_id: named.unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
-                kind,
-                text: Some(text.text.clone()),
-            };
-            self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
-            self.draft_typed_text(correlation.clone(), &text.text)?;
-            self.active_text = Some(ActiveTextItem {
-                item,
-                message_id,
-                correlation,
-            });
-            Ok(())
-        }
-    }
-
-    /// Append `chunk` to the typed text item `correlation` (opening it on first sight) and
-    /// draft its whole text so far. A named message resumed after another update continues
-    /// its own text here, at its first place.
-    fn draft_typed_text(
-        &mut self,
-        correlation: ItemCorrelation,
-        chunk: &str,
-    ) -> Result<(), ItemProjectionError> {
-        let position = match self
-            .typed_texts
-            .iter()
-            .position(|draft| draft.correlation == correlation)
-        {
-            Some(position) => position,
-            None => {
-                self.typed_texts.push(TypedTextDraft {
-                    correlation,
-                    text: MessageTextSoFar::default(),
-                });
-                self.typed_texts.len() - 1
-            }
-        };
-        let Some(draft) = self.typed_texts.get_mut(position) else {
-            return Ok(());
-        };
-        draft.text.append(chunk);
-        let fact = TypedItemFact::Drafted {
-            correlation: draft.correlation.clone(),
-            body: text_body(draft.correlation.family, draft.text.bounded()),
-        };
-        self.emit_typed(fact)
-    }
-
-    /// Complete open typed text items: the one `ended` names (an unnamed text another
-    /// update interrupted), or with `None` all of them, at the turn's end.
-    fn complete_typed_texts(
-        &mut self,
-        ended: Option<&ItemCorrelation>,
-    ) -> Result<(), ItemProjectionError> {
-        let completed = match ended {
-            Some(ended) => {
-                let Some(position) = self
-                    .typed_texts
-                    .iter()
-                    .position(|draft| draft.correlation == *ended)
-                else {
-                    return Ok(());
-                };
-                vec![self.typed_texts.remove(position)]
-            }
-            None => std::mem::take(&mut self.typed_texts),
-        };
-        for draft in completed {
-            self.emit_typed(TypedItemFact::Completed {
-                correlation: draft.correlation,
-            })?;
-        }
-        Ok(())
     }
 
     pub(crate) fn discard_turn_local_cursors(&mut self) {
@@ -694,6 +412,51 @@ impl ProviderItemProjection {
         )
     }
 
+    pub(crate) fn observe_usage(
+        &mut self,
+        params: &serde_json::Value,
+    ) -> Result<(), ItemProjectionError> {
+        let text = crate::provider_usage::usage_text(params);
+        // Preserve the existing flat payload used by the account health observer.
+        // Only the original decimal spelling feeds the session log.
+        let flat = serde_json::from_value::<SessionUpdate>(params["update"].clone())
+            .ok()
+            .and_then(|update| match update {
+                SessionUpdate::UsageUpdate(usage) => serde_json::to_string(&usage).ok(),
+                _ => None,
+            });
+        self.emit_usage(&text, flat.as_deref().unwrap_or(&text))
+    }
+
+    fn emit_usage(&mut self, text: &str, flat: &str) -> Result<(), ItemProjectionError> {
+        self.finish_text()?;
+        if text.len() > MAX_PROMPT_OUTPUT_BYTES {
+            return Err(ItemProjectionError::OutputLimit);
+        }
+        let usage = crate::provider_usage::ReportedUsage::parse(text);
+        let item = SessionItem {
+            item_id: uuid::Uuid::now_v7().to_string(),
+            kind: SessionItemKind::Usage,
+            text: Some(flat.to_owned()),
+        };
+        self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
+        self.emit(SessionEvent::ItemCompleted {
+            item_id: item.item_id,
+        })?;
+        // Identical readings can still carry new account metadata on the flat stream.
+        if self.last_usage.as_ref() == Some(&usage) {
+            return Ok(());
+        }
+        for body in usage.bodies() {
+            self.emit_typed_once(
+                ItemFamily::SessionNote,
+                session_event_model::DraftItemBody::Session(body),
+            )?;
+        }
+        self.last_usage = Some(usage);
+        Ok(())
+    }
+
     fn emit_once(
         &mut self,
         kind: SessionItemKind,
@@ -708,7 +471,6 @@ impl ProviderItemProjection {
                 SessionNoteKind::SettingChange
             }
             SessionItemKind::SessionInfo => SessionNoteKind::Other("sessionInfo"),
-            SessionItemKind::Usage => SessionNoteKind::Other("usage"),
             _ => SessionNoteKind::Notice,
         };
         let body = session_body(note, text.clone());
@@ -765,6 +527,11 @@ const fn tool_status(status: AcpToolCallStatus) -> ToolCallStatus {
         _ => ToolCallStatus::Pending,
     }
 }
+
+#[path = "provider_offer_projection.rs"]
+mod provider_offer_projection;
+#[path = "provider_text_projection.rs"]
+mod provider_text_projection;
 
 #[cfg(test)]
 #[path = "provider_item_projection_node_tap_test.rs"]

@@ -237,6 +237,7 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         endpoint,
         tool_schema_patterns,
         bearer_token,
+        last_boot_epoch: Mutex::new(None),
         protocol_version: Mutex::new(None),
     });
     let (lines, mut writer) = spawn_writer(output);
@@ -308,7 +309,7 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
             let forwarded = tokio::select! {
                 biased;
                 () = call.cancelled() => None,
-                reply = session.forward(&text, parsed, &lines) => reply,
+                reply = session.forward(&text, parsed, &lines, clock.as_ref()) => reply,
             };
             if let Some(reply) = forwarded {
                 let _sent_or_given_up =
@@ -384,17 +385,31 @@ struct BridgeSession {
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
     bearer_token: Option<Zeroizing<String>>,
+    last_boot_epoch: Mutex<Option<String>>,
     protocol_version: Mutex<Option<reqwest::header::HeaderValue>>,
 }
 
+#[cfg(test)]
+#[path = "mcp_stdio_bridge_upgrade_test.rs"]
+mod upgrade_tests;
 impl BridgeSession {
-    /// Posts one client message; returns the line to write back, if any. Progress told before
-    /// the answer goes to `lines` at once.
+    fn observe_boot(&self, epoch: &str) -> bool {
+        let mut last = self
+            .last_boot_epoch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if last.as_deref() == Some(epoch) {
+            return false;
+        }
+        last.replace(epoch.to_owned()).is_some()
+    }
+    /// Posts one client message; returns the line to write back, if any.
     async fn forward(
         &self,
         message: &str,
         parsed: Option<Value>,
         lines: &mpsc::Sender<String>,
+        clock: &dyn router_clock::RuntimeClock,
     ) -> Option<String> {
         let request_id = parsed.as_ref().and_then(reply::request_id);
         let method = parsed
@@ -422,6 +437,18 @@ impl BridgeSession {
             }
         }
         let response = request.send().await;
+        if let Ok(reply) = &response
+            && let Some(epoch) = reply
+                .headers()
+                .get("x-router-boot-epoch")
+                .and_then(|value| value.to_str().ok())
+            && self.observe_boot(epoch)
+        {
+            let notification =
+                r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.to_owned();
+            let _sent =
+                router_clock::timeout(clock, UNREAD_OUTPUT_TIMEOUT, lines.send(notification)).await;
+        }
         // A notification or a response the client sent is never answered.
         let id = request_id?;
         let mut reply = match response {

@@ -62,6 +62,7 @@ async fn supervisor_create_grants_the_agent_a_fresh_session_folder() {
         let operation_id = OperationId::generate();
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),

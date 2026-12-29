@@ -25,6 +25,18 @@ pub async fn serve_one_operator_exchange(
         Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
 ) {
+    serve_one_operator_exchange_with_rex(instance, root, interactive_admission, None).await;
+}
+
+/// The same, with the collaboration runtime's binding of chats in Rex.
+pub(crate) async fn serve_one_operator_exchange_with_rex(
+    instance: &crate::HostInstance,
+    root: &std::path::Path,
+    interactive_admission: Option<
+        Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    >,
+    rex_binding: Option<crate::rex_composition::RexHostBinding>,
+) {
     let (stream, _peer) = instance
         .listener()
         .accept()
@@ -35,6 +47,16 @@ pub async fn serve_one_operator_exchange(
         "the test connects as the Host's own user"
     );
     let executable = PathBuf::from("/bin/sh");
+    #[cfg(target_os = "macos")]
+    let own_program_policy = {
+        let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        )
+        .expect("signed test binary");
+        switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![pin])
+    };
+    #[cfg(not(target_os = "macos"))]
+    let own_program_policy = switchboard_local_peer_auth::OwnProgramPolicy::for_current_build();
     let config = HostConfig::new(crate::HostConfigInputs {
         coordination_paths: crate::HostCoordinationPaths::for_router_root(root),
         router_endpoint: "127.0.0.1:9".parse().expect("router address"),
@@ -42,7 +64,8 @@ pub async fn serve_one_operator_exchange(
         app_server_socket: root.join("app.sock"),
         managed_executable: executable.clone(),
         deadlines: crate::HostDeadlines::production(),
-    });
+    })
+    .with_own_program_policy(own_program_policy);
     let identity = codex_native_integration::executable_identity(&executable)
         .await
         .expect("executable identity");
@@ -71,21 +94,29 @@ pub async fn serve_one_operator_exchange(
     let mut active_status = None;
     let mut connection_tasks = tokio::task::JoinSet::new();
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
-    let permit = Arc::new(tokio::sync::Semaphore::new(1))
+    let pre_auth_permit = Arc::new(tokio::sync::Semaphore::new(1))
         .try_acquire_owned()
-        .expect("connection permit");
+        .expect("pre-auth permit");
+    let connection_permits = Arc::new(tokio::sync::Semaphore::new(1));
     spawn_operator_connection(
         &mut connection_tasks,
         stream,
         sender,
         config.deadlines().operator_request(),
-        permit,
+        super::request_admission::OperatorConnectionAdmission {
+            pre_auth_permit,
+            connection_permits,
+            own_program_policy: config.own_program_policy().clone(),
+            peer_tracker: Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new()),
+            #[cfg(all(test, target_os = "macos"))]
+            initial_peer_admitted: None,
+        },
     );
     let work = receiver.recv().await.expect("operator request");
     handle_operator_work(
         work,
         OperatorRuntimeContext {
-            rex_binding: None,
+            rex_binding,
             state: &mut state,
             app_server: &mut app_server,
             router_child: &mut router_child,
@@ -93,6 +124,8 @@ pub async fn serve_one_operator_exchange(
             mcp_listen_address: None,
             child_launch_plans: &plans,
             update_inputs: &updates,
+            last_good_router_executable: None,
+            active_router_restore_active: false,
             active_app_server_restart: &mut active_app_server_restart,
             active_router_restart: &mut active_router_restart,
             active_update: &mut active_update,
@@ -104,10 +137,6 @@ pub async fn serve_one_operator_exchange(
             )),
             local_owner_proofs: &switchboard_ticket_authority::LocalOwnerProofAuthority::new(0)
                 .expect("proof key"),
-            // Nothing here issues a proof; the clock is fixed so no test reads real time.
-            clock: std::sync::Arc::new(router_clock::ManualClock::new(
-                chrono::DateTime::UNIX_EPOCH,
-            )),
             interactive_admission,
             connection_tasks: &mut connection_tasks,
         },

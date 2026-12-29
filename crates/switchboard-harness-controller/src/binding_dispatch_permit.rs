@@ -34,6 +34,7 @@ pub struct BindingUncertainty {
 
 pub(crate) struct LiveDispatchConflict {
     pub operation: OperationId,
+    pub is_close: bool,
     pub wait_for_eligibility: bool,
 }
 
@@ -90,6 +91,7 @@ impl BindingUncertainty {
     pub(crate) fn preserve_residual(
         &self,
         operation: &OperationId,
+        kind: Option<ProviderOperationKind>,
         target: Option<SessionRef>,
         observed: Result<Option<ProviderOperationRecord>, SessionStoreError>,
     ) {
@@ -97,7 +99,9 @@ impl BindingUncertainty {
             Ok(Some(row)) => self.refresh_durable_row(&row, None),
             Ok(None) => {}
             Err(_) => {
-                if let Some(record) = self.outcomes.get() {
+                if kind.is_none_or(ProviderOperationKind::unknown_outcome_blocks)
+                    && let Some(record) = self.outcomes.get()
+                {
                     lock(record).record_unknown(operation.clone(), target, UnknownRecovery::Blocks);
                     self.eligibility_changed();
                 }
@@ -203,12 +207,15 @@ impl BindingOutcomes {
         row: &ProviderOperationRecord,
         recovery: Option<UnknownRecovery>,
     ) {
+        if !row.operation_kind.unknown_outcome_blocks() {
+            self.record_reconciled(row.operation_id.clone());
+            return;
+        }
         let account = self
             .create_accounts
             .get(&row.operation_id)
             .copied()
             .or(row.antigravity_account_id);
-        let scope = OperationScope::for_target(row.target.as_ref(), account);
         let outcome = if row.effect != ProviderOperationEffect::Unknown {
             DurableOutcome::Known
         } else if row.stage == ProviderOperationStage::Terminal
@@ -219,7 +226,6 @@ impl BindingOutcomes {
             DurableOutcome::Unknown
         };
         if !apply_durable_row_reconciliation(
-            &scope,
             row.operation_kind == ProviderOperationKind::ConversationPrompt,
             outcome,
         ) {
@@ -248,27 +254,34 @@ impl BindingOutcomes {
         self.record_reconciled(row.operation_id.clone());
         self.record_scoped_unknown(
             row.operation_id.clone(),
+            row.operation_kind,
             row.target.clone(),
             account,
             recovery,
         );
     }
 
+    /// The unknown outcome of work on a session. A create has none and is never recorded.
     pub(crate) fn record_unknown(
         &mut self,
         operation: OperationId,
         target: Option<SessionRef>,
         recovery: UnknownRecovery,
     ) {
-        self.record_scoped_unknown(operation, target, None, recovery);
+        let kind = ProviderOperationKind::ConversationPrompt;
+        self.record_scoped_unknown(operation, kind, target, None, recovery);
     }
     pub(crate) fn record_scoped_unknown(
         &mut self,
         operation: OperationId,
+        kind: ProviderOperationKind,
         target: Option<SessionRef>,
         account: Option<Uuid>,
         recovery: UnknownRecovery,
     ) {
+        if !kind.unknown_outcome_blocks() {
+            return;
+        }
         if recovery != UnknownRecovery::Blocks
             && let Some(target) = &target
         {

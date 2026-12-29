@@ -52,7 +52,14 @@ pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCade
 mod invalidated_scopes;
 mod session_model_ledger;
 mod session_warm_cell;
+mod terminal_claude_warm;
+pub use terminal_claude_warm::{
+    TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
+    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmWriteOutcome,
+};
+mod warm_history;
 mod warm_ports;
+pub use warm_ports::WarmHistory;
 
 use invalidated_scopes::InvalidatedScopes;
 pub use session_model_ledger::{SessionModelLedger, confirmed_session_model};
@@ -60,7 +67,7 @@ use session_warm_cell::SessionWarmCell;
 pub use warm_ports::{
     ResolvedSessionWarmPolicy, WarmChangeNotice, WarmChangeScope, WarmHarness, WarmModelFence,
     WarmPolicyLookup, WarmPolicyResolveFuture, WarmPolicyResolver, WarmPromptFuture,
-    WarmPromptRefused, WarmPromptSubmitter, WarmRun, WarmSessionScope,
+    WarmPromptRefusalReason, WarmPromptSubmitter, WarmRun, WarmSessionScope,
 };
 
 /// Runtime owner driving cache-warm timers, bounded Central lookups, and fenced submissions
@@ -100,6 +107,7 @@ struct WarmInner {
     stopped: AtomicBool,
     sessions: StdMutex<WarmSessionsState>,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
+    history_tail: StdMutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl ProviderCacheWarmRuntime {
@@ -178,13 +186,23 @@ impl ProviderCacheWarmRuntime {
                 stopped: AtomicBool::new(false),
                 sessions: StdMutex::new(WarmSessionsState::default()),
                 tasks: StdMutex::new(Vec::new()),
+                history_tail: StdMutex::default(),
             }),
         })
     }
 
     /// Installs the Central policy resolver once the Central message link starts.
     pub fn install_policy_resolver(&self, resolver: Arc<dyn WarmPolicyResolver>) {
-        let _ = self.inner.policy_resolver.set(resolver);
+        if self.inner.policy_resolver.set(resolver).is_ok() {
+            let pending = lock(&self.inner.sessions)
+                .sessions
+                .iter()
+                .map(|(id, cell)| (id.clone(), lock(cell).run))
+                .collect::<Vec<_>>();
+            for (id, run) in pending {
+                self.inner.restore_history(&id, run);
+            }
+        }
     }
 
     /// Invalidates cached policy to `Stale` and triggers a coalesced refresh only for
@@ -244,6 +262,7 @@ impl ProviderCacheWarmRuntime {
             }
             None
         });
+        inner.restore_history(session_id, run);
         if let Some(Some((run, epoch, cancel))) = refresh {
             inner.spawn_policy_resolve(session_id.to_owned(), run, epoch, cancel);
         }
@@ -323,6 +342,7 @@ impl ProviderCacheWarmRuntime {
             SessionEvent::TurnEnded { .. } => {
                 let at = machine_instant(inner.clock.as_ref());
                 let lookup = inner.cell_for_run(session_id, run, |cell| {
+                    inner.save_real_end(session_id, cell, managed_mode);
                     if managed_mode {
                         cell.disarm();
                         let epoch = cell.managed.turn_ended(at)?;
@@ -502,7 +522,8 @@ fn machine_instant(clock: &dyn RuntimeClock) -> MonotonicInstant {
     MonotonicInstant::from_elapsed(
         clock
             .monotonic_now()
-            .saturating_duration_since(ClockInstant::ZERO),
+            .saturating_duration_since(ClockInstant::ZERO)
+            .saturating_add(warm_history::HISTORY_WINDOW),
     )
 }
 

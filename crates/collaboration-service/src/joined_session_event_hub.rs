@@ -120,6 +120,33 @@ impl JoinedSessionEventHub {
         self.hub.subscribe_typed_items_live(&session).await
     }
 
+    pub async fn fork_message_id(
+        &self,
+        session: SessionRef,
+        item: &switchboard_session_payloads::ItemId,
+    ) -> Option<String> {
+        self.check_managed_visibility(&session).await.ok()?;
+        let key = switchboard_session_events::session_log_key(&session);
+        if let Ok(Some(correlation)) = self.hub.typed_item_correlation_live(&session, item).await
+            && matches!(
+                correlation.family,
+                session_event_model::ItemFamily::AgentMessage
+                    | session_event_model::ItemFamily::AgentThought
+                    | session_event_model::ItemFamily::UserMessage
+            )
+            && let session_event_model::SourceItemKey::AgentNamed(id) = correlation.source_key
+            && !id.trim().is_empty()
+        {
+            return Some(id);
+        }
+        self.hub
+            .session_log()?
+            .item_agent_message_id(&key, item)
+            .await
+            .ok()
+            .flatten()
+            .filter(|id| !id.trim().is_empty())
+    }
     pub async fn typed_item_correlation(
         &self,
         session: SessionRef,

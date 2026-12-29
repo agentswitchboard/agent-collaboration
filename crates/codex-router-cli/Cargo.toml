@@ -28,6 +28,7 @@ workspace = true
 
 [dependencies]
 switchboard-harness-baseline.workspace = true
+switchboard-agent-skill.workspace = true
 switchboard-harness-setup.workspace = true
 codex-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true

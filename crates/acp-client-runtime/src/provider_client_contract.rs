@@ -274,6 +274,12 @@ pub enum ExternalProviderRuntimeError {
         code: i64,
         correlation_id: ProviderErrorCorrelationId,
     },
+    #[error("{explanation} (ACP code {code})")]
+    Recognized {
+        code: i64,
+        correlation_id: ProviderErrorCorrelationId,
+        explanation: &'static str,
+    },
     #[error("provider rejected the ACP operation (ACP code {code})")]
     ProviderRejected {
         code: i64,

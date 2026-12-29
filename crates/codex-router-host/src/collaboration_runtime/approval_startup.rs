@@ -6,26 +6,27 @@ use std::sync::{
 };
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
+use codex_acp_adapter::{CodexApprovalAttachment, CodexApprovalHarness};
 use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalWaitForceCallbacks,
-    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogClose, WaitLogLink,
-    WaitLogOpen,
+    ApprovalWaitLogPort, ClockApprovalIdMint, SessionOwnerApprovalBindings, WaitForceOutcome,
+    WaitLogClose, WaitLogLink, WaitLogOpen,
 };
 use switchboard_approval_ports::{
-    ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
-    approval_value_builders,
+    ApprovalCustodyPort, ApprovalHarnessPort, ReplySubmissionOutcome, SessionBindingCustodyPort,
+    SessionOwnerApprovalValues, StartedReplySubmission, UnstartedWaitRelease,
+    WaitBindingRevocation, WaitReleaseOutcome, WaitingRequestId, approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
-use switchboard_session_events::{
-    ApprovalWaitRecord, SessionLogCommitFailure, SessionLogEventRefusal, SessionLogWriter,
-};
+use switchboard_session_events::{ApprovalWaitRecord, SessionLogCommitFailure, SessionLogWriter};
 use switchboard_session_registration::ApprovalSessionRecord;
 use tokio_util::task::TaskTracker;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
 pub struct ComposedApprovalCore {
+    pub codex_attachment: CodexApprovalAttachment,
     pub link_bridge: ApprovalLinkBridge,
     pub acp_attachment: AcpApprovalCustodyAttachment,
     pub session_binding_port:
@@ -33,10 +34,45 @@ pub struct ComposedApprovalCore {
     pub owner_values: Arc<SessionOwnerApprovalValues>,
 }
 
+#[derive(Clone)]
+struct ApprovalHarnesses {
+    acp: Arc<AcpApprovalHarness>,
+    codex: Arc<CodexApprovalHarness>,
+}
+
+impl ApprovalHarnesses {
+    fn owner(&self, wait: &WaitingRequestId) -> &dyn ApprovalHarnessPort {
+        if self.codex.owns_wait(wait) {
+            self.codex.as_ref()
+        } else {
+            self.acp.as_ref()
+        }
+    }
+}
+
+impl ApprovalHarnessPort for ApprovalHarnesses {
+    fn submit_started_reply(&self, submission: StartedReplySubmission) -> ReplySubmissionOutcome {
+        self.owner(submission.waiting_request())
+            .submit_started_reply(submission)
+    }
+
+    fn revoke_wait_binding(&self, revocation: WaitBindingRevocation) {
+        self.owner(revocation.waiting_request())
+            .revoke_wait_binding(revocation);
+    }
+
+    fn release_unstarted_wait(&self, release: UnstartedWaitRelease) -> WaitReleaseOutcome {
+        self.owner(release.waiting_request())
+            .release_unstarted_wait(release)
+    }
+}
+
 /// Approval custody's session-log work as the Host owns it: every force and close runs as one
 /// of its tasks, and a clean stop finishes them all before the session log stops.
 #[derive(Clone, Default)]
 pub struct ApprovalLogEffects {
+    // Custody outlives live publication. Only an active log effect may retain the hub and its store.
+    live_hub: Weak<switchboard_session_events::ProviderSessionEventHub>,
     tasks: TaskTracker,
     custody: Arc<OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>>,
     closes: Arc<UnsavedCloses>,
@@ -71,6 +107,13 @@ pub(crate) struct ApprovalClosesNotSaved {
 }
 
 impl ApprovalLogEffects {
+    pub(super) fn with_live_hub(
+        mut self,
+        hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
+    ) -> Self {
+        self.live_hub = hub.as_ref().map(Arc::downgrade).unwrap_or_default();
+        self
+    }
     /// Runs one force or close as a task the Host waits for; never a detached task.
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         self.tasks.spawn(task);
@@ -83,13 +126,16 @@ impl ApprovalLogEffects {
     pub(crate) fn save_wait_close(&self, session_log: Arc<SessionLogWriter>, close: WaitLogClose) {
         let custody = self.custody();
         let closes = Arc::clone(&self.closes);
+        let hub = self.live_hub.upgrade();
         self.spawn(async move {
             let record = wait_record(close.private_ref.to_string(), &close.link);
             let kept_for_retry = match session_log.record_wait_closed(record).await {
-                Ok(()) => return,
-                // A retry after an uncertain save that did land is refused as no longer open,
-                // so a close is never saved twice; the wait is closed.
-                Err(SessionLogCommitFailure::Refused(SessionLogEventRefusal::WaitNotOpen)) => {
+                Ok(key) => {
+                    if let Some(hub) = hub
+                        && let Some(board) = key.as_ref().and_then(switchboard_session_events::hub_session_for_log_key)
+                    {
+                        hub.mark_approval_wait_closed(&board, &close.private_ref.to_string()).await;
+                    }
                     return;
                 }
                 // Not saved (busy, full, still recovering): custody keeps the close and asks
@@ -172,7 +218,9 @@ pub fn compose_approval_core(
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
+    let owner_values = Arc::new(owner_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
+    let codex = Arc::new(CodexApprovalHarness::new(harness_values.clone()));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
     let wait_log = Arc::new(SessionLogApprovalWaits {
@@ -182,7 +230,10 @@ pub fn compose_approval_core(
 
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
-        (*harness).clone(),
+        ApprovalHarnesses {
+            acp: harness.clone(),
+            codex: codex.clone(),
+        },
         link_bridge.clone(),
         session_record,
         id_mint,
@@ -197,14 +248,34 @@ pub fn compose_approval_core(
         .attach_custody(Arc::downgrade(&force_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
+    let register = codex.clone();
+    let retire = codex.clone();
+    let bindings = SessionOwnerApprovalBindings::new(
+        custody.clone(),
+        owner_values.clone(),
+        clock.clone(),
+        move |thread, binding| register.register_binding(thread, binding),
+        move |thread, binding| retire.retire_binding(thread, binding),
+    );
+    let closing = bindings.clone();
+    let codex_attachment = CodexApprovalAttachment::new(
+        codex,
+        custody_port.clone(),
+        clock.clone(),
+        move |session, thread, run| bindings.bind_session_run(session, thread, run),
+        move |session, thread, run| {
+            closing.retire_session_run(session, thread, &run);
+        },
+    );
     let acp_attachment =
         AcpApprovalCustodyAttachment::new(custody_port, harness, harness_values, clock);
 
     ComposedApprovalCore {
+        codex_attachment,
         link_bridge,
         acp_attachment,
         session_binding_port: custody,
-        owner_values: Arc::new(owner_values),
+        owner_values,
     }
 }
 
@@ -219,21 +290,29 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
     fn force_wait_open(&self, open: WaitLogOpen<SessionRef>) {
         let session_log = Arc::clone(&self.session_log);
         let custody = self.log_effects.custody();
+        let hub = self.log_effects.live_hub.upgrade();
         let board = collaboration_protocol::ProviderIdentity::session_to_board(&open.session);
         self.log_effects.spawn(async move {
             let outcome = match board {
-                Ok(board) => session_log
+                Ok(board) => match session_log
                     .force_wait_open(
                         switchboard_session_events::session_log_input(&board),
                         wait_record(open.private_ref.to_string(), &open.link),
                         open.router_run.to_string(),
                     )
                     .await
-                    .map_or(WaitForceOutcome::NotSaved, |event_id| {
+                {
+                    Err(_) => WaitForceOutcome::NotSaved,
+                    Ok(event_id) => {
+                        if let Some(hub) = hub {
+                            hub.mark_approval_wait_opened(&board, open.private_ref.to_string())
+                                .await;
+                        }
                         WaitForceOutcome::Forced {
                             durable_ref: event_id.as_str().to_owned(),
                         }
-                    }),
+                    }
+                },
                 Err(_) => WaitForceOutcome::NotSaved,
             };
             if let Some(custody) = custody.and_then(|custody| custody.upgrade()) {

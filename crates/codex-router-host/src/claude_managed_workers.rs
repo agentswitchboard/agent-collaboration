@@ -27,14 +27,7 @@ pub(crate) async fn qualified(
     let prepared =
         acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
             .await;
-    match &prepared.qualification {
-        Ok(identity) => tracing::info!(
-            node = %identity.node.display(), node_version = %identity.node_version,
-            library = %identity.library.display(), sdk = %identity.sdk.display(),
-            "qualified Claude ACP metadata launch"
-        ),
-        Err(reason) => tracing::debug!(?reason, "Claude skill metadata launch is unqualified"),
-    }
+    crate::claude_launch_log::log_claude_launch_qualification(&prepared.qualification);
     let mut behavior = acp_provider_adapters::ClaudeAcpBehavior::new(prepared.skill_source);
     if let Some(personal) = personal.cloned() {
         behavior =

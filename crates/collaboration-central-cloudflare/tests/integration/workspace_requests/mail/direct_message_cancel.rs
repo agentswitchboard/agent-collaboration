@@ -42,6 +42,8 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
         panic!("send refused: {answer:?}")
     };
     let mark = fleet_mail::message_deadline::direct_receipt_mark(sent_at, sent_at).unwrap();
+    let notice_mark =
+        fleet_mail::message_deadline::direct_still_waiting_mark(sent_at, sent_at).unwrap();
     let deadline = runtime
         .statement_host()
         .read(Statement {
@@ -51,7 +53,7 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
         .await
         .unwrap();
     let deadline: chrono::DateTime<chrono::Utc> = row_text(&deadline.rows[0][0]).parse().unwrap();
-    assert_eq!(deadline, sent_at + chrono::Duration::minutes(15));
+    assert_eq!(deadline, sent_at + chrono::Duration::days(7));
     let state = || async {
         runtime
             .statement_host()
@@ -69,12 +71,12 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
             .control::<Option<i64>>("raw-alarm-time", &())
             .await
             .unwrap(),
-        Some(mark.timestamp_millis()),
-        "the accept arms the Durable Object alarm at the cancel mark"
+        Some(notice_mark.timestamp_millis()),
+        "the accept arms the Durable Object alarm at the still-waiting mark"
     );
 
     fixture.clock.0.store(
-        (mark - chrono::Duration::minutes(1)).timestamp_millis(),
+        (notice_mark - chrono::Duration::minutes(1)).timestamp_millis(),
         Ordering::SeqCst,
     );
     runtime.after_event().await.unwrap();

@@ -65,6 +65,11 @@ impl ChildCommandSpec {
         self
     }
 
+    #[must_use]
+    pub(crate) fn executable(&self) -> &std::path::Path {
+        &self.executable
+    }
+
     /// Adds one explicit environment value required by the child projection.
     #[must_use]
     pub fn with_environment<TKey, TValue>(mut self, key: TKey, value: TValue) -> Self

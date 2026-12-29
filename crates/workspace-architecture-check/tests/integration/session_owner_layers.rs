@@ -57,6 +57,7 @@ pub(super) const SESSION_COMMAND_SERVICE: (&str, &[&str]) = (
     "switchboard-session-command-service",
     &[
         "router-clock",
+        "state-machine-core",
         "switchboard-session-calls",
         // The writer's receipt events, body store and command indexes.
         "switchboard-session-events",

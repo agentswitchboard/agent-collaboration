@@ -1,13 +1,25 @@
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pbkdf2 } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { AcpExchange } from "../../../../verification/fixtures/acp-exchange.ts";
 import { field, textField } from "../../../../verification/exact-json.ts";
+import {
+  fileAppears,
+  startReleaseBarrier,
+} from "../../../../verification/fixtures/release-barrier.ts";
 import { listenForHeldRelease } from "../../../../verification/fixtures/held-release-control.ts";
 import { requireArgument } from "../../../../verification/fixtures/acp-stdio.ts";
 const receipt = requireArgument(2);
 const compactCase = process.argv[3] ?? "manual";
-const lifecycleProfile = compactCase === "lifecycle";
+const autoFallback =
+  compactCase === "claude-offers"
+    ? "acceptEdits"
+    : compactCase === "antigravity-offers"
+      ? "default"
+      : undefined;
+const clientOffers = compactCase === "client-offers" || autoFallback !== undefined;
+const dailyCommands = clientOffers || compactCase === "daily-commands";
+const lifecycleProfile = compactCase === "lifecycle" || dailyCommands;
 const primaryEnter = [
   "primary-enter",
   "primary-enter-select",
@@ -32,8 +44,16 @@ await agent.initialize("behavior-fixture", {
   agentCapabilities: {
     loadSession: true,
     ...(lifecycleProfile ? { sessionCapabilities: { resume: {}, close: {} } } : {}),
+    ...(process.env.BEHAVIOR_MCP_HTTP === "1" ? { mcpCapabilities: { http: true } } : {}),
+    ...(dailyCommands
+      ? {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, close: {}, fork: {}, additionalDirectories: {} },
+        }
+      : {}),
     promptCapabilities: {
       image: true,
+      ...(clientOffers && compactCase !== "claude-offers" ? { embeddedContext: true } : {}),
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),
     },
     _meta: { steering: { supported: true } },
@@ -50,6 +70,22 @@ if (requiresConnectionAuthentication) {
 }
 let sequence = 0;
 let held: Record<string, unknown> | undefined;
+/** Checks a large image byte by byte and names only its size, to keep the receipt small. */
+function withoutLargeImageBytes(prompt: unknown): unknown {
+  if (!Array.isArray(prompt)) return prompt;
+  const image = field(prompt[1], "data");
+  if (typeof image !== "string" || image.length <= 1024) return prompt;
+  const bytes = Buffer.from(image, "base64");
+  const expected = Buffer.alloc(10 * 1024 * 1024);
+  expected.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!bytes.equals(expected)) throw new Error("unexpected attachment bytes");
+  return [
+    prompt[0],
+    { type: field(prompt[1], "type"), verifiedBytes: bytes.length },
+    ...prompt.slice(2),
+  ];
+}
+
 function recordReleaseDiagnostic(
   event: string,
   details: Readonly<Record<string, unknown>> = {},
@@ -69,7 +105,36 @@ interface KnownFixtureSession {
   phase: "open" | "closed";
   readonly history: RecordedMessage[];
 }
+const persistSessions = process.env.BEHAVIOR_PERSIST_SESSIONS === "1";
+const persistedSessionsPath = `${receipt}.sessions.json`;
 const knownSessions = new Map<string, KnownFixtureSession>();
+if (persistSessions && existsSync(persistedSessionsPath)) {
+  const saved = JSON.parse(readFileSync(persistedSessionsPath, "utf8")) as {
+    sequence: number;
+    sessions: Record<string, KnownFixtureSession>;
+  };
+  sequence = saved.sequence;
+  for (const [id, entry] of Object.entries(saved.sessions)) knownSessions.set(id, entry);
+}
+function saveKnownSessions(): void {
+  if (!persistSessions) return;
+  writeFileSync(
+    persistedSessionsPath,
+    JSON.stringify({ sequence, sessions: Object.fromEntries(knownSessions) }),
+  );
+}
+function publishOffers(sessionId: string): void {
+  publishUpdate(
+    {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "review", description: "Review (skill)" },
+        ...(clientOffers ? [{ name: "run", description: "Run (project)" }] : []),
+      ],
+    },
+    sessionId,
+  );
+}
 function readSessionText(params: unknown, name: string): string | undefined {
   try {
     const value = textField(params, name);
@@ -95,6 +160,7 @@ function publishUpdate(update: Readonly<Record<string, unknown>>, sessionId: str
     const session = knownSessions.get(sessionId);
     if (session === undefined) throw new Error("observed message has no known Session");
     session.history.push({ sessionUpdate, content: update.content });
+    saveKnownSessions();
   }
   agent.update(update, sessionId);
 }
@@ -142,6 +208,9 @@ function savePrimaryEnterState(): void {
       }),
     );
 }
+let updatedCatalogue = false;
+let clientMode = autoFallback ?? "agent";
+const offeredModes = autoFallback ? ["auto", "plan", autoFallback] : ["agent", "ask", "plan"];
 function settingsOptions(): unknown[] {
   return [
     {
@@ -150,9 +219,12 @@ function settingsOptions(): unknown[] {
       category: "model",
       type: "select",
       currentValue: currentModel,
-      options: (compactCase === "model-catalog" ? ["old", "new", "rejected"] : ["old", "new"]).map(
-        (value) => ({ value, name: value }),
-      ),
+      options: (clientOffers && updatedCatalogue
+        ? ["old", "new", "redirect"]
+        : compactCase === "model-catalog"
+          ? ["old", "new", "rejected"]
+          : ["old", "new"]
+      ).map((value) => ({ value, name: value })),
     },
     {
       id: "effort",
@@ -162,14 +234,28 @@ function settingsOptions(): unknown[] {
       currentValue: currentEffort,
       options: (compactCase === "primary-enter-select" && currentModel === "new"
         ? ["low"]
-        : primaryEnter || currentModel === "new"
-          ? ["low", "high"]
-          : ["low"]
+        : clientOffers && currentModel === "new"
+          ? ["low", "medium", "high"]
+          : primaryEnter || currentModel === "new" || (clientOffers && currentEffort === "high")
+            ? ["low", "high"]
+            : ["low"]
       ).map((value) => ({
         value,
         name: value,
       })),
     },
+    ...(clientOffers
+      ? [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: clientMode,
+            options: offeredModes.map((value) => ({ value, name: value })),
+          },
+        ]
+      : []),
   ];
 }
 function queueReleasePoolContention(): void {
@@ -209,7 +295,24 @@ for (;;) {
   const request = await agent.readRequest();
   if (!request) break;
   const params = request.params;
-  if (lifecycleProfile && String(request.method).startsWith("session/"))
+  if (dailyCommands && String(request.method).startsWith("session/"))
+    appendFileSync(
+      receipt,
+      `${JSON.stringify({ method: request.method, sessionId: field(params, "sessionId") })}\n`,
+    );
+  if (dailyCommands && request.method === "session/fork") {
+    const parent = knownSessions.get(readSessionText(params, "sessionId") ?? "");
+    if (!parent || parent.cwd !== readSessionText(params, "cwd")) {
+      refuseSessionRequest(request);
+      continue;
+    }
+    sequence += 1;
+    const sessionId = `session-${sequence}`;
+    knownSessions.set(sessionId, { ...parent, phase: "closed", history: [...parent.history] });
+    agent.respond(request, { sessionId });
+    continue;
+  }
+  if (lifecycleProfile && !dailyCommands && String(request.method).startsWith("session/"))
     appendFileSync(receipt, `${JSON.stringify(request)}\n`);
   if (
     lifecycleProfile &&
@@ -222,6 +325,14 @@ for (;;) {
     ].includes(String(request.method))
   ) {
     const sessionId = readSessionText(params, "sessionId");
+    if (
+      clientOffers &&
+      sessionId === "session-1" &&
+      !knownSessions.has(sessionId) &&
+      (request.method === "session/load" || request.method === "session/resume")
+    ) {
+      knownSessions.set(sessionId, { cwd: textField(params, "cwd"), phase: "closed", history: [] });
+    }
     const session = sessionId === undefined ? undefined : knownSessions.get(sessionId);
     if (sessionId === undefined || session === undefined) {
       refuseSessionRequest(request);
@@ -230,8 +341,17 @@ for (;;) {
     if (request.method === "session/cancel" || request.method === "session/close") {
       if (held !== undefined && field(held.params, "sessionId") === sessionId)
         finishHeld("cancelled");
+      if (dailyCommands && request.method === "session/close" && session.phase === "closed") {
+        agent.send({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code: -32602, message: "Session not found" },
+        });
+        continue;
+      }
       if (request.method === "session/close") {
         session.phase = "closed";
+        saveKnownSessions();
         agent.respond(request, {});
       }
       continue;
@@ -248,9 +368,11 @@ for (;;) {
         continue;
       }
       session.phase = "open";
+      saveKnownSessions();
       // Replay only this Session's actual messages; replay itself is not new history.
       if (request.method === "session/load") replayRecordedMessages(session, sessionId);
-      agent.respond(request, {});
+      if (clientOffers) publishOffers(sessionId);
+      agent.respond(request, clientOffers ? { configOptions: settingsOptions() } : {});
       continue;
     }
     if (
@@ -348,24 +470,36 @@ for (;;) {
     }
     sequence += 1;
     const sessionId = `session-${sequence}`;
-    if (cwd !== undefined) knownSessions.set(sessionId, { cwd, phase: "open", history: [] });
+    if (cwd !== undefined) {
+      knownSessions.set(sessionId, { cwd, phase: "open", history: [] });
+      saveKnownSessions();
+    }
     savePrimaryEnterState();
     agent.respond(request, {
       sessionId,
-      ...(["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter
+      ...(dailyCommands && autoFallback === undefined
+        ? {
+            modes: {
+              currentModeId: "plan",
+              availableModes: [
+                { id: "plan", name: "Plan" },
+                { id: "acceptEdits", name: "Accept edits" },
+              ],
+            },
+          }
+        : {}),
+      ...(clientOffers ||
+      ["settings", "model-catalog", "held-model-catalog"].includes(compactCase) ||
+      primaryEnter
         ? { configOptions: settingsOptions() }
         : {}),
     });
-    publishUpdate(
-      {
-        sessionUpdate: "available_commands_update",
-        availableCommands: [{ name: "review", description: "Review (skill)" }],
-      },
-      sessionId,
-    );
+    publishOffers(sessionId);
   } else if (
     request.method === "session/set_config_option" &&
-    (["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter)
+    (clientOffers ||
+      ["settings", "model-catalog", "held-model-catalog"].includes(compactCase) ||
+      primaryEnter)
   ) {
     if (!lifecycleProfile) appendFileSync(receipt, `${JSON.stringify(request)}\n`);
     const configId = field(params, "configId");
@@ -378,7 +512,15 @@ for (;;) {
       });
       continue;
     }
-    if (configId === "model" && (value === "old" || value === "new")) {
+    if (clientOffers && configId === "mode" && typeof value === "string") {
+      if (autoFallback !== undefined) clientMode = value === "auto" ? autoFallback : value;
+      else clientMode = value === "plan" ? "ask" : value;
+    } else if (clientOffers && configId === "model" && value === "redirect") {
+      currentModel = "new";
+      currentEffort = "medium";
+    } else if (clientOffers && configId === "effort" && value === "high") {
+      currentEffort = "low";
+    } else if (configId === "model" && (value === "old" || value === "new")) {
       currentModel = value;
       restoreSavedModelEffort(value);
     } else if (
@@ -399,6 +541,29 @@ for (;;) {
     const prompt = field(params, "prompt");
     const first: unknown = Array.isArray(prompt) ? prompt[0] : undefined;
     const text = field(first, "text");
+    if (clientOffers && text === "refresh client catalogue") {
+      updatedCatalogue = true;
+      publishUpdate(
+        { sessionUpdate: "config_option_update", configOptions: settingsOptions() },
+        sessionId,
+      );
+    }
+    if (clientOffers && text === "agent changes all three settings") {
+      currentModel = "old";
+      currentEffort = "high";
+      clientMode = "agent";
+      publishUpdate(
+        { sessionUpdate: "config_option_update", configOptions: settingsOptions() },
+        sessionId,
+      );
+    }
+    if (dailyCommands && text === "verify the attached pair") {
+      const observed = withoutLargeImageBytes(prompt);
+      appendFileSync(
+        receipt,
+        JSON.stringify({ method: "fixture/file-prompt", prompt: observed }) + "\n",
+      );
+    }
     if (lifecycleProfile) {
       if (text === "hold" && held !== undefined) {
         refuseSessionRequest(request);
@@ -476,6 +641,25 @@ for (;;) {
       request,
       text === "/compact" && compactCase === "cancelled" ? "cancelled" : "end_turn",
     );
+    // As Claude does: the command it left running ends, and it answers by itself.
+    if (text === "leave a command in the background") {
+      startReleaseBarrier(receipt);
+      void fileAppears(`${receipt}.command-ends`).then((): void => {
+        publishUpdate(
+          { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FERTIG" } },
+          sessionId,
+        );
+        publishUpdate(
+          {
+            sessionUpdate: "usage_update",
+            used: 1000,
+            size: 200000,
+            _meta: { "_claude/origin": { kind: "task-notification" } },
+          },
+          sessionId,
+        );
+      });
+    }
   } else if (request.method === "session/cancel") {
     if (releaseSocket !== undefined) appendFileSync(receipt, `${JSON.stringify(request)}\n`);
     if (held === undefined) {

@@ -23,6 +23,8 @@ use crate::{
     },
     composite_notice_delivery::CompositeManagedNoticePort,
     composite_wake_delivery::{CompositeWakeDeliveryPort, WakeDeliveryTiers},
+    external_provider_supervisor::NoticeCredentials,
+    saved_session_program::lookup_saved_program,
 };
 
 /// The Codex and Claude Code routes the Host's message router already serves, shared
@@ -35,10 +37,15 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) credentials: NoticeCredentials,
     pub(crate) endpoints: Arc<dyn switchboard_message_custody::handover_notice::AdmittedEndpoint>,
     pub(crate) fallback:
         Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
+    pub(crate) provider_store: Option<
+        std::sync::Weak<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+    >,
+    pub(crate) ownership: Option<Arc<dyn crate::LiveSessionOwnershipCheck>>,
     pub(crate) routes: HostTextRoutes,
     pub(crate) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
     pub(crate) machine_label: MachineLabel,
@@ -46,15 +53,17 @@ pub(crate) struct HostPushDelivery {
     pub(crate) directory:
         Arc<dyn switchboard_message_custody::recipient_sessions::RecipientSessionDirectory>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
+    pub(crate) helper_turn_notifier:
+        Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
 }
 
 impl HostPushDelivery {
     pub(crate) fn notice_port(&self, machine: &MachineId) -> Arc<dyn ManagedNoticePort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
-            Arc::new(ManagedAcpNoticeAdapter::new(
-                supervisor.clone(),
-                machine.clone(),
-            )) as Arc<dyn ManagedNoticePort>
+            Arc::new(
+                ManagedAcpNoticeAdapter::new(supervisor.clone(), machine.clone())
+                    .with_helper_turn_notifier(self.helper_turn_notifier.clone()),
+            ) as Arc<dyn ManagedNoticePort>
         });
         Arc::new(
             CompositeManagedNoticePort::new(
@@ -67,6 +76,7 @@ impl HostPushDelivery {
                 )),
                 Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
             )
+            .with_saved_program(lookup_saved_program(self.credentials.clone()))
             .with_endpoints(self.endpoints.clone())
             .with_fallback(self.fallback.clone()),
         )
@@ -99,6 +109,7 @@ impl HostPushDelivery {
                     ),
                 },
             )
+            .with_saved_program(lookup_saved_program(self.credentials.clone()))
             .with_fallback(self.fallback.clone()),
         )
     }
@@ -116,3 +127,7 @@ impl HostPushDelivery {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "host_push_delivery_test.rs"]
+mod tests;

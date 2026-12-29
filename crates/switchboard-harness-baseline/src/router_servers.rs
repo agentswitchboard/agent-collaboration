@@ -156,7 +156,7 @@ fn path_of(url: &str) -> Option<&str> {
 }
 
 /// A Router on this Mac serves its tools below `/mcp` on a loopback address.
-pub(crate) fn is_router_address_of_this_mac(url: &str) -> bool {
+pub fn is_router_address_of_this_mac(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };

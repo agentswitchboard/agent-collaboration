@@ -255,7 +255,7 @@ async fn only_a_success_of_its_own_session_retries_a_persistently_failed_claim()
 
 /// The writer publishes progress before it answers a save. Inspect it once
 /// before starting the listener so a missing wake fails at the save boundary.
-async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
+pub(super) async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
     tokio::select! {
         biased;
         ready = rig.writer.recording_wakes() => ready,
@@ -265,12 +265,16 @@ async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey>
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_sessions_stalled_save_releases_the_waiting_queue_when_it_finishes() {
-    cross_session_save(Duration::from_millis(251), true).await;
+    cross_session_save(
+        switchboard_session_events::FORCE_STALL_ALLOWANCE + Duration::from_millis(1),
+        true,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_sessions_on_time_save_does_not_block_or_retry_the_queue() {
-    cross_session_save(Duration::from_millis(250), false).await;
+    cross_session_save(switchboard_session_events::FORCE_STALL_ALLOWANCE, false).await;
 }
 
 async fn cross_session_save(elapsed: Duration, stalled: bool) {
@@ -308,8 +312,16 @@ async fn cross_session_save(elapsed: Duration, stalled: bool) {
         reached = at_commit => reached.expect("other session reached commit"),
     }
     rig.clock.advance(elapsed).expect("advance");
-    let live = rig.agent.hold_next_live_state();
+    // Both cases observe the ending. Only the on-time save permits the
+    // subsequent dispatch read before the other session finishes saving.
+    let ending = rig.agent.hold_next_live_state();
     let mut end = std::pin::pin!(rig.end_turn(&session));
+    tokio::select! {
+        _ = &mut end => panic!("turn end skipped the cancellation check"),
+        () = ending.arrived() => {}
+    }
+    let live = rig.agent.hold_next_live_state();
+    ending.release();
     if stalled {
         assert_eq!(
             rig.writer.recording_health(&session.key),
@@ -499,88 +511,5 @@ async fn early_recovery_wakes_a_failed_list_read() {
     .await;
 }
 
-#[tokio::test]
-async fn recording_wake_before_outside_stop_event_parks_the_queue() {
-    let rig = Rig::open().await;
-    let session = rig.add_session("wake-first", Some(&workspace(1))).await;
-    rig.agent.begin_turn(turn("outside"));
-    let id = enqueue(&rig, &session, "wait").await;
-    fall_behind(&rig, &session).await;
-    rig.service.dispatch_waiting(&session.key).await;
-    rig.agent.begin_external_stop();
-    let ended = rig.agent.end_turn().expect("outside");
-    save_title(&rig, &session).await.expect("repaired");
-    assert_eq!(
-        pending_wakes(&rig).await,
-        std::slice::from_ref(&session.key)
-    );
-    let watches = Watches::start(&rig);
-    for _ in 0..1000 {
-        if rig
-            .waiting(&session)
-            .await
-            .iter()
-            .all(|entry| entry.state == WaitingState::Paused)
-        {
-            break;
-        }
-    }
-    watches.close().await;
-    let held = rig.waiting(&session).await;
-    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
-    assert!(matches!(held.as_slice(), [e] if e.state == WaitingState::Paused && e.version == 2));
-    rig.service.turn_ended(&session.key, &ended).await;
-    assert_eq!(rig.waiting(&session).await, held);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn turn_ending_while_the_watch_checks_for_a_log_runs_the_next_prompt() {
-    let (signal, subscribed) = tokio::sync::oneshot::channel();
-    let (release, resume) = mpsc::channel();
-    let rig = Rig::open_with_steps(Arc::new(HeldStep {
-        step: switchboard_session_command_service::CommandStep::TurnEndSubscribed,
-        reached: Mutex::new(Some(signal)),
-        resume: Mutex::new(resume),
-    }))
-    .await;
-    let session = rig.add_session("watch", Some(&workspace(1))).await;
-    let busy = turn("busy");
-    rig.agent.begin_turn(busy.clone());
-    let started = rig
-        .writer
-        .new_event(SessionLogEventPayload::TurnStarted { turn_id: busy });
-    rig.writer
-        .commit_events(session.key.clone(), None, vec![started])
-        .await
-        .expect("start");
-    let first = enqueue(&rig, &session, "first").await;
-    let second = enqueue(&rig, &session, "second").await;
-    let watches = Watches::start(&rig);
-    watches.sender.watch(&session.key);
-    subscribed.await.expect("watch subscribed");
-    let ended = rig.agent.end_turn().expect("busy turn");
-    let end = rig.writer.new_event(SessionLogEventPayload::TurnEnded {
-        turn_id: ended.clone(),
-        outcome: switchboard_session_log::TurnEndOutcome::Ended,
-    });
-    rig.writer
-        .commit_events(session.key.clone(), None, vec![end])
-        .await
-        .expect("end");
-    assert_eq!(rig.agent.prompt_calls_for(&first), 0);
-    release.send(()).expect("allow head read");
-    for _ in 0..1000 {
-        if rig.waiting(&session).await.len() == 1 {
-            break;
-        }
-    }
-    watches.close().await;
-    assert_eq!(rig.agent.prompt_calls_for(&first), 1);
-    assert_eq!(rig.agent.prompt_calls_for(&second), 0);
-    rig.service.turn_ended(&session.key, &ended).await;
-    assert_eq!(rig.agent.prompt_calls_for(&first), 1);
-    assert_eq!(rig.agent.prompt_calls_for(&second), 0);
-    assert!(
-        matches!(rig.waiting(&session).await.as_slice(),[row] if row.request_id.as_str()==second.as_str())
-    );
-}
+#[path = "queue_recording_wakes.rs"]
+mod wakes;

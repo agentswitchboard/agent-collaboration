@@ -1,3 +1,4 @@
+import { fixtureProtocolRouter } from "./protocol-router.ts";
 import * as z from "zod/mini";
 const requestSchema = z.object({ sessionId: z.string(), retired: z.optional(z.boolean()) });
 
@@ -15,10 +16,7 @@ function freshSession(query: object): {
   };
 }
 
-export function runAcp(): {
-  connection: { closed: Promise<void> };
-  agent: Record<string, unknown>;
-} {
+export const acpProtocolRouter = fixtureProtocolRouter((): Record<string, unknown> => {
   const sessions = { fixture: freshSession({}) };
   const calls: string[] = [];
   const agent: Record<string, unknown> = {
@@ -31,8 +29,7 @@ export function runAcp(): {
       const params = requestSchema.parse(value);
       calls.push(name);
       if (params.sessionId !== "fixture") throw new Error("address mismatch");
-      // Stock0.81 getOrCreateSession permits replacement; the response retains
-      // exactly the installed Session's configOptions array (5841/5864/6478).
+      // 0.117.0 v1/acp-agent.js:8154–8209 reuses or replaces the query and returns its configOptions.
       const query = name === "resumeSession" ? sessions.fixture.query : {};
       sessions.fixture = freshSession(query);
       const result = { sessionId: params.sessionId, configOptions: sessions.fixture.configOptions };
@@ -59,8 +56,5 @@ export function runAcp(): {
       process.stdout.write(`${JSON.stringify({ calls })}\n`);
     })();
   });
-  const closed = new Promise<void>((resolve): void => {
-    process.stdin.once("end", resolve);
-  });
-  return { connection: { closed }, agent };
-}
+  return agent;
+});

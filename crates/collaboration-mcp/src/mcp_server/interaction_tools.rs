@@ -1,10 +1,15 @@
 //! Provider settings and Session lifecycle tools.
 use super::{
-    CallToolResult, CollaborationMcpServer, ConversationCloseRequest,
-    ConversationOperationSubmission, ConversationResumeRequest, McpToolOutput, OperationEffect,
-    Parameters, ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsResult,
+    CallToolResult, CollaborationMcpServer, ConversationOperationSubmission,
+    ConversationResumeRequest, McpToolOutput, OperationEffect, Parameters,
+    ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsResult,
     ProviderSettingsSetRequest, tool, tool_router, typed_failure_result,
 };
+use super::{
+    conversation_tool_requests::{SessionControlInput, ToolTarget},
+    remote_session_tools::{RemoteOrLocal, remote_result, session_caller},
+};
+use collaboration_protocol::remote_sessions::{RemoteControlResult, RemoteSessionAction};
 
 #[tool_router(router = provider_control_tool_router, vis = "pub(super)")]
 impl CollaborationMcpServer {
@@ -93,21 +98,47 @@ impl CollaborationMcpServer {
         )
     }
 
-    #[tool(name = "conversation_close", description = "Closes a saved session until explicit Reopen. Only the local owner or the session that started it may close it. Inspect the operation ID after an uncertain response.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationSubmission>>())]
+    #[tool(name = "conversation_close", description = "Closes a saved session until explicit Reopen. Only the local owner or the session that started it may close it. Inspect the operation ID after an uncertain response.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationOperationSubmission,RemoteControlResult>>>())]
     pub(super) async fn conversation_close(
         &self,
-        Parameters(request): Parameters<ConversationCloseRequest>,
+        Parameters(request): Parameters<SessionControlInput>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let caller = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
             self.trust.is_owner_socket(),
             &caller,
+            self.mcp_token_authenticator.as_deref(),
             &request.requested_by,
             &request.operation_id,
         ) {
             return *refused;
         }
+        let target = match request.address.resolve() {
+            Err(message) => return super::validation_failure(message),
+            Ok(ToolTarget::Remote(target)) => {
+                let Ok(verified) = session_caller(&caller) else {
+                    return super::validation_failure(
+                        "a remote session change requires an authenticated session",
+                    );
+                };
+                return remote_result(
+                    self.application
+                        .conversations()
+                        .control_remote_session(verified, target, RemoteSessionAction::Close)
+                        .await,
+                    None,
+                );
+            }
+            Ok(ToolTarget::Local(target)) => target,
+        };
+        let request = collaboration_protocol::ConversationCloseRequest {
+            target,
+            operation_id: request.operation_id,
+            generation: request.generation,
+            requested_by: request.requested_by,
+            approver: request.approver,
+        };
         typed_failure_result::<collaboration_protocol::ConversationOperationFailure, _, _>(
             self.application
                 .conversations()
@@ -117,21 +148,47 @@ impl CollaborationMcpServer {
         )
     }
 
-    #[tool(name = "conversation_reopen", description = "Reopens a closed session without loading it. Only the local owner or the session that started it may reopen it. Archived sessions stay sealed. Inspect the operation ID after an uncertain response.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationSubmission>>())]
+    #[tool(name = "conversation_reopen", description = "Reopens a closed session without loading it. Only the local owner or the session that started it may reopen it. Archived sessions stay sealed. Inspect the operation ID after an uncertain response.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationOperationSubmission,RemoteControlResult>>>())]
     pub(super) async fn conversation_reopen(
         &self,
-        Parameters(request): Parameters<collaboration_protocol::ConversationReopenRequest>,
+        Parameters(request): Parameters<SessionControlInput>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let caller = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
             self.trust.is_owner_socket(),
             &caller,
+            self.mcp_token_authenticator.as_deref(),
             &request.requested_by,
             &request.operation_id,
         ) {
             return *refused;
         }
+        let target = match request.address.resolve() {
+            Err(message) => return super::validation_failure(message),
+            Ok(ToolTarget::Remote(target)) => {
+                let Ok(verified) = session_caller(&caller) else {
+                    return super::validation_failure(
+                        "a remote session change requires an authenticated session",
+                    );
+                };
+                return remote_result(
+                    self.application
+                        .conversations()
+                        .control_remote_session(verified, target, RemoteSessionAction::Reopen)
+                        .await,
+                    None,
+                );
+            }
+            Ok(ToolTarget::Local(target)) => target,
+        };
+        let request = collaboration_protocol::ConversationReopenRequest {
+            target,
+            operation_id: request.operation_id,
+            generation: request.generation,
+            requested_by: request.requested_by,
+            approver: request.approver,
+        };
         typed_failure_result::<collaboration_protocol::ConversationOperationFailure, _, _>(
             self.application
                 .conversations()

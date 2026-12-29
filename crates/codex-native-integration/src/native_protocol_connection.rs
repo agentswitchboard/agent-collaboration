@@ -1,4 +1,5 @@
 //! Native envelope correlation with bounded event retention and no request replay.
+use crate::required_tool_servers::response_limit;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::Path, time::Duration};
@@ -42,13 +43,34 @@ impl NativeProtocolConnection {
         id: Value,
         result: Value,
     ) -> Result<(), NativeConnectionError> {
+        self.submit_callback(id, Ok(result)).await
+    }
+
+    /// An unanswered request must not be attributed to a person's decision.
+    pub async fn submit_callback_error(
+        &mut self,
+        id: Value,
+        message: &'static str,
+    ) -> Result<(), NativeConnectionError> {
+        self.submit_callback(id, Err(message)).await
+    }
+
+    async fn submit_callback(
+        &mut self,
+        id: Value,
+        reply: Result<Value, &'static str>,
+    ) -> Result<(), NativeConnectionError> {
         if self.failed {
             return Err(NativeConnectionError::Unavailable);
         }
         if !(id.is_string() || id.as_i64().is_some()) {
             return Err(NativeConnectionError::InvalidInput);
         }
-        let text = json!({"id":id,"result":result}).to_string();
+        let text = match reply {
+            Ok(result) => json!({"id":id,"result":result}),
+            Err(message) => json!({"id":id,"error":{"code":-32000,"message":message}}),
+        }
+        .to_string();
         if text.len() > MESSAGE_LIMIT {
             return Err(NativeConnectionError::InvalidInput);
         }
@@ -184,7 +206,7 @@ impl NativeProtocolConnection {
                 };
             }
         };
-        let result = tokio::time::timeout(Duration::from_secs(30), exchange)
+        let result = tokio::time::timeout(response_limit(method), exchange)
             .await
             .map_err(|_| {
                 NativeConnectionError::OutcomeUnknownWithCause(

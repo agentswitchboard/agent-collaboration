@@ -58,7 +58,7 @@ pub fn pinned_schema_directory() -> PathBuf {
 pub(super) const CODEX_BUNDLE: &str = "codex-app-server-0.166.0.experimental.json";
 pub(super) const CODEX_PAIRING: &str = "codex-app-server-0.166.0.pairing.json";
 pub(super) const ACP_SCHEMA: &str = "acp-schema-1.9.1.json";
-pub(super) const CLAUDE_EXTRAS: &str = "claude-agent-acp-0.81.0.extensions.json";
+pub(super) const CLAUDE_EXTRAS: &str = "claude-agent-acp-0.117.0.extensions.json";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)

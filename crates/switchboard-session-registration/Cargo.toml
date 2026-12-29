@@ -17,6 +17,8 @@ collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 router-clock.workspace = true
 serde.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
 switchboard-approval-custody.workspace = true
 switchboard-credentials-store.workspace = true
 switchboard-message-system.workspace = true
@@ -31,16 +33,18 @@ uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-events = { workspace = true, features = ["test-support"] }
+fleet-rpc.workspace = true
 tracing-subscriber.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 central-link-client.workspace = true
-fleet-rpc.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
 switchboard-message-system = { workspace = true, features = ["call-lane-test-support"] }
 central-engine-test-support.workspace = true
 # The session read directory over real stores (mac-cutover/DEL-15).
-serde_json.workspace = true
 tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 

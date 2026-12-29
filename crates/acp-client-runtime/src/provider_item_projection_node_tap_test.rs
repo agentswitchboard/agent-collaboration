@@ -40,6 +40,7 @@ enum Recorded {
 struct RecordingSink {
     commands: Mutex<Vec<(String, Vec<String>)>>,
     recorded: Mutex<Vec<Recorded>>,
+    commands: Mutex<Vec<Vec<String>>>,
 }
 
 impl SessionEventSink for RecordingSink {
@@ -49,6 +50,21 @@ impl SessionEventSink for RecordingSink {
             .unwrap()
             .push((session.into(), names.to_vec()));
     }
+    fn publish_offers(
+        &self,
+        session_id: &str,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.commands.lock().map_err(|_| EventSinkClosed)?.push(
+            offers
+                .offered_commands
+                .into_iter()
+                .map(|c| c.name)
+                .collect(),
+        );
+        self.publish_skill_view(session_id, offers.skills)
+    }
+
     fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
         if let Ok(mut recorded) = self.recorded.lock() {
             recorded.push(Recorded::SkillView(view));
@@ -108,16 +124,27 @@ impl ProviderBehavior for ScriptedBehavior {
     }
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
         Ok(match update {
-            ProviderUpdate::Commands { .. } if self.skill_view_on_commands => ProviderFacts {
-                skill_view: Some(SkillView::Available {
-                    skills: Vec::new(),
-                    errors: Vec::new(),
-                }),
-                compaction: None,
-            },
+            ProviderUpdate::Commands { commands, .. } if self.skill_view_on_commands => {
+                ProviderFacts {
+                    offered_commands: commands
+                        .into_iter()
+                        .map(|c| session_event_model::OfferedCommand {
+                            name: c.invocation_name,
+                            description: c.description,
+                            input_hint: c.input_hint,
+                        })
+                        .collect(),
+                    skill_view: Some(SkillView::Available {
+                        skills: Vec::new(),
+                        errors: Vec::new(),
+                    }),
+                    compaction: None,
+                }
+            }
             ProviderUpdate::ToolStatus {
                 tool_id, status, ..
             } if tool_id == "compact-1" => ProviderFacts {
+                offered_commands: Vec::new(),
                 skill_view: None,
                 compaction: Some(crate::ProviderCompactionHint {
                     tool_id,
@@ -137,6 +164,26 @@ impl ProviderBehavior for ScriptedBehavior {
     fn compact(&self) -> Result<crate::PreparedCompact, ProviderError> {
         Err(ProviderError::Unsupported)
     }
+}
+
+#[test]
+fn a_command_only_update_replaces_the_offer_even_with_unchanged_skills() {
+    let mut harness = Harness::with_behavior(ScriptedBehavior {
+        skill_view_on_commands: true,
+    });
+    for names in [vec!["first"], vec!["second"], vec!["second"], vec![]] {
+        let commands = names
+            .into_iter()
+            .map(|name| AvailableCommand::new(name, "Description"))
+            .collect();
+        harness.prime(&SessionUpdate::AvailableCommandsUpdate(
+            AvailableCommandsUpdate::new(commands),
+        ));
+    }
+    assert_eq!(
+        *harness.sink.commands.lock().unwrap(),
+        [vec!["first"], vec!["second"], vec![]]
+    );
 }
 
 struct Harness {

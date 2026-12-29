@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub enum NativeReply {
     Result(Value),
     NotificationThenResult { notification: Value, result: Value },
+    ResultThenNotification { result: Value, notification: Value },
     Reject,
     RejectWith { code: i64, message: &'static str },
     Disconnect,
@@ -85,7 +86,13 @@ async fn exercise_entry(
     }
     let bundle = codex_native_integration::NativeSchemaBundle::from_documents(BTreeMap::from([(
         "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&json!({"definitions":{"v2":definitions}}))?,
+        serde_json::to_vec(&json!({
+            "definitions": {
+                "v2": definitions,
+                "ServerRequest": {"type": "object"},
+                "ServerNotification": {"type": "object"}
+            }
+        }))?,
     )]))?;
     let schemas = Arc::new(codex_native_integration::NativePayloadSchemas::from_bundle(
         &bundle,
@@ -166,6 +173,19 @@ async fn exercise_entry(
                         .send(Message::Text(notification.to_string().into()))
                         .await?;
                     json!({"id":request.get("id").ok_or("missing request ID")?,"result":result})
+                }
+                NativeReply::ResultThenNotification {
+                    result,
+                    notification,
+                } => {
+                    let response = json!({
+                        "id": request.get("id").ok_or("missing request ID")?,
+                        "result": result
+                    });
+                    socket
+                        .send(Message::Text(response.to_string().into()))
+                        .await?;
+                    notification
                 }
                 NativeReply::Reject => {
                     json!({"id":request.get("id").ok_or("missing request ID")?,"error":{"code":-32602,"message":"Fixture rejection"}})

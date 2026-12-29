@@ -83,9 +83,13 @@ pub(crate) struct ServedApi {
     tool_calls: ToolCallRegistry,
     task: JoinHandle<io::Result<()>>,
     publication: Option<ManifestPublication>,
+    readiness_proof: Option<crate::ReadinessProof>,
 }
 
 impl ServedApi {
+    pub(crate) fn readiness_proof(&self) -> Option<&crate::ReadinessProof> {
+        self.readiness_proof.as_ref()
+    }
     pub(crate) async fn tcp(config: &CollaborationApiConfig) -> Self {
         Self::tcp_at(config, "127.0.0.1:0").await
     }
@@ -122,6 +126,7 @@ impl ServedApi {
             grace,
             proxy_authority,
             crate::collaboration_api_router::DEFAULT_PENDING_BEARER_WAITERS,
+            None,
         )
         .await
     }
@@ -130,7 +135,18 @@ impl ServedApi {
         config: &CollaborationApiConfig,
         limit: usize,
     ) -> Self {
-        Self::tcp_with_limits(config, "127.0.0.1:0", None, None, limit).await
+        Self::tcp_with_limits(config, "127.0.0.1:0", None, None, limit, None).await
+    }
+
+    /// Serves as the Host serves the listener for this Mac, with `callers` telling who asks.
+    pub(crate) async fn tcp_with_local_callers(
+        config: &CollaborationApiConfig,
+        callers: crate::LocalCallers,
+        proxy_authority: Option<crate::ProxyAuthority>,
+    ) -> Self {
+        let limit = crate::collaboration_api_router::DEFAULT_PENDING_BEARER_WAITERS;
+        let address = "127.0.0.1:0";
+        Self::tcp_with_limits(config, address, None, proxy_authority, limit, Some(callers)).await
     }
 
     async fn tcp_with_limits(
@@ -139,9 +155,13 @@ impl ServedApi {
         grace: Option<Duration>,
         proxy_authority: Option<crate::ProxyAuthority>,
         limit: usize,
+        callers: Option<crate::LocalCallers>,
     ) -> Self {
         let listener = TcpListener::bind(address).await.expect("bind loopback TCP");
         let address = listener.local_addr().expect("loopback address");
+        let readiness_proof = proxy_authority
+            .as_ref()
+            .map(|_| crate::ReadinessProof::from_random_bytes([0x5a; 32]));
         let mut api =
             crate::collaboration_api_router::collaboration_api_router_with_pending_waiters(
                 config,
@@ -150,6 +170,7 @@ impl ServedApi {
                         allow_switchboard_ticket: true,
                         address,
                         proxy_authority,
+                        readiness_proof: readiness_proof.clone(),
                     },
                     None => CollaborationApiListener::LoopbackTcp {
                         allow_switchboard_ticket: true,
@@ -162,11 +183,13 @@ impl ServedApi {
             api = api.with_call_grace(grace);
         }
         let tool_calls = api.tool_calls();
-        let task = tokio::spawn(serve_collaboration_api(
-            listener,
-            api,
-            config.shutdown.clone(),
-        ));
+        let shutdown = config.shutdown.clone();
+        let task = match callers {
+            Some(callers) => tokio::spawn(crate::serve_local_collaboration_api(
+                listener, api, callers, shutdown,
+            )),
+            None => tokio::spawn(serve_collaboration_api(listener, api, shutdown)),
+        };
         Self {
             endpoint: ServedEndpoint::LoopbackTcp(address),
             http_client: reqwest::Client::new(),
@@ -174,6 +197,7 @@ impl ServedApi {
             tool_calls,
             task,
             publication: None,
+            readiness_proof,
         }
     }
 
@@ -193,6 +217,7 @@ impl ServedApi {
             tool_calls,
             task,
             publication: None,
+            readiness_proof: None,
         }
     }
 

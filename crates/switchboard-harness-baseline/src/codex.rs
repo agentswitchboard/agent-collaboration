@@ -39,15 +39,10 @@ fn targets(entry: &Value) -> impl Iterator<Item = &str> {
     )
 }
 
-/// What a person can have set on a plain server that holds back its tools. It holds for the
-/// same server in a session too.
-const RESTRICTIONS: [&str; 5] = [
-    "enabled",
-    "enabled_tools",
-    "disabled_tools",
-    "tools",
-    APPROVAL_KEY,
-];
+/// What a person can have set on a plain server that holds back some of its tools. It holds for
+/// the same server in a session too. A plain server that is switched off is not one of these:
+/// that is about the person's own chats, and a session needs its tools.
+const RESTRICTIONS: [&str; 4] = ["enabled_tools", "disabled_tools", "tools", APPROVAL_KEY];
 
 fn restrictions(entry: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
     RESTRICTIONS

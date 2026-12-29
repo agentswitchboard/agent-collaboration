@@ -167,7 +167,7 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )
@@ -200,13 +200,14 @@ async fn open_stage(
             sender,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id,
                 display_alias: None,
                 sender_sequence: None,
                 expires_at_ms: rig.now_ms() + 60_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
                     .expect("length"),
                 sha256_hex: sha256_hex(body.as_bytes()),
@@ -244,7 +245,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset: 0,
                 piece: body.to_owned(),
@@ -272,7 +273,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )
@@ -447,4 +448,74 @@ async fn check_unrecorded_stop(owner: PersonId, other: PersonId, stop_id: Reques
             .is_none(),
         "nothing records the stop as accepted"
     );
+}
+
+#[tokio::test]
+async fn a_refused_disk_full_stop_does_not_hold_the_request_id() {
+    let owner = person(1);
+
+    let stop_id = crate::support::command_rig::request_id(1);
+    let folder = Arc::new(tempfile::tempdir().expect("folder"));
+    let mut store = SessionLogStore::open(&folder.path().join("session-log.sqlite"))
+        .await
+        .expect("store");
+    let key = session_key("disk-full");
+    store
+        .ensure_session(
+            &SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            },
+            0,
+        )
+        .await
+        .expect("session");
+    let central: CentralSessionId = "01a22cde-9655-7901-9dfd-3bd58f3b3fff".parse().expect("id");
+    store
+        .bind_registration(&key, &central, Some(&workspace(1)), 0)
+        .await
+        .expect("bind");
+    store.cap_file_pages(1).await.expect("cap the file");
+    let rig = Rig::open_on_store(Arc::clone(&folder), store).await;
+    let session = rig.adopt_session("disk-full").await;
+    let sender = driver(owner, &workspace(1));
+
+    let running = turn("turn-disk");
+    rig.agent.begin_turn(running.clone());
+    let full = rig
+        .writer
+        .commit_events(
+            key.clone(),
+            None,
+            vec![rig.writer.new_event(oversized_reply())],
+        )
+        .await;
+    assert_eq!(
+        full.map(|_| ()),
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Full
+        ))
+    );
+    assert_eq!(
+        rig.writer.recording_health(&key),
+        RecordingHealth::Behind(RecordingBehindReason::Full)
+    );
+    let stop_request = rig.command(&session, &stop_id, interrupt(&running));
+
+    rig.agent.set_stop(StopOutcome::TurnAlreadyEnded);
+    assert!(matches!(
+        rig.ending(&sender, stop_request.clone()).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::TurnAlreadyEnded,
+            event_number: None,
+            ..
+        }
+    ));
+    rig.agent.set_stop(StopOutcome::Sent);
+    assert!(matches!(
+        rig.ending(&sender, stop_request).await,
+        CommandEnding::StopRequestedRecordingUnavailable { .. }
+    ));
+    assert_eq!(rig.agent.interrupts(), 2);
 }

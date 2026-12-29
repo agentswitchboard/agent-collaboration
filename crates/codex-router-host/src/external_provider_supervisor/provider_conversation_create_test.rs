@@ -162,6 +162,7 @@ async fn check_managed_catalog(scenario: Scenario) {
             .unwrap() = Some(AdmissionTestPause { entered, release });
     }
     host.create_unregistered_for_test(ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: endpoint.clone(),
         generation: None,

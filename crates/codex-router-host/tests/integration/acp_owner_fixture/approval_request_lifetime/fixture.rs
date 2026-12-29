@@ -319,7 +319,7 @@ impl RequestPolicy<Payloads> for Policy {
             })
             .ok()
             .filter(|query| *query == 2)
-            .map(|_| ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+            .map(|_| ManagedInteractionRefusal::SessionWithoutApprovals)
     }
 
     fn cancel_after_managed_refusal(&self, context: ApprovalContext<u64>) -> RequestFuture<'_, ()> {

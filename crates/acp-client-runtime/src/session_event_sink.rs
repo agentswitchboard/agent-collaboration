@@ -32,6 +32,13 @@ pub enum GenerationPublication {
 
 pub trait SessionEventSink: Send + Sync + 'static {
     fn publish_command_list(&self, _session_id: &str, _names: &[String]) {}
+    fn publish_offers(
+        &self,
+        session_id: &str,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.publish_skill_view(session_id, offers.skills)
+    }
 
     fn publish_skill_view(
         &self,
@@ -87,6 +94,15 @@ pub trait SessionEventSink: Send + Sync + 'static {
         _status: session_event_model::ProviderAuthStatus,
     ) -> Result<(), EventSinkClosed> {
         Ok(())
+    }
+
+    fn publish_offers_in(
+        &self,
+        session_id: &str,
+        _generation: SessionGeneration,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.publish_offers(session_id, offers)
     }
 
     fn publish_skill_view_in(
@@ -176,10 +192,37 @@ impl<Context: Send + 'static> SessionEventSink for HarnessCallbackEventSink<Cont
         session_id: &str,
         view: session_event_model::SkillView,
     ) -> Result<(), EventSinkClosed> {
-        publication(
-            self.ingress
-                .report_skill_view(&HarnessSessionId(session_id.to_owned()), view),
-        )
+        self.publish_offers(session_id, view.into())
+    }
+
+    fn publish_offers(
+        &self,
+        session_id: &str,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.publish_offers_in(session_id, self.current_generation(session_id), offers)
+    }
+
+    fn publish_skill_view_in(
+        &self,
+        session_id: &str,
+        generation: SessionGeneration,
+        view: session_event_model::SkillView,
+    ) -> Result<(), EventSinkClosed> {
+        self.publish_offers_in(session_id, generation, view.into())
+    }
+
+    fn publish_offers_in(
+        &self,
+        session_id: &str,
+        generation: SessionGeneration,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        publication(self.ingress.report_skill_view(
+            &HarnessSessionId(session_id.to_owned()),
+            generation,
+            offers,
+        ))
         .map(|_| ())
     }
 
@@ -271,6 +314,14 @@ impl SessionEventSink for SessionGenerationSink {
         self.inner.publish_command_list(id, names);
     }
 
+    fn publish_offers(
+        &self,
+        session_id: &str,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.inner
+            .publish_offers_in(session_id, self.generation, offers)
+    }
     fn publish_skill_view(
         &self,
         session_id: &str,

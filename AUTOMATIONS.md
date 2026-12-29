@@ -4,37 +4,73 @@ The index of automated workflows in this repository: what each job proves, what
 it leaves to local proof, how a failure shows, and which skill owns diagnosis
 and repair. Procedures live in the skills, not here.
 
-Every pull request and push to `main` starts **Validate changes**. Pushes to
-`main` run the full plan. **CI Gate** checks the selected jobs inside the
-workflow. Requiring it in the branch ruleset is a separate configuration step.
+**Validate changes** runs on PRs, merge groups and pushes to `main`.
+Merge groups always run in full. Pushes run in full until queue activation.
+**CI Gate** checks the plan. Require it separately in the branch ruleset.
 Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
 live providers or hosted Cloudflare behavior.
 
 ## Validation jobs in `ci.yml`
 
-A full run has up to 8 Wave 1 jobs and up to 13 Wave 2 jobs (6 Rust workspace
-shards, 6 workerd partitions and `worker-ts`). Each archive builder
+A full run has up to 9 Wave 1 jobs and up to 10 Wave 2 jobs (6 Rust workspace
+shards, 3 workerd partitions and `worker-ts`). Each archive builder
 (`test-builder` and `wasm-test-builder`) finishes before its consumers start.
-At most 6 Wave 1 jobs can overlap all 13 Wave 2 jobs, for a ceiling of
-**19 concurrent jobs** regardless of where `test-builder` runs.
+`worker-ts` also waits for `deploy-wasm`, so at most 6 Wave 1 jobs overlap
+all 10 Wave 2 jobs, for a ceiling of **16 concurrent jobs**.
 Concurrent pull requests can queue when the runner pool is smaller.
+Rust jobs with a disk cleanup step skip it when the runner reports at least
+45 GiB free on the root filesystem.
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
-| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped or full. Inspect the selected packages and flags first. |
+| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
-| Checks: SQLx and Local E2E | Rust or E2E | Rust checks query metadata against native migrations. Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
+| Checks: SQLx | Rust | Check query metadata against native migrations. |
+| Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | Rust | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
-| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion and selected quota integration. This checks binary shape without installing the CLI. |
+| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
 | Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
-| Central Worker workerd (n/6) | Worker builder succeeds | Six nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
-| Test TypeScript workerd targets | Worker builder succeeds | Verify the bundle digest and run `test:workerd` alongside the six partitions. |
+| Central Worker workerd (n/3) | Worker test builder succeeds | Three nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Test TypeScript workerd targets | Both Worker builds succeed | Verify the bundle digest and run `test:workerd` alongside the three partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
+
+**Checks: SQLx** requires new migration filenames to use UTC timestamps
+in `YYYYMMDDHHMMSS_<snake_case_slug>.sql` format. Each version must exceed
+the previous maximum in its directory. Existing filenames stay valid.
+
+After enabling the merge queue, set `CI_MERGE_QUEUE_ACTIVE=true` to warm
+caches on main pushes and scope both Variants jobs on PRs. Until then,
+both jobs run for every Rust PR. With the flag enabled, scoped Rust PRs
+set `run_variants` for quota, CLI,
+native Central production inputs, CI guards, release targets or architecture
+checks. Full plans always run both Variants jobs. In `cache_warm`, only
+Clippy and TS, SQLx, the workspace test builder and both Worker builds run
+from the two waves. They skip shard selection, artifact uploads and consumers.
+
+Only a 🦁 Lead may approve an entry in
+[`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
+Record the exact crate and test, reason, issue, approver and UTC window
+of at most 14 days. In `cause`, describe the suspected root cause in 10–300
+characters or write `cause unknown, being looked at`. Future start dates,
+expired entries and invalid records fail every non-docs plan.
+
+Only tests in `agent-session-tui`, `agent-router-quota-tui` and
+`agent-collaboration-tui` are eligible for quarantine. All other crates,
+including newly added crates, are protected by default. Even in eligible crates,
+the [validator](verification/tooling/validate-flake-quarantine.ts) blocks
+safety and invariant terms in test names, including inflections such as
+`authenticated`, `cancels`, `receipts` and `persisted`. It matches whole
+segments and adjacent pairs regardless of case.
+
+Shard selection and blocking partitions exclude quarantined tests. Shard 1 runs
+the watch step when present and reports failures as warnings.
+[CODEOWNERS](.github/CODEOWNERS) requests review for CI controls. Required
+code owner approval is a separate ruleset setting.
 
 ## Nightly SQLite query cost
 
@@ -89,10 +125,12 @@ ledgers start empty. The guard reuses costs for completed CI runs whose update
 times match, checks active runs first, then fills in new and changed runs
 newest first.
 
-Backfill stops after 200 historical job requests or when GitHub reports
-fewer than `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200).
-A partial estimate can still trigger failover. Restoration waits for a
-complete estimate.
+Historical reads stop after 200 requests, when GitHub reports fewer than
+`UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200), or when
+`UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 180). The guard retries
+GETs on HTTP 502, 503 and 504 up to three attempts total. It saves completed
+runs for the next tick by atomically replacing the ledger. A partial estimate
+can still trigger failover. Restoration waits for a complete estimate.
 
 - At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
   records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job in
@@ -120,7 +158,7 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 
 | Job in `release.yml` | When it runs | What to check on failure |
 | --- | --- | --- |
-| Apple Silicon release | Manual dispatch, one macos-15 runner | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
+| Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
 | Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
 
 PR jobs restore caches only. On main pushes the Clippy job saves the static
@@ -151,9 +189,10 @@ Owning skills: [`review-codex-router`](.agents/skills/review-codex-router/SKILL.
 [`verify-codex-router`](.agents/skills/verify-codex-router/SKILL.md) and
 `sunstack-dev:debug-investigation`.
 
-Changes confined to `agent-skills/`, `docs/agent-guidance/` and `.agents/skills/`,
+Changes confined to `docs/agent-guidance/` and `.agents/skills/`,
 including changes mixed with ordinary docs, select `ts_only` so the drift
-check runs without Cargo. A change to the guard itself selects the Rust checks
+check runs without Cargo. A change of `agent-skills/` also runs the crates
+that compile it in and check its text. A change to the guard itself selects the Rust checks
 through the workflow's guard-input routing. The two CLI crates' Rust tests
 check the guard's `cli-subcommands.json` against the command dispatchers.
 

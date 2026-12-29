@@ -3,8 +3,13 @@ use crate::session_lifecycle_machine::CloseOrigin;
 use hegel::generators as gs;
 use std::collections::BTreeSet;
 
+#[path = "owner_store_model_test.rs"]
+mod store_model;
+use store_model::SavedSetup;
+
 #[derive(Clone)]
 struct Mailbox {
+    saved: SavedSetup,
     owner: SessionOwnerState,
     arrivals: Vec<OwnerEvent>,
     armed: Vec<OwnerDeadline>,
@@ -14,6 +19,7 @@ struct Mailbox {
 impl Mailbox {
     fn new() -> Self {
         Self {
+            saved: SavedSetup::Open,
             owner: fresh(),
             arrivals: Vec::new(),
             armed: Vec::new(),
@@ -31,6 +37,7 @@ impl Mailbox {
         let restore_fences = self.owner.ports.restore_setting_fences.clone();
         if let Ok(commit) = decide(&self.owner, event.clone()) {
             self.owner = commit.next;
+            store_model::check_result(&event, &self.owner, &commit.effects.effects);
             assert_live_commit(before, self.owner.snapshot().lifecycle, &event);
             for effect in commit.effects.effects {
                 self.observe(effect);
@@ -265,52 +272,6 @@ impl Mailbox {
             | OwnerEffect::ProviderStartedTurn(_)
             | OwnerEffect::ReopenRoute(_)
             | OwnerEffect::ForwardTool { .. } => {}
-        }
-    }
-
-    fn observe_store(&mut self, request: SessionStoreRequest) {
-        for outcome in [
-            EffectOutcome::Applied,
-            EffectOutcome::Failed,
-            EffectOutcome::Unknown,
-        ] {
-            let event = match &request {
-                SessionStoreRequest::RecordTerminal { write, .. } => SessionStoreResult::Terminal {
-                    write: *write,
-                    outcome,
-                },
-                SessionStoreRequest::ReadRestoreSetup(run) => {
-                    SessionStoreResult::RestoreSetup { run: *run, outcome }
-                }
-                SessionStoreRequest::MarkDispatch(TurnDispatchMark { input, .. })
-                | SessionStoreRequest::MarkQueuedDispatch(input) => SessionStoreResult::Dispatch {
-                    input: input.clone(),
-                    outcome,
-                },
-                SessionStoreRequest::UndoDispatch(input) => SessionStoreResult::UndoDispatch {
-                    input: input.clone(),
-                    outcome,
-                },
-                SessionStoreRequest::ReconcileLateCancelledPrompt(input) => {
-                    SessionStoreResult::LateCancelledPromptReconciled {
-                        input: input.clone(),
-                        outcome,
-                    }
-                }
-                SessionStoreRequest::MarkSteerDispatch(input) => {
-                    SessionStoreResult::SteerDispatch {
-                        input: input.clone(),
-                        outcome,
-                    }
-                }
-                SessionStoreRequest::RecordConfirmedSetting { setting, .. } => {
-                    SessionStoreResult::ConfirmedSetting {
-                        setting: *setting,
-                        outcome,
-                    }
-                }
-            };
-            self.arrivals.push(OwnerEvent::Store(event));
         }
     }
 }
@@ -603,19 +564,23 @@ fn a_live_holder_refuses_only_the_exact_unacknowledged_start(case: hegel::TestCa
         1 => stale.operation = unrelated.operation,
         _ => stale.turn = unrelated.turn,
     }
-    let refused = |input| {
-        OwnerEvent::Store(SessionStoreResult::DispatchBlockedByLive {
-            input,
-            operation: earlier,
-        })
+    let (holder, reason) = if case.draw(gs::booleans()) {
+        (DispatchHolder::Close, RevokeReason::BeingClosed)
+    } else {
+        (
+            DispatchHolder::Send { operation: earlier },
+            RevokeReason::EarlierSendInFlight { operation: earlier },
+        )
     };
+    let refused =
+        |input| OwnerEvent::Store(SessionStoreResult::DispatchBlockedByLive { input, holder });
     assert_late(&state, refused(stale));
     assert_eq!(state.snapshot().queue, original_line);
 
     let effects = apply(&mut state, refused(first.clone()));
     let expected = SessionOwnerReply::InputUnsent {
         input: first.clone(),
-        reason: RevokeReason::EarlierSendInFlight { operation: earlier },
+        reason,
     };
     let writes: Vec<_> = effects
         .iter()
@@ -673,6 +638,7 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
             OwnerEvent::Store(SessionStoreResult::QueuedDispatchBusy {
                 input: head.clone(),
                 attempt,
+                recording: None,
             }),
         );
         assert!(
@@ -758,8 +724,20 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
     }
 }
 
-#[hegel::test]
-fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
+#[test]
+fn generated_orders_check_i1_i3_i7_and_i8() {
+    let mut settled_while_loading = 0;
+    hegel::Hegel::new(|case| {
+        generated_order(case, &mut settled_while_loading);
+    })
+    .run();
+    assert!(
+        settled_while_loading >= 5,
+        "settled while loading: {settled_while_loading}"
+    );
+}
+
+fn generated_order(case: hegel::TestCase, settled_while_loading: &mut usize) {
     let mut mailbox = Mailbox::new();
     let first = RunAttempt {
         generation: SessionGeneration::from_number(1),
@@ -769,6 +747,8 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
         attempt: first.attempt,
         via: RestoreVia::Load,
     }));
+    store_model::settle_during_restore(&case, mailbox.clone(), first);
+    *settled_while_loading += 1;
     mailbox.deliver(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
         run: first,
         outcome: EffectOutcome::Applied,
@@ -827,13 +807,27 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
 
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(75));
     for number in 20..20 + u64::from(steps) {
-        let choice = case.draw(gs::integers::<u8>().max_value(9));
+        let choice = case.draw(gs::integers::<u8>().max_value(11));
         let generation = mailbox
             .owner
             .cell
             .run_generation()
             .unwrap_or(SessionGeneration::UNTRACKED);
         let command = match choice {
+            11 => {
+                mailbox.saved = SavedSetup::Archived;
+                mailbox.deliver(OwnerEvent::SessionSettled(generation));
+                continue;
+            }
+            10 => {
+                mailbox.saved = case.draw(gs::sampled_from(vec![
+                    SavedSetup::Open,
+                    SavedSetup::Closed,
+                    SavedSetup::Archived,
+                    SavedSetup::SettlementPending,
+                ]));
+                continue;
+            }
             0 => SessionOwnerCommand::Restore {
                 attempt: LoadAttempt(uuid(number)),
                 via: RestoreVia::Load,

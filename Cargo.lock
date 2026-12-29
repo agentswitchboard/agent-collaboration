@@ -10,7 +10,7 @@ checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
 
 [[package]]
 name = "acp-client-runtime"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-client-runtime",
  "agent-client-protocol",
@@ -21,6 +21,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "provider-session-machines",
+ "regex",
  "router-clock",
  "rustix",
  "serde",
@@ -46,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "acp-provider-adapters"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-client-runtime",
  "chrono",
@@ -115,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "agent-automation"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "croner",
@@ -183,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agent-collaboration"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "agent-collaboration-tui",
@@ -221,6 +222,7 @@ dependencies = [
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "switchboard-agent-skill",
  "switchboard-outbound-tls",
  "switchboard-session-store",
  "switchboard-session-store-contracts",
@@ -239,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "agent-collaboration-tui"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "futures-util",
  "iocraft",
@@ -253,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "agent-router-quota-tui"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-collaboration-tui",
  "chrono",
@@ -273,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "agent-session-inventory"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "chrono",
@@ -312,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "agent-session-tui"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-collaboration-tui",
  "agent-session-inventory",
@@ -440,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "antigravity-account-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "reach-test-support",
@@ -482,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "approval-request-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -882,6 +884,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -919,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "central-engine-model"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "chrono",
@@ -933,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "central-engine-test-support"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "reach-test-support",
@@ -944,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "central-link-call-composition"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "central-engine-model",
@@ -964,6 +976,7 @@ dependencies = [
  "fleet-signin",
  "fleet-storage-schema",
  "futures-util",
+ "hegeltest",
  "serde_json",
  "sqlx",
  "sqlx-core",
@@ -978,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "central-link-client"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-protocol",
  "router-clock",
@@ -992,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "central-link-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "fleet-identity-protocol",
@@ -1014,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "central-person-link"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-protocol",
  "fleet-identity-protocol",
@@ -1028,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "central-person-link-client"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "axum",
@@ -1077,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "central-storage"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "serde",
  "serde_json",
@@ -1086,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "central-tool-port"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-protocol",
  "schemars 1.2.2",
@@ -1197,7 +1210,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claude-account-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -1224,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "claude-code-peer-messaging"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "collaboration-protocol",
@@ -1255,7 +1268,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codex-account-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "antigravity-account-adapter",
  "claude-account-adapter",
@@ -1289,23 +1302,28 @@ dependencies = [
 
 [[package]]
 name = "codex-acp-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
+ "acp-client-runtime",
  "acp-provider-adapters",
+ "approval-request-protocol",
  "base64 0.22.1",
  "chrono",
  "codex-native-integration",
  "codex-router-test-support",
  "collaboration-protocol",
  "futures-util",
+ "hegeltest",
  "jsonschema",
  "message-board",
+ "router-clock",
  "rustls",
  "serde",
  "serde_json",
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "switchboard-approval-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1313,11 +1331,13 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
 name = "codex-native-integration"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "codex-router-test-support",
  "futures-util",
@@ -1341,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-antigravity-pool"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-client-runtime",
  "acp-provider-adapters",
@@ -1365,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-auth"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "codex-router-core",
@@ -1388,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-cli"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-provider-adapters",
  "agent-collaboration-tui",
@@ -1447,6 +1467,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-controller",
  "switchboard-account-store",
+ "switchboard-agent-skill",
  "switchboard-credentials-store",
  "switchboard-harness-baseline",
  "switchboard-harness-setup",
@@ -1471,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-core"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hmac 0.12.1",
  "serde",
@@ -1483,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-debug-hosts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-client-runtime",
  "axum",
@@ -1508,6 +1529,7 @@ dependencies = [
  "getrandom 0.4.3",
  "interactive-session-token-file",
  "message-board",
+ "nix",
  "node-test-fixture",
  "reqwest 0.12.28",
  "reqwest-websocket",
@@ -1521,8 +1543,11 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-controller",
  "switchboard-account-store",
+ "switchboard-agent-skill",
  "switchboard-central-link",
  "switchboard-credentials-store",
+ "switchboard-harness-setup",
+ "switchboard-local-peer-auth",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-message-system",
@@ -1546,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-host"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-client-runtime",
  "acp-provider-adapters",
@@ -1590,6 +1615,7 @@ dependencies = [
  "grok-account-adapter",
  "hegeltest",
  "httparse",
+ "ignore",
  "interactive-session-token-file",
  "jsonc-parser",
  "jsonschema",
@@ -1619,6 +1645,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-account-store",
+ "switchboard-agent-skill",
  "switchboard-approval-custody",
  "switchboard-approval-ports",
  "switchboard-central-link",
@@ -1633,6 +1660,7 @@ dependencies = [
  "switchboard-harness-setup",
  "switchboard-harness-shared-mechanics",
  "switchboard-link-lease",
+ "switchboard-local-peer-auth",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
@@ -1670,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-proxy"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "async-compression",
  "bytes",
@@ -1708,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-quota"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "codex-router-core",
  "thiserror 2.0.18",
@@ -1716,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-quota-reset-test-harness"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-collaboration",
  "axum",
@@ -1739,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-quota-service"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "codex-router-auth",
@@ -1767,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-secret-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -1791,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-selection"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "central-engine-test-support",
@@ -1809,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-state"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "codex-router-core",
@@ -1828,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "codex-router-tailnet-verification-host"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "chrono",
@@ -1850,9 +1878,10 @@ dependencies = [
 
 [[package]]
 name = "codex-router-test-support"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-client-protocol",
+ "axum",
  "codex-native-integration",
  "codex-router-cli",
  "codex-router-core",
@@ -1879,14 +1908,14 @@ dependencies = [
 
 [[package]]
 name = "codex-router-ux-prototype"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "iocraft",
 ]
 
 [[package]]
 name = "collaboration-central-cloudflare"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "axum",
@@ -1952,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-central-conformance"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "axum",
@@ -1983,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-central-core"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "approval-request-protocol",
@@ -2046,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-central-tokio"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2108,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-client"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2150,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-contracts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "collaboration-protocol",
@@ -2166,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-mail-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "schemars 1.2.2",
  "serde",
@@ -2175,7 +2204,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-mcp"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-provider-adapters",
  "agent-collaboration",
@@ -2209,10 +2238,12 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "subtle",
  "switchboard-central-link",
  "switchboard-connector-relay",
  "switchboard-coordination-ports",
  "switchboard-harness-baseline",
+ "switchboard-local-peer-auth",
  "switchboard-message-system",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
@@ -2239,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "chrono",
@@ -2263,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-runtime"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "acp-provider-adapters",
  "agent-automation",
@@ -2288,7 +2319,9 @@ dependencies = [
  "serde",
  "serde_json",
  "session-event-model",
+ "sha2 0.10.9",
  "sqlite-storage-maintenance",
+ "switchboard-local-peer-auth",
  "switchboard-session-events",
  "switchboard-session-store",
  "switchboard-session-store-contracts",
@@ -2305,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "collaboration-service"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "base64 0.22.1",
@@ -2339,6 +2372,7 @@ dependencies = [
  "sqlx",
  "state-machine-core",
  "switchboard-coordination-ports",
+ "switchboard-local-peer-auth",
  "switchboard-outbound-tls",
  "switchboard-session-events",
  "switchboard-session-payloads",
@@ -2507,6 +2541,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2591,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "cursor-account-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -2954,7 +3007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3053,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-actor-identity"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "central-engine-model",
@@ -3087,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-approvals"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "central-engine-model",
@@ -3116,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-contracts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "central-engine-model",
@@ -3137,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-engine"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-storage",
@@ -3162,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-identity-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3183,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-lent-transaction"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "fleet-identity-protocol",
  "sqlx",
@@ -3191,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-machine-login"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-storage",
@@ -3217,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-mail"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-engine-test-support",
@@ -3246,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-notices"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-engine-test-support",
@@ -3267,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-request-log"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "fleet-lent-transaction",
@@ -3282,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-rpc"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "schemars 1.2.2",
  "serde",
@@ -3290,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-runtime"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-storage",
@@ -3308,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-runtime-ports"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-storage",
@@ -3323,7 +3376,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-runtime-test-support"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "fleet-contracts",
@@ -3337,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-schedules"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-engine-test-support",
@@ -3361,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-signin"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "aws-lc-rs",
@@ -3405,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-storage-schema"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "sqlx",
  "sqlx-core",
@@ -3414,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-store-sqlx"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "fleet-runtime-ports",
@@ -3424,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-timer-policy"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "chrono",
@@ -3433,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-wakes"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-model",
  "central-engine-test-support",
@@ -3458,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-workspace-access"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "fleet-contracts",
@@ -3475,7 +3528,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-workspace-directory"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-storage",
  "fleet-contracts",
@@ -3488,7 +3541,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-workspace-service"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "fleet-contracts",
  "fleet-storage-schema",
@@ -3773,6 +3826,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "globset"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "grid"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3780,7 +3846,7 @@ checksum = "be136d9dacc2a13cc70bb6c8f902b414fb2641f8db1314637c6b7933411a8f82"
 
 [[package]]
 name = "grok-account-adapter"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aws-lc-rs",
  "chrono",
@@ -4217,6 +4283,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignore"
+version = "0.4.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00b69833ed729dc5aa7d19541d96d6cf8e9137194207a04916d658e43168402f"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4263,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "interactive-session-token-file"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "getrandom 0.3.4",
  "hegeltest",
@@ -4614,7 +4696,7 @@ checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
 
 [[package]]
 name = "message-board"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "petgraph",
@@ -4692,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "node-test-fixture"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "serde_json",
 ]
@@ -4922,7 +5004,7 @@ dependencies = [
 
 [[package]]
 name = "outbound-tls-peer-test-support"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4947,7 +5029,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "owned-process-test-support"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "futures-util",
  "tokio",
@@ -5205,7 +5287,7 @@ dependencies = [
 
 [[package]]
 name = "provider-session-machines"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-test-support",
  "hegeltest",
@@ -5324,7 +5406,7 @@ dependencies = [
 
 [[package]]
 name = "reach-test-support"
-version = "0.1.258"
+version = "0.1.281"
 
 [[package]]
 name = "redox_syscall"
@@ -5559,7 +5641,7 @@ dependencies = [
 
 [[package]]
 name = "router-clock"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "runtime-primitives",
@@ -5636,7 +5718,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5715,6 +5797,15 @@ name = "ryu-js"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04d056b875a9d2e6cb9a61d127afee9ac5999b9f87bcb32079d1318e505be714"
+
+[[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
 
 [[package]]
 name = "schannel"
@@ -5960,7 +6051,7 @@ dependencies = [
 
 [[package]]
 name = "session-event-model"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "message-board",
  "schemars 1.2.2",
@@ -6181,7 +6272,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-storage-maintenance"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "fs2",
@@ -6420,7 +6511,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "state-machine-core"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -6499,7 +6590,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchboard-account-contracts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "serde",
  "serde_json",
@@ -6512,7 +6603,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-account-controller"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "claude-account-adapter",
@@ -6532,7 +6623,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-account-machines"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "reach-test-support",
@@ -6545,7 +6636,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-account-profile-lock"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "router-clock",
@@ -6559,7 +6650,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-account-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -6578,8 +6669,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-agent-skill"
+version = "0.1.281"
+dependencies = [
+ "hegeltest",
+ "nix",
+ "reach-test-support",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "switchboard-approval-custody"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "hegeltest",
@@ -6598,7 +6704,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-approval-holder"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "hegeltest",
@@ -6612,7 +6718,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-approval-ports"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "thiserror 2.0.18",
@@ -6621,7 +6727,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-central-link"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-client",
  "central-link-protocol",
@@ -6650,7 +6756,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-central-link-test"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "central-link-client",
@@ -6685,7 +6791,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-connector-relay"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -6716,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-coordination-ports"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "base64 0.22.1",
@@ -6732,7 +6838,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-credential-custody"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "apple-native-keyring-store",
  "aws-lc-rs",
@@ -6751,7 +6857,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-credentials-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -6770,7 +6876,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-account-link"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "central-link-protocol",
@@ -6801,7 +6907,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-baseline"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "reach-test-support",
@@ -6812,7 +6918,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-contracts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "schemars 1.2.2",
@@ -6822,7 +6928,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-controller"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "chrono",
@@ -6832,6 +6938,7 @@ dependencies = [
  "hegeltest",
  "message-board",
  "provider-session-machines",
+ "reach-test-support",
  "router-clock",
  "serde",
  "serde_json",
@@ -6855,9 +6962,10 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-setup"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
+ "codex-router-test-support",
  "futures-util",
  "hegeltest",
  "jsonc-parser",
@@ -6877,7 +6985,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-shared-mechanics"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "reach-test-support",
@@ -6889,7 +6997,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-link-lease"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-client",
  "hegeltest",
@@ -6901,14 +7009,15 @@ dependencies = [
 
 [[package]]
 name = "switchboard-local-peer-auth"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "libc",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "switchboard-machine-core-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -6930,7 +7039,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-machine-enrollment"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "chrono",
@@ -6958,7 +7067,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-machine-enrollment-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "axum",
  "codex-router-secret-store",
@@ -6980,7 +7089,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-message-custody"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-client",
  "central-link-protocol",
@@ -7000,7 +7109,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-message-system"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-link-protocol",
  "central-tool-port",
@@ -7035,7 +7144,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-outbound-tls"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "outbound-tls-peer-test-support",
  "reqwest 0.12.28",
@@ -7046,7 +7155,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-rex-delivery"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -7057,6 +7166,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-rex-delivery",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
@@ -7066,7 +7176,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-router-broker"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -7108,7 +7218,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-run-gate"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "hegeltest",
@@ -7118,7 +7228,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-calls"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "schemars 1.2.2",
@@ -7132,17 +7242,20 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-command-service"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "central-link-protocol",
  "chrono",
  "hegeltest",
+ "reach-test-support",
  "router-clock",
+ "serde",
  "serde_json",
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "state-machine-core",
  "switchboard-central-link",
  "switchboard-session-calls",
  "switchboard-session-command-service",
@@ -7163,7 +7276,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-events"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "codex-router-test-support",
@@ -7172,6 +7285,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "message-board",
+ "reach-test-support",
  "router-clock",
  "serde",
  "serde_json",
@@ -7191,9 +7305,12 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-log"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
+ "collaboration-protocol",
+ "futures-util",
  "hegeltest",
+ "reach-test-support",
  "serde",
  "serde_json",
  "sqlx",
@@ -7202,13 +7319,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "workspace-ids",
 ]
 
 [[package]]
 name = "switchboard-session-payloads"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "jsonschema",
  "schemars 1.2.2",
@@ -7220,7 +7339,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-ports"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "switchboard-session-calls",
  "switchboard-session-payloads",
@@ -7230,7 +7349,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-read-service"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "hegeltest",
@@ -7253,7 +7372,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-read-version"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "serde_json",
  "switchboard-session-payloads",
@@ -7261,7 +7380,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-registration"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-test-support",
  "central-link-client",
@@ -7275,11 +7394,15 @@ dependencies = [
  "router-clock",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "switchboard-approval-custody",
  "switchboard-central-link",
  "switchboard-credentials-store",
  "switchboard-message-system",
+ "switchboard-session-events",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
  "switchboard-session-read-service",
  "switchboard-session-store",
  "switchboard-session-store-contracts",
@@ -7295,12 +7418,13 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "codex-router-secret-store",
  "collaboration-protocol",
  "hegeltest",
+ "reach-test-support",
  "serde",
  "serde_json",
  "sqlite-storage-maintenance",
@@ -7317,7 +7441,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-store-contracts"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "chrono",
  "collaboration-protocol",
@@ -7330,7 +7454,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-ticket-authority"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -7348,7 +7472,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-workspace-extensions"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "aws-lc-rs",
  "hegeltest",
@@ -7366,7 +7490,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-workspace-ports"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-tool-port",
  "schemars 1.2.2",
@@ -7447,7 +7571,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7956,7 +8080,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui-preference-store"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "sqlx",
  "tempfile",
@@ -8123,7 +8247,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vendor-protocol"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8150,6 +8274,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
+dependencies = [
+ "same-file",
+ "winapi-util",
 ]
 
 [[package]]
@@ -8324,7 +8458,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8554,7 +8688,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-architecture-check"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "central-engine-model",
@@ -8572,7 +8706,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "base64 0.22.1",
  "hegeltest",
@@ -8582,7 +8716,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-ids"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "hegeltest",
  "schemars 1.2.2",
@@ -8595,7 +8729,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-model"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "agent-automation",
  "chrono",
@@ -8615,7 +8749,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-rules"
-version = "0.1.258"
+version = "0.1.281"
 dependencies = [
  "central-engine-test-support",
  "central-storage",

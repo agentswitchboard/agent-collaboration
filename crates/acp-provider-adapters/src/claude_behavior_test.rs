@@ -265,6 +265,72 @@ fn native_auto_receives_directories_without_router_hooks() {
     );
 }
 
+/// The updates as claude-agent-acp 0.81.0 sends them.
+#[test]
+fn only_a_piece_of_an_answer_a_tool_call_and_a_marked_result_speak_of_an_own_turn() {
+    use acp_client_runtime::OwnTurnSignal::{Ended, Works};
+    let claude = ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated);
+    let text = json!({"type": "text", "text": "FERTIG"});
+    let usage =
+        |meta: Value| json!({"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": meta});
+    let updates = [
+        (
+            json!({"sessionUpdate": "agent_message_chunk", "content": text}),
+            Some(Works),
+        ),
+        (
+            json!({"sessionUpdate": "agent_thought_chunk", "content": text}),
+            Some(Works),
+        ),
+        (
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read"}),
+            Some(Works),
+        ),
+        (
+            usage(json!({"_claude/origin": {"kind": "task-notification"}})),
+            Some(Ended),
+        ),
+        (
+            usage(json!({"_claude/origin": {"kind": "peer"}})),
+            Some(Ended),
+        ),
+        (usage(json!({"_claude/origin": null})), None),
+        (usage(json!({"claudeCode": {}})), None),
+        (
+            json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}),
+            None,
+        ),
+        (
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}),
+            None,
+        ),
+        (
+            json!({"sessionUpdate": "user_message_chunk", "content": text}),
+            None,
+        ),
+        (json!({"sessionUpdate": "plan", "entries": []}), None),
+        (
+            json!({"sessionUpdate": "session_info_update", "title": "T"}),
+            None,
+        ),
+        (
+            json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            None,
+        ),
+        (
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+            None,
+        ),
+        (json!({}), None),
+    ];
+    for (update, expected) in updates {
+        assert_eq!(claude.own_turn_signal(&update), expected, "{update}");
+        // No other program marks the end of such work, so none of them opens a turn.
+        let other = crate::CursorAcpBehavior.own_turn_signal(&update);
+        assert_eq!(other, None, "{update}");
+    }
+}
+
 #[test]
 fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
     use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};

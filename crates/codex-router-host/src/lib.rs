@@ -20,7 +20,10 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
+mod claude_launch_log;
 mod claude_peer_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
 mod claude_provider_launch_environment;
 mod codex_account_doors;
 mod codex_app_server_notice_delivery;
@@ -31,9 +34,13 @@ mod codex_server_process;
 mod codex_server_schemas;
 #[cfg(test)]
 mod codex_stand_in_test_support;
-mod codex_thread_loading;
 mod codex_work_watch;
 mod composite_approval_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use composite_approval_notice_delivery::{
+    CompositeApprovalNoticeTestConfig, attach_single_antigravity_profile_for_test,
+    composite_approval_notice_delivery_port_for_test,
+};
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]
@@ -71,6 +78,7 @@ mod queued_prompt_submission;
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
 mod session_command_adapter;
+mod session_file_search;
 mod session_mcp_token_adapter;
 use switchboard_harness_controller::session_mcp_token_port;
 pub use switchboard_harness_controller::session_owner_calls;
@@ -107,6 +115,7 @@ pub use provider_acp_delivery_route::{
     ProviderQueueAdmissionError, ProviderSteerContentsError,
 };
 use switchboard_harness_controller::external_provider_approval_context;
+mod prompt_session_loader;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
@@ -143,6 +152,7 @@ mod host_singleton_authority;
 mod lifecycle_owner;
 mod lifecycle_state;
 mod lifecycle_telemetry;
+mod local_caller_descent;
 mod managed_app_server;
 mod operator_connection;
 mod operator_messages;
@@ -160,6 +170,7 @@ pub use router_settings::{
     load_or_create_provider_settings, read_provider_settings, read_router_settings_section_json,
     router_settings_path,
 };
+mod codex_thread_loading;
 mod provider_endpoint_capabilities;
 mod provider_mcp_servers;
 pub use provider_mcp_servers::router_endpoints;
@@ -173,10 +184,12 @@ pub type ProviderSteeringOutcome = acp_client_runtime::ProviderSteeringOutcome<
 >;
 mod recipient_antigravity_inventory;
 mod recipient_codex_inventory;
+mod recipient_inventory_readability;
 pub mod recipient_session_inventory;
 mod recipient_terminal_inventory;
 mod router_compatibility;
 mod router_executable_observation;
+mod saved_session_program;
 mod session_message_route_composition;
 
 pub use app_server_endpoint_guard::AppServerEndpointError;
@@ -208,6 +221,8 @@ pub use host_configuration::HostCoordinationPaths;
 pub use host_configuration::HostDeadlineError;
 pub use host_configuration::HostDeadlineInputs;
 pub use host_configuration::HostDeadlines;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use host_configuration::HostSessionKeyCustodyFixture;
 pub use host_configuration::router_collaboration_directory;
 pub use host_singleton_authority::HostInstance;
 pub use host_singleton_authority::HostInstanceLock;
@@ -250,6 +265,7 @@ pub use operator_messages::decode_operator_frame;
 pub use operator_messages::decode_operator_request;
 pub use operator_messages::encode_operator_frame;
 pub use operator_messages::encode_operator_request;
+pub use operator_messages::{RexChatReport, RexPaneReport, RexPanesReport, RexTryReport};
 pub use owned_router::ROUTER_SHUTDOWN_TIMEOUT;
 pub use owned_router::RouterChild;
 pub use owned_router::RouterOwnership;
@@ -318,6 +334,7 @@ mod capability_home;
 mod claude_account_startup;
 mod claude_managed_workers;
 mod claude_workspace_plugins;
+mod delegate_parent_resolution;
 mod harness_accounts_antigravity;
 mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
@@ -336,6 +353,8 @@ pub use harness_accounts_error::HarnessAccountsError;
 pub use harness_default_homes::HarnessDefaultHomes;
 mod harness_accounts_grok;
 mod harness_warm_account_pin_gate;
+mod helper_turn_notifier_wiring;
+mod restart_interrupted_resumer;
 pub use harness_accounts_claude::apply_claude_launch_spec;
 pub use harness_accounts_composition::{
     HarnessAccountsRuntime, HarnessCliPaths, HostAccountAdapterRegistry, HostAccountAdapters,

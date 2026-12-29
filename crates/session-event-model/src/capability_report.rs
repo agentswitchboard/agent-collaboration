@@ -8,6 +8,8 @@ pub struct CapabilityReport {
     pub resume: bool,
     pub close: bool,
     pub list: bool,
+    #[serde(default)]
+    pub fork: bool,
     pub steer: bool,
     pub queue: Option<QueueSupport>,
     pub modes: bool,

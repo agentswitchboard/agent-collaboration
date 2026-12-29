@@ -345,14 +345,45 @@ async fn all_authorities_empty_refuse_once_and_a_fresh_lookup_can_see_a_new_thre
 }
 
 #[tokio::test]
-async fn failed_codex_read_with_a_managed_claude_match_still_defers() {
+async fn hung_codex_app_server_waits_the_ten_second_budget_then_admits_a_known_session() {
+    let root = tempfile::tempdir().unwrap();
+    let native = NativeListFixture::bind(root.path());
+    let mut host =
+        HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
+    let target = session_id(SAVED);
+    host.save_managed(0, root.path(), &target).await;
+    let clock = host.clock.clone();
+    let budget = switchboard_message_custody::recipient_sessions::RECIPIENT_LOOKUP_BUDGET;
+    let mut offer = pin!(host.inbox.expect_accepted(&target));
+    // The hung Codex app-server accepts the native list request and never replies.
+    let (_wire, _request) = tokio::select! {
+        _ = &mut offer => panic!("custody must still wait for the hung native list up to 10 s"),
+        request = native.request() => request,
+    };
+    clock.advance(Duration::from_secs(9)).unwrap();
+    assert!(
+        offer.as_mut().now_or_never().is_none(),
+        "known session must wait the full 10 s lookup budget for a potential duplicate"
+    );
+    clock.advance(budget - Duration::from_secs(9)).unwrap();
+    offer.await;
+    native.assert_no_connection();
+}
+
+#[tokio::test]
+async fn failed_codex_read_still_admits_a_known_managed_claude_match_and_defers_unknown() {
     let root = tempfile::tempdir().unwrap();
     let mut host = HostAdmission::new(root.path(), CodexCatalogue::Unreadable).await;
     let target = session_id("managed-provider-only-session");
     host.save_managed(0, root.path(), &target).await;
 
     assert_eq!(host.codex.lookup_session(&target).await, AtLeast(0));
-    host.inbox.expect_deferred(&target).await;
+    // T-0295: one proved managed match is known even when Codex cannot be read.
+    host.inbox.expect_accepted(&target).await;
+    // Unknown id with unreadable Codex still defers (CouldNotTell).
+    host.inbox
+        .expect_deferred(&session_id("unknown-session-id"))
+        .await;
 }
 
 #[tokio::test]
@@ -368,7 +399,7 @@ async fn two_managed_matches_are_ambiguous_with_an_uncovered_codex_miss() {
 }
 
 #[tokio::test]
-async fn unidentified_live_terminal_defers_otherwise_single_codex_match() {
+async fn unidentified_live_terminal_still_admits_single_codex_match_and_defers_unknown() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("registry");
     std::fs::create_dir(&path).unwrap();
@@ -382,7 +413,12 @@ async fn unidentified_live_terminal_defers_otherwise_single_codex_match() {
     let target = session_id(SAVED);
 
     assert_eq!(host.terminal.lookup_session(&target).await, UNAVAILABLE);
-    host.inbox.expect_deferred(&target).await;
+    // T-0295: one proved Codex match is known even when the Claude terminal folder is unreadable.
+    host.inbox.expect_accepted(&target).await;
+    // Unknown id with unreadable Claude terminal folder still defers (CouldNotTell).
+    host.inbox
+        .expect_deferred(&session_id("unknown-session-id"))
+        .await;
 }
 
 #[tokio::test]

@@ -31,6 +31,7 @@ impl HeldThread {
 
 #[derive(Default)]
 pub struct UnmaterializedThreadHolder {
+    approvals: codex_acp_adapter::CodexApprovals,
     access: Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>>,
     threads: Mutex<BTreeMap<String, HeldThread>>,
     session_presence: CodexSessionPresence,
@@ -38,6 +39,10 @@ pub struct UnmaterializedThreadHolder {
 }
 
 impl UnmaterializedThreadHolder {
+    pub fn approvals(&self) -> &codex_acp_adapter::CodexApprovals {
+        &self.approvals
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -75,6 +80,26 @@ impl UnmaterializedThreadHolder {
             access.restore(session).await?;
         }
         Ok(())
+    }
+
+    /// The part of `config` that a thread of the Router needs when Codex loads it.
+    pub(crate) async fn managed_thread_config(
+        &self,
+        session: &str,
+    ) -> std::io::Result<Option<codex_acp_adapter::RouterThreadResumeConfig>> {
+        let Some(access) = self.managed_access() else {
+            return Ok(None);
+        };
+        let Some(servers) = access.thread_servers(session).await? else {
+            return Ok(None);
+        };
+        let mut catalog =
+            codex_acp_adapter::AcpSchemaCatalog::load().map_err(std::io::Error::other)?;
+        servers
+            .native_resume_config(&mut catalog, None)
+            .await
+            .map(Some)
+            .map_err(std::io::Error::other)
     }
 
     pub fn evict_codex(&self, target: &collaboration_protocol::SessionRef) {
@@ -131,8 +156,16 @@ impl Drop for HeldBindingCleanup<'_> {
 }
 
 impl UnmaterializedBindingStore for UnmaterializedThreadHolder {
+    fn codex_approvals(&self) -> Option<codex_acp_adapter::CodexApprovals> {
+        Some(self.approvals.clone())
+    }
+
     fn session_presence(&self) -> Option<CodexSessionPresence> {
         Some(self.session_presence())
+    }
+
+    fn session_access(&self) -> Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>> {
+        self.access.clone()
     }
 
     fn hold(&self, binding: AcpSessionBinding) {
@@ -214,7 +247,7 @@ impl UnmaterializedBindingStore for UnmaterializedThreadHolder {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{UnmaterializedBindingStore, UnmaterializedThreadHolder};
 
     #[tokio::test]
     async fn shutdown_drains_in_flight_codex_create_task() {

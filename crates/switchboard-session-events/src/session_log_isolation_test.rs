@@ -455,6 +455,19 @@ async fn recover_after_refused_receipt(hold_other_session: bool) {
     assert!(writer.is_idle());
     let full = NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Full);
     assert_eq!(writer.admit_new_turn(key), full);
+    let began = clock.monotonic_now();
+    let behind = |writer: &SessionLogWriter| {
+        let behind = writer.recording_behind(key).unwrap();
+        assert_eq!(behind.reason, RecordingBehindReason::Full);
+        behind.behind_for.unwrap()
+    };
+    assert_eq!(behind(&writer), Duration::ZERO);
+    let waiter = tokio::spawn({
+        let (writer, key) = (Arc::clone(&writer), key.clone());
+        async move { writer.until_recording_current(&key).await }
+    });
+    // Asked for while it is behind, and first looked at when it is over.
+    let late_waiter = writer.until_recording_current(key);
 
     writer.cap_file_pages_for_test(u32::MAX).await.unwrap();
     if hold_other_session {
@@ -488,6 +501,11 @@ async fn recover_after_refused_receipt(hold_other_session: bool) {
     }
     clock.advance(Duration::from_millis(49)).unwrap();
     assert_eq!(writer.admit_new_turn(key), full);
+    assert_eq!(
+        behind(&writer),
+        clock.monotonic_now().saturating_duration_since(began)
+    );
+    assert!(!waiter.is_finished());
     clock.advance(Duration::from_millis(1)).unwrap();
     for _ in 0..250_000 {
         if writer.admit_new_turn(key) == NewTurnAdmission::Admitted {
@@ -500,6 +518,9 @@ async fn recover_after_refused_receipt(hold_other_session: bool) {
         NewTurnAdmission::Admitted,
         "idle file recovery must not need another save"
     );
+    assert_eq!(writer.recording_behind(key), None);
+    until("the end of the wait", || waiter.is_finished()).await;
+    late_waiter.await;
     assert!(writer.receipt(key, &request).await.unwrap().is_none());
     assert_eq!(
         writer.head(key).await.unwrap().unwrap().newest_event_number,
@@ -507,4 +528,39 @@ async fn recover_after_refused_receipt(hold_other_session: bool) {
     );
     stop.cancel();
     running.await.unwrap();
+}
+
+/// A save that is given up before it reaches the writer sends no other signal.
+#[tokio::test(flavor = "current_thread")]
+async fn a_wait_ends_when_the_overdue_work_is_given_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let writer = SessionLogWriter::open_running_for_test(
+        &folder.path().join(SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let key = session_input("overdue").session_key;
+    let work = writer.reserve_pending_work(key.clone());
+    clock.advance(Duration::from_millis(1_001)).unwrap();
+    assert_eq!(
+        writer.recording_behind(&key),
+        Some(crate::RecordingBehind {
+            reason: RecordingBehindReason::Overdue,
+            behind_for: Some(Duration::from_millis(1_001)),
+        })
+    );
+    let waiter = tokio::spawn({
+        let (writer, key) = (Arc::clone(&writer), key.clone());
+        async move { writer.until_recording_current(&key).await }
+    });
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiter.is_finished());
+
+    drop(work);
+
+    until("the end of the wait", || waiter.is_finished()).await;
 }

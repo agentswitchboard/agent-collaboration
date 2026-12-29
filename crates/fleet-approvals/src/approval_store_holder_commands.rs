@@ -13,12 +13,16 @@ use crate::{
     approval_lifecycle_admission::stop_binding,
     approval_retention::read_erased_approval,
     approval_store_reads::{
-        ScopedHolderRequest, count_outstanding_approvals, read_holder_request,
+        SETTLEMENT_PAGE_SIZE, ScopedHolderRequest, read_holder_request,
         read_recoverable_approval_rows,
     },
-    approval_store_scope::{ApprovalHolderAdmission, ApprovalHolderScope},
+    approval_store_scope::{ApprovalHolderAdmission, ApprovalHolderScope, ApprovalRequestRowId},
     approval_store_transaction::ApprovalStoreTransaction,
 };
+
+/// Opaque row cursor for paging owed approval ending recovery across transactions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalEndingCursor(ApprovalRequestRowId);
 
 #[derive(Debug)]
 pub enum ApprovalHolderCommand {
@@ -224,8 +228,13 @@ where
             .map_or(&ApprovalState::Unraised, |saved| &saved.state);
         let (event, workspace) = match command {
             ApprovalHolderCommand::Raise(raise) => {
+                if record.is_none() && raise.check_new_offer_size().is_err() {
+                    return Err(ApprovalApplyFailure::Lifecycle(
+                        ApprovalRefusal::InvalidInitialRoute,
+                    ));
+                }
                 let (routing, admission, workspace) = if record.is_none() {
-                    self.resolve_first_raise(scope, &raise, at).await?
+                    self.resolve_first_raise(scope, &raise).await?
                 } else {
                     // The reducer replays the frozen row with its original route and
                     // admission; it reads neither for a request already saved.
@@ -233,7 +242,6 @@ where
                         ApprovalRouting::Owner,
                         RaiseAdmission {
                             provider_session: ProviderSessionAvailability::Live,
-                            outstanding: 0,
                         },
                         None,
                     )
@@ -260,7 +268,7 @@ where
             ApprovalHolderCommand::Reoffer { .. } => (ApprovalEvent::Reoffer, None),
         };
         let row_id = record.as_ref().map(|saved| &saved.row_id);
-        let applied = self
+        let (applied, _) = self
             .apply_request_event_with_workspace(row_id, scope, prior, event, at, workspace.as_ref())
             .await?;
         let reply = match &applied.reply {
@@ -297,12 +305,16 @@ where
         }
     }
 
-    /// Recover all current Owed endings for the exact admitted run.
+    /// Recover one page of current Owed endings for the exact admitted run after `after`.
     pub async fn recover_owed_approval_endings(
         &mut self,
         holder: &ApprovalHolderAdmission,
-    ) -> Result<PendingApprovalReply<Result<(), RunRefusal>>, ApprovalApplyFailure> {
-        let applied = self.read_owed_endings(holder).await?;
+        after: Option<&ApprovalEndingCursor>,
+    ) -> Result<
+        PendingApprovalReply<Result<Option<ApprovalEndingCursor>, RunRefusal>>,
+        ApprovalApplyFailure,
+    > {
+        let applied = self.read_owed_endings(holder, after).await?;
         Ok(self.stage_reply(
             ApprovalReplyAddress::Holder(holder.holder_scope().clone()),
             applied,
@@ -312,18 +324,37 @@ where
     async fn read_owed_endings(
         &mut self,
         holder: &ApprovalHolderAdmission,
-    ) -> Result<ApprovalTransitionOutput<Result<(), RunRefusal>>, ApprovalApplyFailure> {
+        after: Option<&ApprovalEndingCursor>,
+    ) -> Result<
+        ApprovalTransitionOutput<Result<Option<ApprovalEndingCursor>, RunRefusal>>,
+        ApprovalApplyFailure,
+    > {
         let scope = holder.holder_scope();
         if let Err(refusal) = self.check_holder_fence(scope, true).await? {
             return Ok(ApprovalTransitionOutput::with_reply(Err(refusal)));
         }
         let at = self.sample_applying_time()?;
-        let records = read_recoverable_approval_rows(self.transaction, scope, at).await?;
-        let mut pending = ApprovalTransitionOutput::with_reply(Ok(()));
+        let records = read_recoverable_approval_rows(
+            self.transaction,
+            scope,
+            after.map(|cursor| &cursor.0),
+            at,
+        )
+        .await?;
+        let page_full = records.len() == SETTLEMENT_PAGE_SIZE;
+        let mut last_row_id = after.map(|cursor| cursor.0.clone());
+        let mut ending_offers = Vec::new();
         for record in records {
             if record.scope != *scope {
                 return Err(corrupt("approval_requests.recover_holder").into());
             }
+            if last_row_id
+                .as_ref()
+                .is_some_and(|prev| record.row_id.as_str() <= prev.as_str())
+            {
+                return Err(corrupt("approval_requests.recover_order").into());
+            }
+            last_row_id = Some(record.row_id.clone());
             let due_or_owed = match &record.state {
                 ApprovalState::Waiting { saved } => at >= saved.window.deadline(),
                 ApprovalState::Ended { closed, .. } => {
@@ -341,17 +372,23 @@ where
                         at,
                     )
                     .await?;
-                pending.ending_offers.extend(recovered.ending_offers);
+                ending_offers.extend(recovered.ending_offers);
             }
         }
-        Ok(pending)
+        let next = page_full
+            .then_some(last_row_id)
+            .flatten()
+            .map(ApprovalEndingCursor);
+        Ok(ApprovalTransitionOutput {
+            reply: Ok(next),
+            ending_offers,
+        })
     }
 
     async fn resolve_first_raise(
         &mut self,
         scope: &ApprovalHolderScope,
         raise: &Raise,
-        at: approval_request_protocol::CentralTime,
     ) -> Result<(ApprovalRouting, RaiseAdmission, Option<WorkspaceId>), ApprovalApplyFailure> {
         // Every request comes from a live provider session, whose workspace
         // becomes the request's authoritative provenance (`initiative/D120`).
@@ -380,12 +417,10 @@ where
                 ApprovalRefusal::InvalidInitialRoute,
             ));
         }
-        let outstanding = count_outstanding_approvals(self.transaction, scope, at).await?;
         Ok((
             routing,
             RaiseAdmission {
                 provider_session: ProviderSessionAvailability::Live,
-                outstanding,
             },
             Some(workspace),
         ))
@@ -397,7 +432,6 @@ fn unavailable_requester() -> (ApprovalRouting, RaiseAdmission, Option<Workspace
         ApprovalRouting::Owner,
         RaiseAdmission {
             provider_session: ProviderSessionAvailability::NotAvailable,
-            outstanding: 0,
         },
         None,
     )

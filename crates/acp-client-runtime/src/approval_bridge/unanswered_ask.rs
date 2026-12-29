@@ -1,195 +1,24 @@
-//! Why an ask ended although nobody refused it, and the words the agent reads
-//! for that. ACP's `cancelled` says only that no option was chosen, and
-//! programs print it as a refusal.
-//!
-//! What a program can't hear through its answer goes to the endpoint's
-//! `UnansweredAskSink`, which corrects it with a message in the same session.
+//! Tracking and immediate completion of open asks whose answers could not be
+//! obtained or shown to a person.
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use approval_request_protocol::{
-    APPROVAL_WINDOW_HOURS, CancelReason, HolderEnding, HolderStopCause, ProviderCancellation,
-    ProviderStopCause, StopReceiptEnding, TITLE_MAX_CHARACTERS,
-};
+use approval_request_protocol::TITLE_MAX_CHARACTERS;
 use provider_session_machines::{SessionGeneration, session_owner::OwnerIncarnation};
-use switchboard_approval_ports::{
-    LocalApprovalRefusal, ProviderAskEnding, ReplyKind, ReplyableStopCause, TerminalRaiseRefusal,
+use switchboard_approval_ports::UncarriableAsk;
+
+use super::unanswered_ask_reason::{
+    AskingRun, NoAnswerCarriers, NoAnswerReason, OpenAskCount, UnansweredAsk, UnansweredAskSink,
+    on_too_large_ask, on_unshowable_ask,
 };
-
-use super::TurnWaitKey;
-use crate::{NoAnswerCarrier, ProviderBehavior, UnansweredAskKind};
-
-/// JSON-RPC's first implementation-defined server error code.
-const NO_ANSWER_ERROR_CODE: i32 = -32_000;
-
-/// Why an ask that nobody refused ended without an answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NoAnswerReason {
-    /// The deadline passed before anybody answered.
-    TimedOut,
-    /// The Router or Central could not put the ask to anybody.
-    NotAsked,
-}
-
-impl NoAnswerReason {
-    /// The whole tool result, for a program that passes our words to its model.
-    #[must_use]
-    pub fn tool_result_words(self) -> String {
-        match self {
-            Self::TimedOut => format!(
-                "No answer: this approval request timed out after {}. Nobody refused it. \
-                 It did not run. {}",
-                approval_window_words(),
-                self.advice_for_one()
-            ),
-            Self::NotAsked => format!(
-                "This approval request could not be put to anyone. Nobody refused it. It did \
-                 not run. {}",
-                self.advice_for_one()
-            ),
-        }
-    }
-
-    /// An ask nobody could be asked fails at once, so its agent is not invited
-    /// to repeat it in a loop.
-    const fn advice_for_one(self) -> &'static str {
-        match self {
-            Self::TimedOut => "You may ask again if you still need it.",
-            Self::NotAsked => {
-                "Asking again right away will most likely end the same way: go on without it if \
-                 you can, or say in your answer that you are waiting for it."
-            }
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn acp_error(self) -> agent_client_protocol::Error {
-        agent_client_protocol::Error::new(NO_ANSWER_ERROR_CODE, self.tool_result_words())
-    }
-}
-
-/// The message that corrects a program which showed these asks as refused.
-/// `more` counts the asks past the listed ones.
-#[must_use]
-pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
-    if let ([ask], 0) = (asks, more) {
-        let did_not_run = match ask.kind {
-            UnansweredAskKind::Permission => " It did not run.",
-            UnansweredAskKind::Question => "",
-        };
-        return format!(
-            "[Switchboard] Correction to the last tool result: nobody refused it. The {}.\
-             {did_not_run} {}",
-            ending_words(ask),
-            ask.reason.advice_for_one()
-        );
-    }
-    let mut endings = asks.iter().map(ending_words).collect::<Vec<_>>();
-    if more > 0 {
-        endings.push(format!("and {more} more"));
-    }
-    // The reasons of the asks past the list aren't known here.
-    let all_timed_out = more == 0
-        && asks
-            .iter()
-            .all(|ask| ask.reason == NoAnswerReason::TimedOut);
-    let advice = if all_timed_out {
-        "You may ask again if you still need them."
-    } else {
-        "Asking again right away will most likely end the same way: go on without them if you \
-         can, or say in your answer that you are waiting for them."
-    };
-    // A question doesn't run; the kinds of the asks past the list aren't known.
-    let all_questions = more == 0
-        && asks
-            .iter()
-            .all(|ask| ask.kind == UnansweredAskKind::Question);
-    let none_ran = if all_questions {
-        ""
-    } else {
-        " None of them ran."
-    };
-    format!(
-        "[Switchboard] Correction to the last tool results: nobody refused these: {}.\
-        {none_ran} {advice}",
-        endings.join("; ")
-    )
-}
-
-fn ending_words(ask: &UnansweredAsk) -> String {
-    let kind = match ask.kind {
-        UnansweredAskKind::Permission => "approval request",
-        UnansweredAskKind::Question => "question",
-    };
-    let ending = match ask.reason {
-        NoAnswerReason::TimedOut => {
-            format!(
-                "timed out after {} without an answer",
-                approval_window_words()
-            )
-        }
-        NoAnswerReason::NotAsked => "could not be put to anyone".to_owned(),
-    };
-    format!("{kind} \"{}\" {ending}", ask.title)
-}
-
-fn approval_window_words() -> String {
-    match APPROVAL_WINDOW_HOURS {
-        1 => "1 hour".to_owned(),
-        hours => format!("{hours} hours"),
-    }
-}
-
-/// The exact run of a session whose asks are counted and corrected.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct AskingRun {
-    pub provider_session_id: String,
-    pub incarnation: OwnerIncarnation,
-    pub generation: SessionGeneration,
-}
-
-impl From<&TurnWaitKey> for AskingRun {
-    fn from(key: &TurnWaitKey) -> Self {
-        Self {
-            provider_session_id: key.provider_session_id.clone(),
-            incarnation: key.incarnation,
-            generation: key.generation,
-        }
-    }
-}
-
-/// An ask that ended although nobody refused it, whose program showed its model
-/// a refusal. Its answer has been handed to the connection.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UnansweredAsk {
-    pub kind: UnansweredAskKind,
-    pub title: String,
-    pub reason: NoAnswerReason,
-}
-
-/// How many asks of one run wait for an answer. A higher `order` was counted
-/// later, whichever report arrives first.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OpenAskCount {
-    pub run: AskingRun,
-    pub open: usize,
-    pub order: u64,
-}
-
-/// Corrects a program that shows every ask without an answer as a refusal.
-/// Called from inside approval custody: neither call may block or call back.
-pub trait UnansweredAskSink: Send + Sync {
-    fn ask_ended_without_answer(&self, run: AskingRun, ask: UnansweredAsk);
-    /// Follows every change of a run's open asks.
-    fn open_asks_changed(&self, count: OpenAskCount);
-}
+use crate::{NoAnswerCarrier, UnansweredAskKind};
 
 /// What one waiting ask tells its endpoint's sink.
 pub(crate) struct OpenAsk {
     run: AskingRun,
     kind: UnansweredAskKind,
     title: String,
-    carrier: NoAnswerCarrier,
+    carriers: NoAnswerCarriers,
     sink: Option<Arc<dyn UnansweredAskSink>>,
 }
 
@@ -205,15 +34,18 @@ impl OpenAsk {
             run,
             kind,
             title: title.chars().take(TITLE_MAX_CHARACTERS).collect(),
-            carrier: carriers.for_kind(kind),
+            carriers,
             sink,
         }
     }
 
     /// The error to answer with instead of `cancelled`, for a program that
     /// passes its words on.
-    pub(crate) fn error_for(&self, reason: NoAnswerReason) -> Option<agent_client_protocol::Error> {
-        match self.carrier {
+    pub(crate) fn error_for(
+        &self,
+        reason: &NoAnswerReason,
+    ) -> Option<agent_client_protocol::Error> {
+        match self.carriers.for_ask(self.kind, reason) {
             NoAnswerCarrier::ErrorCarriesReason => Some(reason.acp_error()),
             NoAnswerCarrier::CancelledThenMessage | NoAnswerCarrier::Cancelled => None,
         }
@@ -222,7 +54,7 @@ impl OpenAsk {
     /// Asks for the correction its program needs. Call it once the answer has
     /// been handed to the connection.
     pub(crate) fn answered_without(&self, reason: NoAnswerReason) {
-        let needs_message = match self.carrier {
+        let needs_message = match self.carriers.for_ask(self.kind, &reason) {
             NoAnswerCarrier::CancelledThenMessage => true,
             NoAnswerCarrier::ErrorCarriesReason | NoAnswerCarrier::Cancelled => false,
         };
@@ -236,6 +68,163 @@ impl OpenAsk {
                 },
             );
         }
+    }
+
+    fn finish_immediately<Response>(
+        self,
+        reason: NoAnswerReason,
+        responder: agent_client_protocol::Responder<Response>,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+        cancelled: impl Fn() -> Response,
+    ) -> Result<(), agent_client_protocol::Error>
+    where
+        Response: agent_client_protocol::JsonRpcResponse,
+    {
+        let response = self.error_for(&reason).map_or_else(|| Ok(cancelled()), Err);
+        let (open, queued) = response_guard.commit(|disposition| match disposition {
+            crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                (true, responder.respond_with_result(response))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                (false, responder.respond(cancelled()))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                callback_claims.retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                (false, Ok(()))
+            }
+        });
+        drop(response_guard);
+        if open && queued.is_ok() {
+            self.answered_without(reason);
+        }
+        queued
+    }
+
+    /// Ends an ask that exceeded the single-message offer limit immediately
+    /// without entering approval custody or any fallback path.
+    pub(crate) fn finish_too_large<Response>(
+        self,
+        bytes: usize,
+        maximum: usize,
+        responder: agent_client_protocol::Responder<Response>,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+        cancelled: impl Fn() -> Response,
+    ) -> Result<(), agent_client_protocol::Error>
+    where
+        Response: agent_client_protocol::JsonRpcResponse,
+    {
+        self.finish_immediately(
+            on_too_large_ask(bytes, maximum),
+            responder,
+            response_guard,
+            callback_claims,
+            cancelled,
+        )
+    }
+
+    /// Ends an ask whose shape or rule cannot be shown immediately with the
+    /// true reason, without entering approval custody or cancelling the turn.
+    pub(crate) fn finish_unshowable<Response>(
+        self,
+        uncarriable: &UncarriableAsk,
+        responder: agent_client_protocol::Responder<Response>,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+        cancelled: impl Fn() -> Response,
+    ) -> Result<(), agent_client_protocol::Error>
+    where
+        Response: agent_client_protocol::JsonRpcResponse,
+    {
+        let reason = on_unshowable_ask(self.kind, uncarriable);
+        tracing::warn!(
+            kind = ?self.kind,
+            provider_session_id = %self.run.provider_session_id,
+            reason = %uncarriable,
+            "ask cannot be shown to a person; answered with reason without cancelling turn"
+        );
+        self.finish_immediately(
+            reason,
+            responder,
+            response_guard,
+            callback_claims,
+            cancelled,
+        )
+    }
+
+    pub(crate) fn for_permission(
+        request: &agent_client_protocol::schema::v1::RequestPermissionRequest,
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+        carriers: NoAnswerCarriers,
+        sink: Option<Arc<dyn UnansweredAskSink>>,
+    ) -> Self {
+        let title = request
+            .tool_call
+            .fields
+            .title
+            .as_deref()
+            .or(request.tool_call.fields.name.as_deref())
+            .unwrap_or("Agent permission request");
+        Self::new(
+            AskingRun {
+                provider_session_id: request.session_id.0.to_string(),
+                incarnation,
+                generation,
+            },
+            UnansweredAskKind::Permission,
+            title,
+            carriers,
+            sink,
+        )
+    }
+
+    pub(crate) fn finish_too_large_permission(
+        self,
+        bytes: usize,
+        maximum: usize,
+        responder: agent_client_protocol::Responder<
+            agent_client_protocol::schema::v1::RequestPermissionResponse,
+        >,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+    ) -> Result<(), agent_client_protocol::Error> {
+        self.finish_too_large(
+            bytes,
+            maximum,
+            responder,
+            response_guard,
+            callback_claims,
+            || {
+                agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+                    agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn finish_unshowable_permission(
+        self,
+        uncarriable: &UncarriableAsk,
+        responder: agent_client_protocol::Responder<
+            agent_client_protocol::schema::v1::RequestPermissionResponse,
+        >,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+    ) -> Result<(), agent_client_protocol::Error> {
+        self.finish_unshowable(
+            uncarriable,
+            responder,
+            response_guard,
+            callback_claims,
+            || {
+                agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+                    agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
+                )
+            },
+        )
     }
 }
 
@@ -293,105 +282,5 @@ impl OpenAskCounts {
                 order: self.last_order,
             },
         }
-    }
-}
-
-/// How one program can hear that nobody answered, read once per connection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NoAnswerCarriers {
-    permission: NoAnswerCarrier,
-    question: NoAnswerCarrier,
-}
-
-impl NoAnswerCarriers {
-    #[must_use]
-    pub fn of(behavior: &dyn ProviderBehavior) -> Self {
-        Self {
-            permission: behavior.no_answer_carrier(UnansweredAskKind::Permission),
-            question: behavior.no_answer_carrier(UnansweredAskKind::Question),
-        }
-    }
-
-    #[must_use]
-    const fn for_kind(self, kind: UnansweredAskKind) -> NoAnswerCarrier {
-        match kind {
-            UnansweredAskKind::Permission => self.permission,
-            UnansweredAskKind::Question => self.question,
-        }
-    }
-}
-
-/// `None` when somebody decided, or when the ask ended because the agent's own
-/// work was stopped: then there is nothing to correct.
-#[must_use]
-pub fn no_answer_reason(reply: &ReplyKind) -> Option<NoAnswerReason> {
-    match reply {
-        ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { ending }) => {
-            reason_of_ending(ending)
-        }
-        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion { ending }) => {
-            reason_of_ending(ending)
-        }
-        ReplyKind::LocalRefusal(refusal) => reason_of_local_refusal(*refusal),
-    }
-}
-
-fn reason_of_ending<Answer>(
-    ending: &HolderEnding<Answer, ProviderCancellation>,
-) -> Option<NoAnswerReason> {
-    match ending {
-        HolderEnding::Decided { .. } => None,
-        HolderEnding::TimedOut {} => Some(NoAnswerReason::TimedOut),
-        HolderEnding::Cancelled { reason } => match reason {
-            ProviderCancellation::Stopped { cause } => match cause {
-                ProviderStopCause::TurnStopped
-                | ProviderStopCause::AskReplaced
-                | ProviderStopCause::AskWithdrawn
-                | ProviderStopCause::SessionClosed
-                | ProviderStopCause::ProviderConnectionLost => None,
-                ProviderStopCause::HolderRefusedLocally => Some(NoAnswerReason::NotAsked),
-            },
-            ProviderCancellation::RequesterGone {} | ProviderCancellation::EnrollmentEnded {} => {
-                Some(NoAnswerReason::NotAsked)
-            }
-            ProviderCancellation::SessionEnded {} => None,
-        },
-    }
-}
-
-fn reason_of_local_refusal(refusal: LocalApprovalRefusal) -> Option<NoAnswerReason> {
-    match refusal {
-        LocalApprovalRefusal::UnregisteredSessionBinding
-        | LocalApprovalRefusal::UnknownCentralSession
-        | LocalApprovalRefusal::NoRoom => Some(NoAnswerReason::NotAsked),
-        LocalApprovalRefusal::WaitStopped(cause) => match cause {
-            ReplyableStopCause::TurnStopped
-            | ReplyableStopCause::SessionClosed
-            | ReplyableStopCause::AskReplaced => None,
-        },
-        LocalApprovalRefusal::RaiseRefused(refusal) => match refusal {
-            TerminalRaiseRefusal::InvalidCall
-            | TerminalRaiseRefusal::ContentsDiffer
-            | TerminalRaiseRefusal::TooManyOutstanding => Some(NoAnswerReason::NotAsked),
-            TerminalRaiseRefusal::AlreadyStopped | TerminalRaiseRefusal::SessionEnded => None,
-            TerminalRaiseRefusal::AlreadyEnded(ending) => match ending {
-                StopReceiptEnding::TimedOut {} => Some(NoAnswerReason::TimedOut),
-                StopReceiptEnding::DecidedEarlier {} => None,
-                StopReceiptEnding::Cancelled { reason } => match reason {
-                    CancelReason::Stopped { cause } => match cause {
-                        HolderStopCause::TurnStopped
-                        | HolderStopCause::AskReplaced
-                        | HolderStopCause::AskWithdrawn
-                        | HolderStopCause::SessionClosed
-                        | HolderStopCause::ProviderConnectionLost => None,
-                        HolderStopCause::HolderRefusedLocally => Some(NoAnswerReason::NotAsked),
-                    },
-                    CancelReason::RequesterGone {} | CancelReason::EnrollmentEnded {} => {
-                        Some(NoAnswerReason::NotAsked)
-                    }
-                    CancelReason::SessionEnded {} => None,
-                },
-            },
-        },
     }
 }

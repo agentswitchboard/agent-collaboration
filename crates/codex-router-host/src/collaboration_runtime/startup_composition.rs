@@ -2,232 +2,18 @@
 use super::message_startup::{HostMessageInventory, HostMessageStartup, start_message_services};
 use super::{
     BackendPublication, BoundCollaborationApi, CancellationToken, CollaborationRuntime,
-    CollaborationRuntimeInputs, EndpointId, EndpointRef, HostCollaborationInputs, JoinSet,
-    NativeRelayListener, NonEmptyText, RemoteControlServerName, RouterExecutableRelation,
-    SchemaDigest, SocketAddr, io, load_installation_peer, load_service_identity, new_service_uuid,
+    CollaborationRuntimeInputs, EndpointId, EndpointRef, JoinSet, NativeRelayListener,
+    NonEmptyText, RemoteControlServerName, SchemaDigest, SocketAddr, io, load_installation_peer,
+    load_service_identity, new_service_uuid,
 };
-
-#[cfg(test)]
-pub(crate) type BeforeProviderRetention = Box<dyn FnOnce(&CollaborationRuntime) + Send>;
-
 #[cfg(test)]
 #[path = "operator_stop_test.rs"]
 mod operator_stop;
-
+#[path = "provider_store_startup.rs"]
+mod provider_store_startup;
+#[path = "runtime_start_entrypoints.rs"]
+pub(crate) mod runtime_start_entrypoints;
 impl CollaborationRuntime {
-    /// Binds both private listeners before spawning tasks. No native process is started.
-    pub async fn start(inputs: CollaborationRuntimeInputs) -> io::Result<Self> {
-        Self::start_with_external_providers(inputs, Vec::new()).await
-    }
-
-    pub async fn start_with_external_providers(
-        inputs: CollaborationRuntimeInputs,
-        provider_launches: Vec<crate::ExternalProviderStartup>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
-            inputs,
-            provider_launches,
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-            None,
-            None,
-            true,
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn start_isolated_fixture_without_central_auth(
-        inputs: CollaborationRuntimeInputs,
-        provider_launches: Vec<crate::ExternalProviderStartup>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
-            inputs,
-            provider_launches,
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-            None,
-            None,
-            false,
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    pub(crate) async fn start_for_host_with_router_proxy_endpoint(
-        host_inputs: HostCollaborationInputs,
-        provider_launches: Vec<crate::ExternalProviderStartup>,
-        router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
-        worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-        stop_now: &CancellationToken,
-        #[cfg(test)] before_retention: Option<BeforeProviderRetention>,
-    ) -> io::Result<Self> {
-        let composition_started_at = worker_clock.monotonic_now();
-        crate::debug_readiness_timing::record_with_clock(
-            "collaborationRuntimeBegin",
-            composition_started_at,
-            worker_clock.as_ref(),
-        );
-        let prepared_exposure = crate::tailscale_exposure::PreparedTailscaleExposure::prepare(
-            host_inputs.remote_access,
-        )
-        .await?;
-        let mut runtime = Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            if host_inputs.harness_accounts_v2 {
-                Some(
-                    host_inputs
-                        .message_roots
-                        .as_ref()
-                        .map(|roots| roots.router_root())
-                        .or_else(|| host_inputs.collaboration_runtime.directory.parent())
-                        .ok_or_else(|| io::Error::other("missing account root"))?
-                        .to_owned(),
-                )
-            } else {
-                None
-            },
-            host_inputs.collaboration_runtime,
-            provider_launches,
-            router_executable_check,
-            Some(host_inputs.router_proxy_endpoint),
-            prepared_exposure,
-            worker_clock.clone(),
-            host_inputs.message_roots,
-            host_inputs.antigravity_conversations_directory,
-            true,
-            stop_now,
-        ))
-        .await?;
-        crate::debug_readiness_timing::record_with_clock(
-            "collaborationRuntimeReady",
-            composition_started_at,
-            worker_clock.as_ref(),
-        );
-        #[cfg(test)]
-        if let Some(before_retention) = before_retention {
-            before_retention(&runtime);
-        }
-        let retention_started_at = worker_clock.monotonic_now();
-        if let Err(error) = runtime
-            .configure_provider_operation_retention(host_inputs.provider_operation_retention_days)
-            .await
-        {
-            let cleanup = runtime.shutdown_with_stop_now(stop_now).await;
-            return Err(match cleanup {
-                Ok(()) => error,
-                Err(cleanup) => io::Error::other(format!("{error}; startup cleanup: {cleanup}")),
-            });
-        }
-        crate::debug_readiness_timing::record_with_clock(
-            "providerRetentionConfigured",
-            retention_started_at,
-            worker_clock.as_ref(),
-        );
-        Ok(runtime)
-    }
-
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn start_with_harness_accounts(
-        inputs: CollaborationRuntimeInputs,
-        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-        account_root: Option<std::path::PathBuf>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            account_root,
-            inputs,
-            Vec::new(),
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            clock,
-            None,
-            None,
-            false,
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    /// Opt-in accounts (with `account_root`) together with real provider launches.
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn start_with_account_providers(
-        inputs: CollaborationRuntimeInputs,
-        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-        account_root: Option<std::path::PathBuf>,
-        providers: Vec<crate::ExternalProviderStartup>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            account_root,
-            inputs,
-            providers,
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            clock,
-            None,
-            None,
-            false,
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn wait_for_provider_retirement_for_test(&mut self) -> io::Result<()> {
-        self.provider_retirement_tasks
-            .join_next()
-            .await
-            .ok_or_else(|| io::Error::other("no provider retirement registered"))?
-            .map_err(io::Error::other)?
-    }
-
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn start_with_test_clock(
-        inputs: CollaborationRuntimeInputs,
-        worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-    ) -> io::Result<Self> {
-        Self::runtime_test_start_with_provider_clock(inputs, Vec::new(), worker_clock).await
-    }
-
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn runtime_test_start_with_provider_clock(
-        inputs: CollaborationRuntimeInputs,
-        providers: Vec<crate::ExternalProviderStartup>,
-        worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
-            inputs,
-            providers,
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            worker_clock,
-            None,
-            None,
-            false,
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "startup composition wires each Host-owned root explicitly"
@@ -243,6 +29,7 @@ impl CollaborationRuntime {
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
         enforce_mcp_session_auth: bool,
+        own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
         stop_now: &CancellationToken,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
@@ -257,24 +44,7 @@ impl CollaborationRuntime {
                 .map(RemoteControlServerName::as_str),
         )
         .map_err(io::Error::other)?;
-        let native_digest = if let Some(export) = &inputs.native_schema {
-            super::schema_bundle_retention::publish_in_use_schema_bundle(
-                &inputs.directory,
-                export.bundle(),
-            )?;
-            let encoded = format!(
-                "sha256:{}",
-                export
-                    .bundle()
-                    .digest()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            );
-            Some(SchemaDigest::try_from(encoded).map_err(io::Error::other)?)
-        } else {
-            None
-        };
+        let native_digest = runtime_start_entrypoints::native_digest(&inputs)?;
         let native_definitions = inputs.native_schema.as_ref().and_then(|export| {
             collaboration_mcp::NativeSchemaDefinitions::from_bundle(export.bundle())
         });
@@ -286,28 +56,17 @@ impl CollaborationRuntime {
         )
         .map_err(io::Error::other)?;
         let endpoint_directory = collaboration_runtime::EndpointDirectory::new(service_id.clone());
-        let provider_store = match switchboard_session_store::ProviderOperationStore::open(
-            &inputs.directory.join("provider-operations.sqlite"),
-        )
-        .await
-        {
-            Ok(store) => {
-                let store = std::sync::Arc::new(tokio::sync::Mutex::new(store));
-                Some(store)
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "provider operation storage unavailable; external providers remain disabled"
-                );
-                None
-            }
-        };
+        let provider_store = provider_store_startup::open_provider_store(&inputs.directory).await;
         let proxy_authority = prepared_exposure
             .as_ref()
             .map(|prepared| prepared.authority().clone());
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
-        let exposure = prepared_exposure.zip(collaboration_api.proxied_address());
+        let exposure = prepared_exposure.zip(
+            collaboration_api
+                .proxied_address()
+                .zip(collaboration_api.proxied_readiness_proof()),
+        );
         let mcp_selectors = collaboration_api.mcp_selectors();
         let mcp_tokens = std::sync::Arc::new(
             collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -323,8 +82,7 @@ impl CollaborationRuntime {
                 .servers(|endpoint| collaboration_api.url(endpoint));
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
-        // The one session-log writer: its startup repair closes the earlier run's open work
-        // before any session owner attaches, the approval link starts or a reader opens.
+        // Repair the log before attaching sessions, approval links and readers. Drain it last.
         let (session_log, session_log_task) = switchboard_session_events::SessionLogWriter::open(
             &inputs
                 .directory
@@ -334,11 +92,12 @@ impl CollaborationRuntime {
         )
         .await
         .map_err(io::Error::other)?;
-        session_log
+        let startup_repair = session_log
             .run_startup_recovery()
             .await
             .map_err(io::Error::other)?;
-        // The writer outlives every listener and provider session: it stops last (lifecycle).
+        let (helper_turn_notifier, helper_turn_inbox) =
+            collaboration_runtime::helper_turn_notifier::HelperTurnNotifier::channel();
         let draft_journal = session_log.attach_draft_journal(
             switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
         );
@@ -415,17 +174,17 @@ impl CollaborationRuntime {
         let provider_retirements = startup.retirements;
         let external_provider_supervisor = startup.supervisor;
         let provider_session_hub = startup.hub;
-
+        if let Some(hub) = &provider_session_hub {
+            hub.install_turn_fact_observer(std::sync::Arc::new(
+                crate::helper_turn_notifier_wiring::HubTurnFactBridge(helper_turn_notifier.clone()),
+            ));
+        }
         let provider_endpoints = startup
             .endpoints
             .iter()
             .map(|description| description.endpoint.clone())
             .collect();
         endpoint_directory.publish_inventory(startup.endpoints)?;
-        let provider_conversations = external_provider_supervisor.as_ref().map(|supervisor| {
-            supervisor.clone()
-                as std::sync::Arc<dyn collaboration_contracts::ProviderConversationBackend>
-        });
         let endpoint = EndpointRef {
             service_id: service_id.clone(),
             endpoint_id: EndpointId::try_from("codex-local".to_owned())
@@ -480,25 +239,24 @@ impl CollaborationRuntime {
                 },
             ))?;
         }
-        let unmaterialized_threads = Arc::new(match &codex_lifecycle {
-            Some(lifecycle) => {
-                collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
-                    CodexAccess {
-                        endpoint: codex_servers.shared().endpoint.clone(),
-                        lifecycle: lifecycle.clone(),
-                    },
-                ))
-            }
-            None => collaboration_runtime::UnmaterializedThreadHolder::new(),
-        });
-        let open_scratch_scopes =
-            std::sync::Arc::new(collaboration_runtime::OpenScratchScopes::new());
+        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
+            servers: harness_mcp_servers,
+            codex_home: inputs.codex_home.clone(),
+            bridge: inputs.mcp_stdio_bridge.clone(),
+        };
+        let unmaterialized_threads = Arc::new(CodexAccess::holder(
+            codex_lifecycle.clone(),
+            codex_servers.shared().endpoint.clone(),
+            codex_thread_tools.clone(),
+            inputs.directory.clone(),
+        ));
+        let open_scratch_scopes = Arc::new(collaboration_runtime::OpenScratchScopes::new());
         let peer_registry_directory = inputs.peer_registry_directory.clone().map_or_else(
             crate::session_message_route_composition::default_peer_registry_directory,
             Ok,
         )?;
         let claude_background_jobs =
-            std::sync::Arc::new(claude_code_peer_messaging::NativeClaudeJobReader::default());
+            Arc::new(claude_code_peer_messaging::NativeClaudeJobReader::default());
         let claude_code_sessions =
             std::sync::Arc::new(claude_code_peer_messaging::ClaudeCodeSessionRegistry::new(
                 peer_registry_directory.clone(),
@@ -524,6 +282,7 @@ impl CollaborationRuntime {
         let provider_cache_warms = crate::provider_cache_warm::compose_provider_cache_warms(
             startup.cache_warm_endpoints,
             gate.clone(),
+            Some(helper_turn_notifier.clone()),
             message_roots.is_some(),
             external_provider_supervisor.as_ref(),
             provider_store.as_ref(),
@@ -553,7 +312,7 @@ impl CollaborationRuntime {
                 )
                 .map_err(io::Error::other)?,
                 codex_recorder: codex_recorder.clone(),
-                provider_conversations,
+                provider_supervisor: external_provider_supervisor.clone(),
                 provider_store: provider_store.clone(),
                 provider_session_hub: provider_session_hub.clone(),
                 claude_code_sessions: claude_code_sessions.clone(),
@@ -567,7 +326,8 @@ impl CollaborationRuntime {
             &inputs.directory.join("codex-native.sock"),
             publication.admission_gate(),
         )?
-        .with_connection_budget(std::sync::Arc::clone(&permits));
+        .with_connection_budget(std::sync::Arc::clone(&permits))
+        .with_router_threads(std::sync::Arc::clone(&unmaterialized_threads));
         let stored = codex_acp_adapter::NativeStoredSessions::new(
             inputs.codex_home.clone(),
             String::from(service_id.clone()),
@@ -576,20 +336,22 @@ impl CollaborationRuntime {
         let stored = std::sync::Arc::new(stored.with_accounts(std::sync::Arc::new(accounts)));
         let recorder =
             crate::codex_conversation_recording_composition::adapter_recorder(codex_recorder);
-        let application = match codex_lifecycle {
-            Some(lifecycle) => {
-                application.with_codex_conversation_create(Arc::new(CodexCreateAdapter {
-                    accounts: managed_codex.clone(),
-                    lifecycle,
-                    holder: unmaterialized_threads.clone(),
-                    codex_servers: codex_servers.clone(),
-                    recorder: recorder.clone(),
-                    scopes: open_scratch_scopes.clone(),
-                    servers: harness_mcp_servers,
-                    bridge: inputs.mcp_stdio_bridge,
-                    clock: worker_clock.clone(),
-                }))
-            }
+        let codex_create_adapter = codex_lifecycle.map(|lifecycle| {
+            Arc::new(CodexCreateAdapter {
+                endpoint: codex_servers.shared().endpoint.clone(),
+                service_directory: inputs.directory.clone(),
+                lifecycle,
+                holder: unmaterialized_threads.clone(),
+                accounts: managed_codex.clone(),
+                codex_servers: codex_servers.clone(),
+                recorder: recorder.clone(),
+                scopes: open_scratch_scopes.clone(),
+                tools: codex_thread_tools,
+                clock: worker_clock.clone(),
+            })
+        });
+        let application = match &codex_create_adapter {
+            Some(adapter) => application.with_codex_conversation_create(adapter.clone()),
             None => application,
         };
         let acp = collaboration_runtime::AcpChannelListener::bind(
@@ -602,7 +364,14 @@ impl CollaborationRuntime {
             std::sync::Arc::clone(&open_scratch_scopes)
                 as std::sync::Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
         )?
-        .with_connection_budget(permits);
+        .with_codex_turn_observer(std::sync::Arc::new(
+            crate::helper_turn_notifier_wiring::CodexPromptTurnBridge::new(
+                helper_turn_notifier.clone(),
+                worker_clock.clone(),
+            ),
+        ))
+        .with_connection_budget(permits)
+        .with_own_program_policy(own_program_policy.clone());
         if !provider_face_endpoints.is_empty() && external_provider_supervisor.is_some() {
             owner_human_id =
                 crate::owner_identity_resolution::resolve_face_owner_human_id(owner_human_id).await;
@@ -623,18 +392,23 @@ impl CollaborationRuntime {
                     clock: &worker_clock,
                     service_directory: &inputs.directory,
                     codex_home: &inputs.codex_home,
+                    own_program_policy: &own_program_policy,
                 },
             )?;
         #[cfg(any(test, feature = "runtime-test-support"))]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
+        let native_prompts = collaboration_runtime::NativeScheduledPromptRunner::new(
+            codex_servers.clone(),
+            unmaterialized_threads.clone(),
+            worker_clock.clone(),
+        )
+        .with_helper_turn_notifier(helper_turn_notifier.clone());
         let schedule_executor = super::message_startup::schedule_executor(
             provider_store.as_ref(),
             external_provider_supervisor.as_ref(),
             provider_delivery_route.as_ref(),
             provider_session_hub.as_ref(),
-            codex_servers.clone(),
-            unmaterialized_threads.clone(),
-            worker_clock.clone(),
+            native_prompts.clone(),
         );
         let command_hub = provider_session_hub.clone();
         drop(provider_session_hub);
@@ -665,6 +439,7 @@ impl CollaborationRuntime {
             message_roots,
             worker_clock.clone(),
             HostMessageInventory {
+                codex_create_adapter,
                 harness_accounts_v2: account_root.is_some(),
                 account_runtime: startup_accounts
                     .as_ref()
@@ -679,6 +454,7 @@ impl CollaborationRuntime {
                 provider_supervisor: external_provider_supervisor.clone(),
                 provider_cache_warms: provider_cache_warms.clone(),
                 schedule_executor,
+                native_prompts,
                 claude_code_sessions: claude_code_sessions.clone(),
                 host_text_routes: host_text_routes.clone(),
                 antigravity_conversations_directory,
@@ -688,6 +464,9 @@ impl CollaborationRuntime {
                 owner_human_id: owner_human_id.clone(),
                 provider_hub: command_hub,
                 provider_delivery: provider_delivery_route.clone(),
+                helper_turn_notifier,
+                helper_turn_inbox,
+                repaired_turns: startup_repair.closed_turns,
                 shutdown: shutdown.clone(),
             },
             &mut tasks,
@@ -774,8 +553,12 @@ impl CollaborationRuntime {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
+            crate::local_caller_descent::local_callers(worker_clock.clone()),
         );
         let mut provider_retirement_tasks = JoinSet::new();
+        if let Some(terminal) = message_services.terminal_warm {
+            tasks.spawn(terminal.run(shutdown.clone()));
+        }
         tasks.spawn(native.run(shutdown.clone()));
         tasks.spawn(acp.run(shutdown.clone()));
         for app_server in provider_app_servers {
@@ -823,6 +606,9 @@ impl CollaborationRuntime {
             rex_binding: message_services.rex_binding,
             interactive_admission,
             provider_cache_warms,
+            helper_turn_notifier: message_services.helper_turn_notifier,
+            helper_turn_notifier_task: message_services.helper_turn_task,
+            restart_recovery_task: message_services.restart_recovery.map(tokio::spawn),
             provider_delivery_route,
             session_commands,
             session_delivery_router,
@@ -846,9 +632,14 @@ impl CollaborationRuntime {
             collaboration_api,
             tailscale_exposure: None,
         };
-        if let Some((prepared, backend)) = exposure {
+        if let Some((prepared, (backend, readiness_proof))) = exposure {
             match prepared
-                .start(backend, &runtime.service_id, &runtime.service_epoch)
+                .start(
+                    backend,
+                    &readiness_proof,
+                    &runtime.service_id,
+                    &runtime.service_epoch,
+                )
                 .await
             {
                 Ok(exposure) => {

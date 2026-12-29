@@ -21,6 +21,11 @@ pub enum MacCallAddress {
     DeliverEnding(ApprovalHolderTarget),
     ApprovalNotice(ApprovalNoticeTarget),
     StartScheduleRun(ScheduleRunTarget),
+    ControlSession(CreateSessionTarget),
+    PromptSession(CreateSessionTarget),
+    StagePromptPart(CreateSessionTarget),
+    ReadPromptPart(CreateSessionTarget),
+    DeliverRemotePromptOutcome(CreateSessionTarget),
     CreateSession(CreateSessionTarget),
     SessionAdmissionApproved(SessionAdmissionApprovedTarget),
     #[cfg(any(test, feature = "test-support"))]
@@ -48,6 +53,13 @@ impl From<&MacCall> for MacCallAddress {
             MacCall::DeliverEnding(call) => Self::DeliverEnding(call.target.clone()),
             MacCall::ApprovalNotice(call) => Self::ApprovalNotice(call.target.clone()),
             MacCall::StartScheduleRun(call) => Self::StartScheduleRun(call.target.clone()),
+            MacCall::ControlSession(call) => Self::ControlSession(call.target.clone()),
+            MacCall::PromptSession(call) => Self::PromptSession(call.target.clone()),
+            MacCall::StagePromptPart(call) => Self::StagePromptPart(call.target.clone()),
+            MacCall::ReadPromptPart(call) => Self::ReadPromptPart(call.target.clone()),
+            MacCall::DeliverRemotePromptOutcome(call) => {
+                Self::DeliverRemotePromptOutcome(call.target.clone())
+            }
             MacCall::CreateSession(call) => Self::CreateSession(call.target.clone()),
             MacCall::SessionAdmissionApproved(call) => {
                 Self::SessionAdmissionApproved(call.target.clone())
@@ -69,7 +81,12 @@ impl MacCallAddress {
             Self::DeliverEnding(target) => Some(&target.organization_id),
             Self::ApprovalNotice(target) => Some(&target.organization_id),
             Self::StartScheduleRun(target) => Some(&target.organization_id),
-            Self::CreateSession(target) => Some(&target.organization_id),
+            Self::ControlSession(target)
+            | Self::PromptSession(target)
+            | Self::StagePromptPart(target)
+            | Self::ReadPromptPart(target)
+            | Self::DeliverRemotePromptOutcome(target)
+            | Self::CreateSession(target) => Some(&target.organization_id),
             Self::SessionAdmissionApproved(target) => Some(&target.organization_id),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
@@ -86,7 +103,12 @@ impl MacCallAddress {
             Self::DeliverEnding(target) => &target.machine_id,
             Self::ApprovalNotice(target) => &target.machine_id,
             Self::StartScheduleRun(target) => &target.machine_id,
-            Self::CreateSession(target) => &target.machine_id,
+            Self::ControlSession(target)
+            | Self::PromptSession(target)
+            | Self::StagePromptPart(target)
+            | Self::ReadPromptPart(target)
+            | Self::DeliverRemotePromptOutcome(target)
+            | Self::CreateSession(target) => &target.machine_id,
             Self::SessionAdmissionApproved(target) => &target.machine_id,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(machine_id) => machine_id,
@@ -109,6 +131,11 @@ impl MacCallAddress {
             Self::DeliverEnding(target) => &target.router_run == run,
             Self::ApprovalNotice(_)
             | Self::StartScheduleRun(_)
+            | Self::ControlSession(_)
+            | Self::PromptSession(_)
+            | Self::StagePromptPart(_)
+            | Self::ReadPromptPart(_)
+            | Self::DeliverRemotePromptOutcome(_)
             | Self::CreateSession(_)
             | Self::SessionAdmissionApproved(_) => true,
             #[cfg(any(test, feature = "test-support"))]
@@ -151,7 +178,12 @@ impl MacCallAddress {
                     && &target.machine_id == machine
                     && &target.enrollment_id == enrollment
             }
-            Self::CreateSession(target) => {
+            Self::ControlSession(target)
+            | Self::PromptSession(target)
+            | Self::StagePromptPart(target)
+            | Self::ReadPromptPart(target)
+            | Self::DeliverRemotePromptOutcome(target)
+            | Self::CreateSession(target) => {
                 &target.organization_id == organization
                     && &target.machine_id == machine
                     && &target.enrollment_id == enrollment
@@ -194,6 +226,21 @@ impl MacCallAddress {
             }
             MacCallReply::StartScheduleRun(envelope) => {
                 matches!(self, Self::StartScheduleRun(expected) if &envelope.target == expected)
+            }
+            MacCallReply::ControlSession(envelope) => {
+                matches!(self, Self::ControlSession(expected) if &envelope.target == expected)
+            }
+            MacCallReply::PromptSession(envelope) => {
+                matches!(self, Self::PromptSession(expected) if &envelope.target == expected)
+            }
+            MacCallReply::StagePromptPart(envelope) => {
+                matches!(self, Self::StagePromptPart(expected) if &envelope.target == expected)
+            }
+            MacCallReply::ReadPromptPart(envelope) => {
+                matches!(self, Self::ReadPromptPart(expected) if &envelope.target == expected)
+            }
+            MacCallReply::DeliverRemotePromptOutcome(envelope) => {
+                matches!(self, Self::DeliverRemotePromptOutcome(expected) if &envelope.target == expected)
             }
             MacCallReply::CreateSession(envelope) => {
                 matches!(self, Self::CreateSession(expected) if &envelope.target == expected)

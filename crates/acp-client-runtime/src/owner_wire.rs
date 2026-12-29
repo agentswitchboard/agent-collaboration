@@ -23,6 +23,7 @@ pub mod owner_session_setting;
 pub mod owner_session_stream;
 mod owner_work_offers;
 mod prompt_terminal;
+mod steer_pickup;
 mod turn_quota;
 pub(crate) use prompt_terminal::PromptTerminalReceiver;
 #[cfg(feature = "test-observation")]
@@ -30,6 +31,7 @@ pub use prompt_terminal::TerminalAdmission;
 use prompt_terminal::{PromptTerminalSender, prompt_terminal_channel};
 pub use turn_quota::{QuotaFuture, TurnQuotaInspector};
 mod writer_reply_signals;
+pub(crate) use writer_reply_signals::WriterReplySignals;
 
 use crate::acp_transport::{
     AcpTransport, CallbackKind, CallbackResolution, SlotEvidence, TransportRefusal, TransportRun,
@@ -107,6 +109,7 @@ enum ResponseKind {
         idle: SteerIdlePolicy,
         completion: ReservedWorkReply,
         wire: crate::SteerWire,
+        pickup: Option<steer_pickup::Pickup>,
     },
     /// A steer sent as a concurrent prompt, admitted into its turn's RPCs;
     /// its outcome is settled through the ledger that holds its reply.
@@ -131,6 +134,7 @@ pub enum OwnerWireRefusal {
 pub(crate) type AcpOwnerEvents = dyn HarnessOwnerEvents<ProviderAuthStatus>;
 
 pub struct OwnerAcpWire {
+    pickups: Arc<steer_pickup::Pickups>,
     quota: std::sync::OnceLock<Arc<dyn TurnQuotaInspector>>,
     transport: AcpTransport<AcpFrame>,
     pub(crate) provisional_permissions:
@@ -140,6 +144,7 @@ pub struct OwnerAcpWire {
     opening_test: owner_opening_test_control::OpeningTestControls,
     readers: Mutex<BTreeMap<TransportRun, PromptTerminalSender>>,
     restore_updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
+    pub(crate) declined_tools: Mutex<BTreeMap<TransportRun, std::collections::BTreeSet<String>>>,
     cursor_plans: Arc<crate::provider_cursor_plan_items::CursorPlanItems>,
     behavior: Arc<dyn crate::ProviderBehavior>,
     owner_events: Mutex<BTreeMap<OwnerIncarnation, Weak<AcpOwnerEvents>>>,
@@ -179,6 +184,7 @@ impl OwnerAcpWire {
         (
             Self {
                 transport,
+                pickups: Arc::default(),
                 quota: Default::default(),
                 provisional_permissions: Arc::default(),
                 route_edits: Mutex::default(),
@@ -187,6 +193,7 @@ impl OwnerAcpWire {
                 readers: Mutex::default(),
                 restore_updates: restore_updates.clone(),
                 cursor_plans: Arc::default(),
+                declined_tools: Mutex::default(),
                 behavior,
                 owner_events: Mutex::default(),
                 #[cfg(feature = "test-observation")]
@@ -401,6 +408,13 @@ impl OwnerAcpWire {
         });
         self.transport.apply_membership(owner, change);
         if let TurnMembership::End { run, turn } = change {
+            self.pickups.end(
+                TransportRun {
+                    incarnation: owner,
+                    generation: run,
+                },
+                Some(turn),
+            );
             self.cursor_plans.forget_turn(
                 TransportRun {
                     incarnation: owner,
@@ -420,7 +434,12 @@ impl OwnerAcpWire {
     }
 
     fn clear_run_resources(&self, run: TransportRun) {
+        self.pickups.end(run, None);
         self.cursor_plans.forget_run(run);
+        self.declined_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&run);
         self.readers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

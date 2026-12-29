@@ -179,7 +179,12 @@ impl CodexAppServerNoticeAdapter {
         };
         match self.route.presence(&target).await {
             Ok(RoutePresence::Running) => {}
-            Ok(RoutePresence::NotMine | RoutePresence::NotRunning | RoutePresence::Wakeable) => {
+            Ok(
+                RoutePresence::NotMine
+                | RoutePresence::NotFound { .. }
+                | RoutePresence::NotRunning
+                | RoutePresence::Wakeable,
+            ) => {
                 return Answer::NotHere;
             }
             Ok(RoutePresence::LiveElsewhere { .. } | RoutePresence::Unreachable { .. })

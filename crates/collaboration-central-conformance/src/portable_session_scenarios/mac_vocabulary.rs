@@ -9,6 +9,8 @@
 pub mod header_table;
 #[path = "mac_vocabulary_helpers.rs"]
 mod helpers;
+#[path = "mac_vocabulary_tool_request.rs"]
+mod tool_request;
 #[path = "mac_vocabulary_two_mac.rs"]
 mod two_mac;
 #[path = "mac_vocabulary_v0_calls.rs"]
@@ -42,6 +44,7 @@ use workspace_model::{
 };
 
 use self::helpers::{close_session, schedule_create_call, wake_send_call};
+pub use self::tool_request::run_two_mac_tool_request_scenario;
 pub use self::two_mac::run_two_mac_vocabulary_scenario;
 pub use self::v0_calls::run_mac_without_vocabulary_header_closes_reopens_and_lists_closed;
 use super::{

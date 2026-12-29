@@ -49,7 +49,7 @@
     }
   },
   "decision_model": {
-    "model": "jev-latest"
+    "model": "typesafe/jev-1.14"
   },
   "limits": {
     "max_files": 20000,

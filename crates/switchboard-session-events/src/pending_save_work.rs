@@ -96,6 +96,7 @@ impl Drop for PendingSaveWork {
             self.writer
                 .health_state()
                 .work_answered(&self.session, self.queued_at);
+            self.writer.may_be_current.send_replace(());
         }
     }
 }

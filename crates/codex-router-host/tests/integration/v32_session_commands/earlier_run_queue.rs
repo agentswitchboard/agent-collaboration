@@ -56,6 +56,7 @@ async fn keep_waiting(rig: &Rig, session: &RigSession, words: &str) -> RequestId
         request_id.as_str(),
         SessionLogEventPayload::Command {
             command: CommandEvent::Queued {
+                waiting_reason: None,
                 receipt,
                 queue_order,
                 state: WaitingState::Queued,
@@ -342,7 +343,7 @@ async fn a_log_that_recovers_with_the_hand_back_starts_the_prompt_by_itself() {
 }
 
 /// Oracle: D47 and D204. The adapter needs the session's record before it can hand a prompt
-/// over. Without it nothing was sent, so the prompt goes back whole and the queue is paused.
+/// over. A failed read waits for recording. A missing session requires a person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_keeps_its_place_while_its_session_record_cannot_be_had() {
     use switchboard_session_calls::{CommandAction, CommandEnding};
@@ -369,32 +370,55 @@ async fn a_prompt_keeps_its_place_while_its_session_record_cannot_be_had() {
 
         rig.service.dispatch_waiting(&session.key).await;
 
-        for entry in &mut expected {
-            entry.state = WaitingState::Paused;
-            entry.version += 1;
+        if reason == CommandRefusalCode::HistoryNotRestored {
+            for entry in &mut expected {
+                entry.state = WaitingState::Paused;
+                entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::AgentGone);
+                entry.version += 1;
+            }
+            expected.first_mut().expect("first").version += 1;
         }
-        expected.first_mut().expect("first").version += 1;
         assert_eq!(rig.waiting(&session).await, expected, "{reason:?}");
         let events = rig
             .writer
             .request_events(&session.key, first.as_str())
             .await
             .expect("events");
-        assert!(
-            events.iter().any(|event| matches!(
-                &event.record.payload,
-                SessionLogEventPayload::Command {
-                    command: CommandEvent::HandedBack { reason: saved, .. }
-                } if *saved == reason
-            )),
-            "{reason:?}: {events:?}"
-        );
+        if reason == CommandRefusalCode::SessionStateChanged {
+            assert_eq!(
+                events.len(),
+                1,
+                "a recording delay must not claim: {events:?}"
+            );
+            let wait = switchboard_session_read_service::WaitingReasonPort::subscribe(
+                &rig.service,
+                &session.key,
+            );
+            assert_eq!(
+                wait.borrow().as_ref().map(|w| w.reason),
+                Some(switchboard_session_payloads::WaitingReason::RecordingBehind)
+            );
+        } else {
+            assert!(
+                events.iter().any(|event| matches!(
+                    &event.record.payload,
+                    SessionLogEventPayload::Command {
+                        command: CommandEvent::HandedBack { reason: saved, .. }
+                    } if *saved == reason
+                )),
+                "{reason:?}: {events:?}"
+            );
+        }
         assert!(rig.prompted_texts().is_empty());
 
         rig.alter_file("operations.sqlite", show).await;
         let owner = super::commands::local_owner(OWNER_PERSON.parse().expect("person"));
-        let (_, resumed) = rig.send(&owner, 1, CommandAction::ResumeQueue).await;
-        assert!(matches!(resumed, CommandEnding::QueueChanged { .. }));
+        if reason == CommandRefusalCode::SessionStateChanged {
+            rig.service.dispatch_waiting(&session.key).await;
+        } else {
+            let (_, resumed) = rig.send(&owner, 1, CommandAction::ResumeQueue).await;
+            assert!(matches!(resumed, CommandEnding::QueueChanged { .. }));
+        }
         rig.until_agent_read("session/prompt", 1).await;
         rig.release("release");
         rig.until_agent_read("session/prompt", 2).await;
@@ -403,8 +427,7 @@ async fn a_prompt_keeps_its_place_while_its_session_record_cannot_be_had() {
     }
 }
 
-/// A known saved close prevents a claim. A missing or unreadable record
-/// instead leaves the unsent entry handed back and paused (D47, D204).
+/// A known close parks the queue. A read failure leaves the original entry runnable.
 #[tokio::test]
 async fn saved_close_and_record_read_failure_keep_distinct_queue_receipts() {
     use switchboard_session_payloads::CommandRefusalCode;
@@ -429,31 +452,73 @@ async fn saved_close_and_record_read_failure_keep_distinct_queue_receipts() {
         )
         .await;
         rig.service.dispatch_waiting(&session.key).await;
+        let entry = expected.first_mut().expect("first waiting entry");
+        entry.state = WaitingState::Paused;
+        entry.version = 2;
+        entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::SessionClosed);
         assert_eq!(rig.waiting(&session).await, expected);
+        let events = rig
+            .writer
+            .request_events(&session.key, first.as_str())
+            .await
+            .expect("first receipt");
+        assert_eq!(
+            events.len(),
+            1,
+            "close must not claim the prompt: {events:?}"
+        );
         rig.alter_file(
             "operations.sqlite",
             "UPDATE provider_session_records SET desired_state = 'open', closed_at_ms = NULL",
         )
         .await;
+        // A reopen never releases the first entry. Exercise the failed record
+        // read with a runnable neighbour and keep the first receipt intact.
+        let second = keep_waiting(&rig, &session, SECOND).await;
+        expected.push(
+            rig.waiting(&session)
+                .await
+                .pop()
+                .expect("second waiting entry"),
+        );
         rig.alter_file("operations.sqlite", change).await;
         rig.service.dispatch_waiting(&session.key).await;
         let events = rig
             .writer
-            .request_events(&session.key, first.as_str())
+            .request_events(&session.key, second.as_str())
             .await
             .expect("events");
-        assert!(
-            events.iter().any(|event| matches!(
-                &event.record.payload,
-                SessionLogEventPayload::Command {
-                    command: CommandEvent::HandedBack { reason: saved, .. }
-                } if *saved == reason
-            )),
-            "missing {reason:?} hand-back: {events:?}"
-        );
-        let entry = expected.first_mut().expect("waiting entry");
-        entry.version += 2;
-        entry.state = WaitingState::Paused;
+        if reason == CommandRefusalCode::SessionStateChanged {
+            assert_eq!(
+                events.len(),
+                1,
+                "a recording delay must not claim: {events:?}"
+            );
+            let wait = switchboard_session_read_service::WaitingReasonPort::subscribe(
+                &rig.service,
+                &session.key,
+            );
+            assert_eq!(
+                wait.borrow().as_ref().map(|w| w.reason),
+                Some(switchboard_session_payloads::WaitingReason::RecordingBehind)
+            );
+        } else {
+            assert!(
+                events.iter().any(|event| matches!(
+                    &event.record.payload,
+                    SessionLogEventPayload::Command {
+                        command: CommandEvent::HandedBack { reason: saved, .. }
+                    } if *saved == reason
+                )),
+                "missing {reason:?} hand-back: {events:?}"
+            );
+        }
+        if reason == CommandRefusalCode::HistoryNotRestored {
+            let entry = expected.last_mut().expect("second waiting entry");
+            entry.version += 2;
+            entry.state = WaitingState::Paused;
+            entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::AgentGone);
+        }
         assert_eq!(rig.waiting(&session).await, expected);
         assert!(
             !rig.output_signal_path()

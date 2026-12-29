@@ -2,6 +2,7 @@ import { isQuotaInputPath } from "./select-quota-stage.ts";
 import type { VerificationInputIndex } from "./verification-input-index.ts";
 
 export interface CiPrecheck {
+  readonly cacheWarm: boolean;
   readonly needsCargo: boolean;
   readonly docsOnly: boolean;
   readonly tsOnly: boolean;
@@ -25,8 +26,13 @@ const docDirectories = ["docs", ".claude", "tmp"] as const;
 const docFiles = new Set(["LICENSE"]);
 // SQLx checked query macros read the offline descriptions the quota harness compiles.
 const quotaSupportDirectories = ["scripts/verification/tui", ".sqlx"] as const;
+/** The skills are compiled into the programs, and these check that their text is true. */
+const skillDirectory = "agent-skills";
+const skillConsumers = [
+  "crates/switchboard-agent-skill/src/skill_texts.rs",
+  "crates/fleet-actor-identity/src/session_delegate_depth_test.rs",
+] as const;
 const tsOnlyDirectories = [
-  "agent-skills",
   "docs/agent-guidance",
   ".agents/skills",
   "review",
@@ -49,6 +55,10 @@ const globalFullDirectories = [
 ] as const;
 const globalFullFiles = new Set([
   ".github/workflows/ci.yml",
+  ".github/CODEOWNERS",
+  "verification/tooling/flake-quarantine.json",
+  "verification/tooling/validate-flake-quarantine.ts",
+  "verification/tooling/check-sqlx-migration-names.ts",
   ".config/nextest.toml",
   "rust-toolchain",
   "rust-toolchain.toml",
@@ -128,7 +138,9 @@ export function classifyChangedPath(
   const ciGuard = index.isCiGuardInput(path);
   const rustPaths: string[] = [];
 
-  if (path.startsWith("verification/")) {
+  if (underAnyDirectory(path, [skillDirectory])) {
+    rustPaths.push(...skillConsumers);
+  } else if (path.startsWith("verification/")) {
     for (const consumer of index.consumersOf(path)) {
       if (index.owningPackageDirectory(consumer) !== undefined) rustPaths.push(consumer);
       if (isQuotaSupportPath(consumer)) quota = true;
@@ -164,16 +176,19 @@ export function evaluatePrecheck(
   eventName: string,
   changedPaths: readonly string[],
   index: VerificationInputIndex,
+  mergeQueueActive = false,
 ): CiPrecheck {
+  if (eventName === "push" && mergeQueueActive)
+    return { cacheWarm: true, needsCargo: false, docsOnly: false, tsOnly: false };
   if (eventName !== "pull_request" || changedPaths.length === 0) {
-    return { needsCargo: true, docsOnly: false, tsOnly: false };
+    return { cacheWarm: false, needsCargo: true, docsOnly: false, tsOnly: false };
   }
   const classified = changedPaths.map((path) => classifyChangedPath(path, index));
   if (classified.every((entry) => entry.kind === "documentation")) {
-    return { needsCargo: false, docsOnly: true, tsOnly: false };
+    return { cacheWarm: false, needsCargo: false, docsOnly: true, tsOnly: false };
   }
   const tsOnly = classified.every(
     (entry) => entry.kind === "documentation" || isTsOnlyObligation(entry),
   );
-  return { needsCargo: !tsOnly, docsOnly: false, tsOnly };
+  return { cacheWarm: false, needsCargo: !tsOnly, docsOnly: false, tsOnly };
 }

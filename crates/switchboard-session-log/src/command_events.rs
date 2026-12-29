@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha256Hex, StageId, TurnId,
+    WaitingReason, session_client::AttachmentMediaType,
 };
 use workspace_ids::{PersonId, RequestId, TicketSigningKeyId, WorkspaceId};
 
@@ -54,6 +55,12 @@ pub enum PromptVerb {
     deny_unknown_fields
 )]
 pub enum AdmittedPart {
+    Attachment {
+        attachment_id: switchboard_session_payloads::AttachmentId,
+        media_type: String,
+        name: String,
+        bytes: u64,
+    },
     Text {
         text: String,
     },
@@ -73,6 +80,10 @@ pub enum AdmittedPart {
     deny_unknown_fields
 )]
 pub enum ReceiptAction {
+    Compact,
+    Close,
+    Reopen,
+    Archive,
     Prompt {
         prompt: AdmittedPrompt,
     },
@@ -159,18 +170,38 @@ pub enum WaitingState {
 pub enum QueuePauseReason {
     /// The person stopped the turn (D37).
     UserInterrupt,
+    SessionClosed,
     /// The Router restarted (D35).
     Restart,
     /// Central could not be asked whether the sender may still drive (R70).
     AuthorityUnavailable,
+    ConfirmationNeeded,
     /// The session could not send and has no pending turn to wake the queue.
     AgentUnavailable,
+}
+
+impl QueuePauseReason {
+    #[must_use]
+    pub const fn waiting_reason(self) -> Option<WaitingReason> {
+        match self {
+            Self::UserInterrupt => Some(WaitingReason::Stopped),
+            Self::SessionClosed => Some(WaitingReason::SessionClosed),
+            Self::Restart => Some(WaitingReason::Restarted),
+            Self::AgentUnavailable => Some(WaitingReason::AgentGone),
+            // An incomplete feed can recover automatically. Only the owner knows which.
+            Self::AuthorityUnavailable => None,
+            Self::ConfirmationNeeded => Some(WaitingReason::ConfirmNeeded),
+        }
+    }
 }
 
 /// How one waiting entry left or changed (R67).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WaitingEntryChange {
+    Held {
+        reason: WaitingReason,
+    },
     Cancelled,
     PulledBack,
     /// Read old logs only. The request deadline limits arrival, never time in the queue.
@@ -224,6 +255,8 @@ pub enum CommandEvent {
         receipt: CommandReceipt,
         queue_order: u32,
         state: WaitingState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_reason: Option<WaitingReason>,
         /// The sender's admitted authority, for the check at effect after a restart.
         authority: QueuedAuthority,
     },
@@ -264,6 +297,8 @@ pub enum CommandEvent {
     /// Every waiting entry paused (D35, D37, R70).
     QueuePaused {
         reason: QueuePauseReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_reason: Option<WaitingReason>,
     },
     /// Every paused entry resumed.
     QueueResumed,
@@ -344,10 +379,44 @@ impl CommandEvent {
     #[must_use]
     pub const fn entry_state(change: WaitingEntryChange) -> CommandReceiptState {
         match change {
+            WaitingEntryChange::Held {
+                reason: WaitingReason::MayHaveBeenSent,
+            } => CommandReceiptState::Claimed,
+            WaitingEntryChange::Held { .. } => CommandReceiptState::Paused,
             WaitingEntryChange::Cancelled => CommandReceiptState::Cancelled,
             WaitingEntryChange::PulledBack => CommandReceiptState::PulledBack,
             WaitingEntryChange::Expired => CommandReceiptState::Expired,
             WaitingEntryChange::Released => CommandReceiptState::Queued,
+        }
+    }
+}
+
+impl AdmittedPart {
+    #[must_use]
+    pub fn preview_line(&self) -> String {
+        match self {
+            Self::Text { text } => text.clone(),
+            Self::ByReference { preview, .. } => preview.clone(),
+            Self::Attachment {
+                media_type,
+                name,
+                bytes,
+                ..
+            } => {
+                let kind = if media_type == AttachmentMediaType::Pdf.as_str() {
+                    "PDF"
+                } else {
+                    "image"
+                };
+                let tenths = bytes.saturating_add(50_000) / 100_000;
+                let size = if *bytes < 1_000_000 {
+                    let kb = ((bytes + 500) / 1000).max(1);
+                    format!("{kb} KB")
+                } else {
+                    format!("{}.{} MB", tenths / 10, tenths % 10)
+                };
+                format!("[{kind}: {name}, {size}]")
+            }
         }
     }
 }

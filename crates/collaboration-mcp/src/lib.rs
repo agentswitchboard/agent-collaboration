@@ -1,6 +1,7 @@
 //! The collaboration API: three stateless MCP endpoints over the typed collaboration
 //! application, served on every listener the Host holds.
 
+mod boot_epoch_header;
 mod collaboration_api_router;
 mod local_collaboration;
 mod loopback_bind_address;
@@ -24,8 +25,9 @@ mod read_ticket_fixture;
 mod session_read_http_tests;
 
 pub use collaboration_api_router::{
-    CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
-    DEFAULT_CONCURRENT_REQUESTS, collaboration_api_router, serve_collaboration_api,
+    CallerDescent, CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
+    DEFAULT_CONCURRENT_REQUESTS, LocalCallers, LookPlace, collaboration_api_router,
+    serve_collaboration_api, serve_local_collaboration_api,
 };
 pub use loopback_bind_address::{LoopbackBindAddress, LoopbackBindAddressError};
 pub use native_schema_definitions::NativeSchemaDefinitions;
@@ -67,8 +69,10 @@ mod provider_stdio_diagnostic_http_tests;
 mod proxy_authority;
 #[cfg(test)]
 mod proxy_authority_tests;
+mod readiness_proof;
 #[cfg(test)]
 mod ticket_header_budget_http_tests;
 #[cfg(test)]
 mod unix_origin_tests;
 pub use proxy_authority::ProxyAuthority;
+pub use readiness_proof::{READINESS_PROOF_HEADER, ReadinessProof};

@@ -26,6 +26,9 @@ impl CollaborationRuntime {
                 } => CollaborationFailure::TailnetExposure(failure),
             };
             self.manifest.take();
+            if let Some(notifier) = self.helper_turn_notifier.take() {
+                notifier.stop_for_router_shutdown();
+            }
             self.shutdown.cancel();
             let _retire = self.publication.admission_gate().retire();
             return failure;
@@ -41,9 +44,20 @@ impl CollaborationRuntime {
     ) -> io::Result<()> {
         // Held until this stop returns, after the session log has stopped: the provider
         // sessions and the message system that own custody stop first.
-        let _approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
+        let approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
         self.manifest.take();
+        if let Some(notifier) = self.helper_turn_notifier.take() {
+            notifier.stop_for_router_shutdown();
+        }
+        // Finish writing cut-off notices while `interactive_admission`, `provider_store`,
+        // `registration`, and `message_system` are still alive so `WakeSessionProof` stays valid.
+        if let Some(task) = self.helper_turn_notifier_task.take() {
+            let _ = task.await;
+        }
         self.shutdown.cancel();
+        if let Some(task) = self.restart_recovery_task.take() {
+            let _ = task.await;
+        }
         // Retired before the registry is revoked: once `retire` resolves, no admission of
         // this runtime can write a token file or bind a token into the retired registry.
         if let Some(admission) = self.interactive_admission.take() {
@@ -110,10 +124,13 @@ impl CollaborationRuntime {
         if let Some(commands) = self.session_commands.take() {
             commands.stop().await;
         }
-        if let Some(supervisor) = self.external_provider_supervisor.take()
-            && let Err(message) = supervisor.shutdown_with_stop_now(stop_now).await
-        {
-            failure.get_or_insert(io::Error::other(message));
+        if let Some(supervisor) = self.external_provider_supervisor.take() {
+            if let Some(store) = &self.provider_store {
+                crate::restart_interrupted_resumer::record_running_turns(&supervisor, store).await;
+            }
+            if let Err(message) = supervisor.shutdown_with_stop_now(stop_now).await {
+                failure.get_or_insert(io::Error::other(message));
+            }
         }
         while let Some(result) = self.provider_retirement_tasks.join_next().await {
             match result {
@@ -132,6 +149,7 @@ impl CollaborationRuntime {
         if let Err(error) = self.session_log.drain_then_stop(stop_now).await {
             failure.get_or_insert(error);
         }
+        drop(approval_custody_until_the_log_stops);
         if let Some(task) = self.provider_retention.take()
             && task.await.is_err()
         {

@@ -1,5 +1,7 @@
 // Independent SDK observes loss, then explicitly reconnects; it never replays a prompt.
 import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { dirname } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -7,20 +9,41 @@ import { pathToFileURL } from 'node:url';
 const [sdkPath, socketPath, sessionId, cwd] = process.argv.slice(2);
 if (!sdkPath || !socketPath || !sessionId || !cwd) throw new Error('Missing owned ACP recovery arguments');
 const { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } = await import(pathToFileURL(sdkPath).href);
+const bridgeBinary = process.env.CODEX_ROUTER_ACP_PROOF_BRIDGE;
 const input = createInterface({input: process.stdin, crlfDelay: Infinity});
 const instructions = input[Symbol.asyncIterator]();
 const carriers = [];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
-const timer = setTimeout(() => { for (const socket of carriers) socket.destroy(); process.exitCode = 1; input.close(); }, 140000);
+const timer = setTimeout(() => { for (const close of carriers) close(); process.exitCode = 1; input.close(); }, 140000);
 let text = '';
 let requestRestart = false;
 let restartRequested = false;
 let callbacks = 0;
 async function connectClient() {
-  const socket = net.createConnection(socketPath);
-  carriers.push(socket);
-  await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject); });
-  const closed = new Promise((resolve) => socket.once('close', () => resolve({kind: 'carrierClosed'})));
+  let writable;
+  let readable;
+  let closed;
+  let closeCarrier;
+  if (bridgeBinary) {
+    const bridge = spawn(bridgeBinary, ['acp', '--endpoint', 'codex-local', '--service-directory', dirname(socketPath)], {stdio: ['pipe', 'pipe', 'ignore']});
+    await new Promise((resolve, reject) => { bridge.once('spawn', resolve); bridge.once('error', reject); });
+    closed = new Promise((resolve) => bridge.once('exit', () => resolve({kind: 'carrierClosed'})));
+    writable = bridge.stdin;
+    readable = bridge.stdout;
+    closeCarrier = () => {
+      bridge.stdin.destroy();
+      bridge.stdout.destroy();
+      if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill('SIGTERM');
+    };
+  } else {
+    const socket = net.createConnection(socketPath);
+    await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject); });
+    closed = new Promise((resolve) => socket.once('close', () => resolve({kind: 'carrierClosed'})));
+    writable = socket;
+    readable = socket;
+    closeCarrier = () => socket.destroy();
+  }
+  carriers.push(closeCarrier);
   const connection = new ClientSideConnection(() => ({
     sessionUpdate: async ({sessionId: target, update}) => {
       if (target === sessionId && update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
@@ -30,9 +53,9 @@ async function connectClient() {
       }
     },
     requestPermission: async () => { callbacks += 1; return {outcome: {outcome: 'cancelled'}}; },
-  }), ndJsonStream(Writable.toWeb(socket), Readable.toWeb(socket)));
+  }), ndJsonStream(Writable.toWeb(writable), Readable.toWeb(readable)));
   await connection.initialize({protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}});
-  return {connection, socket, closed};
+  return {connection, closed};
 }
 async function waitForInstruction(expected) {
   const line = await instructions.next();
@@ -65,6 +88,6 @@ try {
   emit({kind: 'independentAcpRecoveryPassed', sessionId, newSessionId: created.sessionId, oldCarrierClosed: true, replayed: false, result: 'ACP_REPLACEMENT_OK'});
 } finally {
   clearTimeout(timer);
-  for (const socket of carriers) socket.destroy();
+  for (const close of carriers) close();
   input.close();
 }

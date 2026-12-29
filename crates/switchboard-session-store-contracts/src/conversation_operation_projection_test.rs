@@ -33,6 +33,9 @@ fn operation_snapshot_preserves_public_fields_and_rejects_unrepresentable_times(
     let target = json!({"endpoint": endpoint, "sessionId": "fixture-session"});
     let id = "019abcde-f001-7a23-8b45-6789abcdef22";
     let terminal = ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: Some("019abcde-f001-7a23-8b45-6789abcdef23".parse().unwrap()),
         operation_id: OperationId::try_from(id.to_owned()).unwrap(),
         operation_kind: ProviderOperationKind::ConversationPrompt,
@@ -48,6 +51,9 @@ fn operation_snapshot_preserves_public_fields_and_rejects_unrepresentable_times(
         updated_at_ms: 1_044,
     };
     let admitted = ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_kind: ProviderOperationKind::ConversationCreate,
         target: None,

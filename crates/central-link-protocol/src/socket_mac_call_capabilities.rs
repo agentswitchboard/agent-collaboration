@@ -17,6 +17,11 @@ pub struct SocketMacCallState {
     items: Vec<(MacCallDeliveryKey, MacCallAttemptPhase)>,
     #[serde(rename = "s")]
     saturation: MacCallSaturation,
+    // One full reconciliation covers any number of missed session changes.
+    #[serde(rename = "ce", default)]
+    control_sync_epoch: u64,
+    #[serde(rename = "cd", default)]
+    control_sync_dirty: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -95,6 +100,33 @@ pub enum MacCallSkip {
 }
 
 impl SocketMacCallState {
+    /// Take one snapshot per logical change and keep it through all retries.
+    #[must_use]
+    pub fn mark_control_sync_pending(&mut self) -> (u64, bool) {
+        let was_clean = !self.control_sync_dirty;
+        self.control_sync_epoch = self.control_sync_epoch.wrapping_add(1);
+        self.control_sync_dirty = true;
+        (self.control_sync_epoch, was_clean)
+    }
+
+    #[must_use]
+    pub fn pending_control_sync_epoch(&self) -> Option<u64> {
+        self.control_sync_dirty.then_some(self.control_sync_epoch)
+    }
+
+    pub fn mark_single_control_sync_clean_if_epoch(&mut self, epoch: u64, was_clean: bool) {
+        // A single acknowledgement says nothing about an earlier miss on another session.
+        if was_clean && self.control_sync_epoch == epoch {
+            self.control_sync_dirty = false;
+        }
+    }
+
+    pub fn mark_full_control_sync_clean_if_epoch(&mut self, epoch: u64) {
+        if self.control_sync_epoch == epoch {
+            self.control_sync_dirty = false;
+        }
+    }
+
     /// Empty and absent both handle no calls. Only absence allows an announcement.
     pub fn announce(
         &mut self,
@@ -145,6 +177,13 @@ impl SocketMacCallState {
             MacCall::ApprovalNotice(_) => self.check_kind(MacCallKind::ApprovalNotice),
             MacCall::StartScheduleRun(_) => self.check_kind(MacCallKind::StartScheduleRun),
             MacCall::CreateSession(_) => self.check_kind(MacCallKind::CreateSession),
+            MacCall::ControlSession(_) => self.check_kind(MacCallKind::ControlSession),
+            MacCall::PromptSession(_) => self.check_kind(MacCallKind::PromptSession),
+            MacCall::StagePromptPart(_) => self.check_kind(MacCallKind::StagePromptPart),
+            MacCall::ReadPromptPart(_) => self.check_kind(MacCallKind::ReadPromptPart),
+            MacCall::DeliverRemotePromptOutcome(_) => {
+                self.check_kind(MacCallKind::DeliverRemotePromptOutcome)
+            }
             MacCall::SessionAdmissionApproved(_) => {
                 self.check_kind(MacCallKind::SessionAdmissionApproved)
             }
@@ -260,6 +299,35 @@ impl SocketMacCallState {
 
     pub fn finish_done(&mut self, item: &MacCallDeliveryKey) -> bool {
         self.finish_as(item, MacCallAttemptPhase::Done)
+    }
+
+    /// Releases an in-flight claim that could not enter the socket's typed-call queue
+    /// because all pending typed-call slots were busy, and records saturation so a freed
+    /// place starts recovery. Returns `true` when `have_typed_call_room` is already true
+    /// (a slot freed before this call ran) and recovery should start immediately.
+    ///
+    /// Note: this mark is woken when another approval call finishes or settles. If all 64
+    /// typed-call slots are held solely by non-approval calls (session starts, schedules,
+    /// admissions), their completion does not wake the approval ledger until the next
+    /// approval call finishes or token renewal runs.
+    pub fn defer_for_capacity(
+        &mut self,
+        item: &MacCallDeliveryKey,
+        have_typed_call_room: bool,
+    ) -> bool {
+        self.items.retain(|(existing, phase)| {
+            !(existing == item
+                && matches!(
+                    phase,
+                    MacCallAttemptPhase::InFlight | MacCallAttemptPhase::SettledInFlight
+                ))
+        });
+        let _ = self.saturation.defer(MAX_SOCKET_MAC_CALL_ITEMS);
+        if have_typed_call_room {
+            self.resume_if_capacity()
+        } else {
+            false
+        }
     }
 
     /// The item settled before a wire write: drop its slot and resume if capacity freed.

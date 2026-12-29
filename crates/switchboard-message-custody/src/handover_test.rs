@@ -225,6 +225,7 @@ fn the_declared_handover_table_matches_the_reducer() {
     let cases = [
         DirectHandoff::Waiting,
         DirectHandoff::Writing { attempt: current },
+        DirectHandoff::PendingPickup { attempt: current },
         DirectHandoff::NotKnown,
         DirectHandoff::NotSeen { reason: None },
         DirectHandoff::NotSeen {
@@ -246,6 +247,25 @@ fn the_declared_handover_table_matches_the_reducer() {
         };
         events(current, attempt(2))
             .into_iter()
+            .chain([
+                HandoffEvent::WriteFinished {
+                    attempt: current,
+                    now: at(1),
+                    outcome: NoticeWriteOutcome::SteerPendingPickup,
+                },
+                HandoffEvent::PickupConfirmed {
+                    attempt: current,
+                    completed_at: at(2),
+                },
+                HandoffEvent::PickupLost {
+                    attempt: current,
+                    reason: None,
+                },
+                HandoffEvent::PickupLost {
+                    attempt: current,
+                    reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+                },
+            ])
             .map(move |event| (state, event))
     });
     check_state_machine_transitions::<DirectHandoffMachine>(cases).unwrap();
@@ -344,6 +364,9 @@ impl NoticeHistory {
             && !self.cannot_offer_again
             && !self.refused;
         match event {
+            HandoffEvent::PickupConfirmed { .. } | HandoffEvent::PickupLost { .. } => {
+                return Err(ExpectedFailure::Inapplicable);
+            }
             HandoffEvent::SessionClosed => {
                 if !waiting {
                     return Err(ExpectedFailure::Inapplicable);
@@ -380,6 +403,9 @@ impl NoticeHistory {
                     return Err(ExpectedFailure::Stale);
                 }
                 match outcome {
+                    NoticeWriteOutcome::SteerPendingPickup => {
+                        return Err(ExpectedFailure::Inapplicable);
+                    }
                     NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
                     | NoticeWriteOutcome::SteerRefused => {
                         self.offered = None;
@@ -507,4 +533,56 @@ fn run_notice_history(
         assert_eq!(actual, expected, "{state:?} after {step:?}");
         assert_eq!(state.phase, reference.phase(), "after {step:?}");
     }
+}
+
+#[test]
+fn queued_notice_requires_matching_pickup_before_receipt() {
+    let claim = attempt(1);
+    let writing = Handoff {
+        phase: DirectHandoff::Writing { attempt: claim },
+        expires_at: at(CUTOFF),
+    };
+    let (pending, effects) = DirectHandoffMachine::transition(
+        &writing,
+        HandoffEvent::WriteFinished {
+            attempt: claim,
+            now: at(1),
+            outcome: NoticeWriteOutcome::SteerPendingPickup,
+        },
+    )
+    .unwrap();
+    assert!(effects.is_empty());
+    assert_eq!(
+        pending.phase,
+        DirectHandoff::PendingPickup { attempt: claim }
+    );
+    let apply = |event| DirectHandoffMachine::transition(&pending, event);
+    assert_eq!(
+        apply(HandoffEvent::PickupConfirmed {
+            attempt: attempt(2),
+            completed_at: at(2)
+        }),
+        Err(TransitionError::Stale)
+    );
+    for (event, phase) in [
+        (HandoffEvent::RecoverWriting, DirectHandoff::NotKnown),
+        (
+            HandoffEvent::PickupLost {
+                attempt: claim,
+                reason: None,
+            },
+            DirectHandoff::Waiting,
+        ),
+    ] {
+        let (next, effects) = apply(event).unwrap();
+        assert_eq!(next.phase, phase);
+        assert!(effects.is_empty());
+    }
+    let (next, effects) = apply(HandoffEvent::PickupConfirmed {
+        attempt: claim,
+        completed_at: at(2),
+    })
+    .unwrap();
+    assert_eq!(next.phase, seen(at(2)));
+    assert_eq!(effects, [HandoffEffect::WakeReceiptPump]);
 }

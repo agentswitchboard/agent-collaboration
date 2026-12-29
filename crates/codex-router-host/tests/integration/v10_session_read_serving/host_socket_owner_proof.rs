@@ -23,12 +23,9 @@ use collaboration_central_conformance::signin_fixtures::OWNER;
 use collaboration_protocol::ProviderIdentity;
 use router_clock::ManualClock;
 use switchboard_message_system::test_support::EPOCH;
-use switchboard_session_calls::{InspectRequest, ReadContractVersion};
 use tokio::task::JoinHandle;
-use workspace_ids::{AttachmentGeneration, MachineId, PersonId, SessionReadAddress};
+use workspace_ids::PersonId;
 
-use super::read_client::{DirectReader, ReadAnswer};
-use super::refused;
 use super::seeded_session::seed_registered_session;
 use super::stack::{
     central_with_ticket_key, enroll_mac, loopback_link, message_system_fixture, private_directory,
@@ -41,9 +38,6 @@ const BOUND: Duration = Duration::from_secs(20);
 /// The local-only session the owner reads: registered with no workspace.
 const LOCAL_SESSION: &str = "v10-local-session";
 
-/// A proof token's length (`pq-cryptography/R10`): `lop1.`, the payload, `.`, the tag.
-const PROOF_TOKEN_CHARS: usize = 184;
-
 /// The Router child's address and the file it appends its process id to, for the re-executed
 /// child case.
 const ROUTER_ADDRESS_ENV: &str = "V10_HOST_SOCKET_ROUTER_ADDRESS";
@@ -53,8 +47,6 @@ const ROUTER_LOG_ENV: &str = "V10_HOST_SOCKET_ROUTER_LOG";
 struct SocketHost {
     host: JoinHandle<Result<HostExit, HostError>>,
     paths: HostCoordinationPaths,
-    reader: DirectReader,
-    machine: MachineId,
     router_log: PathBuf,
     /// The one clock this case's own waits are bounded by: the system clock the Host runs on.
     wait_clock: router_clock::SystemRuntimeClock,
@@ -91,7 +83,7 @@ impl SocketHost {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .expect("private root");
-        let (enrolled, machine) = enroll_mac(&central, root.path(), clock.clone(), owner).await;
+        let (enrolled, _machine) = enroll_mac(&central, root.path(), clock.clone(), owner).await;
         let router_root = enrolled.root().to_owned();
         let collaboration = private_directory(&router_root.join("c"));
         let service_id =
@@ -129,6 +121,16 @@ impl SocketHost {
                 .expect("native app-server launch");
         let mcp_bind = reserved_port();
         let paths = HostCoordinationPaths::for_router_root(&router_root);
+        #[cfg(target_os = "macos")]
+        let own_program_policy = {
+            let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            )
+            .expect("signed test binary");
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![pin])
+        };
+        #[cfg(not(target_os = "macos"))]
+        let own_program_policy = switchboard_local_peer_auth::OwnProgramPolicy::for_current_build();
         let config = HostConfig::new(HostConfigInputs {
             coordination_paths: paths.clone(),
             router_endpoint: router_address,
@@ -144,6 +146,7 @@ impl SocketHost {
             })
             .expect("deadlines"),
         })
+        .with_own_program_policy(own_program_policy)
         .with_collaboration_directory(collaboration, router_root.join("codex"))
         .with_collaboration_peer_registry_directory(router_root.join("peers"))
         .with_owner_human_id(owner_human)
@@ -169,8 +172,6 @@ impl SocketHost {
         let started = Self {
             host,
             paths,
-            reader: DirectReader::loopback(format!("http://{mcp_bind}/mcp/session")),
-            machine,
             router_log,
             wait_clock: router_clock::SystemRuntimeClock::new(),
             _central: central,
@@ -195,26 +196,6 @@ impl SocketHost {
     /// The Host's answer to `IssueLocalOwnerProof`.
     async fn issue_proof(&self) -> HostTerminalResponse {
         terminal(&self.operator(OperatorRequest::IssueLocalOwnerProof).await).clone()
-    }
-
-    /// Inspects the local-only session presenting `proof` alone.
-    async fn inspect_as_owner(&self, proof: &str) -> ReadAnswer {
-        let request = InspectRequest {
-            address: SessionReadAddress {
-                machine_id: self.machine.clone(),
-                session_id: LOCAL_SESSION.parse().expect("session id"),
-                attachment_generation: AttachmentGeneration::INITIAL,
-            },
-            read_version: ReadContractVersion::FIRST,
-        };
-        self.reader
-            .call(
-                "session_read_inspect",
-                &serde_json::to_value(request).expect("inspect request"),
-                Some(&format!("LocalOwner {proof}")),
-            )
-            .await
-            .expect("inspect exchange")
     }
 
     /// The Router child process ids in start order, once `count` have started.
@@ -260,19 +241,6 @@ fn terminal(frames: &[OperatorFrame]) -> &HostTerminalResponse {
     answer
 }
 
-/// `token` with one bit of one character flipped, the character staying alphanumeric.
-fn with_one_bit_flipped(token: &str) -> String {
-    let mut bytes = token.as_bytes().to_vec();
-    let index = (0..bytes.len())
-        .rev()
-        .find(|&index| {
-            bytes[index].is_ascii_alphanumeric() && (bytes[index] ^ 1).is_ascii_alphanumeric()
-        })
-        .expect("a character with an alphanumeric neighbour");
-    bytes[index] ^= 1;
-    String::from_utf8(bytes).expect("ascii token")
-}
-
 /// Whether process `process_id` is gone (reaped by the Host that owned it).
 fn process_is_gone(process_id: u32) -> bool {
     let process_id = rustix::process::Pid::from_raw(i32::try_from(process_id).expect("pid"))
@@ -284,28 +252,13 @@ fn process_is_gone(process_id: u32) -> bool {
 }
 
 #[tokio::test]
-async fn a_host_sock_proof_reads_until_a_completed_router_restart_and_a_fresh_one_reads_after() {
+async fn host_sock_refuses_owner_proof_before_and_after_a_router_restart() {
     let host = SocketHost::start(Some(OWNER.parse().expect("owner"))).await;
 
-    // Arrange: a proof from the running Host, over host.sock.
-    let issued = host.issue_proof().await;
-    assert_eq!(issued.classification(), TerminalClassification::Succeeded);
-    let before = issued
-        .local_owner_proof()
-        .expect("the proof crosses host.sock")
-        .token
-        .clone();
-    assert!(before.starts_with("lop1."));
-    assert_eq!(before.len(), PROOF_TOKEN_CHARS);
-
-    // The proof alone reads the local-only session; one flipped bit is the one refusal.
-    let read_before = host.inspect_as_owner(&before).await;
-    let inspected = read_before.structured();
-    assert_eq!(inspected["kind"], "ok", "{inspected}");
-    assert_eq!(inspected["body"]["readiness"]["kind"], "savedNotLoaded");
-    assert_eq!(inspected["body"]["readiness"]["savedHead"], "1");
-    let tampered = host.inspect_as_owner(&with_one_bit_flipped(&before)).await;
-    assert_eq!(tampered.structured(), refused());
+    let before = host.issue_proof().await;
+    assert_eq!(before.classification(), TerminalClassification::Failed);
+    assert!(before.local_owner_proof().is_none());
+    assert_eq!(before.message(), "this proof is not given out at present");
 
     // Act: a child-only Router restart, to completion.
     let first_router = host.router_process_ids(1).await[0];
@@ -333,26 +286,10 @@ async fn a_host_sock_proof_reads_until_a_completed_router_restart_and_a_fresh_on
     );
     assert!(!host.host.is_finished(), "the Host itself kept running");
 
-    // The proof issued before the restart is refused like a tampered one; a fresh proof from
-    // the same Host reads the same session exactly as before.
-    let stale = host.inspect_as_owner(&before).await;
-    assert_eq!(
-        (stale.status, stale.body.as_str()),
-        (tampered.status, tampered.body.as_str())
-    );
-    let reissued = host.issue_proof().await;
-    assert_eq!(reissued.classification(), TerminalClassification::Succeeded);
-    let after = reissued
-        .local_owner_proof()
-        .expect("a fresh proof")
-        .token
-        .clone();
-    assert_ne!(after, before);
-    let read_after = host.inspect_as_owner(&after).await;
-    assert_eq!(
-        (read_after.status, read_after.body.as_str()),
-        (read_before.status, read_before.body.as_str())
-    );
+    let after = host.issue_proof().await;
+    assert_eq!(after.classification(), TerminalClassification::Failed);
+    assert!(after.local_owner_proof().is_none());
+    assert_eq!(after.message(), "this proof is not given out at present");
     host.stop().await;
 }
 
@@ -362,8 +299,9 @@ async fn a_host_whose_enrollment_names_no_owner_issues_no_proof_over_host_sock()
 
     let issued = host.issue_proof().await;
 
-    assert_eq!(issued.classification(), TerminalClassification::Unavailable);
+    assert_eq!(issued.classification(), TerminalClassification::Failed);
     assert!(issued.local_owner_proof().is_none());
+    assert_eq!(issued.message(), "this proof is not given out at present");
     host.stop().await;
 }
 

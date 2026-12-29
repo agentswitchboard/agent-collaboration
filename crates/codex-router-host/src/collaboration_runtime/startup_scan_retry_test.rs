@@ -25,6 +25,7 @@ async fn failed_startup_scan_withholds_until_retry_validates_and_recovers_launch
         &fixture.clock,
     );
     let facts = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Claude,
         creator: ProviderRegistrationCreator::RouterOperator,
         session_kind: StoredSessionKind::Ordinary {},
@@ -152,6 +153,7 @@ async fn delayed_startup_scan_never_recovers_a_live_launch_before_initial_regist
         &fixture.clock,
     );
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: OperationId::try_from("019f0000-0000-7000-8000-00000000ce11".to_owned())
             .unwrap(),
         endpoint: live_target.endpoint.clone(),

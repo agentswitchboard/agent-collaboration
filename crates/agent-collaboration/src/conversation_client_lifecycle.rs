@@ -173,7 +173,47 @@ fn run_saved_state_command(args: CloseArguments, command: SavedStateCommand) -> 
         Ok(value) => value,
         Err(exit) => return exit,
     };
-    let target = match parse_session_ref(&args.target, "--target", args.json) {
+    let Some(address) = args.target.or(args.address) else {
+        return crate::endpoint_commands::report_failure(
+            "invalidField",
+            "supply a target",
+            2,
+            args.json,
+        );
+    };
+    if let Some(machine) = args.target_machine_id {
+        use collaboration_client::protocol::remote_sessions::RemoteSessionAction;
+        let action = match command {
+            SavedStateCommand::Close => RemoteSessionAction::Close,
+            SavedStateCommand::Reopen => RemoteSessionAction::Reopen,
+        };
+        let target = match crate::session_target_arguments::remote_address(machine, &address) {
+            Ok(target) => target,
+            Err(error) => {
+                return crate::endpoint_commands::report_failure(
+                    "invalidField",
+                    error,
+                    2,
+                    args.json,
+                );
+            }
+        };
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return 3;
+        };
+        return runtime.block_on(super::remote_commands::control(
+            &directory,
+            action,
+            target,
+            operation_id,
+            args.from.as_deref(),
+            args.json,
+        ));
+    }
+    let target = match parse_session_ref(&address, "--target", args.json) {
         Ok(value) => value,
         Err(exit) => return exit,
     };

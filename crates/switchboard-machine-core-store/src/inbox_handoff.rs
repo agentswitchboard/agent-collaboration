@@ -84,6 +84,9 @@ impl NoticeAttemptId {
 )]
 pub enum DirectHandoff {
     Waiting,
+    PendingPickup {
+        attempt: NoticeAttemptId,
+    },
     Writing {
         attempt: NoticeAttemptId,
     },
@@ -188,6 +191,7 @@ impl StoredDelivery {
             Some(
                 DirectHandoff::Waiting
                 | DirectHandoff::Writing { .. }
+                | DirectHandoff::PendingPickup { .. }
                 | DirectHandoff::NotKnown
                 | DirectHandoff::NotSeen { .. }
                 | DirectHandoff::Seen { .. },
@@ -364,6 +368,7 @@ impl InboxStore {
         Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| row.handoff == DirectHandoff::Waiting)
                 .collect()
         }))
     }
@@ -430,3 +435,7 @@ impl InboxStore {
 #[cfg(test)]
 #[path = "inbox_handoff_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pending_pickup_test.rs"]
+mod pending_pickup_tests;

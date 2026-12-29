@@ -24,6 +24,8 @@ use host_replacement_observation::{binary_version, observe_continuous_lock, veri
 #[path = "../support/compiled_cli_host_fixture.rs"]
 mod compiled_cli_host_fixture;
 use compiled_cli_host_fixture::{kill_fixture_processes, sign_debug_binary};
+#[path = "../support/agent_skill_journey.rs"]
+mod agent_skill_journey;
 #[path = "compiled_cli_host_fixture_test.rs"]
 mod fixture_tests;
 #[path = "../support/personal_setup_journey.rs"]
@@ -236,6 +238,7 @@ async fn run_host_install_journey(atomic_install: bool) -> Result<(), Box<dyn st
     install_debug_profile(&codex_home, port)?;
     write_providers_disabled(&router_root)?;
     let provider_configuration = std::fs::read(router_root.join("settings.jsonc"))?;
+    agent_skill_journey::programs_were_used(directory.path())?;
     let candidate_binary = PathBuf::from(env!("CARGO_BIN_EXE_codex-router"));
     let prior_binary = std::env::var_os("CODEX_ROUTER_RESTART_PRIOR_BINARY").map(PathBuf::from);
     let old_install = directory.path().join("old-install");
@@ -461,6 +464,8 @@ async fn run_host_install_journey(atomic_install: bool) -> Result<(), Box<dyn st
         let child_environment = std::fs::read_to_string(process_log.with_extension("handoff"))?;
         check(child_environment.lines().last().is_some_and(|line| line.ends_with(" false")), "replacement app-server inherited the Host-only handoff marker")?;
         eprintln!("Host PID {host_process_id} now maps installed image {}; stable lock retained; four child generations settled; ordinary child handoff marker absent", replacement_binary.display());
+
+        agent_skill_journey::the_host_brought_the_skill(&replacement_binary, &router_root, directory.path()).await?;
 
         let service_directory = router_root.join("agent-communication");
         let native_path = tokio::task::spawn_blocking(move || {

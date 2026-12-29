@@ -18,6 +18,7 @@ mod harness_accounts;
 #[path = "../support/host_replacement_cleanup.rs"]
 mod host_replacement_cleanup;
 mod host_replacement_failures;
+mod host_restart_signature;
 #[cfg(debug_assertions)]
 mod joined_approval_stack;
 #[cfg(debug_assertions)]
@@ -36,6 +37,8 @@ mod joined_schedule_stack;
 #[cfg(debug_assertions)]
 mod joined_wake_stack;
 mod journal_failure_isolation;
+#[cfg(debug_assertions)]
+mod known_session_admission_cases;
 mod maintenance_authority;
 mod managed_codex_admission;
 mod multi_account_cache_warm_fuzz;

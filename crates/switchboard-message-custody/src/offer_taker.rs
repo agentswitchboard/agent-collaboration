@@ -59,13 +59,16 @@ pub(crate) async fn take_event(
             connection,
             arrived_at,
             offer,
-            sender: _,
+            sender,
         }) => {
             // The stamp attests admission when the socket delivered this offer.
             // The current watch is for new commands and can already name its replacement.
             let sender_notice = matches!(offer.message(),
                 DeliveryMessage::System(record) if matches!(record.body, MessageBody::DeliveryOutcome { .. }));
-            let first_offer = inbox.lock().await.start_offer(offer, arrived_at)?;
+            let first_offer = inbox
+                .lock()
+                .await
+                .start_delivery(offer, arrived_at, Some(sender))?;
             let kept = RecipientInbox::keep_shared_offer(inbox, first_offer, stop).await?;
             let accepted = matches!(
                 kept,

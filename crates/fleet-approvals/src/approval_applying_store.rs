@@ -1,4 +1,6 @@
-use approval_request_protocol::{CentralTime, RequestView};
+use approval_request_protocol::{
+    Answer, CentralTime, InvalidAnswer, QuestionAnswer, QuestionFieldId, RequestView,
+};
 use central_engine_model::{Context, IdSource, Machine, TransitionError};
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime_ports::{Clock, workspace_decode_error::corrupt};
@@ -29,7 +31,7 @@ mod holder_commands;
 mod parent_decisions;
 #[path = "approval_store_parent_forward.rs"]
 mod parent_forward;
-pub use parent_decisions::SessionDecisionApply;
+pub use parent_decisions::{CallerOfferCompatibility, SessionDecisionApply};
 #[path = "approval_store_notice_recovery.rs"]
 mod notice_recovery;
 #[path = "approval_store_parent_reads.rs"]
@@ -48,7 +50,7 @@ pub use person_application::{
 #[path = "approval_store_run_commands.rs"]
 mod run_commands;
 
-pub use holder_commands::{ApprovalHolderCommand, ApprovalHolderReply};
+pub use holder_commands::{ApprovalEndingCursor, ApprovalHolderCommand, ApprovalHolderReply};
 
 #[derive(Debug)]
 pub enum ApprovalApplyFailure {
@@ -156,6 +158,21 @@ where
         event: ApprovalEvent,
         at: CentralTime,
     ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
+        Ok(self
+            .apply_request_event_with_workspace(row_id, scope, prior, event, at, None)
+            .await?
+            .0)
+    }
+
+    async fn apply_request_event_changed(
+        &mut self,
+        row_id: Option<&ApprovalRequestRowId>,
+        scope: &ApprovalHolderScope,
+        prior: &ApprovalState,
+        event: ApprovalEvent,
+        at: CentralTime,
+    ) -> Result<(ApprovalTransitionOutput<Option<ApprovalReceipt>>, bool), ApprovalApplyFailure>
+    {
         self.apply_request_event_with_workspace(row_id, scope, prior, event, at, None)
             .await
     }
@@ -168,14 +185,17 @@ where
         event: ApprovalEvent,
         at: CentralTime,
         workspace: Option<&WorkspaceId>,
-    ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
+    ) -> Result<(ApprovalTransitionOutput<Option<ApprovalReceipt>>, bool), ApprovalApplyFailure>
+    {
         let mut context = Context {
             now: at,
             ids: &mut *self.row_ids,
         };
         let (next, effects) = match ApprovalLifecycle::transition(prior, event, &mut context) {
             Ok(transition) => transition,
-            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),
+            Err(TransitionError::Stale) => {
+                return Ok((ApprovalTransitionOutput::with_reply(None), false));
+            }
             Err(TransitionError::Domain(refusal)) => {
                 return Err(ApprovalApplyFailure::Lifecycle(refusal));
             }
@@ -186,7 +206,8 @@ where
 
         let mut output = ApprovalTransitionOutput::with_reply(None);
         let mut due_writes = fleet_engine::DueWritePlan::default();
-        let new_row_id = if prior != &next && row_id.is_none() {
+        let changed = prior != &next;
+        let new_row_id = if changed && row_id.is_none() {
             Some(ApprovalRequestRowId::mint(context.ids)?)
         } else {
             None
@@ -252,7 +273,7 @@ where
             self.execute_due_writes(due_writes).await?;
         }
         self.record_settled_mac_calls(scope, prior, &next);
-        Ok(output)
+        Ok((output, changed))
     }
 
     fn record_settled_mac_calls(
@@ -316,6 +337,29 @@ where
             return Err(ApprovalApplyFailure::GuardChanged);
         }
         Ok(())
+    }
+}
+
+pub(super) fn oversized_question_answer_reason(
+    answer: &Answer,
+    max_field_ordinal: Option<u8>,
+) -> InvalidAnswer {
+    let field_id = match answer {
+        Answer::Question {
+            answer: QuestionAnswer::Answered { fields },
+        } => fields
+            .as_slice()
+            .first()
+            .map(|entry| entry.field_id.clone())
+            .filter(|id| max_field_ordinal.is_none_or(|limit| id.get() <= limit)),
+        Answer::Approval { .. }
+        | Answer::Question {
+            answer: QuestionAnswer::Declined {},
+        } => None,
+    };
+    match field_id.or_else(|| QuestionFieldId::new(1).ok()) {
+        Some(field_id) => InvalidAnswer::WrongValueType { field_id },
+        None => InvalidAnswer::WrongKind {},
     }
 }
 

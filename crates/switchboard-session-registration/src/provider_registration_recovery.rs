@@ -1,15 +1,13 @@
 //! Recovery of the rows present at Host startup and later Central settlements.
 
-use std::{collections::BTreeMap, future::Future, time::Duration};
+use std::{future::Future, time::Duration};
 
-use central_link_protocol::session_lifecycle_rpc::EndedSessionsSinceRpc;
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{
-    EndSessionTarget, EndedSessionsSince, PresentedSessionSecret, RouterEndCause, SessionCreator,
+    EndSessionTarget, PresentedSessionSecret, RouterEndCause, SessionCreator,
 };
 use switchboard_message_system::{
-    CentralWorkOutcome, MessageSystemObservation, MessageSystemStatus, RegisteredWorkLink,
-    WorkLinkEnrollment,
+    MessageSystemObservation, MessageSystemStatus, RegisteredWorkLink, WorkLinkEnrollment,
 };
 use switchboard_session_store_contracts::{
     ProviderRegistrationCreator, ProviderRegistrationState, ProviderSessionEnding,
@@ -19,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::CentralSessionId;
 
 use super::{
-    CALL_BUDGET, ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
+    ProviderSessionRegistration, RegistrationFailure, attachment_uses_enrollment,
     attachment_uses_link,
     registration_state::{
         OpenBindingFailure, RegisterFailure, RegistrationAttempt, RegistrationEndDuty,
@@ -153,22 +151,16 @@ impl ProviderSessionRegistration {
                     *startup_rows = self
                         .recover_startup_rows(&link, std::mem::take(startup_rows), &close_local)
                         .await;
-                    let pending = if last_link.as_ref() != Some(&link) {
-                        match self
-                            .catch_up_closed_sessions(&link, &close_reversible)
+                    if last_link.as_ref() != Some(&link) {
+                        if let Err(error) = self
+                            .sync_session_controls(&link, &close_local, &close_reversible, &reopen)
                             .await
                         {
-                            Ok(pending) => Some(pending),
-                            Err(error) => {
-                                tracing::warn!(%error, "closed session recovery incomplete; keeping local closures");
-                                None
-                            }
+                            tracing::warn!(%error, "session control recovery incomplete; keeping unconfirmed closures");
                         }
                     } else {
-                        None
-                    };
-                    self.catch_up_endings(&link, &close_local, pending, &reopen)
-                        .await;
+                        self.catch_up_endings(&link, &close_local, &reopen).await;
+                    }
                     last_link = Some(link);
                 } else if observation.status == MessageSystemStatus::EnrollmentEnded {
                     let ending = self
@@ -286,6 +278,29 @@ impl ProviderSessionRegistration {
             return Some(duty.clone());
         }
         match duty {
+            StartupDuty::Register(launch) if launch.central_grant_origin => {
+                let Ok(agent_session_id) = String::from(target.session_id.clone()).try_into()
+                else {
+                    return Some(duty.clone());
+                };
+                // The original grant was single-use. The link after restart is healthy.
+                if self
+                    .end(
+                        link,
+                        target,
+                        attachment,
+                        EndSessionTarget::Address { agent_session_id },
+                        RouterEndCause::GivenUp {},
+                    )
+                    .await
+                    .is_err()
+                {
+                    return Some(duty.clone());
+                }
+                self.read_custody.checked(target);
+                close_local(target.clone()).await;
+                None
+            }
             StartupDuty::Register(launch) => {
                 let Ok(creator) = self.recover_creator(link, &launch.creator).await else {
                     return Some(duty.clone());
@@ -368,6 +383,13 @@ impl ProviderSessionRegistration {
                 }
             }
             StartupDuty::Validate(binding) => {
+                // If a previous run already received the settlement, catch-up
+                // owns the remaining local work, even if the secret is gone.
+                match self.store.lock().await.awaiting_settlement(target).await {
+                    Ok(true) => return None,
+                    Err(_) => return Some(duty.clone()),
+                    Ok(false) => {}
+                }
                 match self.open_binding(target, attachment, binding).await {
                     Ok(_) => {
                         self.read_custody.checked(target);
@@ -481,129 +503,6 @@ impl ProviderSessionRegistration {
         })
     }
 
-    pub(super) async fn catch_up_endings<
-        Close: Future<Output = ()>,
-        Reopen: Future<Output = ()>,
-    >(
-        &self,
-        link: &RegisteredWorkLink,
-        close_local: &impl Fn(SessionRef) -> Close,
-        mut pending: Option<crate::session_control_lanes::PendingReopens>,
-        reopen: &impl Fn(SessionRef) -> Reopen,
-    ) {
-        let Ok(rows) = self
-            .store
-            .lock()
-            .await
-            .unsettled_provider_registrations()
-            .await
-        else {
-            return;
-        };
-        let mut candidates = BTreeMap::new();
-        for (target, state) in rows {
-            if let ProviderRegistrationState::Registered {
-                attachment,
-                binding,
-            } = state
-                && attachment_uses_link(&attachment, link)
-            {
-                candidates.insert(binding.central_session_id, (target, attachment));
-            }
-        }
-        if candidates.is_empty() && pending.as_ref().is_none_or(|walk| walk.targets.is_empty()) {
-            return;
-        }
-        let Ok(since) = "1970-01-01T00:00:00.000Z".to_owned().try_into() else {
-            return;
-        };
-        let mut request = EndedSessionsSince {
-            since,
-            after: None,
-            limit: Default::default(),
-        };
-        let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
-        loop {
-            let CentralWorkOutcome::Answered(page) = self
-                .calls
-                .call_on::<EndedSessionsSinceRpc>(
-                    link,
-                    link.enrollment().organization_id.clone(),
-                    request.clone(),
-                    deadline,
-                )
-                .await
-            else {
-                return;
-            };
-            for session in page.sessions {
-                if let Some(walk) = &mut pending
-                    && let Some(target) = walk.targets.remove(&session.central_session_id)
-                    && !candidates.contains_key(&session.central_session_id)
-                {
-                    if let Err(error) = self
-                        .apply_interactive_ending(link, walk, &target, session)
-                        .await
-                    {
-                        tracing::warn!(%error, "interactive session ending recovery incomplete");
-                        return;
-                    }
-                    close_local(target).await;
-                    continue;
-                }
-                if let Some((target, attachment)) = candidates.get(&session.central_session_id)
-                    && session.agent_session_id.as_str() == String::from(target.session_id.clone())
-                {
-                    let Ok(settlement) = super::calls::stored_settlement(session.settlement) else {
-                        return;
-                    };
-                    let ending = ProviderSessionEnding::Settled {
-                        central_session_id: session.central_session_id.clone(),
-                        settlement,
-                    };
-                    // Reopen must see either the registered credential or the
-                    // saved ending, never the gap between the two store writes.
-                    let lease = self.session_controls.explicit(target).await;
-                    self.delete_credential_for(target, Some(&session.central_session_id))
-                        .await;
-                    let settled = self
-                        .store
-                        .lock()
-                        .await
-                        .settle_provider_registration(target, attachment, &ending, self.now_ms())
-                        .await;
-                    drop(lease);
-                    if matches!(settled, Ok(true)) {
-                        self.forget_registration(target);
-                        close_local(target.clone()).await;
-                    }
-                    candidates.remove(&session.central_session_id);
-                }
-            }
-            let Some(next) = page.next else {
-                if let Some(pending) = pending
-                    && let Err(error) = self.apply_confirmed_reopens(link, pending, reopen).await
-                {
-                    tracing::warn!(%error,"reopened session recovery incomplete");
-                }
-                return;
-            };
-            if (candidates.is_empty()
-                && pending.as_ref().is_none_or(|walk| walk.targets.is_empty()))
-                || next.since < request.since
-                || (next.since == request.since
-                    && request
-                        .after
-                        .as_ref()
-                        .is_some_and(|after| &next.after <= after))
-            {
-                return;
-            }
-            request.since = next.since;
-            request.after = Some(next.after);
-        }
-    }
-
     async fn retire_enrollment<Close: Future<Output = ()>>(
         &self,
         enrollment: &WorkLinkEnrollment,
@@ -671,3 +570,7 @@ mod tests;
 #[cfg(test)]
 #[path = "provider_registration_codex_recovery_test.rs"]
 mod codex_recovery_tests;
+
+#[cfg(test)]
+#[path = "central_grant_recovery_test.rs"]
+mod central_grant_recovery_tests;

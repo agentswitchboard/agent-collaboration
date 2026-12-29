@@ -35,6 +35,7 @@ use crate::{
 };
 
 pub(super) struct HandoverRunner {
+    pickups: tokio::task::JoinSet<Result<(), HandoverError>>,
     wait_port: Option<Arc<dyn crate::message_waits::MessageWaitPort>>,
     waits: crate::message_waits::MessageWaits,
     port: Arc<dyn ManagedNoticePort>,
@@ -91,6 +92,7 @@ impl HandoverRunner {
         let first_mark = next_mark_after(clock.now());
         Self {
             wait_port: None,
+            pickups: tokio::task::JoinSet::new(),
             waits: crate::message_waits::MessageWaits::default(),
             port,
             inbox,
@@ -138,6 +140,12 @@ impl HandoverRunner {
         )
     }
 
+    /// Half of what this visit has left for recipient lookup, leaving the other half for
+    /// readiness and delivery.
+    fn lookup_deadline(&self, visit_deadline: ClockInstant) -> ClockInstant {
+        lookup_share_deadline(self.clock.monotonic_now(), visit_deadline)
+    }
+
     pub(super) async fn run(mut self, mut report: impl FnMut(HandoverError) + Send) {
         let mut mark = self.first_mark;
         self.recover_writing(&mut report).await;
@@ -149,10 +157,14 @@ impl HandoverRunner {
                 waiting_for_mark.send_replace(Some(mark));
             }
             tokio::select! {
-                biased;
-                () = wait_for_stop(&mut self.stop) => return,
-                () = self.clock.sleep_until(wake) => {}
+                            biased;
+                            () = wait_for_stop(&mut self.stop) => return,
+                            joined=self.pickups.join_next(),if !self.pickups.is_empty()=>{
+            match joined{Some(Ok(Err(error)))=>report(error),Some(Err(_))=>report(HandoverError::Transition),_=>{}}
+            continue;
             }
+                            () = self.clock.sleep_until(wake) => {}
+                        }
             let now = self.clock.now();
             if now < mark {
                 continue;
@@ -313,7 +325,7 @@ impl HandoverRunner {
     ) -> Result<RecipientTurn, HandoverError> {
         let end = pass.end;
         let now = self.clock.utc_now();
-        let (expired, mut rows): (Vec<_>, Vec<_>) =
+        let (expired, rows): (Vec<_>, Vec<_>) =
             rows.into_iter().partition(|row| row.expires_at <= now);
         if !expired.is_empty() {
             let (changes, _) = changes_for(&expired, HandoffEvent::Cutoff { now })?;
@@ -330,7 +342,13 @@ impl HandoverRunner {
             expiry.timestamp_millis().min(end.unix_millis()),
         ));
         let visit_deadline = self.probe_deadline(end, latest, pass.waiting);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), visit_deadline);
+        let lookup_deadline = self.lookup_deadline(visit_deadline);
+        let lookup = directory.query_until_or_known(
+            &target.session_id,
+            self.clock.as_ref(),
+            lookup_deadline,
+            visit_deadline,
+        );
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -402,50 +420,13 @@ impl HandoverRunner {
             expiry,
             self.authority.clone(),
         )?;
-        let outcome = tokio::select! {
-            biased;
-            () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
-            outcome = async { ready.offer(notice).await } => outcome,
-            () = self.clock.sleep_until(visit_deadline) => {
-                crate::handover::NoticeWriteOutcome::NotKnown(
-                    crate::handover::NoticeUncertainty::WriterOutcomeLost,
-                )
-            },
-        };
-        if matches!(
-            outcome,
-            crate::handover::NoticeWriteOutcome::DefinitelyNotWritten(
-                crate::handover::NoticePreTakeRefusal::RunChanged
-            )
-        ) {
-            self.waits.deferred(
-                &rows,
-                crate::handover_notice::NoticeDeferred::RunChanged,
-                self.clock.utc_now(),
-            );
-        }
-        for (row, claim) in rows.iter_mut().zip(claims) {
-            row.handoff = claim.next;
-        }
-        let (settled, _) = changes_for(
-            &rows,
-            HandoffEvent::WriteFinished {
-                attempt,
-                outcome,
-                now: self.clock.utc_now(),
-            },
-        )?;
-        self.inbox
-            .lock()
-            .await
-            .commit_direct_handoffs(target, &settled)
-            .await?;
-        Ok(RecipientTurn::Continue)
+        self.offer_direct(target, rows, claims, ready, notice).await
     }
 }
-
 #[path = "board_notice_handover_task.rs"]
 mod board_notice_handover_task;
+#[path = "direct_pickup.rs"]
+mod direct_pickup;
 #[cfg(test)]
 #[path = "handover_task_oracle_test.rs"]
 mod oracle_tests;
@@ -478,6 +459,13 @@ fn share_deadline(
     let left = end.saturating_duration_since(now);
     let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
     now.after(share).min(latest)
+}
+
+/// Half of the remaining visit budget `[now, visit_deadline]` for recipient lookup, leaving the
+/// other half for readiness and delivery.
+fn lookup_share_deadline(now: ClockInstant, visit_deadline: ClockInstant) -> ClockInstant {
+    let left = visit_deadline.saturating_duration_since(now);
+    now.after(left / 2)
 }
 
 /// One of a mark's three passes.

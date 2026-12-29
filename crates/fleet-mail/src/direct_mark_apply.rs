@@ -3,7 +3,8 @@ use crate::{
     direct_message::{DirectMessage, DirectMessageEvent},
     direct_store_port::{ApplyMark, DirectMark, DirectReadFailure, RejectedDirectMark},
     direct_store_reads::read_stored_direct_message,
-    direct_store_writes::{AppliedTransition, DirectApplyFailure, apply_direct_transition},
+    direct_transition_apply::{AppliedTransition, apply_direct_transition},
+    mail_write_failure::DirectApplyFailure,
 };
 use central_engine_model::{FailureRecord, InstanceKey, ItemFailureClass, Machine};
 use central_storage::{CorruptReason, StoreFailure};

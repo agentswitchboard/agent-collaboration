@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records SET\n                attachment_generation=?,updated_at_ms=MAX(updated_at_ms,?)\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?\n               AND registration_phase='registered' AND registration_attachment_json=?\n               AND central_session_id=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "0bdbfe3a67888a5227e789e63b21d8059ca7a24be2c3ca87ce31d644f453a9a4"
+}

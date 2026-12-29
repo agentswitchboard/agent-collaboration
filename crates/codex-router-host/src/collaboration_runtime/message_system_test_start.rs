@@ -161,6 +161,8 @@ impl CollaborationRuntime {
             Some(startup),
             None,
             enforce_mcp_session_auth,
+            super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(
+            ),
             &tokio_util::sync::CancellationToken::new(),
         ))
         .await

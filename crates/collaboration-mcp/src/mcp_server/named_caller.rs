@@ -32,6 +32,7 @@ pub(super) fn caller_argument(endpoint: McpEndpoint, tool: &str) -> Option<Calle
             (!is_owner_socket_keep_warm_tool(tool)).then_some(CallerArgument::SessionId)
         }
         McpEndpoint::Session => match tool {
+            "workspace_sessions_list" => Some(CallerArgument::SessionId),
             "conversation_create" => Some(CallerArgument::ConversationActor(&["createdBy"])),
             "conversation_create_and_prompt" => {
                 Some(CallerArgument::ConversationActor(&["create", "createdBy"]))

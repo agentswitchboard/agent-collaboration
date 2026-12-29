@@ -51,6 +51,7 @@ pub(crate) enum FollowFrom {
 
 /// What an admitted follow runs with.
 pub(crate) struct AdmittedFollow {
+    pub(crate) waiting_changes: Option<tokio::sync::watch::Receiver<Option<crate::PassingWait>>>,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) gate: Arc<RevocationGate>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
@@ -120,6 +121,7 @@ impl ReadFollow {
     /// Starts an admitted follow: its live pump runs from the join on.
     pub(crate) fn start(admitted: AdmittedFollow) -> Self {
         let AdmittedFollow {
+            waiting_changes,
             writer,
             gate,
             clock,
@@ -162,7 +164,7 @@ impl ReadFollow {
             last_saved: durable_head,
             receipt_detail,
         };
-        tokio::spawn(pump.run(buffered, changes, stop.clone()));
+        tokio::spawn(pump.run(buffered, changes, waiting_changes, stop.clone()));
         let mut staged = VecDeque::new();
         let replay_after = match from {
             FollowFrom::After(after) => after,
@@ -171,6 +173,7 @@ impl ReadFollow {
                 staged.push_back(FrameBody::Baseline {
                     history_id: wire_history.clone(),
                     as_of,
+                    open_turn_id: None,
                     items: Vec::new(),
                 });
                 as_of
@@ -309,11 +312,13 @@ impl ReadFollow {
             FrameBody::Baseline {
                 history_id,
                 as_of,
+                open_turn_id,
                 items,
             } => FollowFrame::Baseline {
                 ordinal,
                 history_id,
                 as_of: as_of.into(),
+                open_turn_id,
                 items,
             },
             FrameBody::OpenText {
@@ -342,6 +347,7 @@ impl ReadFollow {
                 from_byte,
                 text,
             },
+            FrameBody::WaitingListChanged => FollowFrame::WaitingListChanged { ordinal },
             FrameBody::End(_) => return None,
         })
     }
@@ -353,8 +359,6 @@ impl FollowFrames for ReadFollow {
     }
 }
 
-/// The frame of a saved event a reader is sent: only an event that carries an item has a
-/// published wire form; the log's own turn and wait events advance the position silently.
 /// The item a saved event ends or replaces: its finish, interruption or correction.
 fn item_ended_or_replaced(payload: &SessionLogEventPayload) -> Option<&ItemId> {
     match payload {
@@ -429,6 +433,7 @@ impl LivePump {
         mut self,
         mut buffered: VecDeque<SessionLiveEntry>,
         mut changes: switchboard_session_events::SessionLiveChanges,
+        mut waiting_changes: Option<tokio::sync::watch::Receiver<Option<crate::PassingWait>>>,
         stop: CancellationToken,
     ) {
         // Subscribed first, then checked: an advance after the follow was admitted and before
@@ -469,6 +474,17 @@ impl LivePump {
                     } else {
                         true
                     }
+                },
+                changed = async {
+                    match &mut waiting_changes {
+                        Some(receiver) => receiver.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => if changed.is_ok() {
+                    self.queue.push(FrameBody::WaitingListChanged)
+                } else {
+                    waiting_changes = None;
+                    true
                 },
                 () = send_due => self.send_batch(),
                 change = follow_join::next_change(&mut buffered, &mut changes) => {

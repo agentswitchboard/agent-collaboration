@@ -36,13 +36,14 @@ fn manifest(
 ) -> BeginStageRequest {
     BeginStageRequest {
         address: session.address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: request_id.clone(),
         display_alias: Some("row-staged".into()),
         sender_sequence: sender_sequence.and_then(NonZeroU64::new),
         expires_at_ms: rig.now_ms() + 3_600_000,
         verb: StagedVerb::Auto,
         settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
         encoded_len: NonZeroU64::new(u64::try_from(text.len()).expect("len")).expect("positive"),
         sha256_hex: sha256_hex(text.as_bytes()),
         media_type: "text/plain".into(),
@@ -105,7 +106,7 @@ async fn append(
             principal,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset,
                 piece: piece.to_owned(),
@@ -130,7 +131,7 @@ async fn finalize(
             principal,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )
@@ -153,7 +154,7 @@ async fn cancel(
             principal,
             CancelStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )
@@ -597,4 +598,84 @@ async fn a_sender_order_the_log_cannot_read_admits_no_prompt() {
         "{ending:?}"
     );
     assert_eq!(rig.agent.prompt_calls_for(&request_id), 0);
+}
+
+#[tokio::test]
+async fn text_only_stages_must_fit_the_escaped_frame_before_a_body_or_receipt_is_saved() {
+    use crate::support::command_rig::{count_rows, turn};
+    use switchboard_session_payloads::session_client::MAX_ACP_FRAME_BYTES;
+
+    // Measure the reserved steering envelope independently, including the line delimiter.
+    let name = "text-frame";
+    let envelope = serde_json::json!({
+        "jsonrpc":"2.0", "id":"019f0000-0000-7000-8000-000000000001",
+        "method":"_session/steering",
+        "params":{"sessionId":name,"prompt":[{"type":"text","text":""}],
+            "_meta":{"steering":{"idleBehavior":"promptRequired"}}}
+    });
+    let overhead = serde_json::to_vec(&envelope).expect("envelope").len() + 1;
+    let room = MAX_ACP_FRAME_BYTES - overhead;
+    for (mark, length, fits) in [
+        ('x', room, true),
+        ('x', room + 1, false),
+        ('\u{1}', room / 6 + 1, false),
+    ] {
+        let rig = Rig::open().await;
+        let shared = workspace(1);
+        let session = rig.add_session(name, Some(&shared)).await;
+        let sender = driver(person(1), &shared);
+        let id = rig.new_request_id();
+        let text = mark.to_string().repeat(length);
+        let mut request = manifest(&rig, &session, &id, &text, None);
+        if !fits {
+            rig.agent.begin_turn(turn("busy"));
+            request.verb = StagedVerb::Queue;
+        }
+        let (stage_id, _, _) = staged(&begin(&rig, &sender, request).await);
+        let mut offset = 0;
+        for chunk in text
+            .as_bytes()
+            .chunks(switchboard_session_calls::STAGE_PIECE_MAX_BYTES)
+        {
+            append(
+                &rig,
+                &sender,
+                &session,
+                &stage_id,
+                offset,
+                std::str::from_utf8(chunk).expect("ASCII"),
+            )
+            .await;
+            offset += u64::try_from(chunk.len()).expect("piece length");
+        }
+        drop(text);
+        let answer = finalize(&rig, &sender, &session, &stage_id).await;
+        if fits {
+            assert!(
+                matches!(answer, CommandEnding::Started { .. }),
+                "{answer:?}"
+            );
+            assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+        } else {
+            assert!(
+                matches!(
+                    answer,
+                    CommandEnding::Refused {
+                        reason: CommandRefusalCode::PromptTooLarge,
+                        event_number: None,
+                        ..
+                    }
+                ),
+                "{answer:?}"
+            );
+            assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+            assert_eq!(rig.event_rows().await, 0);
+            assert_eq!(
+                count_rows(&rig.path, "SELECT count(*) FROM session_body_blobs").await,
+                0
+            );
+        }
+        assert!(rig.waiting(&session).await.is_empty());
+        rig.close().await;
+    }
 }

@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConversationCreateInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<collaboration_protocol::RequestedSessionKind>,
     pub operation_id: OperationId,
     pub endpoint: EndpointRef,
     pub working_directory: PathBuf,
@@ -273,6 +275,14 @@ impl ConversationClient {
             input.prompt_operation_id.as_ref(),
             "prompt",
         )?;
+        // The prompt would refuse it too, but only after the session exists.
+        if matches!(create_client, Self::ExternalProvider(_)) && input.prompt_effort.is_some() {
+            return Err(unsupported(
+                &endpoint,
+                "promptEffort",
+                "omit promptEffort for this provider endpoint; create.effort sets the session's effort",
+            ));
+        }
         let created = tokio::select! {
             _ = cancel.cancelled() => return Err(ConversationClientError::CallerCancelled { operation_id: create_operation_id }),
             result = create_client.create(input.create, timeout) => result?,

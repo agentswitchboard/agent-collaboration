@@ -99,6 +99,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
     let create = OperationId::generate();
     supervisor
         .create(ConversationCreateRequest {
+            session_kind: None,
             operation_id: create.clone(),
             endpoint,
             generation: None,
@@ -236,6 +237,8 @@ async fn start_cursor_host() -> (
             None,
             None,
             false,
+            super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(
+            ),
             &CancellationToken::new(),
         ),
     )
@@ -246,6 +249,15 @@ async fn start_cursor_host() -> (
 
 struct NoReadRequests;
 impl switchboard_session_read_service::ReadSessionDirectory for NoReadRequests {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn locate<'a>(
         &'a self,
         _: &'a workspace_ids::SessionId,
@@ -323,6 +335,7 @@ async fn startup_binds_the_registered_scope_to_the_first_durable_header() {
             resume: Default::default(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Cursor,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

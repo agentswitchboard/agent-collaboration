@@ -56,11 +56,23 @@ pub struct FixtureApprovalDecision {
 /// Only run registration holds the organization turn while using it (see
 /// [`approval_holder_call_binds_socket`]).
 pub enum TypedCallCarrier {
-    Session,
+    Session {
+        vocabulary: central_link_protocol::MacVocabulary,
+    },
     Approval {
+        vocabulary: central_link_protocol::MacVocabulary,
         registered_run: Option<workspace_ids::RouterRunId>,
         recover_after_registration: bool,
     },
+}
+
+impl TypedCallCarrier {
+    #[must_use]
+    pub const fn vocabulary(&self) -> central_link_protocol::MacVocabulary {
+        match self {
+            Self::Session { vocabulary } | Self::Approval { vocabulary, .. } => *vocabulary,
+        }
+    }
 }
 
 /// Whether a holder call changes the physical socket's run binding. Only run
@@ -111,6 +123,13 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::CloseSession(_)
             | CentralCall::ReopenSession(_)
+            | CentralCall::ListWorkspaceSessions(_)
+            | CentralCall::ControlRemoteSession(_)
+            | CentralCall::ReadMachineSessionControlState(_)
+            | CentralCall::StageRemotePromptPart(_)
+            | CentralCall::PromptRemoteSession(_)
+            | CentralCall::ReadRemotePromptPart(_)
+            | CentralCall::ReportRemotePromptOutcome(_)
             | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
@@ -264,6 +283,8 @@ pub trait CentralLinkDispatcher: Send + Sync {
     {
         Box::pin(async { Err(StoreFailure::Unavailable) })
     }
+
+    fn recover_session_controls(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
 
     fn recover_approval_endings(
         &self,

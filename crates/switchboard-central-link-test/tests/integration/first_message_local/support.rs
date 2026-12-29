@@ -40,9 +40,10 @@ pub(super) async fn read_inbox_once(
     front: &MessageFront,
     recipient: &AdmittedLocalSession,
     message_id: &MessageId,
+    sender: &workspace_ids::SessionRef,
 ) {
     let shown = read_inbox_page(front, recipient).await;
-    assert_inbox_words(&shown, message_id);
+    assert_inbox_words(&shown, message_id, sender);
 }
 
 pub(super) async fn assert_sender_words(
@@ -62,16 +63,26 @@ pub(super) async fn assert_sender_words(
     );
 }
 
-pub(super) fn assert_inbox_words(page: &MessageInboxPage, message: &MessageId) {
+pub(super) fn assert_inbox_words(
+    page: &MessageInboxPage,
+    message: &MessageId,
+    sender: &workspace_ids::SessionRef,
+) {
     let [shown] = page.messages.as_slice() else {
         panic!("expected one message in B's inbox: {:?}", page.messages);
     };
     assert_eq!(&shown.message_id, message);
+    assert_eq!(page.resolved_senders.len(), 1);
+    assert!(
+        matches!(page.resolved_senders.get(message), Some(workspace_model::ResolvedSender::Session{session,..}) if session == sender)
+    );
     assert_eq!(
         message_inbox_text(&MessageToolResult::Returned(page.clone())),
         format!(
-            "{} · {message}\n{MESSAGE_TEXT}",
+            "{} · {message}\nFrom: machineId {}, sessionId {}\n{MESSAGE_TEXT}",
             shown.created_at.to_rfc3339(),
+            sender.machine_id,
+            sender.session_id,
         )
     );
 }
@@ -230,4 +241,88 @@ pub(super) async fn close_before_inbox_read(
             Some(&serde_json::json!("reopened"))
         );
     }
+}
+
+pub(super) async fn reply_using_inbox_address(
+    clock: &ManualClock,
+    anchor: WelcomeClockAnchor,
+    from: &mut switchboard_message_system::test_support::RunningFixtureMac,
+    recipient: &AdmittedLocalSession,
+    message_id: &MessageId,
+    original_front: &MessageFront,
+    sender: &AdmittedLocalSession,
+) {
+    use switchboard_message_system::test_support::{DirectMessageWrite, MessageSendOutcome};
+    use workspace_model::{ResolvedSender, central_mail::MessageBody};
+    let inbox = read_inbox_page(&from.front, recipient).await;
+    let Some(ResolvedSender::Session { session, .. }) = inbox.resolved_senders.get(message_id)
+    else {
+        panic!("reply address missing")
+    };
+    let reply = DirectMessageWrite {
+        request_id: "019f0000-0000-7000-8000-00000000cd14".parse().unwrap(),
+        to: session.clone(),
+        body: "reply to the resolved address"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+    };
+    let reply_request = reply.request_id.clone();
+    let MessageSendOutcome::InOutbox { flush_at, .. } =
+        from.front.submit(recipient, reply).await.unwrap()
+    else {
+        panic!("reply was not queued")
+    };
+    let mark = SyncTime::from_unix_millis(flush_at.timestamp_millis());
+    let jitter = MachineFlushJitter::new(&recipient.address().machine_id);
+    let wake = wake_for_mark(anchor, mark, jitter.jitter_millis(mark));
+    // The quiet-notice check leaves us on a minute mark. With negative
+    // jitter B can flush the reply immediately in that still-open window.
+    if wake > clock.monotonic_now() {
+        clock.not_due_check_now(wake).await;
+        move_clock(clock, wake);
+    }
+    let response_id = loop {
+        let Some(event) = from.events.recv().await else {
+            panic!("custody stopped before the reply was queued")
+        };
+        match event {
+            CustodyTaskEvent::Flush(report) => {
+                assert!(report.issues.is_empty());
+                let Some(answer) = report.answered.iter().find(|a| a.request == reply_request)
+                else {
+                    continue;
+                };
+                let central_link_protocol::ReplyPayload::Mail(
+                    workspace_model::central_mail::CentralMailResult::Done(
+                        workspace_model::central_mail::CentralMailAnswer::Queued { message_id },
+                    ),
+                ) = &answer.reply
+                else {
+                    panic!("reply refused by Central")
+                };
+                break message_id.clone();
+            }
+            CustodyTaskEvent::Receipt(_) => continue,
+            CustodyTaskEvent::Operator(_) | CustodyTaskEvent::Failed(_) => {
+                panic!("reply delivery failed")
+            }
+        }
+    };
+    let received = loop {
+        let page = read_inbox_page(original_front, sender).await;
+        if !page.messages.is_empty() {
+            break page;
+        }
+    };
+    let [reply] = received.messages.as_slice() else {
+        panic!("unexpected duplicate reply")
+    };
+    assert!(
+        reply.message_id == response_id
+            && matches!(&reply.body,MessageBody::Direct{body,..} if body.as_str()=="reply to the resolved address")
+    );
+    assert!(
+        matches!(received.resolved_senders.get(&reply.message_id),Some(ResolvedSender::Session{session,..}) if session==recipient.address())
+    );
 }

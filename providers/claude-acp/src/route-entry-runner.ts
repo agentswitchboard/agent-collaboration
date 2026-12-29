@@ -105,6 +105,7 @@ export async function runWithEnvironment({
       source,
       "--",
       new URL("./fixtures/public-route-library.ts", import.meta.url).href,
+      new URL("./fixtures/protocol-router.ts", import.meta.url).href,
       new URL("./fixtures/public-sdk.ts", import.meta.url).href,
     ],
     { env: environment, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(5000) },

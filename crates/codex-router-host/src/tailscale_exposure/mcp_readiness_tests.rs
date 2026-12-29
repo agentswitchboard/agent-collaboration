@@ -76,10 +76,12 @@ impl ReadinessHttpFixture {
 
     fn verification(&self) -> JoinHandle<io::Result<()>> {
         let backend = self.backend;
+        let proof = collaboration_mcp::ReadinessProof::from_random_bytes([0x11; 32]);
         tokio::spawn(async move {
             verify(
                 backend,
                 &proxy_authority(8443),
+                &proof,
                 &UuidIdentity::try_from(SERVICE.to_owned()).expect("service"),
                 &UuidIdentity::try_from(EPOCH.to_owned()).expect("epoch"),
             )
@@ -324,6 +326,7 @@ async fn actual_mcp_readiness(
         concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
         shutdown: shutdown.clone(),
     };
+    let proof = collaboration_mcp::ReadinessProof::from_random_bytes([0x22; 32]);
     let router = collaboration_mcp::collaboration_api_router(
         &config,
         match allowed {
@@ -331,6 +334,7 @@ async fn actual_mcp_readiness(
                 allow_switchboard_ticket: true,
                 address,
                 proxy_authority,
+                readiness_proof: Some(proof.clone()),
             },
             None => CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
@@ -346,6 +350,7 @@ async fn actual_mcp_readiness(
     let result = verify(
         address,
         requested,
+        &proof,
         &UuidIdentity::try_from(SERVICE.to_owned()).expect("service"),
         &UuidIdentity::try_from(EPOCH.to_owned()).expect("epoch"),
     )
@@ -393,6 +398,7 @@ async fn health_rejects_zero_port_and_non_loopback_targets_before_requesting() {
         let error = verify(
             backend.parse().expect("socket"),
             &proxy_authority(8443),
+            &collaboration_mcp::ReadinessProof::from_random_bytes([0x33; 32]),
             &UuidIdentity::try_from(SERVICE.to_owned()).expect("service"),
             &UuidIdentity::try_from(EPOCH.to_owned()).expect("epoch"),
         )

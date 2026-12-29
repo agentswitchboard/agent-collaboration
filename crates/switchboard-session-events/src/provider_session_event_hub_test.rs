@@ -448,3 +448,53 @@ async fn assert_closed_from(initial: session_event_model::SessionState) {
     assert!(history.pending.is_empty());
     assert!(!history.turn_running);
 }
+
+#[tokio::test]
+async fn approval_waits_do_not_block_turn_end_or_create_interaction_events() {
+    use session_event_model::{SessionState, StopReason, TurnOutcome};
+    let hub = ProviderSessionEventHub::new(
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+    );
+    let session:SessionRef=serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":"019abcde-f001-7a23-8b45-6789abcdef24","endpointId":"claude-local"},"sessionId":"parent"})).unwrap();
+    let started = hub
+        .publish(
+            session.clone(),
+            SessionEvent::TurnStarted {
+                turn_id: "turn-1".into(),
+                input_id: session_event_model::InputId::generate(),
+            },
+        )
+        .await
+        .unwrap();
+    for id in ["one", "two"] {
+        hub.mark_approval_wait_opened(&session, id.into()).await;
+    }
+    hub.mark_approval_wait_closed(&session, "one").await;
+    let view = hub.live_session_overlay(&session).await.unwrap();
+    assert_eq!(view.state, SessionState::Running);
+    assert!(view.waiting_approval);
+    hub.mark_approval_wait_closed(&session, "two").await;
+    assert!(!hub.is_waiting_approval(&session).await);
+    assert_eq!(hub.live_state(&session).await, Some(SessionState::Running));
+    hub.mark_approval_wait_opened(&session, "three".into())
+        .await;
+    let end = hub
+        .publish(
+            session.clone(),
+            SessionEvent::TurnEnded {
+                turn_id: "turn-1".into(),
+                outcome: TurnOutcome::Ended {
+                    stop_reason: StopReason::EndTurn,
+                    local_cause: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(end.sequence, started.sequence + 1);
+    assert!(matches!(end.event, SessionEvent::TurnEnded { .. }));
+    assert!(!hub.is_waiting_approval(&session).await);
+    hub.mark_approval_wait_closed(&session, "three").await;
+    assert_eq!(hub.live_state(&session).await, Some(SessionState::Idle));
+}

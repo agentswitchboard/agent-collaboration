@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v3.rs"]
+mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
 mod downgrade;
 
@@ -44,8 +46,12 @@ pub struct MacVocabulary(u16);
 impl MacVocabulary {
     /// What `v0.1.256` Macs can read.
     pub const V0: Self = Self(0);
+    /// What `v0.1.257` Macs can read (adds closed-session words and replies).
+    pub const V1: Self = Self(1);
+    pub const V2: Self = Self(2);
+    pub const V3: Self = Self(3);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(2);
+    pub const CURRENT: Self = Self(6);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -109,14 +115,21 @@ pub enum EgressReader {
 pub(crate) fn adapt_for_reader<'a>(
     frame: &'a LinkFrame,
     reader: EgressReader,
-) -> Cow<'a, LinkFrame> {
-    match reader {
-        EgressReader::Person => Cow::Borrowed(frame),
-        EgressReader::Mac(vocabulary) => match downgrade::adapt_link_frame(frame, vocabulary) {
-            Some(adapted) => Cow::Owned(adapted),
-            None => Cow::Borrowed(frame),
-        },
+) -> Result<Cow<'a, LinkFrame>, crate::ProtocolError> {
+    let EgressReader::Mac(vocabulary) = reader else {
+        return Ok(Cow::Borrowed(frame));
+    };
+    let mut current = Cow::Borrowed(frame);
+    if vocabulary < MacVocabulary::V3
+        && let LinkFrame::Data(data) = frame
+        && let Some(adapted) = below_three::adapt_data_frame_below_3(data, vocabulary.number())?
+    {
+        current = Cow::Owned(LinkFrame::Data(adapted));
     }
+    if let Some(older) = downgrade::adapt_link_frame(&current, vocabulary) {
+        return Ok(Cow::Owned(older));
+    }
+    Ok(current)
 }
 
 #[cfg(test)]
@@ -126,3 +139,7 @@ mod schema_tests;
 #[cfg(test)]
 #[path = "mac_vocabulary_downgrade_test.rs"]
 mod downgrade_tests;
+
+#[cfg(test)]
+#[path = "mac_vocabulary_v2_downgrade_test.rs"]
+mod v2_downgrade_tests;

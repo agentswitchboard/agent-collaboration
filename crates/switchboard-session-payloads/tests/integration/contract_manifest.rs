@@ -8,13 +8,13 @@ pub(super) const READ_CALL_INTEGER_EXCEPTION: &str = "read-call-integer-tokens";
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r6";
+pub(super) const REVISION: &str = "session-read-contract-v1-r11";
 
 /// The roots whose types this crate owns and whose files this crate's exporter writes.
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
 /// The read-call roots `switchboard-session-calls` owns and writes into this directory.
-pub(super) const CALL_ROOTS: [&str; 12] = [
+pub(super) const CALL_ROOTS: [&str; 28] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -27,6 +27,22 @@ pub(super) const CALL_ROOTS: [&str; 12] = [
     "WaitingApprovalsRequest",
     "WaitingApprovalsResponse",
     "LoadResponse",
+    "CommandRequest",
+    "CommandResponse",
+    "CapabilitiesRequest",
+    "CapabilitiesResponse",
+    "StartOptionsRequest",
+    "StartOptionsResponse",
+    "SettingsChangeRequest",
+    "SettingsChangeResponse",
+    "BeginStageRequest",
+    "StageResponse",
+    "FilesFindRequest",
+    "FilesFindResponse",
+    "SideQuestionRequest",
+    "SideQuestionCancelRequest",
+    "SideQuestionStatusRequest",
+    "SideQuestionResponse",
 ];
 
 /// The read-call roots whose refusals are published beside their examples.
@@ -73,7 +89,21 @@ const UUID_V7_SCHEMA: &str = "String with a lower-case, hyphenated RFC 4122 UUID
 const UUID_V7_READER: &str = "Requires the same UUID representation.";
 
 pub(super) fn manifest() -> Value {
-    let address_roots = every_root_except(&["Item", "SessionEventRecord", "SearchRequest"]);
+    let without_address = [
+        "CapabilitiesResponse",
+        "StartOptionsRequest",
+        "StartOptionsResponse",
+        "SettingsChangeResponse",
+        "FilesFindResponse",
+        "SideQuestionResponse",
+    ];
+    let address_roots = every_root_except(
+        &[
+            &["Item", "SessionEventRecord", "SearchRequest"][..],
+            &without_address,
+        ]
+        .concat(),
+    );
     json!({
         "name": "session-read-contract",
         "version": 1,
@@ -125,12 +155,13 @@ pub(super) fn manifest() -> Value {
                 ),
                 inherited(
                     "SessionId",
-                    every_root_except(&["SearchRequest"]),
+                    every_root_except(&[&["SearchRequest"][..],&without_address].concat()),
                     "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096.",
                     "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
                     &[],
                 ),
-                inherited("MachineId", all_roots(), UUID_V7_SCHEMA, UUID_V7_READER, &[]),
+                inherited("WorkspaceId", vec!["StartOptionsRequest"], UUID_V7_SCHEMA, UUID_V7_READER, &[]),
+                inherited("MachineId", every_root_except(&without_address), UUID_V7_SCHEMA, UUID_V7_READER, &[]),
                 inherited(
                     "SessionRef",
                     vec!["Item", "SessionEventRecord", "PageResponse", "FollowFrame"],
@@ -170,6 +201,10 @@ pub(super) fn manifest() -> Value {
                         "FollowEnd",
                         "SearchResponse",
                         "WaitingApprovalsResponse",
+                        "CommandRequest",
+                        "CommandResponse",
+                        "BeginStageRequest",
+                        "StageResponse",
                     ],
                     UUID_V7_SCHEMA,
                     UUID_V7_READER,
@@ -214,7 +249,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r6"))
+        Some(&json!("session-read-contract-v1-r11"))
     );
     assert_eq!(
         manifest.get("roots"),
@@ -234,7 +269,23 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
             "SearchResponse",
             "WaitingApprovalsRequest",
             "WaitingApprovalsResponse",
-            "LoadResponse"
+            "LoadResponse",
+            "CommandRequest",
+            "CommandResponse",
+            "CapabilitiesRequest",
+            "CapabilitiesResponse",
+            "StartOptionsRequest",
+            "StartOptionsResponse",
+            "SettingsChangeRequest",
+            "SettingsChangeResponse",
+            "BeginStageRequest",
+            "StageResponse",
+            "FilesFindRequest",
+            "FilesFindResponse",
+            "SideQuestionRequest",
+            "SideQuestionCancelRequest",
+            "SideQuestionStatusRequest",
+            "SideQuestionResponse",
         ]))
     );
     assert_eq!(
@@ -255,6 +306,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
         [
             "SessionOperationId",
             "SessionId",
+            "WorkspaceId",
             "MachineId",
             "SessionRef",
             "AttachmentGeneration",

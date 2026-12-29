@@ -11,6 +11,7 @@ mod session_binding;
 fn read_offer(offer: ProviderAskOffer) {
     match offer {
         ProviderAskOffer::ProviderApproval { offer: _ }
+        | ProviderAskOffer::ToolRequest { offer: _ }
         | ProviderAskOffer::ProviderQuestion { offer: _ } => {}
     }
 }
@@ -24,7 +25,7 @@ fn read_reply(reply: ReplyKind) {
         ReplyKind::LocalRefusal(refusal) => match refusal {
             LocalApprovalRefusal::UnregisteredSessionBinding
             | LocalApprovalRefusal::UnknownCentralSession
-            | LocalApprovalRefusal::NoRoom => {}
+            | LocalApprovalRefusal::WaitNotSaved => {}
             LocalApprovalRefusal::WaitStopped(cause) => match cause {
                 ReplyableStopCause::TurnStopped
                 | ReplyableStopCause::SessionClosed
@@ -73,12 +74,28 @@ fn read_unadmitted(reason: UncarriableAsk) {
     match reason {
         UncarriableAsk::UnprovedSession
         | UncarriableAsk::UnprovedTool
-        | UncarriableAsk::UnprovedTurn => {}
+        | UncarriableAsk::UnprovedTurn
+        | UncarriableAsk::TooLarge {
+            bytes: _,
+            maximum: _,
+        } => {}
         UncarriableAsk::InvalidOffer(shape) | UncarriableAsk::InvalidAnswer(shape) => match shape {
-            UncarriableShape::NumberField
-            | UncarriableShape::ConstrainedField
-            | UncarriableShape::PlanApproval
+            UncarriableShape::PlanApproval
             | UncarriableShape::NonSessionForm
+            | UncarriableShape::UnknownFieldKind { kind: _ }
+            | UncarriableShape::NoFields
+            | UncarriableShape::TooManyFields {
+                count: _,
+                maximum: _,
+            }
+            | UncarriableShape::NoOptions
+            | UncarriableShape::TooManyOptions {
+                count: _,
+                maximum: _,
+            }
+            | UncarriableShape::ImpossibleRule { detail: _ }
+            | UncarriableShape::UnsupportedDetail { detail: _ }
+            | UncarriableShape::UnreadableForm { detail: _ }
             | UncarriableShape::UnsupportedShape => {}
         },
     }

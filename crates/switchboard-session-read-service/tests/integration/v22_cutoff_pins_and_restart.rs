@@ -108,7 +108,7 @@ async fn older_than(
                 },
                 limit: limit(5),
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await
@@ -319,7 +319,7 @@ async fn a_history_replaced_at_the_same_number_starts_pages_and_follows_again() 
                     },
                     limit: limit(5),
                     max_bytes: limit(1 << 20),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                 },
             )
             .await,
@@ -431,7 +431,7 @@ async fn failed_fresh_pages_hold_no_pin_and_the_negotiated_retry_gets_a_working_
         selector: PageSelector::Newest,
         limit: limit(5),
         max_bytes: limit(max_bytes),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let per_connection = ReadLimits::default().pins_per_connection;
 
@@ -490,7 +490,7 @@ async fn a_page_never_cuts_an_item_and_names_the_bytes_the_first_one_needs() {
         selector: PageSelector::Newest,
         limit: limit(5),
         max_bytes: limit(max_bytes),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
 
     let SessionCallResponse::TargetError {

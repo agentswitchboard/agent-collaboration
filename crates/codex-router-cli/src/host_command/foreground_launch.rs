@@ -27,6 +27,7 @@ use codex_router_host::PreExecTelemetry;
 
 use super::HostCommandError;
 use codex_router_host::{HostPortOverrides, ResolvedHostPorts};
+use switchboard_agent_skill::AgentSkills;
 mod debug_profile_loader;
 mod router_child_command;
 
@@ -35,11 +36,11 @@ use router_child_command::{RouterChildCommandInputs, router_child_command};
 #[cfg(test)]
 mod tailnet_replacement_tests;
 
-struct HostPreExecTelemetry(crate::telemetry::TelemetryShutdownHandle);
+struct HostPreExecTelemetry(crate::telemetry::TelemetryFlushHandle);
 
 impl PreExecTelemetry for HostPreExecTelemetry {
-    fn flush_and_shutdown(&self) {
-        self.0.flush_and_shutdown();
+    fn flush(&self) {
+        self.0.flush();
     }
 }
 
@@ -60,7 +61,7 @@ pub(super) struct ForegroundHostInputs {
 pub(super) async fn run_foreground_host(
     inputs: ForegroundHostInputs,
     context: &CliContext,
-    telemetry: Option<crate::telemetry::TelemetryShutdownHandle>,
+    telemetry: Option<crate::telemetry::TelemetryFlushHandle>,
 ) -> Result<(), HostCommandError> {
     let ForegroundHostInputs {
         owner_human_id,
@@ -173,6 +174,7 @@ pub(super) async fn run_foreground_host(
         startups,
         Some(current_executable.clone()),
     );
+    let skill_root = router_root;
     let mut config = HostConfig::new(HostConfigInputs {
         coordination_paths,
         router_endpoint: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
@@ -188,14 +190,13 @@ pub(super) async fn run_foreground_host(
     .with_harness_accounts_v2(harness_accounts_v2)
     .with_port_selection(ports.selection())
     .with_debug_port_isolation(isolated_debug)
-    .with_collaboration_directory(collaboration_directory, codex_home.clone());
-    if let Some(home) = context
-        .env_var("HOME")
-        .filter(|_| launch_mode.keeps_personal_settings())
-    {
-        let settings = switchboard_harness_setup::PersonalSettings::in_home(PathBuf::from(home))
-            .with_codex_home(codex_home);
-        config = config.with_personal_settings(settings);
+    .with_collaboration_directory(collaboration_directory, codex_home);
+    if let Some(home) = context.env_var("HOME") {
+        // It decides itself whether this build may change that home.
+        config = config.with_agent_skills(AgentSkills::new(PathBuf::from(home), skill_root));
+        config = config.with_personal_settings(
+            switchboard_harness_setup::PersonalSettings::in_home(PathBuf::from(home)),
+        );
     }
     if let Some(retention_days) = provider_operation_retention_days {
         config = config.with_provider_operation_retention_days(retention_days);
@@ -254,12 +255,6 @@ impl HostLaunchMode {
         } else {
             Self::OwnerProduction
         }
-    }
-
-    /// Only the installed Router of this Mac's user changes that user's programs. A debug build
-    /// never does, not even in the installed Router's place.
-    const fn keeps_personal_settings(self) -> bool {
-        matches!(self, Self::OwnerProduction) && !cfg!(debug_assertions)
     }
 
     pub(super) const fn is_isolated(self) -> bool {

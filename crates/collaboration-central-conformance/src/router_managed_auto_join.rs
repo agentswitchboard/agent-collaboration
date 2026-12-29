@@ -58,40 +58,29 @@ pub async fn check_auto_join(
         vec![vec![SqlValue::Text("unconfirmed".into())]]
     );
     let other = "019f0000-0000-7000-8000-00000000ffff";
-    for (workspace, kind, reason) in [
-        (
-            SESSION_WORKSPACE,
-            SessionKind::Ordinary {},
-            Refusal::CreatorNotAllowed {},
-        ),
-        (
-            other,
-            SessionKind::Ordinary {},
-            Refusal::CreatorNotAllowed {},
-        ),
-        (
-            other,
-            SessionKind::Delegate {
-                parent: parent.clone(),
-            },
-            Refusal::CrossWorkspaceDelegateDenied {},
-        ),
+    let creator = SessionCreator::Session {
+        session_id: parent.clone(),
+        presented: PresentedSessionSecret::Secret { secret },
+    };
+    for kind in [
+        SessionKind::Ordinary {},
+        SessionKind::Delegate {
+            parent: parent.clone(),
+        },
     ] {
         let mut child = register("d136-denied")?;
-        child.workspace_id = Some(workspace.parse()?);
+        child.workspace_id = Some(other.parse()?);
         child.session_kind = kind;
-        child.creator = SessionCreator::Session {
-            session_id: parent.clone(),
-            presented: PresentedSessionSecret::Secret {
-                secret: secret.clone(),
-            },
-        };
+        child.creator = creator.clone();
         assert_eq!(
             answer::<RegisterFleetSessionRpc>(
                 call::<RegisterFleetSessionRpc>(socket, org, child).await?,
                 org
-            )?,
-            Reply::Refused { reason }
+            )
+            .map_err(|error| format!("cross-workspace registration: {error}"))?,
+            Reply::Refused {
+                reason: Refusal::CrossWorkspaceDelegateDenied {}
+            }
         );
         assert_eq!(parent_state().await?.rows, before.rows);
     }
@@ -118,7 +107,8 @@ pub async fn check_auto_join(
         let answer_check = answer::<CheckSessionStartEligibilityRpc>(
             call::<CheckSessionStartEligibilityRpc>(socket, org, check.clone()).await?,
             org,
-        )?;
+        )
+        .map_err(|error| format!("eligibility for {role}: {error}"))?;
         if eligible {
             assert_eq!(
                 answer_check,
@@ -138,7 +128,8 @@ pub async fn check_auto_join(
                 answer::<RegisterFleetSessionRpc>(
                     call::<RegisterFleetSessionRpc>(socket, org, register("d136-owner")?).await?,
                     org
-                )?,
+                )
+                .map_err(|error| format!("ineligible owner: {error}"))?,
                 Reply::Refused {
                     reason: Refusal::MachineOwnerNotMember {}
                 }
@@ -146,7 +137,17 @@ pub async fn check_auto_join(
         }
         assert_eq!(parent_state().await?.rows, before.rows);
     }
-    register_session(socket, org, "d136-owner").await?;
+    let mut ordinary = register("d136-ordinary")?;
+    ordinary.creator = creator;
+    let registered = call::<RegisterFleetSessionRpc>(socket, org, ordinary).await?;
+    assert!(matches!(
+        answer::<RegisterFleetSessionRpc>(registered, org).map_err(|error| format!("ordinary registration: {error}"))?,
+        Reply::Registered { central_session_id, address, .. }
+            if central_session_id != parent && address.session_id.as_str() == "d136-ordinary"
+    ));
+    register_session(socket, org, "d136-owner")
+        .await
+        .map_err(|error| format!("eligible owner: {error}"))?;
     mutate(maximum_directory_batch(machine).statements).await?;
     let stored = read(Statement {
         sql: "SELECT name FROM directory_workspaces ORDER BY workspace_id",
@@ -164,7 +165,8 @@ pub async fn check_auto_join(
     let reply = answer::<ReadMachineWorkspacesRpc>(
         call::<ReadMachineWorkspacesRpc>(socket, org, ReadMachineWorkspaces {}).await?,
         org,
-    )?;
+    )
+    .map_err(|error| format!("maximum directory: {error}"))?;
     let MachineWorkspacesReply::Answered { workspaces } = &reply else {
         return Err("live directory refused".into());
     };

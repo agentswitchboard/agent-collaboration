@@ -201,6 +201,14 @@ pub fn runtime_failure(
             operation_id,
             target,
         ),
+        OperationFailureCause::OutputNotCaptured => failure(
+            ConversationOperationFailureKind::ProviderRejected,
+            ConversationOperationFailureStage::Settlement,
+            ProviderOperationEffect::Applied,
+            "provider turn completed, but its reply text could not be captured",
+            operation_id,
+            target,
+        ),
         OperationFailureCause::PromptOutputLimitExceeded => failure(
             ConversationOperationFailureKind::OutcomeUnknown,
             ConversationOperationFailureStage::Settlement,
@@ -244,6 +252,20 @@ pub fn runtime_failure(
             target,
         ),
     }
+}
+
+/// A start that did not give a session. When the program answered with a refusal, that is
+/// the end of it: nobody knows a session of it, and a second start cannot repeat it.
+pub(crate) fn create_failure(
+    operation_id: OperationId,
+    cause: OperationFailureCause,
+) -> ConversationOperationFailure {
+    let refused = matches!(cause, OperationFailureCause::HarnessCoded(_));
+    let mut failure = runtime_failure(operation_id, None, cause);
+    if refused {
+        failure.effect = ProviderOperationEffect::None;
+    }
+    failure
 }
 
 fn coded_runtime_failure(
@@ -386,6 +408,20 @@ fn coded_runtime_failure(
                 kind: ConversationOperationFailureKind::ProviderRejected,
                 stage: ConversationOperationFailureStage::Settlement,
                 effect,
+                explanation,
+                operation_id,
+                target,
+                provider_error: ProviderErrorReference {
+                    provider_code: code,
+                    correlation_id,
+                },
+            })
+        }
+        ProviderWireFailureKind::Recognized { explanation } => {
+            correlated_provider_failure(CorrelatedProviderFailureProps {
+                kind: ConversationOperationFailureKind::ProviderRejected,
+                stage: ConversationOperationFailureStage::Binding,
+                effect: ProviderOperationEffect::None,
                 explanation,
                 operation_id,
                 target,

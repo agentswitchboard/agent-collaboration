@@ -1,12 +1,14 @@
+mod confirmed_readback;
+
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::SessionCellEvent;
 use crate::session_lifecycle_machine::{LoadAttempt, SessionLifecycle};
 use crate::session_owner::{
-    AuthorizationStatus, AuthorizedWork, EffectInProgress, EffectOutcome, FastReadback,
-    ModelFastOutcome, ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting,
-    RemoteEffect, RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect,
-    SessionOwnerRefusal, SessionOwnerReply, SessionPublication, SessionStoreRequest,
-    SettingEffectInProgress, SettingEvidence, SettingObservation, SettingReadback, SettingWait,
+    AuthorizationStatus, AuthorizedWork, EffectInProgress, EffectOutcome, ModelFastOutcome,
+    ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting, RemoteEffect,
+    RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
+    SessionOwnerReply, SessionPublication, SessionStoreRequest, SettingEffectInProgress,
+    SettingEvidence, SettingObservation, SettingWait,
 };
 use crate::session_setting_machine::{
     SessionSettingEvent, SettingApplication, SettingValueId, UnresolvedCause,
@@ -355,9 +357,25 @@ impl OwnerTransition {
                 self.apply_confirmed_readback(setting, *readback, mode_request)?;
             }
             SettingObservation::Refused { current, catalogue } => {
-                let confirmed_current =
-                    current.is_some() && setting.kind != ProviderSettingKind::Fast;
+                let fast = setting.kind == ProviderSettingKind::Fast;
+                let confirmed = current.is_some() && !fast;
                 if let Some(value) = current {
+                    // The cell tracks the agent's current value. The separate
+                    // command reply still refuses the requested change.
+                    let event = if fast {
+                        SessionSettingEvent::Observed {
+                            value: value.clone(),
+                        }
+                    } else {
+                        SessionSettingEvent::Applied {
+                            application,
+                            value: value.clone(),
+                        }
+                    };
+                    self.apply_setting(setting, event)?;
+                    if confirmed && let Some(readback) = &catalogue {
+                        self.observe_catalogue_values(&readback.to_session_settings())?;
+                    }
                     self.next.ports.observed.insert(
                         setting.kind,
                         SettingEvidence {
@@ -365,27 +383,27 @@ impl OwnerTransition {
                             cause: Some(ObservationCause::Refused),
                         },
                     );
-                    self.apply_setting(
-                        setting,
-                        SessionSettingEvent::Observed {
-                            value: value.clone(),
-                        },
-                    )?;
                     self.release(SessionOwnerEffect::Publish(
                         SessionPublication::SettingObserved { setting, value },
                     ));
                 }
-                let event = if setting.kind == ProviderSettingKind::Fast || confirmed_current {
-                    SessionSettingEvent::Failed {
-                        application,
-                        confirmed_current,
-                    }
-                } else {
-                    SessionSettingEvent::Refused { application }
-                };
-                self.apply_setting(setting, event)?;
+                if fast {
+                    self.apply_setting(
+                        setting,
+                        SessionSettingEvent::Failed {
+                            application,
+                            confirmed_current: false,
+                        },
+                    )?;
+                } else if !confirmed {
+                    self.apply_setting(setting, SessionSettingEvent::Refused { application })?;
+                }
                 if let Some(catalogue) = catalogue {
-                    self.publish_late_setting_readback(setting, &catalogue);
+                    if confirmed {
+                        self.publish_accepted_catalogue(setting.change.generation, catalogue);
+                    } else {
+                        self.publish_late_setting_readback(setting, &catalogue);
+                    }
                 }
                 self.reply_setting(setting, RemoteEffect::None, false);
             }
@@ -411,111 +429,6 @@ impl OwnerTransition {
             self.retire_waiting_inputs(RevokeReason::SettingsUnresolved)?;
         }
         self.drive_after_setting()
-    }
-
-    fn apply_confirmed_readback(
-        &mut self,
-        setting: OwnerSetting,
-        readback: SettingReadback<ProviderSettingsCatalog>,
-        mode_request: Option<bool>,
-    ) -> OwnerResult {
-        let SettingReadback {
-            value,
-            catalogue,
-            fast,
-            mode_reason,
-        } = readback;
-        if setting.kind == ProviderSettingKind::Fast {
-            let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
-            self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
-        }
-        self.apply_setting(
-            setting,
-            SessionSettingEvent::Applied {
-                application: setting.change.attempt,
-                value: value.clone(),
-            },
-        )?;
-        self.observe_catalogue_values(&catalogue.to_session_settings())?;
-        self.next.ports.observed.insert(
-            setting.kind,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(value.clone()),
-                cause: None,
-            },
-        );
-        self.observe_companion_fast(&fast);
-        if let Some(requested) = mode_request {
-            self.next.ports.router_auto_requested = requested;
-        }
-        self.publish_accepted_catalogue(setting.change.generation, catalogue);
-        if setting.kind == ProviderSettingKind::Mode {
-            self.next.ports.mode_reason = mode_reason;
-            self.release(SessionOwnerEffect::Store(
-                SessionStoreRequest::RecordConfirmedSetting { setting, value },
-            ));
-            self.wait_for_setting(setting, SettingWait::Store);
-        } else if setting.kind == ProviderSettingKind::Model
-            && self.next.cell.keep_fast_off
-            && self.is_live(setting.change.generation)
-        {
-            self.finish_model_with_fast(setting, fast)?;
-        } else {
-            self.reply_setting(setting, RemoteEffect::Applied, false);
-        }
-        Ok(())
-    }
-
-    fn observe_companion_fast(&mut self, fast: &FastReadback) {
-        if self.setting_fenced(ProviderSettingKind::Fast)
-            || self
-                .next
-                .cell
-                .settings
-                .get(&ProviderSettingKind::Fast)
-                .is_some_and(crate::session_setting_machine::SessionSetting::outcome_unknown)
-        {
-            return;
-        }
-        let value = match fast {
-            FastReadback::NotOffered => {
-                self.next.ports.observed.remove(&ProviderSettingKind::Fast);
-                return;
-            }
-            FastReadback::Off => "off",
-            FastReadback::On { .. } => "on",
-        };
-        self.next.ports.observed.insert(
-            ProviderSettingKind::Fast,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(SettingValueId(value.to_owned())),
-                cause: None,
-            },
-        );
-    }
-
-    fn finish_model_with_fast(&mut self, model: OwnerSetting, fast: FastReadback) -> OwnerResult {
-        match fast {
-            FastReadback::NotOffered => self.reply_model_fast(model, ModelFastOutcome::NotOffered),
-            FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff),
-            FastReadback::On { application, input } => {
-                if self.setting_fenced(ProviderSettingKind::Fast) {
-                    self.reply_model_fast(model, ModelFastOutcome::Unconfirmed);
-                } else {
-                    let setting = OwnerSetting {
-                        change: crate::session_owner::RunAttempt {
-                            generation: model.change.generation,
-                            attempt: application,
-                        },
-                        kind: ProviderSettingKind::Fast,
-                    };
-                    self.next.setting = None;
-                    self.next.ports.model_fast_after = Some((model, setting));
-                    self.start_setting(input, setting, SettingValueId("off".to_owned()))?;
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn setting_recorded(

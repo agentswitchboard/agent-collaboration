@@ -108,6 +108,7 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
                 .unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Antigravity,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,
@@ -211,13 +212,13 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
             .map(|s| s.antigravity_account_id),
         (stage >= 4).then_some(Some(pin))
     );
+    // The history is one create, whose end never holds other work back.
     assert_eq!(
         reopened
             .stored_uncertain_operations(&binding)
             .await
-            .unwrap()
-            .len(),
-        usize::from(stage == 4 && target_recorded)
+            .unwrap(),
+        []
     );
 }
 

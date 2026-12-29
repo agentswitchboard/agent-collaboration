@@ -70,7 +70,7 @@ impl ApprovalAsk {
 }
 
 /// The harness's typed explanation when it cannot admit an agent request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum UncarriableAsk {
     #[error("the ask cannot be tied to a session")]
     UnprovedSession,
@@ -82,20 +82,34 @@ pub enum UncarriableAsk {
     InvalidOffer(UncarriableShape),
     #[error("an answer cannot be carried exactly: {0}")]
     InvalidAnswer(UncarriableShape),
+    #[error("the offer is {bytes} encoded bytes, exceeding the {maximum}-byte limit")]
+    TooLarge { bytes: usize, maximum: usize },
 }
 
 /// A shape the harness identifies as unrepresentable without losing information.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum UncarriableShape {
-    #[error("number field")]
-    NumberField,
-    #[error("constrained field")]
-    ConstrainedField,
     #[error("plan approval")]
     PlanApproval,
-    #[error("form outside a session")]
+    #[error("does not belong to a session")]
     NonSessionForm,
-    #[error("unsupported shape")]
+    #[error("has a kind of field that cannot be shown (\"{kind}\")")]
+    UnknownFieldKind { kind: String },
+    #[error("has no fields")]
+    NoFields,
+    #[error("has {count} fields, more than the {maximum} that can be shown")]
+    TooManyFields { count: usize, maximum: usize },
+    #[error("has no options")]
+    NoOptions,
+    #[error("has {count} options, more than the {maximum} that can be shown")]
+    TooManyOptions { count: usize, maximum: usize },
+    #[error("has an impossible rule: {detail}")]
+    ImpossibleRule { detail: String },
+    #[error("has a shape that cannot be shown: {detail}")]
+    UnsupportedDetail { detail: String },
+    #[error("could not be read: {detail}")]
+    UnreadableForm { detail: String },
+    #[error("has a shape that cannot be shown")]
     UnsupportedShape,
 }
 
@@ -112,8 +126,8 @@ pub enum LocalApprovalRefusal {
     WaitStopped(ReplyableStopCause),
     #[error("central refused the raise: {0:?}")]
     RaiseRefused(TerminalRaiseRefusal),
-    #[error("the approval holder has no room")]
-    NoRoom,
+    #[error("the wait's session log record could not be saved")]
+    WaitNotSaved,
 }
 
 /// The stop custody can report in a reply while the provider's slot can still be used.
@@ -148,6 +162,7 @@ pub enum TerminalRaiseRefusal {
     AlreadyEnded(StopReceiptEnding),
     SessionEnded,
     ContentsDiffer,
+    // Retired on current Centrals (T-0261); kept readable for older Centrals.
     TooManyOutstanding,
 }
 
@@ -185,6 +200,11 @@ pub struct StartedReplySubmission {
 }
 
 impl StartedReplySubmission {
+    #[must_use]
+    pub const fn waiting_request(&self) -> &WaitingRequestId {
+        &self.waiting_request
+    }
+
     /// Gives the harness the exact local wait and reply to use at the hand-over point.
     #[must_use]
     pub fn into_parts(self) -> (WaitingRequestId, ApprovalReply) {
@@ -555,7 +575,7 @@ pub trait ApprovalHarnessPort {
 pub trait ApprovalCustodyPort {
     /// Takes the checked ask and its sole reply right without waiting on central.
     ///
-    /// An unbound or at-capacity ask transfers that right too. Custody sends its local refusal
+    /// An unbound ask transfers that right too. Custody sends its local refusal
     /// through the same permit, start and inline submission path.
     /// An unknown or retired binding is an unregistered-binding composition fault. Custody
     /// resolves a live binding before attempting the central session read.

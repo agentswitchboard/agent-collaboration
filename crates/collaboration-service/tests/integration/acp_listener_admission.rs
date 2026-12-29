@@ -45,6 +45,21 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
         Arc::new(codex_acp_adapter::test_support::recording_scratch_scopes::RecordingScratchScopes::default()),
     )
     .unwrap()
+    .with_own_program_policy({
+        #[cfg(target_os = "macos")]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                    switchboard_local_peer_auth::OwnProgram::Router,
+                )
+                .unwrap(),
+            ])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    })
     .with_provider_session_backend(
         provider.endpoint.clone(),
         Arc::clone(&provider) as Arc<dyn SessionCommandPort>,

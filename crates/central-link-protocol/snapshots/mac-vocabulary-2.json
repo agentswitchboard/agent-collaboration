@@ -1,8 +1,5 @@
 {
   "$defs": {
-    "AccountProfileIdWire": {
-      "type": "string"
-    },
     "ActorIdentityId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
@@ -95,21 +92,6 @@
           "type": "object"
         }
       ]
-    },
-    "AeadCiphertext": {
-      "type": "string"
-    },
-    "ApplyMachineProfilePolicy": {
-      "additionalProperties": false,
-      "properties": {
-        "policy": {
-          "$ref": "#/$defs/SetMachineProfilePolicy"
-        }
-      },
-      "required": [
-        "policy"
-      ],
-      "type": "object"
     },
     "ApprovalDecision": {
       "additionalProperties": false,
@@ -407,10 +389,45 @@
         }
       ]
     },
+    "Attachment": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttachmentKind"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "AttachmentGeneration": {
       "maximum": 9007199254740991,
       "minimum": 1,
       "type": "integer"
+    },
+    "AttachmentKind": {
+      "enum": [
+        "image",
+        "audio",
+        "resource",
+        "terminal"
+      ],
+      "type": "string"
     },
     "AuthorityDelta": {
       "oneOf": [
@@ -693,45 +710,6 @@
       ],
       "type": "string"
     },
-    "BeginMachineOnboarding": {
-      "additionalProperties": false,
-      "properties": {
-        "ceremonyId": {
-          "$ref": "#/$defs/CeremonyIdWire"
-        },
-        "expiresAtMs": {
-          "$ref": "#/$defs/UnixMillis"
-        },
-        "harness": {
-          "$ref": "#/$defs/HarnessAccountKindWire"
-        },
-        "method": {
-          "$ref": "#/$defs/OnboardingMethodWire"
-        },
-        "profileLabel": {
-          "$ref": "#/$defs/ProfileLabelWire"
-        },
-        "targetProfileId": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "ceremonyId",
-        "harness",
-        "method",
-        "profileLabel",
-        "targetProfileId",
-        "expiresAtMs"
-      ],
-      "type": "object"
-    },
     "Blocker": {
       "additionalProperties": false,
       "properties": {
@@ -825,18 +803,6 @@
           "type": "string"
         }
       ]
-    },
-    "CancelMachineOnboarding": {
-      "additionalProperties": false,
-      "properties": {
-        "ceremonyId": {
-          "$ref": "#/$defs/CeremonyIdWire"
-        }
-      },
-      "required": [
-        "ceremonyId"
-      ],
-      "type": "object"
     },
     "CancelReason": {
       "oneOf": [
@@ -1410,9 +1376,6 @@
     },
     "CentralSessionId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-      "type": "string"
-    },
-    "CeremonyIdWire": {
       "type": "string"
     },
     "Change": {
@@ -2158,13 +2121,6 @@
         "enrollmentId"
       ],
       "type": "object"
-    },
-    "CreditUsagePolicyWire": {
-      "enum": [
-        "allow",
-        "disallow"
-      ],
-      "type": "string"
     },
     "DecideApprovalAsSessionReply": {
       "oneOf": [
@@ -3216,10 +3172,10 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/RegisterMachineHandoffKeyReply"
+          "$ref": "#/$defs/DeliverEndingRequest"
         },
         "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
+          "$ref": "#/$defs/ApprovalHolderTarget"
         }
       },
       "required": [
@@ -3232,10 +3188,10 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/PublishMachineHarnessSnapshotReply"
+          "$ref": "#/$defs/ApprovalNotice"
         },
         "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
+          "$ref": "#/$defs/ApprovalNoticeTarget"
         }
       },
       "required": [
@@ -3248,10 +3204,10 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ReportMachineOnboardingChallengeReply"
+          "$ref": "#/$defs/StartScheduleRun"
         },
         "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
+          "$ref": "#/$defs/ScheduleRunTarget"
         }
       },
       "required": [
@@ -3280,86 +3236,6 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/SettleMachineOnboardingCeremonyReply"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope31": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/ReportWorkspaceExtensionProjectionReply"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope32": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/DeliverEndingRequest"
-        },
-        "target": {
-          "$ref": "#/$defs/ApprovalHolderTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope33": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/ApprovalNotice"
-        },
-        "target": {
-          "$ref": "#/$defs/ApprovalNoticeTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope34": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/StartScheduleRun"
-        },
-        "target": {
-          "$ref": "#/$defs/ScheduleRunTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope35": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
           "$ref": "#/$defs/ExecuteCreateSession"
         },
         "target": {
@@ -3372,7 +3248,7 @@
       ],
       "type": "object"
     },
-    "Envelope36": {
+    "Envelope31": {
       "additionalProperties": false,
       "properties": {
         "body": {
@@ -3380,54 +3256,6 @@
         },
         "target": {
           "$ref": "#/$defs/SessionAdmissionApprovedTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope37": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/ApplyMachineProfilePolicy"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope38": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/BeginMachineOnboarding"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope39": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/SubmitMachineOnboardingEnvelope"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
         }
       },
       "required": [
@@ -3444,38 +3272,6 @@
         },
         "target": {
           "$ref": "#/$defs/ApprovalServiceTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope40": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/CancelMachineOnboarding"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
-        }
-      },
-      "required": [
-        "target",
-        "body"
-      ],
-      "type": "object"
-    },
-    "Envelope41": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "$ref": "#/$defs/SyncWorkspaceExtensions"
-        },
-        "target": {
-          "$ref": "#/$defs/HarnessMachineTarget"
         }
       },
       "required": [
@@ -3909,25 +3705,6 @@
       ],
       "type": "object"
     },
-    "HandoffAlgorithmWire": {
-      "enum": [
-        "ML-KEM-768+ML-DSA-65+HKDF-SHA512+AES-256-GCM-v2"
-      ],
-      "type": "string"
-    },
-    "HandoffNonce": {
-      "type": "string"
-    },
-    "HarnessAccountKindWire": {
-      "enum": [
-        "codex",
-        "claude",
-        "antigravity",
-        "grok",
-        "cursor"
-      ],
-      "type": "string"
-    },
     "HarnessKind": {
       "enum": [
         "codex",
@@ -3936,30 +3713,6 @@
         "antigravity"
       ],
       "type": "string"
-    },
-    "HarnessMachineTarget": {
-      "additionalProperties": false,
-      "properties": {
-        "enrollmentId": {
-          "$ref": "#/$defs/EnrollmentId"
-        },
-        "machineId": {
-          "$ref": "#/$defs/MachineId"
-        },
-        "organizationId": {
-          "$ref": "#/$defs/OrganizationId"
-        },
-        "routerRunId": {
-          "$ref": "#/$defs/RouterRunId"
-        }
-      },
-      "required": [
-        "organizationId",
-        "machineId",
-        "enrollmentId",
-        "routerRunId"
-      ],
-      "type": "object"
     },
     "HolderEnding": {
       "oneOf": [
@@ -5421,9 +5174,6 @@
       ],
       "type": "object"
     },
-    "KemCiphertext": {
-      "type": "string"
-    },
     "Label": {
       "type": "string"
     },
@@ -5580,6 +5330,26 @@
         "newestFirst"
       ],
       "type": "string"
+    },
+    "Location": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "MacCentralCallReply": {
       "oneOf": [
@@ -6024,12 +5794,16 @@
             "envelope"
           ],
           "type": "object"
-        },
+        }
+      ]
+    },
+    "MacProductionCall": {
+      "oneOf": [
         {
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "registerMachineHandoffKey",
+              "const": "deliverEnding",
               "type": "string"
             },
             "envelope": {
@@ -6046,7 +5820,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "publishMachineHarnessSnapshot",
+              "const": "approvalNotice",
               "type": "string"
             },
             "envelope": {
@@ -6063,7 +5837,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "reportMachineOnboardingChallenge",
+              "const": "startScheduleRun",
               "type": "string"
             },
             "envelope": {
@@ -6080,7 +5854,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "settleMachineOnboardingCeremony",
+              "const": "createSession",
               "type": "string"
             },
             "envelope": {
@@ -6097,185 +5871,11 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "reportWorkspaceExtensionProjection",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope31"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "MacProductionCall": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "deliverEnding",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope32"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "approvalNotice",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope33"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "startScheduleRun",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope34"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "createSession",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope35"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
               "const": "sessionAdmissionApproved",
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope36"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "applyMachineProfilePolicy",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope37"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "beginMachineOnboarding",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope38"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "submitMachineOnboardingEnvelope",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope39"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "cancelMachineOnboarding",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope40"
-            }
-          },
-          "required": [
-            "call",
-            "envelope"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "call": {
-              "const": "syncWorkspaceExtensions",
-              "type": "string"
-            },
-            "envelope": {
-              "$ref": "#/$defs/Envelope41"
+              "$ref": "#/$defs/Envelope31"
             }
           },
           "required": [
@@ -7133,15 +6733,6 @@
       },
       "type": "array"
     },
-    "OnboardingMethodWire": {
-      "enum": [
-        "deviceCode",
-        "browserCodePaste",
-        "setupToken",
-        "nativeApiKey"
-      ],
-      "type": "string"
-    },
     "OpensUnloadedSession": {
       "const": true,
       "type": "boolean"
@@ -7415,9 +7006,6 @@
         }
       ]
     },
-    "ProfileLabelWire": {
-      "type": "string"
-    },
     "Project": {
       "additionalProperties": false,
       "properties": {
@@ -7497,6 +7085,28 @@
     "ProjectRoleId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
+    },
+    "ProposedChange": {
+      "additionalProperties": false,
+      "properties": {
+        "newText": {
+          "type": "string"
+        },
+        "oldText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "newText"
+      ],
+      "type": "object"
     },
     "ProviderAnswer": {
       "oneOf": [
@@ -7617,96 +7227,6 @@
         }
       ]
     },
-    "PublishMachineHarnessSnapshotRefusal": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "notPermitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "authorityLapsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "staleSnapshot",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "invalidSnapshot",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "PublishMachineHarnessSnapshotReply": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "result": {
-              "const": "accepted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/PublishMachineHarnessSnapshotRefusal"
-            },
-            "result": {
-              "const": "refused",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "PublishedKeyState": {
       "enum": [
         "staged",
@@ -7741,10 +7261,7 @@
           "additionalProperties": false,
           "properties": {
             "fields": {
-              "items": {
-                "$ref": "#/$defs/QuestionFieldAnswer"
-              },
-              "type": "array"
+              "$ref": "#/$defs/QuestionFieldAnswers"
             },
             "kind": {
               "const": "answered",
@@ -8049,6 +7566,12 @@
         "value"
       ],
       "type": "object"
+    },
+    "QuestionFieldAnswers": {
+      "items": {
+        "$ref": "#/$defs/QuestionFieldAnswer"
+      },
+      "type": "array"
     },
     "QuestionFieldId": {
       "format": "uint8",
@@ -9483,96 +9006,6 @@
         }
       ]
     },
-    "RegisterMachineHandoffKeyRefusal": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "notPermitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "authorityLapsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "handoffKeyAlreadyRegistered",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "invalidHandoffKey",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "RegisterMachineHandoffKeyReply": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "result": {
-              "const": "accepted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/RegisterMachineHandoffKeyRefusal"
-            },
-            "result": {
-              "const": "refused",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "RegisterRunReply": {
       "oneOf": [
         {
@@ -9946,225 +9379,6 @@
         }
       ]
     },
-    "ReportMachineOnboardingChallengeRefusal": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "notPermitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "authorityLapsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyNotFound",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyExpired",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyNotReady",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "invalidChallenge",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ReportMachineOnboardingChallengeReply": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "result": {
-              "const": "accepted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/ReportMachineOnboardingChallengeRefusal"
-            },
-            "result": {
-              "const": "refused",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ReportWorkspaceExtensionProjectionRefusal": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "notPermitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "authorityLapsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "workspaceNotFound",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "machineNotAllowed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "revisionConflict",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ReportWorkspaceExtensionProjectionReply": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "result": {
-              "const": "accepted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/ReportWorkspaceExtensionProjectionRefusal"
-            },
-            "result": {
-              "const": "refused",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "RequestContentsDigest": {
       "type": "string"
     },
@@ -10425,6 +9639,39 @@
             },
             "offer": {
               "$ref": "#/$defs/ApprovalOffer"
+            },
+            "requestId": {
+              "$ref": "#/$defs/ApprovalRequestId"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/CentralSessionId"
+            },
+            "state": {
+              "$ref": "#/$defs/RequestStateView"
+            },
+            "window": {
+              "$ref": "#/$defs/ApprovalWindow"
+            }
+          },
+          "required": [
+            "kind",
+            "requestId",
+            "sessionId",
+            "offer",
+            "state",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "providerToolRequest",
+              "type": "string"
+            },
+            "offer": {
+              "$ref": "#/$defs/ToolRequestOffer"
             },
             "requestId": {
               "$ref": "#/$defs/ApprovalRequestId"
@@ -11791,34 +11038,6 @@
       ],
       "type": "object"
     },
-    "SealedHandoffEnvelopeWire": {
-      "additionalProperties": false,
-      "properties": {
-        "aeadCiphertextB64": {
-          "$ref": "#/$defs/AeadCiphertext"
-        },
-        "algorithm": {
-          "$ref": "#/$defs/HandoffAlgorithmWire"
-        },
-        "ceremonyId": {
-          "$ref": "#/$defs/CeremonyIdWire"
-        },
-        "kemCiphertextB64": {
-          "$ref": "#/$defs/KemCiphertext"
-        },
-        "nonceB64": {
-          "$ref": "#/$defs/HandoffNonce"
-        }
-      },
-      "required": [
-        "ceremonyId",
-        "algorithm",
-        "kemCiphertextB64",
-        "nonceB64",
-        "aeadCiphertextB64"
-      ],
-      "type": "object"
-    },
     "SessionActionApprovalRecord": {
       "additionalProperties": false,
       "properties": {
@@ -11826,41 +11045,20 @@
           "$ref": "#/$defs/SessionApprovalId"
         },
         "consumedAt": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "format": "date-time",
+          "type": "string"
         },
         "createdAt": {
           "format": "date-time",
           "type": "string"
         },
         "decidedAt": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "format": "date-time",
+          "type": "string"
         },
         "decidedByPersonId": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
         },
         "enrollmentId": {
           "$ref": "#/$defs/EnrollmentId"
@@ -11876,41 +11074,34 @@
           "$ref": "#/$defs/PersonId"
         },
         "resolutionReason": {
-          "anyOf": [
+          "oneOf": [
             {
-              "oneOf": [
-                {
-                  "const": "managerApproved",
-                  "type": "string"
-                },
-                {
-                  "const": "managerDeclined",
-                  "type": "string"
-                },
-                {
-                  "const": "requesterStandingChanged",
-                  "type": "string"
-                },
-                {
-                  "const": "requesterWithdrew",
-                  "type": "string"
-                },
-                {
-                  "const": "expired",
-                  "type": "string"
-                },
-                {
-                  "const": "directEnrollment",
-                  "type": "string"
-                },
-                {
-                  "const": "workspaceArchived",
-                  "type": "string"
-                }
-              ]
+              "const": "managerApproved",
+              "type": "string"
             },
             {
-              "type": "null"
+              "const": "managerDeclined",
+              "type": "string"
+            },
+            {
+              "const": "requesterStandingChanged",
+              "type": "string"
+            },
+            {
+              "const": "requesterWithdrew",
+              "type": "string"
+            },
+            {
+              "const": "expired",
+              "type": "string"
+            },
+            {
+              "const": "directEnrollment",
+              "type": "string"
+            },
+            {
+              "const": "workspaceArchived",
+              "type": "string"
             }
           ]
         },
@@ -12265,27 +11456,13 @@
               "type": "string"
             },
             "note": {
-              "anyOf": [
-                {
-                  "maxLength": 500,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
             },
             "requestedBySessionId": {
-              "anyOf": [
-                {
-                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
             },
             "target": {
               "$ref": "#/$defs/SessionFullAccessTarget"
@@ -12490,155 +11667,6 @@
     },
     "SessionTime": {
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
-      "type": "string"
-    },
-    "SetMachineProfilePolicy": {
-      "additionalProperties": false,
-      "properties": {
-        "creditPolicy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CreditUsagePolicyWire"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "harness": {
-          "$ref": "#/$defs/HarnessAccountKindWire"
-        },
-        "machineId": {
-          "$ref": "#/$defs/MachineId"
-        },
-        "operationId": {
-          "$ref": "#/$defs/RequestId"
-        },
-        "profileId": {
-          "$ref": "#/$defs/AccountProfileIdWire"
-        },
-        "weeklyQuotaFloorBps": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "operationId",
-        "machineId",
-        "harness",
-        "profileId"
-      ],
-      "type": "object"
-    },
-    "SettleMachineOnboardingCeremonyRefusal": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "notPermitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "authorityLapsed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyNotFound",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyExpired",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "ceremonyNotReady",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "SettleMachineOnboardingCeremonyReply": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "result": {
-              "const": "accepted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "reason": {
-              "$ref": "#/$defs/SettleMachineOnboardingCeremonyRefusal"
-            },
-            "result": {
-              "const": "refused",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "SkillDigestWire": {
       "type": "string"
     },
     "StandingEnding": {
@@ -12850,38 +11878,6 @@
     },
     "Subject": {
       "type": "string"
-    },
-    "SubmitMachineOnboardingEnvelope": {
-      "additionalProperties": false,
-      "properties": {
-        "envelope": {
-          "$ref": "#/$defs/SealedHandoffEnvelopeWire"
-        }
-      },
-      "required": [
-        "envelope"
-      ],
-      "type": "object"
-    },
-    "SyncWorkspaceExtensions": {
-      "additionalProperties": false,
-      "properties": {
-        "bundle": {
-          "$ref": "#/$defs/WorkspaceExtensionBundleWire"
-        },
-        "harness": {
-          "$ref": "#/$defs/HarnessAccountKindWire"
-        },
-        "operationId": {
-          "$ref": "#/$defs/RequestId"
-        }
-      },
-      "required": [
-        "operationId",
-        "harness",
-        "bundle"
-      ],
-      "type": "object"
     },
     "Thread": {
       "additionalProperties": false,
@@ -13203,6 +12199,113 @@
         }
       ]
     },
+    "ToolInput": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "json": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "reported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "json"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "notReported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolKind": {
+      "enum": [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switchMode",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ToolRequestOffer": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "type": "array"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/ProposedChange"
+          },
+          "type": "array"
+        },
+        "input": {
+          "$ref": "#/$defs/ToolInput"
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind"
+        },
+        "locations": {
+          "items": {
+            "$ref": "#/$defs/Location"
+          },
+          "type": "array"
+        },
+        "options": {
+          "$ref": "#/$defs/OfferedOptions"
+        },
+        "texts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title",
+        "kind",
+        "input",
+        "changes",
+        "texts",
+        "locations",
+        "attachments",
+        "options"
+      ],
+      "type": "object"
+    },
     "TrailTag": {
       "type": "string"
     },
@@ -13253,12 +12356,6 @@
           "type": "object"
         }
       ]
-    },
-    "UnixMillis": {
-      "format": "int64",
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
     },
     "UpdateSessionTitleReply": {
       "oneOf": [
@@ -15032,50 +14129,6 @@
         }
       ]
     },
-    "WorkspaceExtensionBundleWire": {
-      "additionalProperties": false,
-      "properties": {
-        "bundleRevision": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "digest": {
-          "$ref": "#/$defs/SkillDigestWire"
-        },
-        "skills": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/WorkspaceSkillEntryWire"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "updatedAt": {
-          "$ref": "#/$defs/UnixMillis"
-        },
-        "updatedByPersonId": {
-          "$ref": "#/$defs/PersonId"
-        },
-        "workspaceId": {
-          "$ref": "#/$defs/WorkspaceId"
-        }
-      },
-      "required": [
-        "workspaceId",
-        "bundleRevision",
-        "digest",
-        "skills",
-        "updatedByPersonId",
-        "updatedAt"
-      ],
-      "type": "object"
-    },
     "WorkspaceId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
@@ -15205,41 +14258,6 @@
           "type": "object"
         }
       ]
-    },
-    "WorkspaceSkillEntryWire": {
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "relativeFiles": {
-          "items": {
-            "$ref": "#/$defs/WorkspaceSkillFileWire"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "name",
-        "relativeFiles"
-      ],
-      "type": "object"
-    },
-    "WorkspaceSkillFileWire": {
-      "additionalProperties": false,
-      "properties": {
-        "content": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "path",
-        "content"
-      ],
-      "type": "object"
     },
     "WorkspaceState": {
       "enum": [

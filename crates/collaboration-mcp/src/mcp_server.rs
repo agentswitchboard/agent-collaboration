@@ -12,14 +12,13 @@ use collaboration_client::{
     ConversationOperationResult, OperationEffect, operation_failure_from_client_error,
 };
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationCreateOutcome, ConversationOperationSubmission,
-    ConversationResumeRequest, EndpointInventory, InstallationIdentity, McpEndpoint,
-    NativeInspectParams, NativeInspectResult, NativeInterruptParams, NativeInterruptResult,
-    NativeRenameParams, NativeRenameResult, NativeSessionListParams, NativeSessionListResult,
-    OperationId, ProviderInspectFailure, ProviderSessionInspectRequest,
-    ProviderSessionInspectResult, ProviderSessionListParams, ProviderSessionListResult,
-    ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsResult,
-    ProviderSettingsSetRequest, router_build_warning,
+    ConversationCreateOutcome, ConversationOperationSubmission, ConversationResumeRequest,
+    EndpointInventory, InstallationIdentity, McpEndpoint, NativeInspectParams, NativeInspectResult,
+    NativeInterruptParams, NativeInterruptResult, NativeRenameParams, NativeRenameResult,
+    NativeSessionListParams, NativeSessionListResult, OperationId, ProviderInspectFailure,
+    ProviderSessionInspectRequest, ProviderSessionInspectResult, ProviderSessionListParams,
+    ProviderSessionListResult, ProviderSettingsAcceptRequest, ProviderSettingsFailure,
+    ProviderSettingsResult, ProviderSettingsSetRequest, router_build_warning,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_application::API_RESULT_BUDGET;
@@ -54,10 +53,13 @@ mod link_tools;
 mod message_tools;
 mod named_caller;
 mod notice_tools;
+mod output_schema_compatibility;
 #[cfg(test)]
 #[path = "mcp_server/provider_observation_schema_test.rs"]
 mod provider_observation_schema_test;
 mod read_connection_pool;
+mod remote_create_tool;
+mod remote_session_tools;
 mod result_converters;
 mod schema_binding;
 mod session_command_tools;
@@ -136,6 +138,7 @@ impl ToolSurface {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());
         }
+        output_schema_compatibility::open_tool_outputs(&mut tools);
         crate::tool_hints::annotate_tools(&mut tools);
         let mut re2_tools = tools.clone();
         collaboration_client::re2_schema_patterns::rewrite_tools_for_re2(&mut re2_tools);
@@ -386,67 +389,7 @@ fn resolve_tool_schemas(
         .collect()
 }
 
-fn normalize_boolean_json_schemas(schema: &mut serde_json::Value) {
-    match schema {
-        serde_json::Value::Bool(true) => {
-            *schema = serde_json::Value::Object(serde_json::Map::new());
-        }
-        serde_json::Value::Bool(false) => {
-            *schema = serde_json::json!({"not": {}});
-        }
-        serde_json::Value::Object(fields) => {
-            for keyword in [
-                "additionalItems",
-                "additionalProperties",
-                "contains",
-                "contentSchema",
-                "else",
-                "if",
-                "items",
-                "not",
-                "propertyNames",
-                "then",
-                "unevaluatedItems",
-                "unevaluatedProperties",
-            ] {
-                if let Some(subschema) = fields.get_mut(keyword) {
-                    normalize_schema_or_schema_array(subschema);
-                }
-            }
-            for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
-                if let Some(serde_json::Value::Array(subschemas)) = fields.get_mut(keyword) {
-                    for subschema in subschemas {
-                        normalize_boolean_json_schemas(subschema);
-                    }
-                }
-            }
-            for keyword in [
-                "$defs",
-                "definitions",
-                "dependentSchemas",
-                "patternProperties",
-                "properties",
-            ] {
-                if let Some(serde_json::Value::Object(subschemas)) = fields.get_mut(keyword) {
-                    for subschema in subschemas.values_mut() {
-                        normalize_boolean_json_schemas(subschema);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn normalize_schema_or_schema_array(schema: &mut serde_json::Value) {
-    if let serde_json::Value::Array(subschemas) = schema {
-        for subschema in subschemas {
-            normalize_boolean_json_schemas(subschema);
-        }
-    } else {
-        normalize_boolean_json_schemas(schema);
-    }
-}
+use output_schema_compatibility::normalize_boolean_json_schemas;
 
 /// How Antigravity names itself on every HTTP request. The server keeps nothing between
 /// requests, so the `clientInfo` of an earlier initialize is not there when tools are listed.
@@ -475,12 +418,16 @@ fn requests_re2_schema_patterns(
 
 impl ServerHandler for CollaborationMcpServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new(
-                server_name(self.surface.endpoint),
-                env!("CARGO_PKG_VERSION"),
-            ),
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
         )
+        .with_server_info(Implementation::new(
+            server_name(self.surface.endpoint),
+            env!("CARGO_PKG_VERSION"),
+        ))
     }
 
     /// Works out staleness on demand: each client's initialize asks the Host's check, the

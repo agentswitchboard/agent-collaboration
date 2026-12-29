@@ -14,10 +14,7 @@ use collaboration_contracts::{
     SessionModelCatalog, SessionModelCatalogError,
 };
 use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
-use collaboration_runtime::{
-    ProviderAcpSessionRoute, RouterSessionAppServerContext,
-    serve_router_session_app_server_connection,
-};
+use collaboration_runtime::{ProviderAcpSessionRoute, RouterSessionAppServerContext};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{os::fd::OwnedFd, path::PathBuf, process::Stdio, sync::Arc};
@@ -327,9 +324,14 @@ impl FaceHost {
                     )),
                     Arc::new(Catalog(self.supervisor.clone())),
                 );
-                serve_router_session_app_server_connection(stream, Arc::new(context))
-                    .await
-                    .unwrap();
+                collaboration_runtime::serve_router_session_app_server_connection_with_policy(
+                    stream,
+                    Arc::new(context),
+                    crate::operator_client::test_own_program_policy(),
+                    Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new()),
+                )
+                .await
+                .unwrap();
             }
         };
         let ((), output) = tokio::join!(served, process.wait_with_output());

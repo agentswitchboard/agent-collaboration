@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 mod tests;
 
 pub struct ManagedCodexLaunch {
+    pub actor_policy: crate::CreateActorPolicy,
     pub backend_path: PathBuf,
     pub generation: CodexGeneration,
     pub retirement: CancellationToken,
@@ -26,8 +27,7 @@ pub struct ManagedCodexLaunch {
     pub scratch_scopes: Arc<dyn ScratchScopeRegister>,
     pub operation: OperationId,
     pub endpoint: EndpointRef,
-    /// More about the thread's servers than ACP can say, by name, in Codex's own form. Empty
-    /// for a thread on the shared server.
+    /// More about the thread's servers than ACP can say, by name, in Codex's own form.
     pub server_settings: Map<String, Value>,
 }
 
@@ -46,8 +46,12 @@ impl ManagedCodexLaunch {
         } else {
             "new"
         };
-        crate::session_creation::validate_create_actors(&params, Some(&self.endpoint.service_id))
-            .map_err(|error| setup_failure(stage, error))?;
+        crate::session_creation::validate_create_actors(
+            &params,
+            Some(&self.endpoint.service_id),
+            self.actor_policy,
+        )
+        .map_err(|error| setup_failure(stage, error))?;
         self.recorder
             .admit_create(&self.operation, &self.generation)
             .await
@@ -60,8 +64,14 @@ impl ManagedCodexLaunch {
         match result {
             Ok(pending) => Ok((pending.target.clone(), pending)),
             Err(error) => {
-                self.discard().await;
-                Err(setup_failure(stage, error))
+                let failure = setup_failure(stage, error);
+                // The record says what the caller hears.
+                let nothing_happened = failure.effect == OperationEffect::None;
+                let _recorded = self
+                    .recorder
+                    .record_failure(&self.operation, nothing_happened)
+                    .await;
+                Err(failure)
             }
         }
     }
@@ -78,6 +88,7 @@ impl ManagedCodexLaunch {
         let binding = AcpSessionBinding::create_with_server_settings(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: self.actor_policy,
                 connection,
                 schemas: self.schemas.clone(),
                 generation: self.generation.clone(),
@@ -144,6 +155,7 @@ fn setup_failure(stage: &str, error: SessionSetupError) -> Box<AdapterOperationF
         kind: match error {
             SessionSetupError::OutcomeUnknown
             | SessionSetupError::Unavailable
+            | SessionSetupError::ToolServersUnavailable { .. }
             | SessionSetupError::SchemaUnavailable => OperationFailureKind::Unavailable,
             SessionSetupError::InvalidParameters => OperationFailureKind::ProtocolViolation,
             _ => OperationFailureKind::Rejected,
@@ -153,6 +165,7 @@ fn setup_failure(stage: &str, error: SessionSetupError) -> Box<AdapterOperationF
             SessionSetupError::InvalidParameters
             | SessionSetupError::SchemaUnavailable
             | SessionSetupError::NativeRejected
+            | SessionSetupError::ToolServersUnavailable { .. }
             | SessionSetupError::HostLocationsUnavailable { .. } => OperationEffect::None,
             _ => OperationEffect::Unknown,
         },

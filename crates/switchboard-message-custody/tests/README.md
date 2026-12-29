@@ -9,6 +9,9 @@ session and reoffers across reconnects and restarts. `direct_message_sigkill`
 kills the writer before and after the durable claim, reads SQLite before recovery
 and checks whether the restarted worker offers the message again.
 
+`direct_message_load` keeps a week-long message for seventy sessions that never answer and
+checks that a healthy session is still told within the same minute mark.
+
 `inbox_read_is_seen` walks every handover state a message can be in when its own session reads
 it: an unsettled one becomes Seen and owes its receipt, a settled one or one whose notice is
 being written stays, and another session's or an abandoned read changes nothing.
@@ -19,3 +22,8 @@ its notice was refused.
 `inbox_custody::closed_session_inbox` checks that closing a recipient stops pending
 automatic notices without deleting the message. It reopens SQLite, checks a refused
 new arrival and its generation-bound receipt, and accepts a fresh message after reopen.
+
+`hung_inventory_handover` checks that when one session inventory hangs during a mark,
+lookup uses at most half of each visit's remaining budget so direct messages and board
+notices for known sessions of other programs still arrive in that mark, while readable
+lists deliver immediately at the mark.

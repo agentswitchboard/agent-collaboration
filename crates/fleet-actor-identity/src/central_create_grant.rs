@@ -104,11 +104,29 @@ pub struct OwnerCreateCaller {
     pub valid_until_ms: UnixMillis,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrantedSessionKind {
+    Ordinary,
+    Delegate,
+}
+
+impl GrantedSessionKind {
+    pub(crate) fn matches(self, proposed: &fleet_identity_protocol::SessionKind) -> bool {
+        use fleet_identity_protocol::SessionKind;
+        matches!(
+            (self, proposed),
+            (Self::Ordinary, SessionKind::Ordinary {})
+                | (Self::Delegate, SessionKind::Delegate { .. })
+        )
+    }
+}
+
 /// Who authorized a single-use central remote-create grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralCreateGrantAuthority {
     Owner(OwnerCreateWitness),
     ParentSession {
+        requested_kind: GrantedSessionKind,
         parent_central_session_id: CentralSessionId,
         parent_attachment: ParentAttachmentFence,
     },
@@ -117,6 +135,7 @@ pub enum CentralCreateGrantAuthority {
 /// Parent facts proven on the calling Mac before Central mints a remote-create grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthenticatedRemoteCreateParent {
+    pub target_machine_label: fleet_machine_login::MachineLabel,
     pub target_enrollment_id: EnrollmentId,
     pub parent_central_session_id: CentralSessionId,
     pub parent_attachment: ParentAttachmentFence,

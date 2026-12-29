@@ -209,7 +209,8 @@ impl ListenerFixture {
             Arc::new(AcceptingConversationRecorder),
             Arc::new(crate::OpenScratchScopes::new()),
         )?
-        .with_connection_budget(Arc::clone(&permit));
+        .with_connection_budget(Arc::clone(&permit))
+        .with_own_program_policy(super::test_acp_policy());
         let stop = CancellationToken::new();
         let listener_exited = CancellationToken::new();
         let on_exit = listener_exited.clone().drop_guard();

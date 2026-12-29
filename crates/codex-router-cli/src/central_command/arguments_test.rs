@@ -88,7 +88,7 @@ fn approval_decide_accepts_exactly_one_offered_option() {
         &["--option", "1", "--allow"],
         &["--option", "1", "--option", "2"],
         &["--option", "0"],
-        &["--option", "17"],
+        &["--option", "256"],
         &["--option", "1", "--operation", "not-a-request-id"],
         &["--question", "yes"],
     ] {

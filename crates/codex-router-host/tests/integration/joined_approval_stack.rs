@@ -4,8 +4,11 @@
 //! real `TokioWorkspaceHost` Central + real DEL-13 WS link + real `ProviderSessionRegistration`
 //! + real `switchboard-approval-custody` + real `acp-client-runtime` with scripted ACP agent.
 
+mod codex_approval;
 #[path = "joined_approval_stack/fixture.rs"]
 mod fixture;
+#[path = "joined_approval_stack/form_rules_cases.rs"]
+mod form_rules_cases;
 #[path = "joined_approval_stack/isolation_cases.rs"]
 mod isolation_cases;
 #[path = "joined_approval_stack/lane_resume_cases.rs"]
@@ -134,14 +137,13 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
             q_id.clone(),
             op_2,
             Answer::Question {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![QuestionFieldAnswer {
-                        field_id: QuestionFieldId::new(1).unwrap(),
-                        value: QuestionAnswerValue::SelectedOptions {
-                            selected_option_ids: vec![OfferedOptionId::new(2).unwrap()],
-                        },
-                    }],
-                },
+                answer: QuestionAnswer::answered(vec![QuestionFieldAnswer {
+                    field_id: QuestionFieldId::new(1).unwrap(),
+                    value: QuestionAnswerValue::SelectedOptions {
+                        selected_option_ids: vec![OfferedOptionId::new(2).unwrap()],
+                    },
+                }])
+                .unwrap(),
             },
         )
         .await
@@ -182,7 +184,7 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
             form_id.clone(),
             op_3,
             Answer::Question {
-                answer: QuestionAnswer::Answered { fields: Vec::new() },
+                answer: QuestionAnswer::answered(Vec::new()).unwrap(),
             },
         )
         .await

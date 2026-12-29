@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "AgentEndpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "endpointId": {
+          "type": "string"
+        },
+        "serviceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serviceId",
+        "endpointId"
+      ],
+      "type": "object"
+    },
+    "AgentMode": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "requiresFullAccessApproval": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "properties": {
+        "efforts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "efforts"
+      ],
+      "type": "object"
+    },
+    "AgentProgram": {
+      "enum": [
+        "claude",
+        "cursor",
+        "antigravity",
+        "codex"
+      ],
+      "type": "string"
+    },
+    "Catalogue": {
+      "enum": [
+        "lastSeen",
+        "none"
+      ],
+      "type": "string"
+    },
+    "ClientEnding": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StartAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "agentProgram": {
+          "$ref": "#/$defs/AgentProgram"
+        },
+        "catalogue": {
+          "$ref": "#/$defs/Catalogue"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/AgentEndpoint"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          },
+          "type": "array"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/AgentMode"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agentProgram",
+        "endpoint",
+        "modes",
+        "models",
+        "catalogue"
+      ],
+      "type": "object"
+    },
+    "StartOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/StartAgent"
+          },
+          "type": "array"
+        },
+        "folders": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "foldersTruncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agents",
+        "folders",
+        "foldersTruncated"
+      ],
+      "type": "object"
+    },
+    "UnavailableReason": {
+      "description": "Why an authorized read cannot be answered now; the reader may retry later.",
+      "oneOf": [
+        {
+          "const": "recovering",
+          "description": "The Router is repairing its saved session log and serves no reads until it finishes.",
+          "type": "string"
+        },
+        {
+          "const": "storeUnavailable",
+          "description": "The saved session log cannot be read.",
+          "type": "string"
+        },
+        {
+          "const": "authorityUnavailable",
+          "description": "The Router cannot check the caller's standing with the authority right now.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/StartOptions"
+    },
+    {
+      "$ref": "#/$defs/ClientEnding"
+    }
+  ],
+  "title": "ClientReply"
+}

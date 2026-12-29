@@ -15,7 +15,7 @@ use agent_client_protocol::{
 use provider_session_machines::{
     SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use switchboard_approval_ports::{
     ApprovalHarnessPort, HarnessApprovalValues, ReplyHandoverKind, ReplyKind, ReplySubmissionKind,
     ReplySubmissionOutcome, StartedReplySubmission, UnstartedWaitRelease, WaitBindingRevocation,
@@ -24,8 +24,9 @@ use switchboard_approval_ports::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CursorQuestionReplyTable, FormReplyTable, PermissionReplyTable, ReplyTranslationFault,
-    encode_cursor_question_reply, encode_form_reply, encode_permission_reply, no_answer_reason,
+    AskingRun, CursorQuestionReplyTable, FormReplyOutcome, FormReplyTable, NoAnswerReason,
+    PermissionReplyTable, ReplyTranslationFault, encode_cursor_question_reply, encode_form_reply,
+    encode_permission_reply, no_answer_reason,
     unanswered_ask::{OpenAsk, OpenAskCounts},
 };
 use crate::{
@@ -49,6 +50,11 @@ pub enum PendingAgentResponder {
     },
 }
 
+struct HandoverWrite {
+    write: Result<(), agent_client_protocol::Error>,
+    no_answer: Option<NoAnswerReason>,
+}
+
 impl PendingAgentResponder {
     pub(crate) const fn ask_kind(&self) -> UnansweredAskKind {
         match self {
@@ -60,21 +66,55 @@ impl PendingAgentResponder {
     fn respond_with(
         self,
         reply: ReplyKind,
-        error: Option<agent_client_protocol::Error>,
-    ) -> Result<Result<(), agent_client_protocol::Error>, Box<(Self, ReplyTranslationFault)>> {
+        ask: Option<&OpenAsk>,
+        no_answer: Option<NoAnswerReason>,
+    ) -> Result<HandoverWrite, Box<(Self, ReplyTranslationFault)>> {
         match self {
             Self::Permission { responder, table } => match encode_permission_reply(&table, reply) {
-                Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
+                Ok(wire) => {
+                    let error = ask
+                        .zip(no_answer.as_ref())
+                        .and_then(|(ask, reason)| ask.error_for(reason));
+                    Ok(HandoverWrite {
+                        write: responder.respond_with_result(error.map_or(Ok(wire), Err)),
+                        no_answer,
+                    })
+                }
                 Err(fault) => Err(Box::new((Self::Permission { responder, table }, fault))),
             },
             Self::CursorQuestion { responder, table } => {
                 match encode_cursor_question_reply(&table, reply) {
-                    Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
+                    Ok(wire) => {
+                        let error = ask
+                            .zip(no_answer.as_ref())
+                            .and_then(|(ask, reason)| ask.error_for(reason));
+                        Ok(HandoverWrite {
+                            write: responder.respond_with_result(error.map_or(Ok(wire), Err)),
+                            no_answer,
+                        })
+                    }
                     Err(fault) => Err(Box::new((Self::CursorQuestion { responder, table }, fault))),
                 }
             }
             Self::Form { responder, table } => match encode_form_reply(&table, reply) {
-                Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
+                Ok(FormReplyOutcome::Wire(wire)) => {
+                    let error = ask
+                        .zip(no_answer.as_ref())
+                        .and_then(|(ask, reason)| ask.error_for(reason));
+                    Ok(HandoverWrite {
+                        write: responder.respond_with_result(error.map_or(Ok(wire), Err)),
+                        no_answer,
+                    })
+                }
+                Ok(FormReplyOutcome::BreaksRule { detail }) => {
+                    let reason = NoAnswerReason::AnswerBreaksRule { detail };
+                    let error = ask.and_then(|ask| ask.error_for(&reason));
+                    let response = error.map_or_else(|| Ok(json!({"action": "cancel"})), Err);
+                    Ok(HandoverWrite {
+                        write: responder.respond_with_result(response),
+                        no_answer: Some(reason),
+                    })
+                }
                 Err(fault) => Err(Box::new((Self::Form { responder, table }, fault))),
             },
         }
@@ -89,6 +129,16 @@ pub struct TurnWaitKey {
     pub incarnation: OwnerIncarnation,
     pub generation: SessionGeneration,
     pub turn: TurnId,
+}
+
+impl From<&TurnWaitKey> for AskingRun {
+    fn from(key: &TurnWaitKey) -> Self {
+        Self {
+            provider_session_id: key.provider_session_id.clone(),
+            incarnation: key.incarnation,
+            generation: key.generation,
+        }
+    }
 }
 
 impl std::hash::Hash for TurnWaitKey {
@@ -302,21 +352,24 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
         let reply = reply.into_kind();
         let ask = slot.open_ask.take();
         let no_answer = no_answer_reason(&reply);
-        let error = ask
-            .as_ref()
-            .zip(no_answer)
-            .and_then(|(ask, reason)| ask.error_for(reason));
-        let handover = match slot.responder.respond_with(reply, error) {
-            Ok(Ok(())) => ReplyHandoverKind::HandedToConnection,
-            Ok(Err(_)) => ReplyHandoverKind::NotHandedOver,
-            Err(boxed) => {
-                let (responder, fault) = *boxed;
-                tracing::error!(?fault, "approval reply translation faulted at hand-over");
-                slot.claim.retire_or_suppress();
-                drop(responder);
-                ReplyHandoverKind::NotHandedOver
-            }
-        };
+        let (handover, no_answer) =
+            match slot.responder.respond_with(reply, ask.as_ref(), no_answer) {
+                Ok(outcome) => {
+                    let kind = if outcome.write.is_ok() {
+                        ReplyHandoverKind::HandedToConnection
+                    } else {
+                        ReplyHandoverKind::NotHandedOver
+                    };
+                    (kind, outcome.no_answer)
+                }
+                Err(boxed) => {
+                    let (responder, fault) = *boxed;
+                    tracing::error!(?fault, "approval reply translation faulted at hand-over");
+                    slot.claim.retire_or_suppress();
+                    drop(responder);
+                    (ReplyHandoverKind::NotHandedOver, None)
+                }
+            };
         // Release the stopped-turn count immediately once hand-over completes.
         drop(response_guard);
         if let (Some(ask), Some(reason), ReplyHandoverKind::HandedToConnection) =

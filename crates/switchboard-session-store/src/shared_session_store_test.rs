@@ -57,6 +57,7 @@ fn registration_attachment() -> TestResult<ProviderRegistrationAttachment> {
 
 fn registration_launch(agent_program: StoredHarness) -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
@@ -305,6 +306,10 @@ async fn registration_scope_survives_reopen_and_read_visibility_is_enforced() ->
         .restrict_registered_reads(|_, _| false);
     assert!(reader.managed_session_read_denied(target).await?);
     assert_eq!(reader.session_record(target).await?, None);
+    assert_eq!(
+        writer.lock().await.session_state_for_target(target).await?,
+        None
+    );
     assert!(reader.list_sessions(&target.endpoint).await?.is_empty());
     assert_eq!(reader.lookup_registered_scope(&id).await?, expected);
     Ok(())

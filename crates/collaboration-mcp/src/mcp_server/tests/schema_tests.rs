@@ -1,4 +1,4 @@
-use super::*;
+use super::{CollaborationMcpServer, OperationId};
 
 #[test]
 fn native_schema_refs_bind_when_advertised_and_remain_honestly_opaque_otherwise() {
@@ -237,9 +237,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .into_iter()
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16).
-    assert_eq!(advertised.len(), 114);
+    assert_eq!(advertised.len(), 122);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -264,10 +262,20 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         "reconciliation":"unresolved","admittedAt":"2026-09-27T00:00:00Z"
     });
     let mut reopen_operation = provider_operation.clone();
-    reopen_operation["operation"] = serde_json::json!("conversationReopen");
+    reopen_operation.as_object_mut().unwrap().insert(
+        "operation".to_owned(),
+        serde_json::json!("conversationReopen"),
+    );
     let mut close_operation = provider_operation.clone();
-    close_operation["operation"] = serde_json::json!("conversationClose");
+    close_operation.as_object_mut().unwrap().insert(
+        "operation".to_owned(),
+        serde_json::json!("conversationClose"),
+    );
     let mut valid_instances = std::collections::BTreeMap::from([
+        (
+            "workspace_sessions_list",
+            serde_json::json!({"result":"listed","sessions":[],"nextCursor":null,"skippedRows":0}),
+        ),
         (
             "message_inbox",
             serde_json::json!({"kind":"returned","value":{"messages":[]}}),
@@ -410,7 +418,18 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         // The session read and command tools never answer an MCP tool error: every refusal or
         // ending is a reply of the call's own contract (`mac-cutover/DEL-15`, Lead decision G2;
         // `mac-cutover/DEL-16`).
-        if !name.starts_with("session_read_") && !name.starts_with("session_command_") {
+        if matches!(
+            name.as_ref(),
+            "session_files_find"
+                | "session_capabilities"
+                | "session_side_question"
+                | "session_side_question_cancel"
+                | "session_side_question_status"
+                | "session_start_options"
+                | "session_settings_change"
+        ) {
+            assert!(advertised_validator.is_valid(&serde_json::json!({"kind":"refused"})));
+        } else if !name.starts_with("session_read_") && !name.starts_with("session_command_") {
             let error = super::super::structured_tool_error(serde_json::json!({
                 "kind":"protocolViolation", "stage":"validation", "effect":"none",
                 "message":"fixture validation failure", "code":null, "data":null

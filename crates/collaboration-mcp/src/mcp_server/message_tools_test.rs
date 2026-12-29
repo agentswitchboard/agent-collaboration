@@ -63,6 +63,7 @@ impl MessageUnitPort for FixtureMessageUnit {
             _ => panic!("unexpected inbox selection"),
         }
         Box::pin(ready(Ok(MessageInboxPage {
+            resolved_senders: Default::default(),
             messages: Vec::new(),
         })))
     }
@@ -274,7 +275,7 @@ async fn a_closed_caller_reads_its_own_inbox_but_cannot_submit_a_message() {
 
         assert!(matches!(
             serde_json::from_value::<MessageToolResult<MessageInboxPage>>(page.structured_content.unwrap()).unwrap(),
-            MessageToolResult::Returned(MessageInboxPage { messages }) if messages.is_empty()
+            MessageToolResult::Returned(MessageInboxPage { messages, .. }) if messages.is_empty()
         ));
         assert_eq!(
             serde_json::from_value::<MessageToolResult<MessageSendOutcome>>(

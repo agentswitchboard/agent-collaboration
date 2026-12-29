@@ -7,23 +7,27 @@ mod first_seen_at_ms;
 mod item_identifiers;
 mod money_reading;
 mod object_reader;
+pub mod session_client;
 mod session_event_record;
 mod session_item;
 mod session_load;
+pub mod side_question;
 pub mod text_size_bounds;
 mod tool_call;
 mod usage_reading;
 
 pub use bounded_text::{BoundedText, BoundedTextError};
 pub use command_receipt::{
-    BodyBlobId, CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, CommandTextError,
-    LargeBodyRef, Sha256Hex, StageId,
+    AttachmentId, BodyBlobId, CommandReceiptState, CommandReceiptStatus, CommandRefusalCode,
+    CommandTextError, LargeBodyRef, Sha256Hex, StageId, WaitingReason, WaitingReasonKind,
 };
 pub use decimal_count::{DecimalCount, DecimalTextError};
 pub use first_seen_at_ms::{FirstSeenAtMs, FirstSeenAtMsError};
 pub use item_identifiers::{GroupId, ItemId, ItemIdentifierError, ItemOrder, PartId, TurnId};
 pub use money_reading::{MoneyAmount, MoneyAmountError, MoneyCurrency, MoneyCurrencyError};
-pub use session_event_record::{SessionEventEncoding, SessionEventPayload, SessionEventRecord};
+pub use session_event_record::{
+    SessionEventEncoding, SessionEventPayload, SessionEventRecord, TurnOutcome, TurnState,
+};
 pub use session_item::{
     AssistantBody, GroupPlace, Item, ItemBody, PlanEntry, PlanEntryPriority, PlanEntryState,
     SessionBody, UserBody,

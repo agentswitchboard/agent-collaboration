@@ -223,13 +223,14 @@ impl SessionOwnerStorage {
                 };
                 let storage = self.clone();
                 self.tasks.spawn(async move {
-                    let outcome = storage
-                        .prepare_restore_setup(run.attempt, ticket.settlement().await)
-                        .await;
-                    completion.send(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
-                        run,
-                        outcome,
-                    }));
+                    let receipt = ticket.settlement().await;
+                    let result = if matches!(receipt, Ok(SessionStoreSettlement::SetupClosed)) {
+                        SessionStoreResult::RestoreSetupClosed(run)
+                    } else {
+                        let outcome = storage.prepare_restore_setup(run.attempt, receipt).await;
+                        SessionStoreResult::RestoreSetup { run, outcome }
+                    };
+                    completion.send(OwnerEvent::Store(result));
                 });
                 Ok(None)
             }
@@ -411,6 +412,7 @@ impl SessionOwnerStorage {
 
 #[path = "session_owner_dispatch_mark.rs"]
 mod dispatch_mark;
+pub(crate) use dispatch_mark::RECORDING_WAIT_NOTICE;
 
 fn lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock()

@@ -2,13 +2,19 @@
 //! supervisor path (D1 spec R12, R14; V26, V27): the line's bound, its
 //! refusals, close, provider stop, queue cancel, Host restart and retention.
 //! Each case starts a real Host with the Cursor ACP fixture, whose receipt
-//! records every request the agent received.
+//! records every request the agent received. `steer_started_turn` is the prompt that
+//! never queued: the agent answered its steer by starting a turn.
 
 mod conversation_cancel_door;
+mod installed_program_loads;
 mod lifecycle_host;
 mod permission_refusal;
+mod prompt_loads_session;
+mod prompt_while_cancelling;
+mod recording_behind;
 mod restart_stages;
 mod router_side_close;
+mod steer_started_turn;
 
 use collaboration_client::{
     ConversationOperationResult, ConversationSettlementDetail, ProviderPromptOutput,
@@ -96,9 +102,12 @@ async fn queue_full_is_refused() {
     let overflow_shown = host.show(&overflow).await;
     let prompts_while_held = recorded(&receipt, "session/prompt");
     release(&receipt);
-    let mut settled = Vec::with_capacity(queued.len());
-    for operation_id in &queued {
-        settled.push(completed(&host.wait(operation_id).await));
+    let mut unfinished = Vec::new();
+    for (text, operation_id) in queued_texts.iter().zip(&queued) {
+        let end = host.wait(operation_id).await;
+        if completed(&end) != Some(ProviderPromptStopReason::EndTurn) {
+            unfinished.push((text.clone(), end, host.show(operation_id).await));
+        }
     }
     let received = prompt_texts(&receipt);
     let (_root, stopped) = host.stop().await;
@@ -114,10 +123,8 @@ async fn queue_full_is_refused() {
     assert_eq!(overflow_shown.effect, ProviderOperationEffect::None);
     assert_eq!(prompts_while_held, 1, "nothing is sent while the turn runs");
     assert!(
-        settled
-            .iter()
-            .all(|stop| stop == &Some(ProviderPromptStopReason::EndTurn)),
-        "every queued prompt ran to its end: {settled:?}"
+        unfinished.is_empty(),
+        "every queued prompt ran to its end: {unfinished:?}"
     );
     let mut expected = vec!["first".to_owned()];
     expected.extend(queued_texts);

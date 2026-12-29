@@ -6,7 +6,7 @@ use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderOperationEffect, ProviderOperationKind,
     ProviderOperationStage, ProviderPromptStopReason, ProviderReconciliationState, SessionRef,
 };
-use provider_session_machines::session_owner::{OwnerIncarnation, OwnerInput};
+use provider_session_machines::session_owner::{DispatchHolder, OwnerIncarnation, OwnerInput};
 use router_clock::{ClockInstant, RuntimeClock};
 use session_event_model::InputId;
 use std::{
@@ -62,6 +62,7 @@ pub enum SessionStoreWrite {
 pub enum SessionStoreSettlement {
     Operation(Box<ProviderOperationRecord>),
     Setup(Option<Box<ProviderSessionRecord>>),
+    SetupClosed,
     ModeSaved,
     Activated,
     MarkNeverWritten,
@@ -78,7 +79,7 @@ pub enum SessionStoreOfferError {
     EarlierOutcomeUnknown { operation: uuid::Uuid },
     #[error("an earlier send is still in flight")]
     DispatchBusy {
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
         wait_for_eligibility: bool,
     },
 }

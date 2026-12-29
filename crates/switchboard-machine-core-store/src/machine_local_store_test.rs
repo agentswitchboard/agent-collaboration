@@ -45,7 +45,7 @@ async fn assert_current_migrations_without_secrets(store: &mut MachineLocalStore
             .unwrap();
     assert_eq!(
         (migration_count, last_migration),
-        (15, Some(20261226000000))
+        (18, Some(20261228000001))
     );
     let caller_index: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_info('outbox_items_by_caller') ORDER BY seqno",
@@ -428,3 +428,6 @@ async fn legacy_scrub_fails_closed_when_wal_checkpoint_is_busy_and_retries_on_ne
 
 #[path = "inbox_wake_not_known_migration_test.rs"]
 mod wake_not_known_migration_test;
+
+#[path = "inbox_sender_migration_test.rs"]
+mod sender_migration_test;

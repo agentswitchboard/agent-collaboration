@@ -233,6 +233,7 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
             },
             &attachment,
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
                 session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,

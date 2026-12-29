@@ -123,8 +123,8 @@ async fn a_program_that_passes_errors_on_reads_why_there_is_no_answer() {
     );
     assert_eq!(told, [], "it needs no second message");
 
-    let no_room = ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom);
-    let (not_asked, _) = one_permission(PASSES_ERRORS_ON, no_room).await;
+    let not_saved = ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved);
+    let (not_asked, _) = one_permission(PASSES_ERRORS_ON, not_saved).await;
     assert_eq!(
         not_asked,
         json!({"jsonrpc":"2.0","id":10,"error":{"code":-32000,"message":
@@ -265,29 +265,23 @@ async fn every_way_an_ask_stops_waiting_is_counted_once() {
 }
 
 #[tokio::test]
-async fn an_ask_that_never_reached_custody_was_not_asked() {
-    // The first offer is malformed; the second is well formed, but its label is
-    // too long for custody and the Host has nobody else to ask.
-    let duplicate = json!([
-        {"optionId": "same", "name": "Allow", "kind": "allow_once"},
-        {"optionId": "same", "name": "Deny", "kind": "reject_once"}
-    ]);
-    let overlong = json!([{"optionId": "allow", "name": "a".repeat(400), "kind": "allow_once"}]);
-    for options in [duplicate, overlong] {
-        for (behavior, expected_told) in [
-            (PASSES_ERRORS_ON, vec![]),
-            (
-                CALLS_ALL_A_DENIAL,
-                vec![unanswered(
-                    UnansweredAskKind::Permission,
-                    "Run tests",
-                    NoAnswerReason::NotAsked,
-                )],
-            ),
-        ] {
-            let passes_errors_on = expected_told.is_empty();
+async fn an_unshowable_permission_with_custody_tells_the_true_reason_without_cancelling() {
+    let duplicate = (
+        json!([
+            {"optionId": "same", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "same", "name": "Deny", "kind": "reject_once"}
+        ]),
+        "has a shape that cannot be shown: duplicate option id \"same\"",
+    );
+    let empty_id = (
+        json!([{"optionId": "", "name": "Allow", "kind": "allow_once"}]),
+        "has a shape that cannot be shown: an option has an empty id",
+    );
+    for (options, expected_detail) in [duplicate, empty_id] {
+        for (behavior, passes_errors_on) in [(PASSES_ERRORS_ON, true), (CALLS_ALL_A_DENIAL, false)]
+        {
             let mut fixture =
-                setup_connected_client_of(Arc::new(behavior), OutsideCustody::Unavailable).await;
+                setup_connected_client_of(Arc::new(behavior), OutsideCustody::ManagedRefusal).await;
             let lease = fixture
                 .client
                 .owner_approval_bindings()
@@ -300,16 +294,35 @@ async fn an_ask_that_never_reached_custody_was_not_asked() {
             let answered = fixture.peer.read().await;
             fixture.peer.sync().await;
 
+            assert_eq!(
+                fixture
+                    .managed_cancel_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "an unshowable ask with custody must never fall through to managed refusal or cancel the turn"
+            );
+            let expected_reason = NoAnswerReason::CannotShow {
+                kind: UnansweredAskKind::Permission,
+                detail: expected_detail.to_owned(),
+            };
             if passes_errors_on {
                 assert_eq!(answered["error"]["code"], -32000);
                 assert_eq!(
                     answered["error"]["message"],
-                    NoAnswerReason::NotAsked.tool_result_words()
+                    expected_reason.tool_result_words()
                 );
+                assert_eq!(fixture.unanswered_asks.ended(), []);
             } else {
                 assert_eq!(answered, cancelled(10));
+                assert_eq!(
+                    fixture.unanswered_asks.ended(),
+                    vec![unanswered(
+                        UnansweredAskKind::Permission,
+                        "Run tests",
+                        expected_reason,
+                    )]
+                );
             }
-            assert_eq!(fixture.unanswered_asks.ended(), expected_told);
             drop(lease);
             fixture.client.shutdown().await;
         }
@@ -317,38 +330,95 @@ async fn an_ask_that_never_reached_custody_was_not_asked() {
 }
 
 #[tokio::test]
-async fn a_managed_policy_refusal_reads_as_before_for_every_program() {
-    // The label is too long for custody, so the Host's own policy refuses the ask.
-    let overlong = json!([{"optionId": "allow", "name": "a".repeat(400), "kind": "allow_once"}]);
+async fn a_session_without_custody_keeps_managed_policy_refusal_for_every_program() {
+    use crate::approval_bridge_support::{
+        LiveSignal, WirePayloads, deterministic_turn_id, open_scripted_wire_of,
+    };
+    use provider_session_machines::{SessionGeneration, session_owner::OwnerIncarnation};
+    use router_clock::ManualClock;
+    use session_event_model::{
+        ApprovalRequest, QuestionRequest, QuestionResponse,
+        managed_interaction_refusal::ManagedInteractionRefusal,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use switchboard_harness_contracts::{
+        ApprovalContext, Decision, ExactTurn, RequestCancellation, RequestCancellationSignal,
+        RequestFuture, RequestPolicy, StopRequestsCause, TransportRun, TurnMembership,
+    };
+
+    struct RefusingPolicy(Arc<AtomicUsize>);
+    impl RequestPolicy<WirePayloads> for RefusingPolicy {
+        fn decide_approval(
+            &self,
+            _: ApprovalContext<u64>,
+            _: ApprovalRequest,
+            _: RequestCancellation,
+        ) -> RequestFuture<'_, Decision<acp_client_runtime::ApprovalPortOutcome>> {
+            Box::pin(async { Decision::Answer(acp_client_runtime::ApprovalPortOutcome::Cancelled) })
+        }
+        fn decide_question(
+            &self,
+            _: ApprovalContext<u64>,
+            _: QuestionRequest,
+            _: RequestCancellation,
+        ) -> RequestFuture<'_, Decision<QuestionResponse>> {
+            Box::pin(async { Decision::Answer(QuestionResponse::Cancelled) })
+        }
+        fn operation_id(&self, context: &u64) -> u64 {
+            *context
+        }
+        fn binding_retirement(&self, _: &u64) -> Arc<dyn RequestCancellationSignal> {
+            Arc::new(LiveSignal)
+        }
+        fn bind_owner_scope(&self, _: &mut u64, _: ExactTurn) {}
+        fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
+            Some(ManagedInteractionRefusal::SessionWithoutApprovals)
+        }
+        fn cancel_after_managed_refusal(&self, _: ApprovalContext<u64>) -> RequestFuture<'_, ()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+        fn stop_all(&self, _: u64, _: ExactTurn, _: StopRequestsCause) -> RequestFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
     for behavior in [PASSES_ERRORS_ON, CALLS_ALL_A_DENIAL] {
-        // Arrange
-        let mut fixture =
-            setup_connected_client_of(Arc::new(behavior), OutsideCustody::ManagedRefusal).await;
-        let lease = fixture
-            .client
-            .owner_approval_bindings()
-            .install(SESSION.to_owned(), fixture.run, fixture.turn, 1)
-            .expect("lease");
-        let mut request = permission_request(10, "Run tests");
-        request["params"]["options"] = overlong.clone();
-
-        // Act
-        fixture.peer.send(request).await;
-        let answered = fixture.peer.read().await;
-        fixture.peer.sync().await;
-
-        // Assert: the policy's own answer, never an error of ours or a correction.
-        assert_eq!(answered, cancelled(10));
-        assert_eq!(
-            fixture
-                .managed_cancel_calls
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the policy refused it"
+        let cancel_calls = Arc::new(AtomicUsize::new(0));
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let (client, mut peer) = open_scripted_wire_of::<WirePayloads>(
+            Arc::new(RefusingPolicy(Arc::clone(&cancel_calls))),
+            Arc::new(behavior),
+            clock,
+        )
+        .await;
+        let run = TransportRun {
+            incarnation: OwnerIncarnation(uuid::Uuid::from_u128(1)),
+            generation: SessionGeneration::from_number(1),
+        };
+        let turn = deterministic_turn_id(1);
+        client.owner_wire().open_route(run, SESSION.to_owned());
+        assert!(client.owner_wire().activate_route(run));
+        client.owner_wire().apply_membership(
+            run.incarnation,
+            TurnMembership::ObservedEligible {
+                run: run.generation,
+                turn,
+            },
         );
-        assert_eq!(fixture.unanswered_asks.ended(), []);
+        let lease = client
+            .owner_approval_bindings()
+            .install(SESSION.to_owned(), run, turn, 1)
+            .expect("lease");
+
+        peer.send(permission_request(10, "Run tests")).await;
+        let answered = peer.read().await;
+        peer.sync().await;
+
+        assert_eq!(answered, cancelled(10));
+        assert_eq!(cancel_calls.load(Ordering::SeqCst), 1);
         drop(lease);
-        fixture.client.shutdown().await;
+        client.shutdown().await;
     }
 }
 

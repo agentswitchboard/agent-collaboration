@@ -6,8 +6,8 @@ use super::super::{
     SessionTurn,
 };
 use super::{
-    ObservedSetting, OwnerAddress, OwnerIncarnation, PermissionModeReason, RestoreResult,
-    SettingEvidence,
+    ObservedSetting, OwnerAddress, OwnerIncarnation, PermissionModeReason, RecordingWait,
+    RestoreResult, SettingEvidence,
 };
 use crate::session_lifecycle_machine::LoadAttempt;
 use crate::session_setting_machine::{
@@ -65,8 +65,33 @@ impl UnresolvedSettingSnapshot {
     }
 }
 
+/// A turn the program runs or ran by itself, without a prompt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedOwnTurn {
+    Running(crate::session_turn_machine::TurnId),
+    Ended(crate::session_turn_machine::TurnId),
+}
+
+impl ObservedOwnTurn {
+    #[must_use]
+    pub const fn turn(self) -> crate::session_turn_machine::TurnId {
+        match self {
+            Self::Running(turn) | Self::Ended(turn) => turn,
+        }
+    }
+
+    #[must_use]
+    pub const fn running_turn(self) -> Option<crate::session_turn_machine::TurnId> {
+        match self {
+            Self::Running(turn) => Some(turn),
+            Self::Ended(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSnapshot {
+    pub settings_catalogue: Option<std::sync::Arc<crate::ProviderSettingsCatalog>>,
     pub owner: OwnerAddress,
     pub lifecycle: SessionLifecycle,
     pub turn: SessionTurn,
@@ -90,11 +115,25 @@ pub struct SessionSnapshot {
     pub last_live_turn: Option<LastLiveTurn>,
     pub cancel_unconfirmed: Option<OwnerInput>,
     pub provider_started_turn: Option<OwnerInput>,
+    /// The newest turn the program ran by itself. `turn` is idle meanwhile, because it holds
+    /// up nothing; only what a reader sees is running.
+    pub own_turn: Option<ObservedOwnTurn>,
     pub projection: SessionProjection,
     pub queue: Vec<QueueEntrySnapshot>,
 }
 
 impl SessionSnapshot {
+    /// Why this prompt of the line waits for the session log: the first one waits for it, and
+    /// the others wait for the first one.
+    #[must_use]
+    pub fn recording_wait_of(&self, operation: uuid::Uuid) -> Option<RecordingWait> {
+        let mut line = self.queue.iter().filter(|entry| !entry.started);
+        let first = line.clone().next()?;
+        line.any(|entry| entry.input.operation == operation)
+            .then_some(first.recording)
+            .flatten()
+    }
+
     #[must_use]
     pub fn activity(&self) -> crate::ProviderSessionActivity {
         use crate::ProviderSessionActivity;
@@ -178,6 +217,7 @@ pub struct SessionProjection {
     pub capabilities: Option<CapabilityReport>,
     pub settings: Option<SessionSettings>,
     pub skills: SkillView,
+    pub offered_commands: Vec<session_event_model::OfferedCommand>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +225,8 @@ pub struct QueueEntrySnapshot {
     pub sequence: u64,
     pub input: OwnerInput,
     pub started: bool,
+    /// It waits because the session log is behind.
+    pub recording: Option<RecordingWait>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -203,6 +245,7 @@ pub enum PublicationBatch {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PublicationFact {
     ReplayBoundary(RunAttempt<LoadAttempt>),
+    PartialReplayBoundary(RunAttempt<LoadAttempt>),
     HistoryUnavailable(RunAttempt<LoadAttempt>),
     Replay {
         run: RunAttempt<LoadAttempt>,

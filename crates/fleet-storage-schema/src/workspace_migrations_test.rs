@@ -1,8 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0043. test-support appends only the probe
-/// fixture after it, so no probe migration can ship.
+/// Production migrations are contiguous through 0045. Only test-support
+/// appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
     let production = sqlx::migrate!("migrations/central")
@@ -14,7 +13,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=43).collect::<Vec<_>>(),
+        (1..=45).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -70,7 +69,9 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[39].1, "message wait reason");
     assert_eq!(production[40].1, "session closed state");
     assert_eq!(production[41].1, "late schedule run recovery due");
-    assert_eq!(production[42].1, "machine harness snapshots");
+    assert_eq!(production[42].1, "actor machine sessions by workspace");
+    assert_eq!(production[43].1, "direct message still waiting");
+    assert_eq!(production[44].1, "machine harness snapshots");
     assert!(
         production
             .iter()
@@ -88,7 +89,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(44, "engine probe fixture".to_owned())])
+            .chain([(46, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

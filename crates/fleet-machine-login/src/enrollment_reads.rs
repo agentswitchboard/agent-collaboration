@@ -1,11 +1,11 @@
 //! Read only the machine-login facts named by an organization-serialized query.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use crate::enrollment_row_codec::{StoredApprovalRow, StoredLinkAuthorityRow, StoredMachineRow};
+use crate::enrollment_row_codec::{StoredApprovalRow, StoredLinkAuthorityRow};
 use crate::{
     enrollment_row_codec::{
         StoredActiveAllowanceCount, StoredAllowanceRow, StoredApprovalHistory,
-        StoredAuthorityApprovalRow, StoredAuthorityMachineRow, StoredWorkspacePresence, enrollment,
-        link_authority_snapshot, machine, only_row,
+        StoredAuthorityApprovalRow, StoredAuthorityMachineRow, StoredMachineRow,
+        StoredWorkspacePresence, enrollment, link_authority_snapshot, machine, only_row,
     },
     policy::{
         AllowanceInputs, AuthorityApproval, AuthorityMachine, EnrollmentAuthority, EnrollmentFacts,
@@ -520,4 +520,28 @@ where
     Ok(read_lent_current_link_approval(tx, machine.as_str())
         .await?
         .map(|approval| approval.id))
+}
+
+lent_authority_projection!(
+    read_lent_machine_record,
+    StoredMachineRow,
+    MachineRow,
+    "src/queries/read_machine_by_id.sql",
+    "login_machines.machine_id"
+);
+
+pub async fn read_machine_label<T: CentralTransaction>(
+    tx: &mut T,
+    machine: &MachineId,
+) -> Result<Option<message_board::MachineLabel>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    Ok(read_lent_machine_record(tx, machine.as_str())
+        .await?
+        .map(|row| row.label))
 }

@@ -70,8 +70,16 @@ export type ApprovalListReply_Deserialize = { kind: "page"; items: RequestView_D
 
 export type ApprovalListReply_Serialize = { kind: "page"; items: RequestView_Serialize[]; next: ApprovalRequestId | null };
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer = ApprovalOffer_Serialize | ApprovalOffer_Deserialize;
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer_Deserialize = {
 	title: Title,
 	description?: ApprovalDescription | null,
@@ -79,6 +87,10 @@ export type ApprovalOffer_Deserialize = {
 	options: OfferedOptions,
 };
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer_Serialize = {
 	title: Title,
 	description: ApprovalDescription | null,
@@ -106,6 +118,8 @@ export type ApprovalWindowFields = {
 	raisedAt: string,
 	deadline: string,
 };
+
+export type Attachment = Attachment_Serialize | Attachment_Deserialize;
 
 /**  A workspace-unique attachment name; tools appear as `<alias>__<tool>`. */
 export type AttachmentAlias = string;
@@ -136,6 +150,8 @@ export type AttachmentBinding_Serialize = { kind: "noAuth" } | { kind: "orgShare
  *  to it or loosens its default (D12).
  */
 { kind: "personalOwnerOnly"; ownerPersonId: PersonId; accountId: McpAccountId | null; ownerPersonalDefault: ToolRuleMode };
+
+export type AttachmentKind = "image" | "audio" | "resource" | "terminal";
 
 /**  How an attachment's tools are exposed in tools/list. */
 export type AttachmentLoadingMode = "indirect" | "direct";
@@ -174,6 +190,18 @@ export type AttachmentView_Serialize = {
 	state: AttachmentState,
 	attachmentRevision: number,
 	workspacePolicyRevision: number,
+};
+
+export type Attachment_Deserialize = {
+	kind: AttachmentKind,
+	name?: string | null,
+	size?: number | null,
+};
+
+export type Attachment_Serialize = {
+	kind: AttachmentKind,
+	name: string | null,
+	size: number | null,
 };
 
 export type AuditChangeKind = "organizationProvisioned" | "stampRenewed" | "workspaceCreated" | "machineEnrolled" | "machineRevoked" | "machineExpired" | "ticketSigningKeyStaged" | "ticketSigningKeyActivated" | "ticketSigningKeyRetired" | "ticketSigningKeyRevoked";
@@ -549,6 +577,18 @@ export type ListWorkspaceThreads_Serialize = {
 	workspaceId: WorkspaceId,
 	after: BoardThreadCursor | null,
 	limit: PersonBoardPageLimit,
+};
+
+export type Location = Location_Serialize | Location_Deserialize;
+
+export type Location_Deserialize = {
+	path: string,
+	line?: number | null,
+};
+
+export type Location_Serialize = {
+	path: string,
+	line: number | null,
 };
 
 export type LookupOrganizationWorkspace = {
@@ -1552,6 +1592,20 @@ export type ProfileStatusReasonWire = {
 	reason: ProfileIneligibilityReasonWire,
 };
 
+export type ProposedChange = ProposedChange_Serialize | ProposedChange_Deserialize;
+
+export type ProposedChange_Deserialize = {
+	path: string,
+	oldText?: string | null,
+	newText: string,
+};
+
+export type ProposedChange_Serialize = {
+	path: string,
+	oldText: string | null,
+	newText: string,
+};
+
 export type ProviderCancellation = { kind: "stopped"; cause: ProviderStopCause } | { kind: "requesterGone" } | { kind: "sessionEnded" } | { kind: "enrollmentEnded" };
 
 export type ProviderStopCause = "turnStopped" | "askReplaced" |
@@ -1563,7 +1617,7 @@ export type ProviderStopCause = "turnStopped" | "askReplaced" |
  */
 "holderRefusedLocally";
 
-export type QuestionAnswer = { kind: "answered"; fields: QuestionFieldAnswer[] } | { kind: "declined" };
+export type QuestionAnswer = { kind: "answered"; fields: QuestionFieldAnswers } | { kind: "declined" };
 
 export type QuestionAnswerValue = { kind: "selectedOptions"; selectedOptionIds: OfferedOptionId[] } | { kind: "text"; value: string } | { kind: "number"; value: QuestionNumber } | { kind: "boolean"; value: boolean };
 
@@ -1573,6 +1627,16 @@ export type QuestionFieldAnswer = {
 	fieldId: QuestionFieldId,
 	value: QuestionAnswerValue,
 };
+
+/**
+ *  All field answers of one question.
+ *
+ *  New answers built through [`Self::new`] (and accepted by Central on new
+ *  decide calls via [`QuestionAnswer::check_new_size`]) are bounded by
+ *  [`QUESTION_ANSWER_MAX_BYTES`]. Deserialization accepts arbitrarily large
+ *  stored `0.1.257` answers so existing rows always remain readable.
+ */
+export type QuestionFieldAnswers = QuestionFieldAnswer[];
 
 export type QuestionFieldId = number;
 
@@ -1589,13 +1653,28 @@ export type QuestionFields_Serialize = QuestionField_Serialize[];
 /**  An exact ASCII decimal spelling. The wire transports the string unchanged. */
 export type QuestionNumber = string;
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer = QuestionOffer_Serialize | QuestionOffer_Deserialize;
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer_Deserialize = {
 	prompt: ApprovalDescription,
 	fields: QuestionFields_Deserialize,
 };
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer_Serialize = {
 	prompt: ApprovalDescription,
 	fields: QuestionFields_Serialize,
@@ -1666,9 +1745,9 @@ export type RequestView = RequestView_Serialize | RequestView_Deserialize;
 
 export type RequestViewFields = RequestViewFields_Serialize | RequestViewFields_Deserialize;
 
-export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ToolRequestOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
-export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ToolRequestOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
 /**
  *  Named request-kind arms carry only the matching offer and ending.
@@ -1970,6 +2049,53 @@ export type TicketSigningKeySummary_Serialize = {
 };
 
 export type Title = string;
+
+/**
+ *  Raw tool input carried as exact JSON text so floats, big numbers and arrays
+ *  stay lossless across digesting, storage and TypeScript.
+ */
+export type ToolInput = { kind: "reported"; json: string } | { kind: "notReported" };
+
+/**  Tool category reported by the agent; used for icon and heading only. */
+export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switchMode" | "other";
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer = ToolRequestOffer_Serialize | ToolRequestOffer_Deserialize;
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer_Deserialize = {
+	title: string,
+	tool?: string | null,
+	kind: ToolKind,
+	input: ToolInput,
+	changes: ProposedChange_Deserialize[],
+	texts: string[],
+	locations: Location_Deserialize[],
+	attachments: Attachment_Deserialize[],
+	options: OfferedOptions,
+};
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer_Serialize = {
+	title: string,
+	tool: string | null,
+	kind: ToolKind,
+	input: ToolInput,
+	changes: ProposedChange_Serialize[],
+	texts: string[],
+	locations: Location_Serialize[],
+	attachments: Attachment_Serialize[],
+	options: OfferedOptions,
+};
 
 /**  One tool's change inside a policy proposal, computed by Central. */
 export type ToolRuleChange = ToolRuleChange_Serialize | ToolRuleChange_Deserialize;

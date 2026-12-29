@@ -57,6 +57,7 @@ async fn queue(
         key,
         request_id,
         command(CommandEvent::Queued {
+            waiting_reason: None,
             receipt,
             queue_order: order,
             state,

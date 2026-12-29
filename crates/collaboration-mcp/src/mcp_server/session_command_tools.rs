@@ -1,7 +1,7 @@
 //! The session command tools on `/mcp/session` (`mac-cutover/DEL-16`): the Router's command
-//! owner's calls (`session-stream/DEL-15`, M19, M21) served as seven unary MCP tools beside the
+//! owner's calls (`session-stream/DEL-15`, M19, M21) served as unary MCP tools beside the
 //! session read tools: submit a command, the four steps of a staged prompt, the status question
-//! and the body range read.
+//! and body range read, plus capabilities, start options and settings changes.
 //!
 //! They take the read tools' callers and nothing else. A workspace ticket, the local owner's
 //! proof, or both are handed to the command owner as the verified principal, which decides by
@@ -11,8 +11,8 @@
 //! call's unavailable answer. Every answer is the call's own reply as the tool result's
 //! structured content, as `application/json`.
 //!
-//! The body range read's reply is handed to the HTTP body through the release barrier it was
-//! admitted under, as the read tools' are: once that authority no longer holds, the one refusal
+//! Body ranges and client tools pass the release barrier at HTTP hand-over.
+//! Once the caller's authority no longer holds, the one refusal
 //! goes instead. The other tools' answers are not held at hand-over: the command owner checks
 //! authority at admission and again at each command's effect (R70), and the answer goes out as
 //! that effect left it. Those answers can still carry session content: a pulled-back queue
@@ -20,10 +20,18 @@
 //! (R67, R78), and a rename echoes the title.
 
 use std::sync::Arc;
+use switchboard_session_calls::side_question::SideQuestionAction;
+use switchboard_session_calls::side_question::{
+    SideQuestionCancelRequest, SideQuestionReply, SideQuestionRequest, SideQuestionStatusRequest,
+};
 
 use axum::{body::Body, response::Response};
 use rmcp::model::{RequestId, Tool};
 use serde::Serialize;
+use switchboard_session_calls::session_client::{
+    CapabilitiesRequest, ClientEnding, ClientReply, FilesFindRequest, FilesFindResponse,
+    SessionCapabilities, SettingsChange, SettingsChangeRequest, StartOptions, StartOptionsRequest,
+};
 use switchboard_session_calls::{
     AppendStagePieceRequest, BeginStageRequest, BodyRangeRequest, BodyRangeResponse,
     CancelStageRequest, CommandRequest, CommandResponse, FinalizeStageRequest, MachineReadEnding,
@@ -49,10 +57,17 @@ pub(crate) enum SessionCommandTool {
     StageCancel,
     Status,
     BodyRange,
+    SideQuestion,
+    SideQuestionCancel,
+    SideQuestionStatus,
+    Capabilities,
+    ChangeSettings,
+    FilesFind,
+    StartOptions,
 }
 
 impl SessionCommandTool {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Submit,
         Self::StageBegin,
         Self::StageAppend,
@@ -60,6 +75,13 @@ impl SessionCommandTool {
         Self::StageCancel,
         Self::Status,
         Self::BodyRange,
+        Self::SideQuestion,
+        Self::SideQuestionCancel,
+        Self::SideQuestionStatus,
+        Self::Capabilities,
+        Self::ChangeSettings,
+        Self::FilesFind,
+        Self::StartOptions,
     ];
 
     pub(crate) const fn name(self) -> &'static str {
@@ -70,6 +92,13 @@ impl SessionCommandTool {
             Self::StageFinalize => "session_command_stage_finalize",
             Self::StageCancel => "session_command_stage_cancel",
             Self::Status => "session_command_status",
+            Self::FilesFind => "session_files_find",
+            Self::StartOptions => "session_start_options",
+            Self::ChangeSettings => "session_settings_change",
+            Self::SideQuestion => "session_side_question",
+            Self::SideQuestionCancel => "session_side_question_cancel",
+            Self::SideQuestionStatus => "session_side_question_status",
+            Self::Capabilities => "session_capabilities",
             Self::BodyRange => "session_command_body_range",
         }
     }
@@ -107,6 +136,15 @@ fn command_principal(
         )
         | None => Err(EndedBeforeLookup::Refused),
     }
+}
+
+fn client_ended<T>(ended: EndedBeforeLookup) -> GuardedReply<ClientReply<T>> {
+    GuardedReply::unfenced(ClientReply::End(match ended {
+        EndedBeforeLookup::Refused => ClientEnding::Refused,
+        EndedBeforeLookup::Unavailable => ClientEnding::Unavailable {
+            reason: UnavailableReason::AuthorityUnavailable,
+        },
+    }))
 }
 
 fn command_ended(ended: EndedBeforeLookup) -> CommandResponse {
@@ -161,6 +199,85 @@ pub(crate) async fn answer_command(
     let id = call.id;
     let arguments = call.arguments;
     match call.tool {
+        SessionCommandTool::FilesFind => {
+            let reply = match admitted::<FilesFindRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.find_files(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::StartOptions => {
+            let reply = match admitted::<StartOptionsRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.start_options(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::ChangeSettings => {
+            let reply = match admitted::<SettingsChangeRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.change_settings(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideQuestion => {
+            let reply = match admitted::<SideQuestionRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Ask(request.question),
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideQuestionCancel => {
+            let reply = match admitted::<SideQuestionCancelRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Cancel,
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideQuestionStatus => {
+            let reply = match admitted::<SideQuestionStatusRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Status,
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::Capabilities => {
+            let reply = match admitted::<CapabilitiesRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.capabilities(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
         SessionCommandTool::Submit => {
             let reply = match admitted::<CommandRequest>(principal, arguments) {
                 Ok((principal, request)) => commands.submit_command(&principal, request).await,
@@ -233,6 +350,37 @@ pub(crate) fn command_tool_catalog() -> Vec<Tool> {
         .into_iter()
         .map(|tool| {
             let (input, output, description) = match tool {
+                SessionCommandTool::FilesFind => (
+                    schema::<FilesFindRequest>(),schema::<FilesFindResponse>(),
+                    "Finds matching relative paths under the session working folder.",
+                ),
+                SessionCommandTool::StartOptions => (
+                    schema::<StartOptionsRequest>(),schema::<ClientReply<StartOptions>>(),
+                    "Lists this Mac’s startable agents and recent workspace folders.",
+                ),
+                SessionCommandTool::ChangeSettings => (
+                    schema::<SettingsChangeRequest>(),schema::<ClientReply<SettingsChange>>(),
+                    "Changes model, effort and mode in order until the first refusal.",
+                ),
+                SessionCommandTool::SideQuestion => (
+                    schema::<SideQuestionRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Asks one inline question in a disposable fork.",
+                ),
+                SessionCommandTool::SideQuestionCancel => (
+                    schema::<SideQuestionCancelRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Cancels one inline question by request id.",
+                ),
+                SessionCommandTool::SideQuestionStatus => (
+                    schema::<SideQuestionStatusRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Reads the current or retained result of an inline question.",
+                ),
+                SessionCommandTool::Capabilities => (
+                    schema::<CapabilitiesRequest>(),schema::<ClientReply<SessionCapabilities>>(),
+                    "Reads the session's working folder, agent choices, skills, commands and permitted actions.",
+                ),
                 SessionCommandTool::Submit => (
                     schema::<CommandRequest>(),
                     schema::<CommandResponse>(),

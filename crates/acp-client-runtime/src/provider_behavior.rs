@@ -79,10 +79,24 @@ pub trait ProviderBehavior: Send + Sync {
         SteerWire::RouterExtension
     }
 
+    /// What one `session/update`, read while no turn runs, says about work the agent does
+    /// by itself. The default knows no such work: without a mark for its end, a turn opened
+    /// by a late message would stay open.
+    fn own_turn_signal(&self, _update: &serde_json::Value) -> Option<OwnTurnSignal> {
+        None
+    }
+
     /// How this agent can hear that an ask ended although nobody refused it. The
     /// default keeps ACP's plain `cancelled`, for a program nobody has measured.
     fn no_answer_carrier(&self, _ask: UnansweredAskKind) -> NoAnswerCarrier {
         NoAnswerCarrier::Cancelled
+    }
+
+    /// How this agent hears that an ask could not be shown to a person (`CannotShow`).
+    /// Defaults to [`Self::no_answer_carrier`]; overrides let a program whose ordinary
+    /// permission cancellation stays silent still hear why an ask could not be shown.
+    fn unshowable_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        self.no_answer_carrier(ask)
     }
 
     /// Whether an error reply to a steer says that the agent took nothing in
@@ -90,6 +104,16 @@ pub trait ProviderBehavior: Send + Sync {
     /// no such reply, and the steer's outcome stays unknown.
     fn steer_error_means_waiting_for_answer(&self, _code: i32, _message: &str) -> bool {
         false
+    }
+
+    /// What a person can do about a refused start or restore, when this agent's typed
+    /// reply says why. The agent's own text never goes into an answer.
+    fn explain_session_refusal(
+        &self,
+        _code: i32,
+        _data: Option<&serde_json::Value>,
+    ) -> Option<&'static str> {
+        None
     }
 
     /// Whether the adapter recognizes a missing session in an InvalidParams
@@ -128,6 +152,15 @@ pub enum McpToolSchemaPatterns {
     /// compatible patterns over HTTP on request, and its stdio bridge rewrites them
     /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
     Re2,
+}
+
+/// What an agent's update says about a turn it runs by itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnTurnSignal {
+    /// A piece of an answer, or a tool call.
+    Works,
+    /// The agent's result of that work.
+    Ended,
 }
 
 /// How a steer reaches an agent's running turn.
@@ -237,6 +270,7 @@ pub struct ProviderCommand {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderFacts {
     pub skill_view: Option<SkillView>,
+    pub offered_commands: Vec<session_event_model::OfferedCommand>,
     pub compaction: Option<ProviderCompactionHint>,
 }
 

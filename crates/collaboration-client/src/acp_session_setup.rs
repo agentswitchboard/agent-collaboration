@@ -211,12 +211,7 @@ pub fn codex_session_new_params(
         .as_ref()
         .map(|value| String::from(value.clone()))
         .unwrap_or_else(session_scratch_scope);
-    let scratch_path = service_directory
-        .parent()
-        .ok_or(ClientError::Protocol("service directory has no owner root"))
-        .map_err(|source| crate::OperationError::before_dispatch("preparation", None, source))?
-        .join("scratch")
-        .join(&scratch_scope);
+    let scratch_path = codex_scratch_path(service_directory, &scratch_scope)?;
     metadata.extend([
         ("access".into(), json!(request.access)),
         ("createdBy".into(), json!(request.created_by)),
@@ -233,6 +228,43 @@ pub fn codex_session_new_params(
         metadata.insert("mode".into(), json!(mode));
     }
     Ok(json!({"cwd":request.cwd,"mcpServers":[],"_meta":{"codexRouter":metadata}}))
+}
+
+fn codex_scratch_path(
+    service_directory: &std::path::Path,
+    scratch_scope: &str,
+) -> Result<std::path::PathBuf, crate::OperationError> {
+    Ok(service_directory
+        .parent()
+        .ok_or(ClientError::Protocol("service directory has no owner root"))
+        .map_err(|source| crate::OperationError::before_dispatch("preparation", None, source))?
+        .join("scratch")
+        .join(scratch_scope))
+}
+
+/// Build native parameters from a validated remote start on the executing Mac.
+pub fn codex_remote_session_new_params(
+    service_directory: &std::path::Path,
+    request: &collaboration_protocol::ConversationCreateRequest,
+) -> Result<Value, crate::OperationError> {
+    use collaboration_protocol::RouterAccess;
+    let scope = session_scratch_scope();
+    let path = codex_scratch_path(service_directory, &scope)?;
+    let access = match request.requested_policy.access {
+        RouterAccess::WriteRestricted => "write-restricted",
+        RouterAccess::WorkspaceWrite => "workspace-write",
+    };
+    let settings = request.settings.as_ref();
+    Ok(json!({
+        "cwd":request.working_directory,"mcpServers":[],
+        "_meta":{"codexRouter":{
+            "createdBy":request.created_by,"approver":request.approver,
+            "model":settings.and_then(|s|s.model.as_deref()),
+            "effort":settings.and_then(|s|s.effort.as_deref()),
+            "mode":"auto","access":access,
+            "scratchScope":scope,"scratchPath":path,"operationId":request.operation_id,
+        }}
+    }))
 }
 
 /// Prepares directories from parameters assembled by `codex_session_new_params`.

@@ -123,6 +123,7 @@ impl SessionStoreFixture {
                         presented,
                         target_machine_id,
                         requested_workspace,
+                        fleet_actor_identity::GrantedSessionKind::Delegate,
                         &mut context,
                     )
                     .await?;

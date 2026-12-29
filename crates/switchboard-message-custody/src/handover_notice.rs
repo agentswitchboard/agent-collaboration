@@ -135,6 +135,7 @@ enum NoticeContents {
 
 /// One durable claim for one session.
 pub struct ClaimedNotice {
+    pickup: Arc<tokio::sync::Notify>,
     target: SessionRef,
     attempt: NoticeAttemptId,
     contents: NoticeContents,
@@ -163,6 +164,7 @@ impl ClaimedNotice {
             not_after,
             expires_at: Some(expires_at),
             authority,
+            pickup: Arc::default(),
         })
     }
 
@@ -199,6 +201,7 @@ impl ClaimedNotice {
             not_after,
             expires_at: None,
             authority,
+            pickup: Arc::default(),
         })
     }
 
@@ -221,9 +224,17 @@ impl ClaimedNotice {
             not_after,
             expires_at: None,
             authority,
+            pickup: Arc::default(),
         })
     }
 
+    pub(crate) fn pickup_signal(&self) -> Arc<tokio::sync::Notify> {
+        self.pickup.clone()
+    }
+    /// The managed writer took this steer. Only the later pickup can earn Seen.
+    pub fn steer_taken(&self) {
+        self.pickup.notify_one();
+    }
     pub fn target(&self) -> &SessionRef {
         &self.target
     }

@@ -45,6 +45,16 @@ async fn native_peer(
                 other => other.map_err(io::Error::other)?,
             };
             let request: Value = serde_json::from_str(frame.to_text().map_err(io::Error::other)?)?;
+            if first && request.get("id").and_then(Value::as_u64) == Some(901) {
+                assert_eq!(
+                    request,
+                    json!({"id":901,"error":{"code":-32000,"message":"Unsupported Codex request"}})
+                );
+                wire.send(Message::text(invalid_update().to_string()))
+                    .await
+                    .map_err(io::Error::other)?;
+                continue;
+            }
             let method = request
                 .get("method")
                 .and_then(Value::as_str)
@@ -199,23 +209,20 @@ async fn prompt_after_error(
 
 #[tokio::test]
 async fn rejected_interrupt_after_a_prompt_error_blocks_the_next_turn() {
-    for (fault, detail) in [
-        (
-            invalid_update(),
-            "native prompt receipt projection failed at assistantText",
-        ),
-        (
-            json!({"id":901,"method":"item/tool/call","params":{
-                "threadId":THREAD,"turnId":TURN,"callId":"call","tool":"fixture","arguments":{}
-            }}),
-            "Unsupported native interaction or invalid update",
-        ),
+    for fault in [
+        invalid_update(),
+        json!({"id":901,"method":"item/tool/call","params":{
+            "threadId":THREAD,"turnId":TURN,"callId":"call","tool":"fixture","arguments":{}
+        }}),
     ] {
         let (replies, trace) = prompt_after_error(fault, false).await.unwrap();
 
         assert_eq!(trace.interrupt, json!({"threadId":THREAD,"turnId":TURN}));
         assert_eq!(replies.failure["error"]["code"], -32603);
-        assert_eq!(replies.failure["error"]["data"]["detail"], detail);
+        assert_eq!(
+            replies.failure["error"]["data"]["detail"],
+            "native prompt receipt projection failed at assistantText"
+        );
         assert_eq!(replies.reload["error"]["code"], -32603);
         assert_eq!(
             replies.reload["error"]["message"],

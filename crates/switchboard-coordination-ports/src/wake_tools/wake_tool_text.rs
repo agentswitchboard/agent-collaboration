@@ -169,10 +169,14 @@ fn answer_text(answer: &WakeAnswer) -> String {
             )
         }
         WakeAnswer::Shown { wake, text } => format!(
-            "Wake {} · {} · change {} (send as expectedChangeId)\n{}",
+            "Wake {} · {} · change {} (send as expectedChangeId){}\n{}",
             wake.wake_id,
             due_text(wake.next_due_at.as_ref()),
             wake.latest_change_id,
+            wake.latest_delivery.as_ref()
+                .filter(|delivery| delivery.state == WakeDeliveryState::NotDelivered)
+                .map(|delivery| format!(" · {}", delivery_text(delivery.state, delivery.failure_reason)))
+                .unwrap_or_default(),
             text.as_str()
         ),
         WakeAnswer::Cancelled {
@@ -222,7 +226,7 @@ fn answer_text(answer: &WakeAnswer) -> String {
                 format!(
                     "{} · {}",
                     delivery.delivery_id.as_str(),
-                    delivery_state_text(delivery.state)
+                    delivery_text(delivery.state, delivery.failure_reason)
                 )
             });
             page_text(
@@ -239,13 +243,13 @@ fn answer_text(answer: &WakeAnswer) -> String {
         WakeAnswer::DeliveryShown { delivery } => format!(
             "Delivery {} · {}.",
             delivery.delivery_id.as_str(),
-            delivery_state_text(delivery.state)
+            delivery_text(delivery.state, delivery.failure_reason)
         ),
         WakeAnswer::DeliveryReconciled(reconciled) => format!(
             "Delivery {}: {}; {}.",
             reconciled.delivery_id().as_str(),
             evidence_text(reconciled.evidence()),
-            reconciled_state_text(reconciled.state())
+            with_failure_reason(reconciled_state_text(reconciled.state()), reconciled.failure_reason())
         ),
         WakeAnswer::DeliveryDiscarded {
             delivery_id,
@@ -420,6 +424,35 @@ fn due_text(next_due_at: Option<&workspace_model::Timestamp>) -> String {
     )
 }
 
+fn delivery_text(
+    state: WakeDeliveryState,
+    reason: Option<workspace_model::s4a_wake_wire::WakeDeliveryFailureReason>,
+) -> String {
+    with_failure_reason(
+        delivery_state_text(state),
+        reason.filter(|_| state == WakeDeliveryState::NotDelivered),
+    )
+}
+
+fn with_failure_reason(
+    base: &str,
+    reason: Option<workspace_model::s4a_wake_wire::WakeDeliveryFailureReason>,
+) -> String {
+    use workspace_model::s4a_wake_wire::WakeDeliveryFailureReason as Reason;
+    if let Some(reason) = reason {
+        let cause = match reason {
+            Reason::SessionGone => "session gone",
+            Reason::SessionClosed => "session closed",
+            Reason::MachineRevoked => "machine revoked",
+            Reason::GenerationMismatch => "generation mismatch",
+            Reason::MachineNotConnected => "machine not connected",
+            Reason::RetryableRefusal => "retryable refusal",
+            Reason::Discarded => "discarded",
+        };
+        return format!("{base} ({cause})");
+    }
+    base.to_owned()
+}
 fn delivery_state_text(state: WakeDeliveryState) -> &'static str {
     match state {
         WakeDeliveryState::Undispatched => "not sent yet",
@@ -542,3 +575,7 @@ impl std::fmt::Display for WakeToolRefusal {
         formatter.write_str(message)
     }
 }
+
+#[cfg(test)]
+#[path = "wake_delivery_text_test.rs"]
+mod delivery_text_tests;

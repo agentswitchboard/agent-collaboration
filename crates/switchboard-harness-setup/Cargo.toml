@@ -34,3 +34,4 @@ reach-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 tokio-util.workspace = true
+codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4", default-features = false }

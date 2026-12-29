@@ -1,6 +1,8 @@
 //! The native app-server boundary used by the managed Codex admission journey.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,15 +13,55 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::Mutex,
+    sync::{Mutex, watch},
     task::{JoinHandle, JoinSet},
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_async,
+    tungstenite::{Error as WebSocketError, Message, error::ProtocolError},
+};
 use tokio_util::sync::CancellationToken;
 
-use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, SECOND_MANAGED_CHAT};
+use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, INTERACTIVE_LEAD, SECOND_MANAGED_CHAT};
+
+/// As in Codex: a loaded thread keeps the servers that its first load gave it, a later resume
+/// changes nothing, and with its last connection it is unloaded and they are forgotten.
+#[derive(Default)]
+struct Threads {
+    loaded: BTreeMap<String, LoadedThread>,
+    /// Each turn's thread, with the configuration it had then.
+    turns: Vec<(String, Value)>,
+    /// The bridge does not start, so a new or a loaded thread is refused.
+    refuses: bool,
+}
+
+struct LoadedThread {
+    config: Value,
+    connections: usize,
+}
+
+impl Threads {
+    fn attach(&mut self, attached: &mut BTreeSet<String>, thread: &str, config: &Value) {
+        let loaded = self
+            .loaded
+            .entry(thread.to_owned())
+            .or_insert_with(|| LoadedThread {
+                config: config.clone(),
+                connections: 0,
+            });
+        loaded.connections += usize::from(attached.insert(thread.to_owned()));
+    }
+
+    fn leave(&mut self, attached: &BTreeSet<String>) {
+        self.loaded.retain(|thread, loaded| {
+            loaded.connections -= usize::from(attached.contains(thread));
+            loaded.connections > 0
+        });
+    }
+}
 
 pub(super) struct NativeFixture {
+    threads: watch::Sender<Threads>,
     pub(super) export: Arc<NativeSchemaExport>,
     requests: Arc<Mutex<Vec<Value>>>,
     hold_turn: CancellationToken,
@@ -34,15 +76,18 @@ impl NativeFixture {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = CancellationToken::new();
         let hold_turn = CancellationToken::new();
+        let threads = watch::Sender::new(Threads::default());
         let task = tokio::spawn(serve(
             listener,
             workspace.canonicalize().expect("fixture workspace"),
             service.to_owned(),
             requests.clone(),
+            threads.clone(),
             hold_turn.clone(),
             stop.clone(),
         ));
         Self {
+            threads,
             export,
             requests,
             hold_turn,
@@ -57,6 +102,26 @@ impl NativeFixture {
 
     pub(super) async fn requests(&self) -> Vec<Value> {
         self.requests.lock().await.clone()
+    }
+
+    /// Whether the thread's required servers fail, as with a bridge that does not start.
+    pub(super) fn refuse_threads(&self, refuses: bool) {
+        self.threads
+            .send_modify(|threads| threads.refuses = refuses);
+    }
+
+    /// Waits until nobody is connected to the thread any more, so it is not loaded.
+    pub(super) async fn unloaded(&self, thread: &str) {
+        self.threads
+            .subscribe()
+            .wait_for(|threads| !threads.loaded.contains_key(thread))
+            .await
+            .expect("the fixture runs");
+    }
+
+    /// Each turn's thread, with the configuration it had then.
+    pub(super) fn turns(&self) -> Vec<(String, Value)> {
+        self.threads.borrow().turns.clone()
     }
 
     pub(super) async fn close(self) {
@@ -108,6 +173,7 @@ async fn serve(
     workspace: PathBuf,
     service: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
+    threads: watch::Sender<Threads>,
     hold_turn: CancellationToken,
     stop: CancellationToken,
 ) {
@@ -120,7 +186,7 @@ async fn serve(
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted.expect("native client socket");
-                peers.spawn(serve_peer(stream, workspace.clone(), service.clone(), requests.clone(), hold_turn.clone()));
+                peers.spawn(serve_peer(stream, workspace.clone(), service.clone(), requests.clone(), threads.clone(), hold_turn.clone()));
             }
         }
     }
@@ -129,14 +195,33 @@ async fn serve(
     }
 }
 
+fn left_during_handshake(error: &WebSocketError) -> bool {
+    match error {
+        WebSocketError::Protocol(ProtocolError::HandshakeIncomplete) => true,
+        WebSocketError::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        ),
+        _ => false,
+    }
+}
+
 async fn serve_peer(
     stream: UnixStream,
     workspace: PathBuf,
     service: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
+    threads: watch::Sender<Threads>,
     hold_turn: CancellationToken,
 ) {
-    let mut socket = accept_async(stream).await.expect("native WebSocket");
+    let mut socket = match accept_async(stream).await {
+        Ok(socket) => socket,
+        // The Router drops a look at a closed session as soon as its own record answers, also in
+        // the middle of its handshake. Codex's server goes on without that client.
+        Err(error) if left_during_handshake(&error) => return,
+        Err(error) => panic!("native WebSocket: {error:?}"),
+    };
+    let mut attached = BTreeSet::new();
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text).expect("native request");
         assert!(
@@ -147,6 +232,20 @@ async fn serve_peer(
             continue;
         };
         let params = &request["params"];
+        if matches!(
+            request["method"].as_str(),
+            Some("thread/start" | "thread/resume")
+        ) && threads.borrow().refuses
+        {
+            // Codex 0.179.0's words.
+            let error = json!({"code": -32603, "message": "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: router-session: handshaking with MCP server failed: connection closed: initialize response"});
+            let refusal = json!({"id": id, "error": error}).to_string();
+            socket
+                .send(Message::Text(refusal.into()))
+                .await
+                .expect("native refusal");
+            continue;
+        }
         let mut wire = requests.lock().await;
         let started = wire
             .iter()
@@ -196,7 +295,12 @@ async fn serve_peer(
                 json!({"thread":thread(&json!(child)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
             }
             Some("thread/resume") => {
-                assert!(params.pointer("/config/mcp_servers").is_none());
+                // Codex remembers no servers. A chat that a person opened gets none of ours.
+                if params["threadId"] == INTERACTIVE_LEAD {
+                    assert!(params.pointer("/config/mcp_servers").is_none());
+                } else {
+                    assert_stdio_token(params, &service);
+                }
                 json!({"thread":thread(&params["threadId"]),"cwd":workspace})
             }
             Some("thread/read") => json!({"thread":thread(&params["threadId"])}),
@@ -219,6 +323,24 @@ async fn serve_peer(
             }
             _ => panic!("unexpected native method: {}", request["method"]),
         };
+        if matches!(
+            request["method"].as_str(),
+            Some("thread/start" | "thread/fork" | "thread/resume")
+        ) {
+            let thread = result["thread"]["id"].as_str().expect("thread");
+            threads.send_modify(|all| all.attach(&mut attached, thread, &params["config"]));
+        }
+        if request["method"] == "turn/start" {
+            let thread = params["threadId"].as_str().expect("thread").to_owned();
+            threads.send_modify(|all| {
+                let loaded = all
+                    .loaded
+                    .get(&thread)
+                    .expect("a turn needs a loaded thread");
+                let config = loaded.config.clone();
+                all.turns.push((thread, config));
+            });
+        }
         socket
             .send(Message::Text(
                 json!({"id":id,"result":result}).to_string().into(),
@@ -226,12 +348,22 @@ async fn serve_peer(
             .await
             .expect("native reply");
         if request["method"] == "turn/start" {
+            let prompt = params["input"][0]["text"].as_str().unwrap_or_default();
+            if prompt == "remote check" || prompt.len() > 128 * 1024 {
+                let answer = if prompt == "remote check" {
+                    "verified remote turn".to_owned()
+                } else {
+                    prompt.repeat(3)
+                };
+                socket.send(Message::Text(json!({"method":"item/completed","params":{"threadId":params["threadId"],"turnId":"fixture-turn","item":{"type":"agentMessage","id":"reply","phase":"final_answer","text":answer}}}).to_string().into())).await.expect("native answer");
+            }
             socket.send(Message::Text(json!({
                 "method":"turn/completed",
                 "params":{"threadId":params["threadId"],"turn":{"id":"fixture-turn","items":[],"status":"completed"}},
             }).to_string().into())).await.expect("native completed turn");
         }
     }
+    threads.send_modify(|all| all.leave(&attached));
 }
 
 fn assert_stdio_token(params: &Value, service: &Path) {
@@ -246,6 +378,16 @@ fn assert_stdio_token(params: &Value, service: &Path) {
         .join("mcp-tokens")
         .canonicalize()
         .expect("token directory");
+    let required: Vec<_> = servers
+        .iter()
+        .filter(|(_, server)| server.get("required").is_some())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        required,
+        ["router-coordination", "router-session", "router-workspace"],
+        "only the Router's own servers are required"
+    );
     let mut current_path = None;
     for (name, suffix) in [
         ("router-session", "/mcp/session"),
@@ -254,9 +396,11 @@ fn assert_stdio_token(params: &Value, service: &Path) {
     ] {
         let server = servers.get(name).expect("Router MCP server");
         assert_eq!(server["command"], "/bin/sh");
-        // Without the plain set a thread gets these three words and no more.
+        assert_eq!(server["required"], true);
+        // Without the plain set a thread gets these five words and no more.
         if !has_plain_set {
-            assert_eq!(server.as_object().map(serde_json::Map::len), Some(3));
+            assert_eq!(server.as_object().map(serde_json::Map::len), Some(5));
+            assert_eq!(server["default_tools_approval_mode"], "approve");
         }
         assert_eq!(server["env"], json!({}));
         let args = server["args"].as_array().expect("bridge arguments");

@@ -3,6 +3,7 @@
 //! `auto` on whatever is current; none is queued unless asked, and none starts a turn while a
 //! stop is unsettled (R68) or while recording is behind (D41).
 
+use crate::owner_state_machine::GateEvent;
 use std::num::NonZeroU32;
 
 use switchboard_session_calls::{CommandEnding, ExpectedIdleState};
@@ -28,9 +29,18 @@ impl CommandCore {
         prompt: NewPrompt,
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
+        if !self
+            .observe_closures(state, &admitted.log_key, prompt.closed_count)
+            .await
+        {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        }
         let live = self.agent.live_state(&admitted.log_key).await;
         let running = live.as_ref().and_then(|live| live.running_turn().cloned());
-        let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
+        let can_steer = live
+            .as_ref()
+            .and_then(|live| live.capabilities.as_ref())
+            .is_some_and(|known| known.steer);
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {
                 Some(turn_id) if can_steer => PromptVerb::Steer {
@@ -64,7 +74,7 @@ impl CommandCore {
         };
         // R68: no next turn starts, and nothing goes into the stopped turn, until the stop
         // settles.
-        if state.stop_fence.is_some() && !matches!(verb, PromptVerb::Queue) {
+        if state.gate.stop_fence.is_some() && !matches!(verb, PromptVerb::Queue) {
             return refuse(CommandRefusalCode::StopNotSettled).await;
         }
         let admitted_prompt = AdmittedPrompt {
@@ -125,12 +135,18 @@ impl CommandCore {
         {
             Delivered::Answered(ending) => {
                 if after_stop && let CommandEnding::Started { turn_id, .. } = &ending {
-                    state.started_after_stop = Some(turn_id.clone());
+                    state.advance_gate(GateEvent::ObserveTurnStarted(Some(turn_id.clone())));
                 }
                 ending
             }
+            Delivered::AgentUnavailable => {
+                crate::command_values::unrecorded(CommandRefusalCode::HistoryNotRestored)
+            }
+            Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
+                crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
+            }
             Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-            Delivered::PauseForAuthority { .. } => {
+            Delivered::Hold { .. } | Delivered::PauseForAuthority { .. } => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
@@ -202,21 +218,26 @@ impl CommandCore {
         // A row that cannot be read never runs and nobody can take it away, so it must not
         // hold up a new prompt. It still counts towards the bounds below.
         if waiting.entries.is_empty() {
-            state.pause_owed = None;
+            state.advance_gate(GateEvent::SetPause(None));
         }
-        let follows_new_start = state.stop_fence.is_none()
+        let follows_new_start = state.gate.stop_fence.is_none()
             && live
                 .and_then(AgentLiveState::running_turn)
-                .is_some_and(|turn| state.started_after_stop.as_ref() == Some(turn));
+                .is_some_and(|turn| state.gate.started_after_stop.as_ref() == Some(turn));
         let parked = !follows_new_start
-            && (state.pause_owed.is_some()
+            && (state.gate.pause_owed.is_some()
                 || waiting
                     .entries
                     .iter()
-                    .any(|entry| entry.state == WaitingState::Paused));
+                    .any(|entry| entry.state == WaitingState::Paused && !entry.cannot_be_sent()));
         let idle_now = live.is_none_or(|live| live.running_turn().is_none())
-            && waiting.entries.is_empty()
-            && state.stop_fence.is_none();
+            && waiting
+                .entries
+                .iter()
+                .all(switchboard_session_log::WaitingEntry::cannot_be_sent)
+            && waiting.entry_count() < self.limits.max_waiting_entries
+            && state.pending_hold.is_none()
+            && state.gate.stop_fence.is_none();
         if idle_now {
             if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
                 return self
@@ -252,12 +273,18 @@ impl CommandCore {
                     CommandEnding::Started { .. } | CommandEnding::MayHaveHappened { .. }
                 )
             ) {
-                state.accept_release(live);
+                state.advance_gate(GateEvent::AcceptRelease(live.cloned()));
             }
             return match result {
                 Delivered::Answered(ending) => ending,
+                Delivered::AgentUnavailable => {
+                    crate::command_values::unrecorded(CommandRefusalCode::HistoryNotRestored)
+                }
+                Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
+                    crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
+                }
                 Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-                Delivered::PauseForAuthority { .. } => {
+                Delivered::Hold { .. } | Delivered::PauseForAuthority { .. } => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
@@ -305,6 +332,8 @@ impl CommandCore {
                     receipt,
                     queue_order: order,
                     state: entry_state,
+                    waiting_reason: parked
+                        .then_some(switchboard_session_payloads::WaitingReason::BehindHeld),
                     authority: queued_authority(&admitted.fence),
                 })],
             )
@@ -312,16 +341,34 @@ impl CommandCore {
         let Ok(numbers) = saved else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        if waiting.entries.is_empty() {
+            state.advance_gate(GateEvent::RecordClosedCount(prompt.closed_count));
+        }
         self.step(CommandStep::ReceiptFlushed);
-        state.authority_wait = None;
+        if !parked {
+            let reason = if state.gate.stop_fence.is_some()
+                || live.is_some_and(|s| s.stopping_turn().is_some())
+            {
+                Some(switchboard_session_payloads::WaitingReason::StopSettling)
+            } else if live.is_some_and(|s| s.running_turn().is_some()) {
+                Some(switchboard_session_payloads::WaitingReason::TurnRunning)
+            } else {
+                None
+            };
+            if reason.is_some() {
+                self.report_wait(&admitted.log_key, reason);
+            }
+        }
         // If the earlier pause is still owed, its eventual queue-wide save
         // must release this later arrival in the same transaction.
         if follows_new_start
-            && state.pause_owed == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
+            && state.gate.pause_owed
+                == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
         {
-            state
-                .after_stop
-                .remember_release(&prompt.request_id, &prompt.request_id);
+            state.advance_gate(GateEvent::RememberRelease(
+                prompt.request_id.clone(),
+                prompt.request_id.clone(),
+            ));
         }
         CommandEnding::Queued {
             event_number: numbers.last().copied().unwrap_or_default(),

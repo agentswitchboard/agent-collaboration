@@ -42,8 +42,8 @@ pub enum QueueLineEffect {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueLineRefusal {
-    /// The line has ended; the caller loads or resumes the session and sends
-    /// again (M8).
+    /// The line has ended; the caller sends again, and the session is
+    /// loaded for it (M8).
     Ended(NotSentReason),
 }
 
@@ -52,7 +52,7 @@ impl QueueLineRefusal {
     pub fn human_phrase(self) -> String {
         match self {
             Self::Ended(reason) => format!(
-                "not sent: the session's queue has ended ({}); load or resume the session and send again",
+                "not sent: the session's queue has ended ({}); reopen the session if it is closed, then send again",
                 reason.human_phrase()
             ),
         }

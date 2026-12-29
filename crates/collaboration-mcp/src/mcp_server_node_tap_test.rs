@@ -545,10 +545,31 @@ async fn node_tap_native_control_tool_routes_to_codex_client() {
 /// today's surface, kept as a file so the whole value is compared (name, description, input and
 /// output schema).
 fn opaque_session_inspect_tool() -> Value {
-    serde_json::from_str(include_str!(
+    let mut tool: Value = serde_json::from_str(include_str!(
         "mcp_server_node_tap_session_inspect_tool.json"
     ))
-    .expect("baseline tool JSON")
+    .expect("baseline tool JSON");
+    let definitions = &mut tool["outputSchema"]["$defs"];
+    for path in [
+        "/NativeInspectResult",
+        "/SessionRef",
+        "/EndpointRef",
+        "/CodexGeneration",
+        "/SettingsObservation/oneOf/0",
+        "/SettingsObservation/oneOf/1",
+        "/EffectiveProviderSettings",
+        "/ProviderRequestedPolicy",
+    ] {
+        let schema = definitions
+            .pointer_mut(path)
+            .and_then(Value::as_object_mut)
+            .expect("output schema in baseline tool");
+        assert_eq!(
+            schema.remove("additionalProperties"),
+            Some(json!({"not": {}}))
+        );
+    }
+    tool
 }
 
 /// The same tool once the Codex `Thread` definition exists: its `thread` property points at the

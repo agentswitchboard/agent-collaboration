@@ -10,6 +10,7 @@ mod concurrent_inbox;
 mod custody_shutdown;
 mod custody_status;
 mod custody_task;
+mod direct_message_load;
 mod direct_message_sigkill;
 mod direct_message_v4_cases;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod faulty_outbox;
 mod fixture_session_proof;
 mod flush_reanchor;
 mod generated_mark_histories;
+mod hung_inventory_handover;
 mod inbox_custody;
 mod inbox_expiry;
 mod inbox_read_is_seen;

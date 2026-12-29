@@ -406,6 +406,7 @@ fn router_default() -> ProviderStartAuthority {
 
 fn creator(session: &SessionRef, workspace: Option<&WorkspaceId>) -> ProviderStartAuthority {
     ProviderStartAuthority::Session {
+        session_kind: collaboration_protocol::RequestedSessionKind::Delegate,
         creator: session.clone(),
         workspace: workspace.cloned(),
     }
@@ -450,6 +451,7 @@ fn start_request(
         }
     };
     ConversationCreateRequest {
+        session_kind: None,
         operation_id: OperationId::generate(),
         endpoint: host.binding.endpoint.clone(),
         generation: None,

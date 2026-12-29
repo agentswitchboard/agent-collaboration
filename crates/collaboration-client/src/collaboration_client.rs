@@ -567,6 +567,8 @@ mod link_calls;
 mod approval_calls;
 #[path = "collaboration_client_keep_warm_calls.rs"]
 mod keep_warm_calls;
+#[path = "remote_session_calls.rs"]
+mod remote_session_calls;
 #[path = "collaboration_client_schedule_calls.rs"]
 mod schedule_calls;
 #[path = "collaboration_client_wake_calls.rs"]

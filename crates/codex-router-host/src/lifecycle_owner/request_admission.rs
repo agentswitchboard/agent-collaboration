@@ -44,6 +44,7 @@ const fn classify_operator_request(
         | OperatorRequest::StopHost
         | OperatorRequest::SessionWorkspace { .. }
         | OperatorRequest::BindRexSurface { .. }
+        | OperatorRequest::RexPanes
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }
@@ -68,6 +69,7 @@ const fn drain_operation(
 
 pub(super) struct OperatorWork {
     pub(super) peer: Option<(u32, i32)>,
+    pub(super) verified_program: Option<switchboard_local_peer_auth::OwnProgram>,
     pub(super) request: OperatorRequest,
     pub(super) response: mpsc::Sender<OperatorFrame>,
     pub(super) reexecuting_ack: tokio::sync::oneshot::Receiver<()>,
@@ -119,6 +121,8 @@ pub(super) struct OperatorRuntimeContext<'a> {
     pub(super) mcp_listen_address: Option<std::net::SocketAddr>,
     pub(super) child_launch_plans: &'a ManagedChildLaunchPlans,
     pub(super) update_inputs: &'a ManagedUpdateInputs,
+    pub(super) last_good_router_executable: Option<std::path::PathBuf>,
+    pub(super) active_router_restore_active: bool,
     pub(super) active_app_server_restart: &'a mut Option<ActiveAppServerRestart>,
     pub(super) active_router_restart: &'a mut Option<ActiveRouterRestart>,
     pub(super) active_update: &'a mut Option<ActiveUpdate>,
@@ -129,8 +133,6 @@ pub(super) struct OperatorRuntimeContext<'a> {
         std::sync::Arc<tokio::sync::Mutex<crate::RouterExecutableObserver>>,
     /// The Host's one local owner proof key; every child-only Router restart rotates it.
     pub(super) local_owner_proofs: &'a switchboard_ticket_authority::LocalOwnerProofAuthority,
-    /// The Host's clock, which stamps every proof it issues.
-    pub(super) clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     pub(super) interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
@@ -139,21 +141,126 @@ pub(super) struct OperatorRuntimeContext<'a> {
     pub(super) connection_tasks: &'a mut tokio::task::JoinSet<()>,
 }
 
+const OPERATOR_PEER_REFUSAL_MESSAGE: &str =
+    "this program is not signed by us; use the installed `codex-router`";
+const LOCAL_OWNER_PROOF_REFUSAL_MESSAGE: &str = "this proof is not given out at present";
+
+fn unauthenticated_refusal_snapshot() -> HostSnapshot {
+    HostSnapshot::new(crate::HostSnapshotDimensions {
+        phase: HostPhase::Steady,
+        router: RouterCondition::Unavailable,
+        app_server: AppServerCondition::Absent,
+        remote_control: RemoteControlCondition::Unavailable,
+        remote_control_identity: None,
+        executable_relation: crate::ExecutableRelation::Unknown,
+        router_executable_relation: crate::RouterExecutableRelation::Unknown {
+            reason: "caller not admitted".to_owned(),
+        },
+        recovery_budget: crate::RecoveryBudget::Available,
+        last_lifecycle_outcome: None,
+    })
+}
+
+async fn write_operator_peer_refusal(
+    stream: &mut UnixStream,
+    request: OperatorRequest,
+    deadline_at: tokio::time::Instant,
+) {
+    let refusal = OperatorFrame::terminal(HostTerminalResponse::new(
+        request,
+        TerminalClassification::Failed,
+        unauthenticated_refusal_snapshot(),
+        OPERATOR_PEER_REFUSAL_MESSAGE.to_owned(),
+    ));
+    let _written =
+        crate::operator_connection::write_frame_to_stream(stream, &refusal, deadline_at).await;
+    let _shutdown = crate::operator_connection::shutdown_operator_stream(stream, deadline_at).await;
+}
+
+pub(super) struct OperatorConnectionAdmission {
+    pub(super) pre_auth_permit: tokio::sync::OwnedSemaphorePermit,
+    pub(super) connection_permits: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(super) own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
+    pub(super) peer_tracker: std::sync::Arc<switchboard_local_peer_auth::PeerVerificationTracker>,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) initial_peer_admitted: Option<tokio::sync::watch::Sender<usize>>,
+}
+
 pub(super) fn spawn_operator_connection(
     connection_tasks: &mut tokio::task::JoinSet<()>,
     mut stream: UnixStream,
     operator_sender: mpsc::Sender<OperatorWork>,
     request_deadline: std::time::Duration,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    admission: OperatorConnectionAdmission,
 ) {
+    let OperatorConnectionAdmission {
+        pre_auth_permit,
+        connection_permits,
+        own_program_policy,
+        peer_tracker,
+        #[cfg(all(test, target_os = "macos"))]
+        initial_peer_admitted,
+    } = admission;
     connection_tasks.spawn(async move {
-        let _permit = permit;
+        use std::os::fd::AsFd;
         let deadline_at = tokio::time::Instant::now() + request_deadline;
+        // Checkpoint 1: verify the peer right after accept before reading any bytes
+        // and before taking one of the 8 operator connection places.
+        let initial_peer = tokio::time::timeout_at(
+            deadline_at,
+            collaboration_runtime::verify_unix_socket_peer(
+                stream.as_fd().try_clone_to_owned(),
+                own_program_policy.clone(),
+                &switchboard_local_peer_auth::OwnProgram::ALL,
+                "host.sock",
+                &peer_tracker,
+            ),
+        )
+        .await
+        .ok()
+        .flatten();
+        drop(pre_auth_permit);
+        if initial_peer.is_none() {
+            write_operator_peer_refusal(&mut stream, OperatorRequest::Status, deadline_at).await;
+            return;
+        }
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(sender) = &initial_peer_admitted {
+            sender.send_modify(|count| *count += 1);
+        }
+        let Ok(operator_permit) = connection_permits.try_acquire_owned() else {
+            tracing::warn!(
+                reason = "tooManyConnections",
+                "Host declined operator connection"
+            );
+            return;
+        };
+        // Checkpoint 2: read the first request, then verify the peer anew so a
+        // handed-on connection is checked again after its bytes arrive.
         let Ok(request) =
             crate::operator_connection::read_request_from_stream(&mut stream, deadline_at).await
         else {
             return;
         };
+        let verified = tokio::time::timeout_at(
+            deadline_at,
+            collaboration_runtime::verify_unix_socket_peer(
+                stream.as_fd().try_clone_to_owned(),
+                own_program_policy,
+                &switchboard_local_peer_auth::OwnProgram::ALL,
+                "host.sock",
+                &peer_tracker,
+            ),
+        )
+        .await
+        .ok()
+        .flatten();
+        let Some(verified) = verified else {
+            drop(operator_permit);
+            write_operator_peer_refusal(&mut stream, request, deadline_at).await;
+            return;
+        };
+        let _operator_permit = operator_permit;
         let (response_sender, mut response_receiver) = mpsc::channel(16);
         let (reexecuting_ack_sender, reexecuting_ack_receiver) = tokio::sync::oneshot::channel();
         if operator_sender
@@ -162,6 +269,7 @@ pub(super) fn spawn_operator_connection(
                     .peer_cred()
                     .ok()
                     .and_then(|cred| Some((cred.uid(), cred.pid()?))),
+                verified_program: verified.program,
                 request,
                 response: response_sender,
                 reexecuting_ack: reexecuting_ack_receiver,
@@ -227,6 +335,11 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                 .as_ref()
                 .map(|_active| HostOperation::UpdateCodex)
         })
+        .or_else(|| {
+            context
+                .active_router_restore_active
+                .then_some(HostOperation::RestartHost)
+        })
         .or(draining_operation)
         .or(phase_mutation);
     if matches!(
@@ -251,6 +364,14 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     snapshot,
                     work.response,
                 ));
+        }
+        request @ OperatorRequest::RexPanes => {
+            let answer = super::session_admission_work::list_rex_panes(
+                context.rex_binding.as_ref(),
+                request,
+                snapshot,
+            );
+            let _sent = work.response.try_send(OperatorFrame::terminal(answer));
         }
         request @ OperatorRequest::SessionWorkspace { .. } => {
             let Some(admission) = context.interactive_admission else {
@@ -312,21 +433,14 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
             );
         }
         OperatorRequest::IssueLocalOwnerProof => {
-            // The peer is the Host's own OS user (`operator_peer_is_owner`); the enrollment is
-            // read when the proof is issued, so a re-enrollment names its owner at once.
-            context
-                .connection_tasks
-                .spawn(super::local_owner_proof_work::issue_local_owner_proof(
-                    context.local_owner_proofs.issuer(),
-                    context
-                        .config
-                        .coordination_paths()
-                        .router_root()
-                        .map(|root| root.join(switchboard_credentials_store::CREDENTIALS_DATABASE)),
-                    std::sync::Arc::clone(&context.clock),
-                    snapshot,
-                    work.response,
-                ));
+            let _verified_program = work.verified_program;
+            send_terminal_response(
+                work.response,
+                OperatorRequest::IssueLocalOwnerProof,
+                TerminalClassification::Failed,
+                snapshot,
+                LOCAL_OWNER_PROOF_REFUSAL_MESSAGE,
+            );
         }
         request @ (OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }) => {
@@ -371,7 +485,13 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
             let request = OperatorRequest::RestartHost {
                 executable: executable.clone(),
             };
-            if let Err(message) = validate_host_restart_executable(&executable) {
+            if let Err(message) = super::host_restart_executable::select_verified_router_executable(
+                executable.clone(),
+                None,
+                context.config.own_program_policy().clone(),
+            )
+            .await
+            {
                 send_terminal_response(
                     work.response,
                     request,
@@ -510,6 +630,35 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
             );
         }
         OperatorRequest::RestartRouter => {
+            let Some(router_command) = context.child_launch_plans.router_command.clone() else {
+                send_terminal_response(
+                    work.response,
+                    work.request,
+                    TerminalClassification::Failed,
+                    snapshot,
+                    "owned router launch projection is unavailable",
+                );
+                return;
+            };
+            // Verify a signed codex-router binary is available BEFORE stopping the
+            // running Router child or rotating keys; if none passes, the old child
+            // stays running untouched.
+            if let Err(reason) = super::host_restart_executable::select_verified_router_executable(
+                router_command.executable().to_path_buf(),
+                context.last_good_router_executable.clone(),
+                context.config.own_program_policy().clone(),
+            )
+            .await
+            {
+                send_terminal_response(
+                    work.response,
+                    work.request,
+                    TerminalClassification::Failed,
+                    snapshot,
+                    format!("router restart refused: {reason}"),
+                );
+                return;
+            }
             if let Err(error) =
                 crate::host_restart_preflight::preflight_router_restart(context.config).await
             {
@@ -538,17 +687,6 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                 crate::operator_messages::HostProgress::PreparingRouter,
             );
             let current_child = context.router_child.take();
-            let Some(router_command) = context.child_launch_plans.router_command.clone() else {
-                *context.router_child = current_child;
-                send_terminal_response(
-                    work.response,
-                    work.request,
-                    TerminalClassification::Failed,
-                    snapshot,
-                    "owned router launch projection is unavailable",
-                );
-                return;
-            };
             context.state.phase = HostPhase::Mutating {
                 operation: HostOperation::RestartRouter,
                 phase: "stopping-owned-router".to_owned(),
@@ -559,6 +697,7 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                 future: crate::explicit_router_restart::restart_router(
                     context.config.clone(),
                     router_command,
+                    context.last_good_router_executable,
                     current_child,
                     stop_intent.clone(),
                     work.response.clone(),
@@ -590,21 +729,6 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
     }
 }
 
-fn validate_host_restart_executable(executable: &std::path::Path) -> Result<(), &'static str> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if !executable.is_absolute() {
-        return Err("host replacement executable must be an absolute path");
-    }
-    let Ok(metadata) = std::fs::metadata(executable) else {
-        return Err("host replacement executable is unavailable");
-    };
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-        return Err("host replacement executable must be an executable regular file");
-    }
-    Ok(())
-}
-
 pub(super) fn send_terminal_response(
     response_sender: mpsc::Sender<OperatorFrame>,
     request: OperatorRequest,
@@ -624,140 +748,9 @@ pub(super) fn send_progress(
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::{ExecutableRelation, HostSnapshotDimensions, RecoveryBudget};
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
+#[path = "request_admission_test.rs"]
+mod tests;
 
-    use super::*;
-
-    #[test]
-    fn operator_request_admission_classifies_read_only_busy_and_new_mutation() {
-        assert_eq!(
-            classify_operator_request(
-                Some(HostOperation::RestartAppServer),
-                &OperatorRequest::Status,
-            ),
-            MutationAdmission::ReadOnly
-        );
-        assert_eq!(
-            classify_operator_request(
-                Some(HostOperation::RestartAppServer),
-                &OperatorRequest::UpdateCodex,
-            ),
-            MutationAdmission::Busy
-        );
-        assert_eq!(
-            classify_operator_request(None, &OperatorRequest::RestartRouter),
-            MutationAdmission::StartMutation(HostOperation::RestartRouter)
-        );
-        let restart_host = OperatorRequest::RestartHost {
-            executable: std::path::PathBuf::from("/installed/codex-router"),
-        };
-        assert_eq!(
-            classify_operator_request(None, &restart_host),
-            MutationAdmission::StartMutation(HostOperation::RestartHost)
-        );
-        assert_eq!(
-            classify_operator_request(Some(HostOperation::UpdateCodex), &restart_host),
-            MutationAdmission::Busy
-        );
-        assert_eq!(
-            drain_operation(true, &restart_host),
-            Some(HostOperation::RestartHost)
-        );
-    }
-
-    #[test]
-    fn session_admission_stays_available_during_a_lifecycle_mutation() {
-        let admit = OperatorRequest::AdmitSession {
-            selection:serde_json::from_str(r#"{"choice":{"workspaceId":"019f0000-0000-7000-8000-000000000701","workspaceSource":"explicit"},"machineId":"019f0000-0000-7000-8000-000000000555","enrollmentId":"019f0000-0000-7000-8000-000000000556","organizationId":"019f0000-0000-7000-8000-000000000557"}"#).unwrap(),
-            session_id: "chat-1".to_owned(),
-            workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
-            harness: Some("claude".to_owned()),
-            approval_id: None,
-        };
-        for active in [
-            None,
-            Some(HostOperation::RestartAppServer),
-            Some(HostOperation::UpdateCodex),
-            Some(HostOperation::RestartHost),
-        ] {
-            assert_eq!(
-                classify_operator_request(active, &admit),
-                MutationAdmission::ReadOnly
-            );
-        }
-        assert_eq!(drain_operation(true, &admit), None);
-    }
-
-    #[tokio::test]
-    async fn response_write_deadline_starts_after_long_lifecycle_work()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (mut client, server) = UnixStream::pair()?;
-        let (operator_sender, mut operator_receiver) = mpsc::channel(1);
-        let mut connection_tasks = tokio::task::JoinSet::new();
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
-        let permit = semaphore.clone().try_acquire_owned()?;
-        spawn_operator_connection(
-            &mut connection_tasks,
-            server,
-            operator_sender,
-            std::time::Duration::from_millis(20),
-            permit,
-        );
-        client
-            .write_all(&crate::encode_operator_request(
-                &OperatorRequest::RestartAppServer,
-            )?)
-            .await?;
-        client.shutdown().await?;
-        let work = operator_receiver
-            .recv()
-            .await
-            .ok_or("operator work was not admitted")?;
-
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        work.response
-            .send(OperatorFrame::terminal(HostTerminalResponse::new(
-                OperatorRequest::RestartAppServer,
-                TerminalClassification::Succeeded,
-                fixture_snapshot(),
-                "restart completed".to_owned(),
-            )))
-            .await?;
-        drop(work.response);
-
-        let mut response = Vec::new();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            client.read_to_end(&mut response),
-        )
-        .await??;
-        if !matches!(
-            crate::decode_operator_frame(&response)?,
-            OperatorFrame::Terminal(terminal)
-                if terminal.classification() == TerminalClassification::Succeeded
-        ) {
-            return Err("delayed lifecycle response was not delivered".into());
-        }
-        let _completed = connection_tasks.join_next().await;
-        Ok(())
-    }
-
-    fn fixture_snapshot() -> HostSnapshot {
-        HostSnapshot::new(HostSnapshotDimensions {
-            phase: HostPhase::Steady,
-            router: RouterCondition::OwnedReachable,
-            app_server: AppServerCondition::NativeReady {
-                running_version: "1.2.3".to_owned(),
-            },
-            remote_control: RemoteControlCondition::Connected,
-            remote_control_identity: None,
-            executable_relation: ExecutableRelation::Match,
-            router_executable_relation: crate::RouterExecutableRelation::Match,
-            recovery_budget: RecoveryBudget::Available,
-            last_lifecycle_outcome: None,
-        })
-    }
-}
+#[cfg(all(test, target_os = "macos"))]
+#[path = "request_admission_peer_auth_test.rs"]
+mod peer_auth_tests;

@@ -228,6 +228,7 @@ impl Rig {
 impl Running {
     fn create(&self, operation_id: OperationId) -> ConversationCreateRequest {
         ConversationCreateRequest {
+            session_kind: None,
             operation_id,
             endpoint: self.endpoint.clone(),
             generation: None,

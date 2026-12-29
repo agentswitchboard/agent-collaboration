@@ -23,8 +23,12 @@ async fn a_fork_keeps_the_server_of_its_source_until_its_launch_is_over() {
     };
     let mut launch = NativeLaunch {
         params: serde_json::json!({"_meta":{"codexRouter":{"forkThreadId":source.session_id}}}),
-        servers: Vec::new(),
-        bridge: None,
+        actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
+        tools: CodexThreadTools {
+            servers: Vec::new(),
+            bridge: None,
+            codex_home: shared.codex_home.clone(),
+        },
         accounts: CodexCreateAccounts::On(rig.servers.clone()),
         codex_servers: Arc::new(CodexAccountBackends::new(
             shared,

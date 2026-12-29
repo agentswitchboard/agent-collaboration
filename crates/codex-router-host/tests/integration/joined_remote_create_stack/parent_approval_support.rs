@@ -192,10 +192,13 @@ impl ChildHolder {
             effect: OptionEffect::Allow,
             lasts,
         };
-        let offer = ApprovalOffer {
-            options: OfferedOptions::new(vec![option]).unwrap(),
-            ..offer
-        };
+        let offer = ApprovalOffer::new(
+            offer.title().clone(),
+            offer.description().cloned(),
+            offer.subject().cloned(),
+            OfferedOptions::new(vec![option]).unwrap(),
+        )
+        .unwrap();
         self.send_raise(Raise::ProviderApproval {
             request_id,
             holder,

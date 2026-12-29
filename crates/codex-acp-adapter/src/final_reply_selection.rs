@@ -10,7 +10,7 @@ enum ReplyCandidate {
 }
 
 #[derive(Default)]
-pub(crate) struct FinalReplySelection {
+pub struct FinalReplySelection {
     plan: Option<ReplyCandidate>,
     final_answer: Option<ReplyCandidate>,
     unphased: Option<ReplyCandidate>,
@@ -25,7 +25,7 @@ impl FinalReplySelection {
         }
     }
 
-    pub(crate) fn observe_completed_item(
+    pub fn observe_completed_item(
         &mut self,
         session_id: &str,
         turn_id: &str,
@@ -61,6 +61,14 @@ impl FinalReplySelection {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    pub fn into_text(self) -> Result<Option<MessageText>, ConversationOutputUnavailableReason> {
+        match self.plan.or(self.final_answer).or(self.unphased) {
+            None => Ok(None),
+            Some(ReplyCandidate::Available(text)) => Ok(Some(text)),
+            Some(ReplyCandidate::Unavailable(reason)) => Err(reason),
         }
     }
 

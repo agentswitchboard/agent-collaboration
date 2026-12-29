@@ -19,9 +19,9 @@ pub use session_reservation::{PendingSessionReservation, ReservationGuard};
 pub use usage_reads::UsageReadReason;
 mod worker_pool;
 pub use worker_pool::{
-    CreateOnAccount, CreatePlacement, CreateTicket, LoadTicket, ManagedAccounts, ManagedWorkerPool,
-    PlacedWork, SpawnFuture, StartedWorker, WorkAnswer, WorkLease, WorkerDoor, WorkerGone,
-    WorkerPoolError, WorkerPoolFuture, WorkerSpawner, WorkerStopper,
+    CreateOnAccount, CreatePlacement, CreateTicket, ForkWork, LoadTicket, ManagedAccounts,
+    ManagedWorkerPool, PlacedWork, SpawnFuture, StartedWorker, WorkAnswer, WorkLease, WorkerDoor,
+    WorkerGone, WorkerPoolError, WorkerPoolFuture, WorkerSpawner, WorkerStopper,
 };
 mod worker_start_retries;
 pub use worker_start_retries::{PAUSE_AFTER_EXIT, StartAttemptError, start_with_retries};

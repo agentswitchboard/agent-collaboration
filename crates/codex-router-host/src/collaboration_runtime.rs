@@ -37,6 +37,7 @@ pub(crate) struct HostCollaborationInputs {
     pub remote_access: Option<crate::RemoteAccess>,
     pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
+    pub own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
 }
 
 mod connector_relay_startup;
@@ -83,8 +84,7 @@ pub struct ExternalProviderLaunchBinding {
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
-    /// The person's own settings, when sessions of this agent run on them. A session that
-    /// gets the Router's tools switches the same ones of the person's settings off.
+    /// The person's own settings, which this program reads too. Absent where nobody names them.
     pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
@@ -206,6 +206,10 @@ pub struct CollaborationRuntime {
     >,
     /// Keeps managed provider prompt caches warm (D99); stopped before MessageSystem and supervisor.
     provider_cache_warms: Vec<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
+    /// Single worker turning helper turn ends into silent outbox notices (T-0286).
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    helper_turn_notifier_task: Option<tokio::task::JoinHandle<()>>,
+    restart_recovery_task: Option<tokio::task::JoinHandle<()>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
     /// The command owner of every provider session (`session-stream/DEL-15`), when this Mac is
     /// enrolled and managed providers run; `mac-cutover/DEL-16` mounts its MCP tools on it.
@@ -407,7 +411,7 @@ mod session_log_lifecycle;
 #[path = "collaboration_runtime/session_read_composition.rs"]
 pub(crate) mod session_read_composition;
 #[path = "collaboration_runtime/startup_composition.rs"]
-mod startup_composition;
+pub(crate) mod startup_composition;
 
 impl Drop for CollaborationRuntime {
     fn drop(&mut self) {
@@ -436,6 +440,8 @@ fn create_private_socket_directory(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
+#[path = "collaboration_runtime/agent_skill_startup.rs"]
+pub(crate) mod agent_skill_startup;
 #[path = "collaboration_runtime/provider_retention.rs"]
 mod provider_retention;
 #[path = "collaboration_runtime/scratch_sweep.rs"]

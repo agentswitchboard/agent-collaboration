@@ -257,6 +257,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
                 }
                 Err(CallFailure::AnswerLost) => Some(Change::Unknown),
                 Err(CallFailure::NeverReached) => Some(Change::Offline),
+                Err(CallFailure::VocabularyTooOld) => {
+                    Some(Change::Fail("machine_capability_unsupported".into()))
+                }
             };
             return self
                 .after_mac(caller, &row.id, State::EnvelopeRelayed, change)

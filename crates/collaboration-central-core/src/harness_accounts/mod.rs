@@ -400,6 +400,9 @@ impl<'a, H: CentralStore, S: WorkspaceStores> HarnessAccounts<'a, H, S> {
                     Mac::AuthorityLapsed {} => Denied::AuthorityLapsed {},
                 }),
                 Err(CallFailure::NeverReached) => refused(Denied::MachineOffline {}),
+                Err(CallFailure::VocabularyTooOld) => {
+                    refused(Denied::MachineCapabilityUnsupported {})
+                }
                 Err(CallFailure::AnswerLost) => return Err(StoreFailure::AnswerLost),
             },
         )

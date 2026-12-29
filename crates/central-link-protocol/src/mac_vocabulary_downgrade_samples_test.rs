@@ -1,4 +1,4 @@
-//! Downgrade-table sample generators (variants 40..56) covering every row
+//! Downgrade-table sample generators (variants from 40) covering every row
 //! in every wire location where it can stand for Check C.2.
 
 use serde_json::json;
@@ -45,7 +45,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "dueAt": ts,
         "startedAt": null,
         "finishedAt": ts,
-        "missedReason": "sessionClosed",
+        "missedReason": if variant>=77 {"internalFault"} else {"sessionClosed"},
         "failureSummary": null,
         "updatedAt": ts
     });
@@ -240,8 +240,12 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        51 => (
-            "downgrade:missed_reason_in_runs_listed",
+        51 | 77 => (
+            if variant == 77 {
+                "v5:internal_fault_listed"
+            } else {
+                "downgrade:missed_reason_in_runs_listed"
+            },
             call_reply(
                 id,
                 "scheduleCommand",
@@ -262,8 +266,12 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        52 => (
-            "downgrade:missed_reason_in_run_shown",
+        52 | 78 => (
+            if variant == 78 {
+                "v5:internal_fault_shown"
+            } else {
+                "downgrade:missed_reason_in_run_shown"
+            },
             call_reply(
                 id,
                 "scheduleCommand",
@@ -311,6 +319,199 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 json!({ "sessions": [], "next": null }),
             ),
         ),
+        56 => (
+            "downgrade:v2_tool_request_waiting",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerToolRequest",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "title": "Run tests",
+                            "tool": "run_command",
+                            "kind": "execute",
+                            "input": { "kind": "reported", "json": "{\"command\":\"cargo test\"}" },
+                            "changes": [{ "path": "src/lib.rs", "oldText": "a", "newText": "b" }],
+                            "texts": ["Run unit tests"],
+                            "locations": [{ "path": "src/lib.rs", "line": 10 }],
+                            "attachments": [{ "kind": "resource", "name": "spec.md", "size": 42 }],
+                            "options": [
+                                { "id": 1, "label": "Allow", "effect": "allow", "lasts": { "kind": "thisRequest" } },
+                                { "id": 2, "label": "Decline", "effect": "decline", "lasts": { "kind": "thisRequest" } }
+                            ]
+                        },
+                        "state": { "kind": "waiting", "status": "pending" },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
+        57 => (
+            "downgrade:v2_tool_request_ended_giver",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerToolRequest",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "title": "Read file",
+                            "tool": null,
+                            "kind": "read",
+                            "input": { "kind": "notReported" },
+                            "changes": [],
+                            "texts": [],
+                            "locations": [],
+                            "attachments": [{ "kind": "terminal", "name": null, "size": null }],
+                            "options": [
+                                { "id": 1, "label": "Allow", "effect": "allow", "lasts": { "kind": "thisRequest" } }
+                            ]
+                        },
+                        "state": {
+                            "kind": "ended",
+                            "ending": {
+                                "kind": "giver",
+                                "decision": {
+                                    "by": { "kind": "session", "session": other },
+                                    "answer": 1
+                                }
+                            },
+                            "endedAt": format!("2030-01-01T00:{}", ts.get(14..).unwrap_or_else(|| panic!("fixture RFC3339 timestamp includes minutes missing"))),
+                            "delivery": { "kind": "receivedByHolder" }
+                        },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
+        58 => (
+            "downgrade:v2_question_oversized",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerQuestion",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "prompt": "p".repeat(2_005),
+                            "fields": [{
+                                "kind": "text",
+                                "fieldId": 33,
+                                "label": "l".repeat(250),
+                                "description": "d".repeat(2_005),
+                                "required": true
+                            }]
+                        },
+                        "state": { "kind": "waiting", "status": "pending" },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
+        74 => (
+            "downgrade:v4_still_waiting_undelivered",
+            still_waiting_outcome(ids, json!(null)),
+        ),
+        75 => (
+            "downgrade:v4_still_waiting_delivered",
+            still_waiting_outcome(ids, json!(ts)),
+        ),
+        76 => (
+            "downgrade:v4_seven_days_left",
+            decode_frame(json!({
+                "kind": "deliver", "timeLeft": 604_800_000,
+                "sender": { "kind": "central" },
+                "message": {
+                    "messageId": id, "sender": { "kind": "central" },
+                    "target": session_ref,
+                    "body": { "kind": "direct", "body": "hello", "delivery": "auto", "replyTo": null },
+                    "state": { "kind": "queued" }, "source": null
+                }
+            })),
+        ),
+        79..=85 => {
+            let cause = [
+                "sessionGone",
+                "sessionClosed",
+                "machineRevoked",
+                "generationMismatch",
+                "machineNotConnected",
+                "retryableRefusal",
+                "discarded",
+            ][variant - 79];
+            (
+                cause,
+                call_reply(
+                    id,
+                    "wakeCommand",
+                    json!(org),
+                    json!({
+                    "subject":{"kind":"deliveryShow","operationId":null,"wakeId":null,"deliveryId":other,"listFilter":null,"page":null},
+                    "result":{"kind":"answered","value":{"kind":"deliveryShown","delivery":{"deliveryId":other,"wakeId":id,"occurrenceId":id,"coveredThroughAt":ts,"state":"notDelivered","failureReason":cause}}}
+                    }),
+                ),
+            )
+        }
+        86 => (
+            "v5:reconciled",
+            call_reply(
+                id,
+                "wakeCommand",
+                json!(org),
+                json!({
+                "subject":{"kind":"deliveryReconcile","operationId":id,"wakeId":null,"deliveryId":other,"listFilter":null,"page":null},
+                "result":{"kind":"answered","value":{"kind":"deliveryReconciled","deliveryId":other,"operationId":id,"evidence":{"kind":"notDelivered"},"state":"notDelivered","failureReason":"machineNotConnected"}}
+                }),
+            ),
+        ),
         other => panic!("unexpected downgrade variant index {other}"),
     }
+}
+
+fn still_waiting_outcome(ids: &SampleIds, arrived_at: serde_json::Value) -> LinkFrame {
+    let SampleIds {
+        id,
+        machine,
+        other,
+        ts,
+        ..
+    } = ids;
+    decode_frame(json!({
+        "kind": "deliver",
+        "sender": { "kind": "central" },
+        "message": {
+            "messageId": id, "sender": { "kind": "central" },
+            "target": { "machineId": machine, "sessionId": "session-a" },
+            "body": {
+                "kind": "deliveryOutcome",
+                "messageId": other,
+                "requestId": id,
+                "outcome": { "kind": "stillWaiting", "arrivedAt": arrived_at, "cutoff": ts }
+            },
+            "state": { "kind": "queued" }, "source": null,
+            "createdAt": ts, "updatedAt": ts
+        }
+    }))
 }

@@ -87,7 +87,9 @@ fn resolved_success_schemas(
         // `mac-cutover/DEL-16`); their schemas are pinned to those types in
         // `session_read_http_tests` and the integration target's `session_command_http`.
         .filter(|tool| {
-            !tool.name.starts_with("session_read_") && !tool.name.starts_with("session_command_")
+            !tool.name.starts_with("session_read_")
+                && super::super::session_command_tools::SessionCommandTool::named(&tool.name)
+                    .is_none()
         })
         .cloned()
         .filter_map(|tool| {
@@ -178,7 +180,7 @@ fn each_endpoint_s_success_schema_branches_match_its_golden_snapshot() {
         }
     }
     if std::env::var_os("UPDATE_MAIN_SUCCESS_SCHEMA_SNAPSHOT").is_none() {
-        assert_eq!(total, 100);
+        assert_eq!(total, 101);
     }
 }
 

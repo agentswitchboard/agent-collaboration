@@ -37,6 +37,9 @@ async fn tools_status(api: &ServedApi, host: &str, origin: Option<&str>) -> Stat
         .header(ACCEPT, "application/json, text/event-stream")
         .header("MCP-Protocol-Version", TEST_PROTOCOL_VERSION)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
+    if let Some(proof) = api.readiness_proof() {
+        request = request.header(crate::READINESS_PROOF_HEADER, proof.header_value());
+    }
     if let Some(origin) = origin {
         request = request.header(ORIGIN, origin);
     }
@@ -62,6 +65,21 @@ async fn opted_in_proxy_accepts_only_the_exact_nondefault_host_and_port() {
         tools_status(&api, "node.example.ts.net:8443", None).await,
         StatusCode::OK
     );
+    // Without the Host's readiness proof, the proxied listener refuses unauthenticated calls.
+    let unauthenticated = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client")
+        .post(api.url(McpEndpoint::Session))
+        .header(HOST, "node.example.ts.net:8443")
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", TEST_PROTOCOL_VERSION)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+        .send()
+        .await
+        .expect("real HTTP request");
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
     for forbidden in [
         "node.example.ts.net",
         "node.example.ts.net:9443",
@@ -127,6 +145,21 @@ async fn proxy_host_permission_does_not_grant_a_remote_browser_origin() {
         tools_status(&api, "node.example.ts.net:8443", None).await,
         StatusCode::OK
     );
+    // Without the Host's readiness proof, the proxied listener refuses unauthenticated calls.
+    let unauthenticated = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client")
+        .post(api.url(McpEndpoint::Session))
+        .header(HOST, "node.example.ts.net:8443")
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", TEST_PROTOCOL_VERSION)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+        .send()
+        .await
+        .expect("real HTTP request");
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
     let origin = api
         .url(McpEndpoint::Session)
         .strip_suffix(McpEndpoint::Session.path())

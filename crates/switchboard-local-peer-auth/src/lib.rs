@@ -2,11 +2,28 @@ use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 type Check<T> = Result<T, PeerAuthError>;
+mod loopback_caller;
+#[cfg(target_os = "macos")]
+mod macos_processes;
+#[cfg(target_os = "macos")]
+mod macos_running_peer;
 #[cfg(target_os = "macos")]
 mod macos_security;
+mod own_programs;
 mod release_version;
+pub use loopback_caller::{
+    AncestorProgram, Ancestry, CallerUnknown, LoopbackConnection, ProgramRun, ancestry,
+    program_holding,
+};
 #[cfg(target_os = "macos")]
 pub use macos_security::verify_connected_peer;
+#[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+pub use own_programs::PinnedTestProgram;
+pub use own_programs::{
+    OwnProgram, OwnProgramPolicy, PeerVerificationTracker, RunningPeerError,
+    RunningPeerRejectionReason, SWITCHBOARD_TEAM_ID, VerifiedProgramFile, VerifiedRunningPeer,
+    hardened_policy,
+};
 pub use release_version::{MalformedReleaseVersion, ReleaseVersion};
 pub struct PeerPolicy<'a> {
     pub identifier: &'a str,

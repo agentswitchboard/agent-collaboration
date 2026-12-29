@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
 import { field } from "../exact-json.ts";
-import { requestParameters, requireArgument, wireJson } from "./acp-stdio.ts";
+import { requestParameters, requireArgument, writeReceipt } from "./acp-stdio.ts";
 import { AcpExchange } from "./acp-exchange.ts";
 import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
@@ -34,11 +33,19 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //   replay-on-load: initialize advertises session/load, and a load replays one
 //     old turn of the named session (a user message and its answer) before it
 //     is answered.
+//   resumes: initialize advertises session/resume, which is answered at once.
 //   first-effort-change-unconfirmed: sessions offer an effort setting; the
-//     first change to it is answered with effort unchanged, as by an agent
-//     that did not apply it, and later changes apply at once.
+//     first change to it is answered without any options, so nobody knows its
+//     effort, and later changes apply at once.
+//   own-turns: the agent also works by itself, as Claude does when a command it
+//     moved to the background ends. When <receipt>.own-turn-<n> exists it sends
+//     what is no work (a result of nothing, a plan, a title, commands, a late
+//     change of an old tool) and then "own answer <n>"; when
+//     <receipt>.own-turn-end-<n> exists it sends the result of that work. When
+//     <receipt>.own-turn-exit exists the agent's process ends.
 const sendRaceBehaviourNames = [
   "no-steering",
+  "cursor-login",
   "first-steer-ends-turn",
   "first-steer-unknown",
   "first-steer-before-turn-end",
@@ -47,7 +54,9 @@ const sendRaceBehaviourNames = [
   "first-turn-ends-max-tokens",
   "hold-each-prompt",
   "replay-on-load",
+  "resumes",
   "first-effort-change-unconfirmed",
+  "own-turns",
 ] as const;
 type SendRaceBehaviour = (typeof sendRaceBehaviourNames)[number];
 
@@ -99,6 +108,51 @@ function replayOldTurn(agent: AcpExchange, request: Record<string, unknown>): vo
   agent.respond(request, {});
 }
 
+/** What claude-agent-acp sends with the result of work that no prompt asked for. */
+const ownWorkResult = {
+  sessionUpdate: "usage_update",
+  used: 1000,
+  size: 200000,
+  cost: { amount: 0.01, currency: "USD" },
+  _meta: { "_claude/origin": { kind: "task-notification" } },
+};
+
+/** own-turns: works by itself each time a test lets it. */
+async function workByItself(agent: AcpExchange, receiptPath: string): Promise<void> {
+  void fileAppears(`${receiptPath}.own-turn-exit`).then((): never => process.exit(1));
+  for (let turn = 1; ; turn += 1) {
+    await fileAppears(`${receiptPath}.own-turn-${turn}`);
+    agent.update(ownWorkResult);
+    agent.update({ sessionUpdate: "plan", entries: [] });
+    agent.update({ sessionUpdate: "session_info_update", title: "A title" });
+    agent.update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tool-of-an-older-turn",
+      status: "completed",
+    });
+    agent.update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `own answer ${turn}` },
+    });
+    await fileAppears(`${receiptPath}.own-turn-end-${turn}`);
+    agent.update(ownWorkResult);
+  }
+}
+
+/** Answers a load or a resume as the behaviours say. */
+function restoreSession(
+  agent: AcpExchange,
+  request: Record<string, unknown>,
+  behaviours: ReadonlySet<SendRaceBehaviour>,
+): void {
+  if (request.method === "session/load" && behaviours.has("replay-on-load"))
+    replayOldTurn(agent, request);
+  else if (request.method === "session/resume" && behaviours.has("resumes"))
+    agent.respond(request, {});
+  else methodNotFound(agent, request);
+}
+
 /** The session effort, and how many changes to it the agent has answered. */
 class EffortSetting {
   value = "medium";
@@ -118,6 +172,12 @@ class EffortSetting {
       if (this.changes > 1) this.value = value;
     }
   }
+
+  /** The reply to a change; one that was not applied leaves the options out. */
+  answer({ configId, value }: ReturnType<typeof requestParameters>): object {
+    const unconfirmed = configId === "effort" && this.value !== String(value);
+    return unconfirmed ? {} : { configOptions: effortOptions(this.value) };
+  }
 }
 
 async function initializeSendRace(
@@ -125,12 +185,22 @@ async function initializeSendRace(
   behaviours: ReadonlySet<SendRaceBehaviour>,
 ): Promise<void> {
   await agent.initialize("send-race-fixture", {
+    ...(behaviours.has("cursor-login")
+      ? { authMethods: [{ id: "cursor_login", name: "Cursor login" }] }
+      : {}),
     agentCapabilities: {
       promptCapabilities: { image: true },
       ...(behaviours.has("replay-on-load") ? { loadSession: true } : {}),
+      ...(behaviours.has("resumes") ? { sessionCapabilities: { resume: {} } } : {}),
     },
     ...(behaviours.has("no-steering") ? {} : { _meta: { steering: { supported: true } } }),
   });
+  if (behaviours.has("cursor-login")) {
+    const auth = await agent.read("authenticate");
+    assert.equal(field(auth.params, "methodId"), "cursor_login");
+    agent.respond(auth, {});
+    agent.respond(await agent.read("cursor/list_available_models"), { models: [] });
+  }
 }
 
 async function serveSendRace(receiptPath: string, names: readonly string[]): Promise<void> {
@@ -139,9 +209,10 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
   const frames: Record<string, unknown>[] = [];
   const agent = new AcpExchange((frame): void => {
     frames.push(frame);
-    writeFileSync(receiptPath, wireJson(frames));
+    writeReceipt(receiptPath, frames);
   });
   await initializeSendRace(agent, behaviours);
+  if (behaviours.has("own-turns")) void workByItself(agent, receiptPath);
   const offersEffort =
     behaviours.has("hold-effort-change") || behaviours.has("first-effort-change-unconfirmed");
   let sessions = 0;
@@ -174,8 +245,8 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
         });
         break;
       case "session/load":
-        if (behaviours.has("replay-on-load")) replayOldTurn(agent, request);
-        else methodNotFound(agent, request);
+      case "session/resume":
+        restoreSession(agent, request, behaviours);
         break;
       case "session/prompt": {
         prompts += 1;
@@ -226,7 +297,7 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
         const parameters = requestParameters(request);
         if (parameters.configId === "effort")
           await effort.change(behaviours, receiptPath, String(parameters.value));
-        agent.respond(request, { configOptions: effortOptions(effort.value) });
+        agent.respond(request, effort.answer(parameters));
         break;
       }
       default:

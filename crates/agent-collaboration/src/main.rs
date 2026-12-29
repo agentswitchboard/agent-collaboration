@@ -21,58 +21,68 @@ fn main() {
         print!("{}", agent_collaboration::command_help());
         return;
     }
+    let router_root = agent_collaboration::named_router_root(&arguments);
+    let exit = run_command(arguments);
+    // After the command's own work, and without a say in how it ended.
+    agent_collaboration::announce_rex_pane(router_root);
+    std::process::exit(exit);
+}
+
+fn run_command(arguments: Vec<std::ffi::OsString>) -> i32 {
     if agent_collaboration::is_message_command(&arguments) {
-        std::process::exit(agent_collaboration::run_message_command(arguments));
+        return agent_collaboration::run_message_command(arguments);
     }
     if agent_collaboration::is_link_command(&arguments) {
-        std::process::exit(agent_collaboration::run_link_command(arguments));
+        return agent_collaboration::run_link_command(arguments);
     }
     if agent_collaboration::is_schedule_command(&arguments) {
-        std::process::exit(agent_collaboration::run_schedule_command(arguments));
+        return agent_collaboration::run_schedule_command(arguments);
     }
     if agent_collaboration::is_wake_command(&arguments) {
-        std::process::exit(agent_collaboration::run_wake_command(arguments));
+        return agent_collaboration::run_wake_command(arguments);
     }
     if agent_collaboration::is_keep_warm_command(&arguments) {
-        std::process::exit(agent_collaboration::run_keep_warm_command(arguments));
+        return agent_collaboration::run_keep_warm_command(arguments);
     }
     if agent_collaboration::is_approval_command(&arguments) {
-        std::process::exit(agent_collaboration::run_approval_command(arguments));
+        return agent_collaboration::run_approval_command(arguments);
+    }
+    if agent_collaboration::is_skill_command(&arguments) {
+        return agent_collaboration::run_skill_command(arguments);
     }
     if let Some(exit) = agent_collaboration::refuse_retired_command_group(&arguments) {
-        std::process::exit(exit);
+        return exit;
     }
     if arguments.first().is_some_and(|arg| arg == "conversation") {
-        std::process::exit(agent_collaboration::run_conversation_command(arguments));
+        return agent_collaboration::run_conversation_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "sessions") {
-        std::process::exit(agent_collaboration::run_session_inventory_command(
-            arguments,
-        ));
+        return agent_collaboration::run_session_inventory_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "events") {
-        std::process::exit(agent_collaboration::run_event_command(arguments));
+        return agent_collaboration::run_event_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "native") {
-        std::process::exit(agent_collaboration::run_native_command(arguments));
+        return agent_collaboration::run_native_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "acp") {
-        std::process::exit(agent_collaboration::run_acp_command(arguments));
+        return agent_collaboration::run_acp_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "whoami") {
-        std::process::exit(agent_collaboration::run_whoami_command(arguments));
+        return agent_collaboration::run_whoami_command(arguments);
     }
     if arguments.first().is_some_and(|arg| arg == "endpoints") {
-        std::process::exit(agent_collaboration::run_endpoint_command(arguments));
+        return agent_collaboration::run_endpoint_command(arguments);
     }
     if arguments
         .first()
         .is_some_and(|arg| arg == "session" || arg == "turn")
     {
-        std::process::exit(agent_collaboration::run_native_session_command(arguments));
+        return agent_collaboration::run_native_session_command(arguments);
     }
     if let Err(error) = agent_collaboration::run_arguments(arguments) {
         eprintln!("{error}");
-        std::process::exit(error.exit_code());
+        return error.exit_code();
     }
+    0
 }

@@ -305,7 +305,7 @@ async fn cursor_queue_drains_after_control_prompt_settles() {
     .expect("queued operation is inspectable");
     assert_eq!(
         queued_snapshot.queue_state,
-        Some(collaboration_protocol::ConversationOperationQueueState::RouterQueued)
+        Some(collaboration_protocol::ConversationOperationQueueState::QUEUED)
     );
     let queued_input_id = queued_snapshot.input_id.clone().expect("queued InputId");
     let listed = route.queue_list(&target);

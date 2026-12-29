@@ -176,14 +176,19 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         command: SavedSessionCommand,
     ) -> Result<(), ConversationOperationFailure> {
-        let record = self
+        let state = self
             .within_admission(deadline, operation, Some(target), async {
-                self.inner.store.lock().await.session_record(target).await
+                self.inner
+                    .store
+                    .lock()
+                    .await
+                    .session_state_for_target(target)
+                    .await
             })
             .await?
             .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
-        if let Some(record) = record {
-            if let Err(reason) = record.desired_state.authorize(command) {
+        if let Some((state, _)) = state {
+            if let Err(reason) = state.authorize(command) {
                 return Err(failure(
                     match reason {
                         SessionCommandRefusal::Closed => {
@@ -270,6 +275,7 @@ impl ExternalProviderSupervisor {
         }
         let cell = self.inner.binding_uncertainty(binding).await?;
         let can_recover_close = request.kind.is_restore()
+            || request.mode.loads_session
             || matches!(
                 request.kind,
                 ProviderOperationKind::ConversationClose
@@ -450,19 +456,66 @@ impl ExternalProviderSupervisor {
             .await?
             .map_err(|_| unavailable_failure(request.operation.clone(), request.target.cloned()))?;
         };
-        reserved.map_err(|blocking| {
-            let Some(answer) = blocking.answer() else {
-                return unavailable_failure(request.operation.clone(), request.target.cloned());
-            };
-            failure(
-                ConversationOperationFailureKind::Busy,
-                ConversationOperationFailureStage::Validation,
-                ProviderOperationEffect::None,
-                &answer,
+        let blocking = match reserved {
+            Ok(reservation) => return Ok(reservation),
+            Err(blocking) => blocking,
+        };
+        let blockers = [blocking.unknown.as_slice(), &blocking.in_flight].concat();
+        let kinds = self
+            .within_admission(
+                deadline,
+                request.operation,
+                request.target,
+                self.stored_kinds(&blockers),
+            )
+            .await?;
+        // An operation that is only being recorded has no row yet, but it is live.
+        let live_kind = |operation: &OperationId| {
+            self.inner
+                .live_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .operations
+                .get(operation)
+                .and_then(|live| live.kind())
+        };
+        let kind_of = |operation: &OperationId| {
+            kinds
+                .get(operation)
+                .copied()
+                .or_else(|| live_kind(operation))
+        };
+        let Some(answer) = blocking.answer(kind_of) else {
+            return Err(unavailable_failure(
                 request.operation.clone(),
                 request.target.cloned(),
-            )
-        })
+            ));
+        };
+        Err(failure(
+            blocking.failure_kind(kind_of),
+            ConversationOperationFailureStage::Validation,
+            ProviderOperationEffect::None,
+            &answer,
+            request.operation.clone(),
+            request.target.cloned(),
+        ))
+    }
+
+    async fn stored_kinds(
+        &self,
+        operations: &[OperationId],
+    ) -> std::collections::BTreeMap<OperationId, ProviderOperationKind> {
+        let mut kinds = std::collections::BTreeMap::new();
+        if operations.is_empty() {
+            return kinds;
+        }
+        let mut store = self.inner.store.lock().await;
+        for operation in operations {
+            if let Ok(Some(row)) = store.inspect(operation).await {
+                kinds.insert(operation.clone(), row.operation_kind);
+            }
+        }
+        kinds
     }
 
     #[expect(

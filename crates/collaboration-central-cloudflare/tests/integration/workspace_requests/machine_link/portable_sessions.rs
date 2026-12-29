@@ -550,6 +550,14 @@ async fn workerd_mac_without_vocabulary_header_closes_reopens_and_lists_closed()
     outcome
 }
 
+#[tokio::test]
+async fn workerd_two_mac_tool_request_downgrade_and_pass_on() -> Result<()> {
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_two_mac_tool_request_scenario(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
 #[path = "mail_batch_proofs.rs"]
 mod mail_batch_proofs;
 #[path = "portable_welcome.rs"]

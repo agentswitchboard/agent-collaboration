@@ -57,6 +57,15 @@ pub enum StopReason {
     Unknown(String),
 }
 
+impl StopReason {
+    /// Internal stop-reason code emitted when a provider-started turn ends because the provider
+    /// became idle (`acp-client-runtime`).
+    pub const PROVIDER_IDLE: &'static str = "provider_idle";
+    /// Internal stop-reason code emitted when a provider-started turn is superseded by a next
+    /// turn (`provider-session-machines`).
+    pub const PROVIDER_STARTED_NEXT_TURN: &'static str = "provider_started_next_turn";
+}
+
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LocalCause {
@@ -82,6 +91,10 @@ pub enum ProviderWireFailureKind {
     UnsupportedMethod,
     InvalidParams,
     RequestCancelled,
+    /// A refusal that the program's own behaviour recognised, in the Router's words.
+    Recognized {
+        explanation: &'static str,
+    },
     Rejected,
     RestoreFailed,
     RestoreRefused,
@@ -98,6 +111,7 @@ impl ProviderWireFailure {
                 | ProviderWireFailureKind::ResourceNotFound
                 | ProviderWireFailureKind::UnsupportedMethod
                 | ProviderWireFailureKind::InvalidParams
+                | ProviderWireFailureKind::Recognized { .. }
         )
     }
 }

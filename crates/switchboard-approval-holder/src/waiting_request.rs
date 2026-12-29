@@ -56,7 +56,7 @@ enum CentralDuty<Connection> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalNegative {
     SessionNotBound,
-    HolderAtCapacity,
+    WaitNotSaved,
     Stopped(ProviderStopCause),
     RaiseRefused(RaiseRefusal),
 }
@@ -68,6 +68,7 @@ pub enum RaiseRefusal {
     AlreadyEnded(StopReceiptEnding),
     SessionEnded,
     ContentsDiffer,
+    // Retired on current Centrals (T-0261); kept readable for older Centrals.
     TooManyOutstanding,
 }
 
@@ -147,8 +148,8 @@ impl<Responder, Connection> WaitState<Responder, Connection> {
         Self::local_refusal(responder, LocalNegative::SessionNotBound)
     }
 
-    pub const fn at_capacity(responder: Responder) -> Self {
-        Self::local_refusal(responder, LocalNegative::HolderAtCapacity)
+    pub const fn wait_not_saved(responder: Responder) -> Self {
+        Self::local_refusal(responder, LocalNegative::WaitNotSaved)
     }
 
     const fn local_refusal(responder: Responder, reason: LocalNegative) -> Self {
@@ -168,7 +169,7 @@ impl<Responder, Connection> WaitState<Responder, Connection> {
         }
     }
 
-    /// Counts toward the local capacity limit until responder custody and Stop settle.
+    /// Active until responder custody and any owed Stop settle.
     pub const fn holds_place(&self) -> bool {
         !(matches!(self.central, CentralDuty::Done) && matches!(self.custody, Custody::Released))
     }

@@ -55,6 +55,23 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         // Only the qualified stock integration establishes per-query settings scope.
         matches!(self.source, ClaudeSkillSource::Annotated)
     }
+    fn own_turn_signal(
+        &self,
+        update: &serde_json::Value,
+    ) -> Option<acp_client_runtime::OwnTurnSignal> {
+        use acp_client_runtime::OwnTurnSignal;
+        match update.get("sessionUpdate")?.as_str()? {
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" => {
+                Some(OwnTurnSignal::Works)
+            }
+            // claude-agent-acp names who caused a result: a background task, another agent.
+            "usage_update" => update
+                .pointer("/_meta/_claude~1origin")
+                .is_some_and(serde_json::Value::is_object)
+                .then_some(OwnTurnSignal::Ended),
+            _ => None,
+        }
+    }
     fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
         acp_client_runtime::ModelMetadataSource::SessionMetadata
     }
@@ -76,8 +93,13 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         }
     }
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        let offered_commands = crate::offered_commands::offered_commands(&update, |row| {
+            router_annotation(row.metadata.as_ref())
+                .is_ok_and(|meta| meta.is_none_or(|meta| meta.get("kind").is_none()))
+        });
         if let ClaudeSkillSource::Unavailable(reason) = &self.source {
             return Ok(ProviderFacts {
+                offered_commands,
                 skill_view: match update {
                     ProviderUpdate::SessionAdmitted | ProviderUpdate::Commands { .. } => {
                         Some(SkillView::Unavailable(reason.clone()))
@@ -88,7 +110,10 @@ impl ProviderBehavior for ClaudeAcpBehavior {
                 compaction: None,
             });
         }
-        let mut facts = ProviderFacts::default();
+        let mut facts = ProviderFacts {
+            offered_commands,
+            ..Default::default()
+        };
         match update {
             ProviderUpdate::SessionAdmitted | ProviderUpdate::SessionClosed => {
                 facts.skill_view = Some(SkillView::Unknown)

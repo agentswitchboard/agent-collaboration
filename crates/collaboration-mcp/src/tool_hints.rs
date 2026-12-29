@@ -76,9 +76,16 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("schedule_show", true, false, false),
     ("schedule_update_instruction", false, true, true),
     ("schedule_update_timeout", false, true, false),
+    ("session_capabilities", true, false, false),
+    ("session_settings_change", false, true, true),
+    ("session_files_find", true, false, false),
+    ("session_side_question", false, false, true),
+    ("session_side_question_cancel", false, true, true),
+    ("session_side_question_status", true, false, false),
+    ("session_start_options", true, false, false),
     ("session_command_body_range", true, false, false),
     ("session_command_stage_append", false, false, false),
-    ("session_command_stage_begin", false, false, false),
+    ("session_command_stage_begin", false, false, true),
     ("session_command_stage_cancel", false, true, false),
     ("session_command_stage_finalize", false, true, true),
     ("session_command_status", false, true, false),
@@ -117,6 +124,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("work_trail_propose_owner_decision", false, false, false),
     ("work_trail_show", true, false, false),
     ("workspace_list", true, false, false),
+    ("workspace_sessions_list", true, false, false),
 ];
 
 pub(crate) fn annotate_tools(tools: &mut [Tool]) {

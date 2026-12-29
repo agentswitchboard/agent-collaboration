@@ -25,19 +25,53 @@ pub(super) fn decode_desired_state(
     }
 }
 
+pub(super) fn decode_work_state(
+    desired_state: &str,
+    closed_at_ms: Option<i64>,
+    closed_count: i64,
+    registration_phase: Option<&str>,
+    attachment_generation: Option<i64>,
+) -> Result<(SessionDesiredState, u64), Error> {
+    if registration_phase == Some("registered") && attachment_generation.is_some() {
+        return Err(Error::SettlementPending);
+    }
+    Ok((
+        decode_desired_state(desired_state, closed_at_ms)?,
+        u64::try_from(closed_count).map_err(|_| Error::InvalidRecord)?,
+    ))
+}
+
 impl ProviderOperationStore {
     /// Includes legacy rows and terminal records whose credentials have been removed.
     pub async fn session_desired_state_by_id(
         &mut self,
         session_id: &SessionId,
     ) -> Result<Option<SessionDesiredState>, Error> {
+        Ok(self
+            .session_state_with_closures_by_id(session_id)
+            .await?
+            .map(|(state, _)| state))
+    }
+
+    /// Read the state and its local closure count from the same snapshot.
+    pub async fn session_state_with_closures_by_id(
+        &mut self,
+        session_id: &SessionId,
+    ) -> Result<Option<(SessionDesiredState, u64)>, Error> {
         let id = session_id.as_str();
         let rows = sqlx::query_file!("src/queries/session_desired_state_by_id.sql", id)
             .fetch_all(&mut self.connection)
             .await?;
         match rows.as_slice() {
             [] => Ok(None),
-            [row] => decode_desired_state(&row.desired_state, row.closed_at_ms).map(Some),
+            [row] => decode_work_state(
+                &row.desired_state,
+                row.closed_at_ms,
+                row.closed_count,
+                row.registration_phase.as_deref(),
+                row.attachment_generation,
+            )
+            .map(Some),
             _ => Err(Error::SessionIdCollision),
         }
     }
@@ -83,11 +117,19 @@ impl ProviderOperationStore {
             return Err(Error::TransitionConflict);
         }
         if before != desired_state {
+            let closure = i64::from(matches!(
+                (before, desired_state),
+                (
+                    SessionDesiredState::Open,
+                    SessionDesiredState::Closed { .. }
+                )
+            ));
             let updated = sqlx::query_file!(
                 "src/queries/set_session_desired_state.sql",
                 tag,
                 closed_at,
                 updated_at_ms,
+                closure,
                 service,
                 endpoint,
                 id

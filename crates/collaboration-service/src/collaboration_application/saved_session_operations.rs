@@ -2,7 +2,12 @@
 use super::{
     ConversationFailure, ConversationOperations, LocalFailure, local_failure, operation_snapshot,
 };
+use collaboration_contracts::AuthenticatedSessionCreator;
 use collaboration_contracts::ProviderConversationFuture;
+use collaboration_protocol::remote_sessions::{
+    ListWorkspaceSessionsReply, RemoteControlResult, RemotePromptInput, RemotePromptResult,
+    RemoteSessionAction, RemoteSessionError, WorkspaceSessionsInput,
+};
 use collaboration_protocol::{
     CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
     ConversationCloseRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
@@ -18,12 +23,48 @@ use switchboard_session_store_contracts::{
 };
 use tokio_util::task::TaskTracker;
 
+pub type SavedProviderClose =
+    dyn Fn(SessionRef) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync;
+
 #[derive(Clone, Copy)]
 pub enum SavedSessionChange {
     Close,
     Reopen,
 }
 impl SavedSessionChange {
+    /// Both callers run this entire sequence in a tracked task. Losing the
+    /// caller cannot interrupt the local mirror after Central has accepted.
+    pub async fn save_and_publish<SaveError>(
+        self,
+        target: &SessionRef,
+        save: impl Future<Output = Result<(), SaveError>>,
+        release_codex: impl FnOnce(&SessionRef),
+        close_provider: Option<&SavedProviderClose>,
+        hub: Option<&switchboard_session_events::ProviderSessionEventHub>,
+    ) -> Result<(), SaveError> {
+        use session_event_model::SessionState;
+        save.await?;
+        let state = match self {
+            Self::Close => {
+                release_codex(target);
+                // A worker could have loaded during the save. The reconciliation
+                // callback rechecks the binding and owns publication after release.
+                if let Some(close) = close_provider {
+                    close(target.clone()).await;
+                    return Ok(());
+                }
+                SessionState::Closed
+            }
+            Self::Reopen => SessionState::Unloaded,
+        };
+        if let Some(hub) = hub
+            && let Err(error) = hub.publish_saved_state(target, state).await
+        {
+            tracing::warn!(?error, "saved session state publication failed");
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn kind(self) -> ProviderOperationKind {
         match self {
@@ -35,6 +76,42 @@ impl SavedSessionChange {
 
 /// The Host supplies the authenticated registration owner and target-scoped teardown.
 pub trait SavedSessionControlPort: Send + Sync {
+    /// A native-only Host has registration even when no external provider runs.
+    fn remote_start(
+        &self,
+        _request: collaboration_protocol::ConversationCreateRequest,
+        _creator: AuthenticatedSessionCreator,
+        _workspace: Option<collaboration_protocol::WorkspaceId>,
+        _timeout: std::time::Duration,
+    ) -> Option<ProviderConversationFuture<'_, collaboration_protocol::ConversationCreateOutcome>>
+    {
+        None
+    }
+
+    fn workspace_sessions_list(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _input: WorkspaceSessionsInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<ListWorkspaceSessionsReply, RemoteSessionError>>
+    {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
+    fn control_remote_session(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _target: workspace_ids::SessionRef,
+        _action: RemoteSessionAction,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemoteControlResult, RemoteSessionError>> {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
+    fn prompt_remote_session(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _input: RemotePromptInput,
+        _timeout: std::time::Duration,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemotePromptResult, RemoteSessionError>> {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
     fn require_open<'a>(
         &'a self,
         target: &'a SessionRef,
@@ -57,12 +134,72 @@ pub trait SavedSessionControlPort: Send + Sync {
 #[derive(Clone)]
 pub struct SavedSessionControl {
     pub port: Arc<dyn SavedSessionControlPort>,
+    pub close_provider: Option<Arc<SavedProviderClose>>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
     pub tasks: TaskTracker,
     pub hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
 }
 
 impl ConversationOperations {
+    /// Match a reminder to the registered parent, including a parent named by Central ID.
+    pub async fn is_delegate_of(&self, target: &SessionRef, caller: &SessionRef) -> bool {
+        use switchboard_session_store::StoredDelegateParent;
+        use switchboard_session_store_contracts::ProviderRegistrationState;
+        let Some(store) = &self.provider_operations else {
+            return false;
+        };
+        let mut store = store.lock().await;
+        match store.delegate_parent(target).await {
+            Ok(Some(StoredDelegateParent::LocalSession(parent))) => parent == *caller,
+            Ok(Some(StoredDelegateParent::RemoteCentralSession(parent))) => {
+                matches!(store.managed_session_read_denied(caller).await, Ok(false))
+                    && matches!(
+                        store.provider_registration_state(caller).await,
+                        Ok(Some(ProviderRegistrationState::Registered { binding, .. }))
+                            if binding.central_session_id == parent
+                    )
+            }
+            Ok(Some(StoredDelegateParent::Human { .. }) | None) | Err(_) => false,
+        }
+    }
+    pub async fn workspace_sessions_list(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: WorkspaceSessionsInput,
+    ) -> Result<ListWorkspaceSessionsReply, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .workspace_sessions_list(caller, input)
+            .await
+    }
+    pub async fn control_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        target: workspace_ids::SessionRef,
+        action: RemoteSessionAction,
+    ) -> Result<RemoteControlResult, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .control_remote_session(caller, target, action)
+            .await
+    }
+    pub async fn prompt_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: RemotePromptInput,
+        timeout: std::time::Duration,
+    ) -> Result<RemotePromptResult, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .prompt_remote_session(caller, input, timeout)
+            .await
+    }
     #[must_use]
     pub fn with_saved_session_control(mut self, control: SavedSessionControl) -> Self {
         self.saved_control = Some(control);
@@ -277,25 +414,17 @@ impl ConversationOperations {
                         ));
                     }
                 }
-                let result = control
-                    .port
-                    .change(change, pending.clone(), target.clone(), requested_by)
+                let result = change
+                    .save_and_publish(
+                        &target,
+                        control
+                            .port
+                            .change(change, pending.clone(), target.clone(), requested_by),
+                        |target| control.port.release(target),
+                        control.close_provider.as_deref(),
+                        control.hub.as_deref(),
+                    )
                     .await;
-                if result.is_ok() {
-                    use session_event_model::SessionState;
-                    let state = match change {
-                        SavedSessionChange::Close => {
-                            control.port.release(&target);
-                            SessionState::Closed
-                        }
-                        SavedSessionChange::Reopen => SessionState::Unloaded,
-                    };
-                    if let Some(hub) = &control.hub
-                        && let Err(error) = hub.publish_saved_state(&target, state).await
-                    {
-                        tracing::warn!(?error, "saved session state publication failed");
-                    }
-                }
                 let (effect, reconciliation) = match &result {
                     Ok(()) => (
                         ProviderOperationEffect::Applied,

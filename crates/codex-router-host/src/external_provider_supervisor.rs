@@ -47,11 +47,14 @@ pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
 pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{
-    NoticeCredentials, single_notice_prompt,
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, NoticeCredentials,
+    TerminalPreLoadCheck, WakeSavedStateCheck, WakeSessionLoad, WakeStartMode,
+    single_notice_prompt,
 };
 
 mod central_registration_composition;
 mod provider_conversation_backend;
+pub(crate) use provider_conversation_backend::SessionControlRequest;
 mod provider_conversation_create;
 mod provider_full_access_guard;
 #[cfg(test)]
@@ -116,7 +119,10 @@ impl std::ops::Deref for HostSupervisor {
         &self.controller
     }
 }
+type ReleaseCodex = Arc<dyn Fn(&collaboration_protocol::SessionRef) + Send + Sync>;
+
 struct HostServices {
+    release_codex: std::sync::OnceLock<ReleaseCodex>,
     central_start_admission:
         Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
     title_producer: std::sync::OnceLock<switchboard_session_registration::SessionTitleProducer>,

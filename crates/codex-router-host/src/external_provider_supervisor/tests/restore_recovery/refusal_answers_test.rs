@@ -352,7 +352,12 @@ async fn not_loaded_and_loading_settings_use_the_owner_lifecycle_answer() {
     let _owner = host
         .session_owner_for(&rig.target)
         .expect("saved session owner");
-    lifecycle_setting_refusal(&rig, &host, "session is not loaded; load it or resume it").await;
+    lifecycle_setting_refusal(
+        &rig,
+        &host,
+        "session is not loaded; send it a prompt, load it or resume it",
+    )
+    .await;
     let load = OperationId::generate();
     host.load(rig.load_request(load.clone()))
         .await
@@ -457,20 +462,56 @@ async fn busy_without_steering_and_explicit_steer_derive_the_running_answer() {
 }
 
 #[tokio::test]
-async fn a_prompt_on_a_saved_unloaded_session_keeps_its_kind_and_recovery_guidance() {
+async fn a_prompt_without_a_loader_keeps_its_kind_and_recovery_guidance() {
     let rig = RestoreRig::new();
     rig.seed_session().await;
     let host = rig.open_host("plain-prompts").await;
     let refusal = host
         .prompt(rig.prompt_request(OperationId::generate(), "prompt while unloaded"))
         .await
-        .expect_err("the explicit prompt never loads the session");
+        .expect_err("nothing here can load the session");
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     assert_eq!(
         String::from(refusal.message),
-        "session is not loaded; load it or resume it"
+        "session is not loaded; send it a prompt, load it or resume it"
     );
+    assert!(!rig.root.path().join("wire.json").exists());
+    host.shutdown().await.expect("fixture shutdown");
+}
+
+/// A person has the session open in their own program.
+struct LiveInATerminal;
+impl crate::LiveSessionOwnershipCheck for LiveInATerminal {
+    fn check<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> collaboration_contracts::DeliveryFuture<'a, crate::LiveSessionOwnership> {
+        Box::pin(async { Ok(crate::LiveSessionOwnership::LiveUnsupported) })
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_to_a_session_that_is_live_elsewhere_loads_and_sends_nothing() {
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let host = Arc::new(rig.open_host("plain-prompts").await);
+    crate::prompt_session_loader::SavedSessionPromptLoader::install(
+        &host,
+        host.services.fixture_store.clone(),
+        Arc::new(LiveInATerminal),
+    );
+    let prompt = OperationId::generate();
+    host.prompt(rig.prompt_request(prompt.clone(), "while someone else has it"))
+        .await
+        .expect("the prompt is on record while the session is checked");
+    let refusal = host
+        .wait(wait_request(prompt))
+        .await
+        .expect_err("nothing is sent");
+    assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
+    assert_eq!(refusal.effect, ProviderOperationEffect::None);
+    assert_eq!(String::from(refusal.message), "session is live elsewhere");
     assert!(!rig.root.path().join("wire.json").exists());
     host.shutdown().await.expect("fixture shutdown");
 }

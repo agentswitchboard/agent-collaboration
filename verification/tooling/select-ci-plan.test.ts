@@ -16,6 +16,7 @@ interface FixturePackage {
   readonly name: string;
   readonly dir: string;
   readonly dependencies?: readonly string[];
+  readonly buildDependencies?: readonly string[];
   readonly devDependencies?: readonly string[];
 }
 
@@ -25,7 +26,29 @@ const packages: readonly FixturePackage[] = [
     name: "collaboration-central-cloudflare",
     dir: "crates/collaboration-central-cloudflare",
     dependencies: ["collaboration-central-core"],
+    devDependencies: ["worker-test-support"],
   },
+  {
+    name: "collaboration-central-conformance",
+    dir: "crates/collaboration-central-conformance",
+    dependencies: ["worker-runtime"],
+  },
+  {
+    name: "worker-runtime",
+    dir: "crates/worker-runtime",
+    devDependencies: ["runtime-tests"],
+  },
+  {
+    name: "worker-test-support",
+    dir: "crates/worker-test-support",
+    dependencies: ["fixture-reader"],
+    buildDependencies: ["fixture-builder"],
+    devDependencies: ["support-tests"],
+  },
+  { name: "fixture-reader", dir: "crates/fixture-reader" },
+  { name: "fixture-builder", dir: "crates/fixture-builder" },
+  { name: "runtime-tests", dir: "crates/runtime-tests" },
+  { name: "support-tests", dir: "crates/support-tests" },
   {
     name: "collaboration-central-tokio",
     dir: "crates/collaboration-central-tokio",
@@ -37,8 +60,10 @@ const packages: readonly FixturePackage[] = [
   {
     name: "codex-router-cli",
     dir: "crates/codex-router-cli",
-    dependencies: ["agent-session-inventory"],
+    dependencies: ["agent-session-inventory", "switchboard-agent-skill"],
   },
+  { name: "switchboard-agent-skill", dir: "crates/switchboard-agent-skill" },
+  { name: "fleet-actor-identity", dir: "crates/fleet-actor-identity" },
   { name: "agent-session-inventory", dir: "crates/agent-session-inventory" },
   {
     name: "codex-router-quota-reset-test-harness",
@@ -46,10 +71,16 @@ const packages: readonly FixturePackage[] = [
     dependencies: ["codex-router-cli"],
   },
   { name: "agent-collaboration-tui", dir: "crates/agent-collaboration-tui" },
+  { name: "codex-router-debug-hosts", dir: "crates/codex-router-debug-hosts" },
   {
     name: "agent-collaboration",
     dir: "crates/agent-collaboration",
-    dependencies: ["agent-session-inventory"],
+    dependencies: ["agent-session-inventory", "switchboard-agent-skill"],
+  },
+  {
+    name: "codex-router-host",
+    dir: "crates/codex-router-host",
+    dependencies: ["switchboard-agent-skill"],
   },
   { name: "acp-client-runtime", dir: "crates/acp-client-runtime" },
   {
@@ -71,6 +102,7 @@ const metadata: WorkspaceMetadata = {
       manifest_path: `${repositoryRoot}/${pkg.dir}/Cargo.toml`,
       dependencies: [
         ...(pkg.dependencies ?? []).map((name) => ({ name, kind: null })),
+        ...(pkg.buildDependencies ?? []).map((name) => ({ name, kind: "build" as const })),
         ...(pkg.devDependencies ?? []).map((name) => ({ name, kind: "dev" as const })),
       ],
     })),
@@ -140,9 +172,11 @@ function plan(
     readonly workspaceManifest?: WorkspaceManifestChange;
     readonly lockfile?: LockfileChange;
     readonly eventName?: string;
+    readonly mergeQueueActive?: boolean;
   } = {},
 ): CiPlan {
   return deriveCiPlanFromInputs({
+    mergeQueueActive: manifests.mergeQueueActive === true,
     eventName: manifests.eventName ?? "pull_request",
     changedPaths,
     metadata,
@@ -163,7 +197,7 @@ test("documentation-only changes need neither Cargo nor any job beyond the gate"
       ["docs/specs/foo.md", "docs/agent-guidance-notes/foo.md"],
       verificationInputs,
     ),
-    { needsCargo: false, docsOnly: true, tsOnly: false },
+    { cacheWarm: false, needsCargo: false, docsOnly: true, tsOnly: false },
   );
   const docsPlan = plan(["docs/specs/foo.md"]);
   assert.equal(docsPlan.mode, "docs");
@@ -172,13 +206,13 @@ test("documentation-only changes need neither Cargo nor any job beyond the gate"
 
 test("each agent guidance tree reaches the TypeScript checks alongside ordinary docs", (): void => {
   for (const guidancePath of [
-    "agent-skills/agent-collaboration/SKILL.md",
     "docs/agent-guidance/agent-collaboration.md",
     ".agents/skills/verify-codex-router/references/interactive-session-admission.md",
   ]) {
     const changedPaths = ["docs/specs/foo.md", guidancePath];
     assert.equal(isPureDocPath(guidancePath), false, guidancePath);
     assert.deepEqual(evaluatePrecheck("pull_request", changedPaths, verificationInputs), {
+      cacheWarm: false,
       needsCargo: false,
       docsOnly: false,
       tsOnly: true,
@@ -191,9 +225,33 @@ test("each agent guidance tree reaches the TypeScript checks alongside ordinary 
   }
 });
 
+test("a skill is compiled into the programs, so its text alone runs the crates that carry and check it", (): void => {
+  const changed = ["agent-skills/agent-collaboration/references/new.md"];
+  assert.deepEqual(evaluatePrecheck("pull_request", changed, verificationInputs), {
+    cacheWarm: false,
+    needsCargo: true,
+    docsOnly: false,
+    tsOnly: false,
+  });
+  const skillPlan = plan(changed);
+  assert.equal(skillPlan.mode, "scoped");
+  assert.equal(skillPlan.runRust, true);
+  assert.equal(skillPlan.runTests, true);
+  for (const name of [
+    "switchboard-agent-skill",
+    "fleet-actor-identity",
+    "agent-collaboration",
+    "codex-router-host",
+    "codex-router-cli",
+  ]) {
+    assert.ok(skillPlan.testPackages.includes(name), name);
+  }
+});
+
 test("isolated TypeScript tooling with no Rust consumer or CI guard stays TypeScript-only", (): void => {
   const changed = ["review/src/index.ts", "verification/tooling/proof.test.ts"];
   assert.deepEqual(evaluatePrecheck("pull_request", changed, verificationInputs), {
+    cacheWarm: false,
     needsCargo: false,
     docsOnly: false,
     tsOnly: true,
@@ -384,6 +442,25 @@ test("Worker bundle dependencies run Worker conformance while main always runs f
   assert.equal(architecture.runWireContracts, false);
 });
 
+test("Worker roots include direct dev dependencies and their build and runtime inputs only", (): void => {
+  for (const name of [
+    "worker-runtime",
+    "worker-test-support",
+    "fixture-reader",
+    "fixture-builder",
+  ]) {
+    const selected = plan([`crates/${name}/src/lib.rs`]);
+    assert.equal(selected.runWorker, true, name);
+    assert.deepEqual(selected.workerTriggers, ["worker_bundle_dependency"], name);
+  }
+  for (const name of ["support-tests", "runtime-tests"]) {
+    const selected = plan([`crates/${name}/src/lib.rs`]);
+    assert.equal(selected.runWorker, false, name);
+    assert.deepEqual(selected.workerTriggers, [], name);
+    assert.ok(selected.testPackages.includes(name), name);
+  }
+});
+
 test("native Central host production inputs run both hosts' proofs; its test-only files do not", (): void => {
   const alarmOwner = plan(["crates/collaboration-central-tokio/src/workspace_alarm_owner.rs"]);
   assert.equal(alarmOwner.runWorker, true);
@@ -531,7 +608,7 @@ test("CI workflow Worker-lane guards retain runWorker through transitive imports
     ".github/workflows/ci.yml": [
       "name: Validate changes",
       "jobs:",
-      "  checks-sqlx-e2e:",
+      "  checks-sqlx:",
       "    steps:",
       "      - run: node verification/tooling/prepare-sqlx.ts --check",
       "  deploy-wasm:",
@@ -621,4 +698,78 @@ test("CI workflow Worker-lane guards retain runWorker through transitive imports
   assert.equal(deletedMarkerPlan.mode, "scoped");
   assert.equal(deletedMarkerPlan.runWorker, true);
   assert.deepEqual(deletedMarkerPlan.workerTriggers, ["worker_tooling"]);
+});
+
+test("only an opted-in main push warms the full workspace and Worker caches", () => {
+  const paths = ["README.md"];
+  for (const mergeQueueActive of [false, true]) {
+    const options = { mergeQueueActive };
+    assert.deepEqual(evaluatePrecheck("merge_group", paths, verificationInputs, mergeQueueActive), {
+      needsCargo: true,
+      docsOnly: false,
+      tsOnly: false,
+      cacheWarm: false,
+    });
+    assert.equal(plan(paths, { ...options, eventName: "merge_group" }).mode, "full");
+    assert.equal(plan(paths, options).mode, "docs");
+    assert.equal(
+      plan(paths, { ...options, eventName: "push" }).mode,
+      mergeQueueActive ? "cache_warm" : "full",
+    );
+  }
+  assert.deepEqual(evaluatePrecheck("push", [], verificationInputs, true), {
+    needsCargo: false,
+    docsOnly: false,
+    tsOnly: false,
+    cacheWarm: true,
+  });
+  assert.deepEqual(plan([], { eventName: "push", mergeQueueActive: true }), {
+    mode: "cache_warm",
+    docsOnly: false,
+    runTs: true,
+    runRust: true,
+    runVariants: false,
+    runWorker: true,
+    workerTriggers: ["full_run"],
+    runQuota: false,
+    runE2e: false,
+    runTests: true,
+    runWireContracts: false,
+    needsKeychainFeature: true,
+    cyclePackages: [],
+    testPackages: [],
+    maxTestShards: 1,
+  });
+});
+test("queue scopes variants only on narrow PRs and retains full coverage of CI controls", () => {
+  const leaf = ["crates/agent-collaboration-tui/src/lib.rs"];
+  assert.equal(plan(leaf).runVariants, true);
+  const active = { mergeQueueActive: true };
+  const scoped = plan(leaf, active);
+  assert.equal(scoped.mode, "scoped");
+  assert.equal(scoped.runRust, true);
+  assert.equal(scoped.runVariants, false);
+  for (const path of [
+    "crates/agent-collaboration/src/lib.rs",
+    "crates/codex-router-debug-hosts/src/lib.rs",
+    "crates/codex-router-cli/src/lib.rs",
+    "crates/fleet-store-sqlx/src/lib.rs",
+    "crates/codex-router-quota-reset-test-harness/src/lib.rs",
+    "verification/tooling/prepare-sqlx.ts",
+    "crates/workspace-architecture-check/src/lib.rs",
+  ]) {
+    const selected = plan([path], active);
+    assert.equal(selected.mode, "scoped", path);
+    assert.equal(selected.runVariants, true, path);
+  }
+  for (const path of [
+    ".github/CODEOWNERS",
+    "verification/tooling/check-sqlx-migration-names.ts",
+    "verification/tooling/validate-flake-quarantine.ts",
+    "verification/tooling/flake-quarantine.json",
+  ]) {
+    const selected = plan([path], active);
+    assert.equal(selected.mode, "full", path);
+    assert.equal(selected.runVariants, true, path);
+  }
 });

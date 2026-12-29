@@ -62,6 +62,22 @@ impl CommandRig {
     /// A listener over `feed` whose one session is bound to workspace `bound_to`, or to none,
     /// which only the local owner reaches.
     pub(crate) async fn open(feed: ReadTicketFixture, bound_to: Option<u16>) -> Self {
+        Self::open_with_saved_agent(feed, bound_to, None).await
+    }
+
+    pub(crate) async fn open_with_saved_agent(
+        feed: ReadTicketFixture,
+        bound_to: Option<u16>,
+        saved: Option<switchboard_session_calls::session_client::AgentProgram>,
+    ) -> Self {
+        Self::with_saved_state(feed, bound_to, saved, None).await
+    }
+    pub(crate) async fn with_saved_state(
+        feed: ReadTicketFixture,
+        bound_to: Option<u16>,
+        saved: Option<switchboard_session_calls::session_client::AgentProgram>,
+        refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
+    ) -> Self {
         switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let directory = tempfile::tempdir().expect("tempdir");
         let bound_to = bound_to.map(|index| workspace(index).parse().expect("workspace"));
@@ -111,7 +127,17 @@ impl CommandRig {
                 loads: Arc::new(NoSavedLoads),
                 local_owner: ProviderIdentity::try_human("fixture-owner".to_owned())
                     .expect("owner identity"),
-                commands: Some(command_owner(&session, &feed, Arc::clone(&central))),
+                commands: Some(match saved {
+                    None => command_owner(&session, &feed, Arc::clone(&central)),
+                    Some(program) => crate::command_owner_fixture::command_owner_for(
+                        &session,
+                        &feed,
+                        Arc::clone(&central),
+                        program,
+                        false,
+                        refusal,
+                    ),
+                }),
             }),
             concurrent_requests: DEFAULT_CONCURRENT_REQUESTS,
             shutdown: shutdown.clone(),

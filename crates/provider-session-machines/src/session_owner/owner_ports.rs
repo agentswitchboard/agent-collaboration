@@ -8,7 +8,7 @@ use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionItem, SessionSettings, SkillView, TypedItemFact,
+    CapabilityReport, ProviderOffers, SessionEvent, SessionItem, SessionSettings, TypedItemFact,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,12 +44,14 @@ pub enum OwnerEvent {
     ConnectionAttached,
     ConnectionLost,
     RunLost(SessionGeneration),
+    /// Central has permanently ended the session for this local run.
+    SessionSettled(SessionGeneration),
     Create(CreateProgress),
     Wire(SessionWireResult),
     Dispatch(DispatchResult),
     PromptRecordingBlocked {
         authorization: DispatchAuthorization,
-        reason: PromptRecordingHold,
+        reason: RecordingWait,
     },
     Store(SessionStoreResult),
     Prepare(RestorePreparation),
@@ -88,11 +90,15 @@ pub enum OwnerEvent {
     },
     SkillView {
         run: SessionGeneration,
-        view: SkillView,
+        view: ProviderOffers,
     },
     ObservedActivity {
         run: SessionGeneration,
         activity: ObservedRunActivity,
+    },
+    OwnTurnObserved {
+        run: SessionGeneration,
+        turn: TurnId,
     },
     ObservedTurnEnded {
         run: SessionGeneration,
@@ -139,6 +145,45 @@ pub enum PromptRecordingHold {
     FileUnavailable,
 }
 
+/// Why and since when the session log is behind. A prompt that waits in the line keeps its place
+/// for as long; a new one on an idle session is refused with this.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordingWait {
+    pub hold: PromptRecordingHold,
+    /// Since when, and for how long when this was read. Unknown while the log still recovers at
+    /// the Router's start.
+    pub since_ms: Option<i64>,
+    pub behind_for: Option<std::time::Duration>,
+}
+
+impl RecordingWait {
+    fn behind_for(self) -> String {
+        self.behind_for.map_or_else(String::new, |time| {
+            format!(", for {} s now", time.as_secs().max(1))
+        })
+    }
+
+    /// What a prompt in the line waits for.
+    #[must_use]
+    pub fn waiting_reason(self) -> String {
+        format!(
+            "{RECORDING_BEHIND} because {}. The prompt keeps its place and is sent when saving has caught up.",
+            self.hold.cause()
+        )
+    }
+
+    /// No later save can be expected: whoever waits is told at once.
+    #[must_use]
+    pub const fn needs_a_person(self) -> bool {
+        matches!(
+            self.hold,
+            PromptRecordingHold::FileDamaged | PromptRecordingHold::FileUnavailable
+        )
+    }
+}
+
+const RECORDING_BEHIND: &str = "The Router cannot save session records right now";
+
 impl PromptRecordingHold {
     const fn cause(self) -> &'static str {
         match self {
@@ -153,6 +198,15 @@ impl PromptRecordingHold {
     }
 }
 
+/// The live operation that keeps an input from being sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchHolder {
+    /// An earlier input. Once it has gone the way is free.
+    Send { operation: Uuid },
+    /// A close of the session. Waiting for it does not help.
+    Close,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevokeReason {
     EarlierOutcomeUnknown {
@@ -161,6 +215,8 @@ pub enum RevokeReason {
     EarlierSendInFlight {
         operation: Uuid,
     },
+    /// A close is under way, and not saved yet.
+    BeingClosed,
     RestoreDidNotActivate,
     NotLoaded,
     QueueCancelled,
@@ -174,7 +230,7 @@ pub enum RevokeReason {
     Cancelled,
     Closed,
     EnqueueExpired,
-    RecordingBehind(PromptRecordingHold),
+    RecordingBehind(RecordingWait),
     ConnectionLost,
     TurnEnded,
     NamedSteerTurnChanged {
@@ -198,6 +254,7 @@ impl RevokeReason {
             Self::QueueConnectionLost => Some(NotSentReason::ProviderConnectionClosed),
             Self::EarlierOutcomeUnknown { .. }
             | Self::EarlierSendInFlight { .. }
+            | Self::BeingClosed
             | Self::RestoreDidNotActivate
             | Self::NotLoaded
             | Self::DeliveryEvidenceUnavailable
@@ -224,10 +281,11 @@ impl RevokeReason {
         match self {
             Self::EarlierOutcomeUnknown { .. } => "not sent: an earlier outcome is unknown",
             Self::EarlierSendInFlight { .. } => EARLIER_SEND_IN_FLIGHT,
+            Self::BeingClosed => BEING_CLOSED,
             Self::RestoreDidNotActivate => {
-                "the restore did not activate; load or resume this session and retry the input"
+                "the session could not be loaded; send it again to try once more"
             }
-            Self::NotLoaded => "session is not loaded; load it or resume it",
+            Self::NotLoaded => "session is not loaded; send a prompt to load it",
             Self::QueueCancelled => "not sent: cancelled from the queue",
             Self::QueueClosed => "not sent: session closed",
             Self::QueueConnectionLost => "not sent: provider connection closed",
@@ -244,7 +302,7 @@ impl RevokeReason {
             Self::Cancelled => "cancelled before sending",
             Self::Closed => "the session closed first; send again",
             Self::EnqueueExpired => "the Router couldn't send in time; send again",
-            Self::RecordingBehind(_) => "The Router cannot save session records right now",
+            Self::RecordingBehind(_) => RECORDING_BEHIND,
             Self::ConnectionLost => "the provider connection ended; reconnect and send again",
             Self::TurnEnded | Self::NamedSteerTurnChanged { .. } => {
                 "the turn you steered had already ended; send again"
@@ -261,18 +319,55 @@ impl RevokeReason {
     #[must_use]
     pub fn display_detail(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::EarlierOutcomeUnknown { operation } => format!("an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {operation}").into(),
-            Self::EarlierSendInFlight { operation } => earlier_send_in_flight_answer(operation).into(),
-            Self::RecordingBehind(reason) => format!(
-                "{} because {}. The session will accept prompts again when recording catches up.",
-                self.human_phrase(), reason.cause()
-            ).into(),
-            Self::RestoreDidNotActivate | Self::NotLoaded | Self::QueueCancelled | Self::QueueClosed | Self::QueueConnectionLost | Self::DeliveryEvidenceUnavailable | Self::SkillSelectionChanged | Self::SettingsUnresolved | Self::RunReplaced | Self::NamedSteerRunReplaced | Self::Cancelled | Self::Closed | Self::EnqueueExpired | Self::ConnectionLost | Self::TurnEnded | Self::NamedSteerTurnChanged { .. } | Self::NoActiveTurn | Self::ProviderSteerRefused | Self::ProviderSteerNeedsPrompt | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
+            Self::EarlierOutcomeUnknown { operation } => {
+                earlier_outcome_unknown_answer(operation).into()
+            }
+            Self::EarlierSendInFlight { operation } => {
+                earlier_send_in_flight_answer(operation).into()
+            }
+            Self::RecordingBehind(wait) => format!(
+                "{RECORDING_BEHIND} because {}{}. Send the prompt again when saving has caught up.",
+                wait.hold.cause(),
+                wait.behind_for()
+            )
+            .into(),
+            Self::BeingClosed
+            | Self::RestoreDidNotActivate
+            | Self::NotLoaded
+            | Self::QueueCancelled
+            | Self::QueueClosed
+            | Self::QueueConnectionLost
+            | Self::DeliveryEvidenceUnavailable
+            | Self::SkillSelectionChanged
+            | Self::SettingsUnresolved
+            | Self::RunReplaced
+            | Self::NamedSteerRunReplaced
+            | Self::Cancelled
+            | Self::Closed
+            | Self::EnqueueExpired
+            | Self::ConnectionLost
+            | Self::TurnEnded
+            | Self::NamedSteerTurnChanged { .. }
+            | Self::NoActiveTurn
+            | Self::ProviderSteerRefused
+            | Self::ProviderSteerNeedsPrompt
+            | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
         }
     }
 }
 
+/// Shared by admission and dispatch when a close of the session is under way.
+pub const BEING_CLOSED: &str = "not sent: the session is being closed";
+
 const EARLIER_SEND_IN_FLIGHT: &str = "an earlier send is still in flight";
+
+/// Shared by admission and dispatch when nobody there knows what the earlier work was. Only
+/// its record says what can settle it.
+pub fn earlier_outcome_unknown_answer(operation: impl std::fmt::Display) -> String {
+    format!(
+        "an earlier operation's outcome is unknown; `agent-collaboration conversation operation show --operation-id {operation}` says what it was; if it was a prompt, check the session, then run operation reconcile for {operation}"
+    )
+}
 
 /// Shared by admission and dispatch when an earlier operation holds the way.
 pub fn earlier_send_in_flight_answer(operations: impl std::fmt::Display) -> String {
@@ -452,7 +547,7 @@ impl RestoreFailure {
             Self::LocalPrerequisite { .. } => {
                 "retry the restore when the Router can prepare the session"
             }
-            Self::Closed => "load or resume the session again if still needed",
+            Self::Closed => "the session was closed; reopen it if it is still needed",
         }
     }
 }

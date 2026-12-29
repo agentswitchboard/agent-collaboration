@@ -113,6 +113,13 @@ pub trait EndpointDoorPoolPort: Send + Sync {
         model: Option<&'a str>,
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<CreateSeat<'a>>>;
+    fn fork_worker<'a>(
+        &'a self,
+        builder: DoorBuilder,
+        target: &'a SessionRef,
+        operation: &'a OperationId,
+        account: Option<Uuid>,
+    ) -> BoxFuture<'a, DoorResult<(Door, Option<DispatchLease>)>>;
     fn passive<'a>(
         &'a self,
         target: &'a SessionRef,
@@ -182,6 +189,7 @@ pub struct DoorBuilder {
     permit: Arc<crate::binding_dispatch_permit::BindingUncertainty>,
     sequence: Arc<AtomicU64>,
     modes: Arc<BindingSessionSetup>,
+    recover_forks: Arc<AttachDoorHook>,
 }
 impl DoorBuilder {
     pub fn build(&self, binding: ExternalProviderBinding) -> Door {
@@ -195,6 +203,7 @@ impl DoorBuilder {
             self.modes.clone(),
         );
         door.owners.install_binding_permit(self.permit.clone());
+        (self.recover_forks)(&door);
         door
     }
 }
@@ -237,6 +246,7 @@ test_visible! {
         pub requested_modes: Arc<BindingSessionSetup>,
         owner_sequence: Arc<AtomicU64>,
         topology: EndpointTopology,
+        recover_forks: Arc<AttachDoorHook>,
     }
 }
 impl EndpointEntry {
@@ -244,6 +254,7 @@ impl EndpointEntry {
         door: Door,
         owner_sequence: Arc<AtomicU64>,
         boot: Option<PoolBoot>,
+        recover_forks: Arc<AttachDoorHook>,
     ) -> Result<Self, &'static str> {
         let topology = match boot {
             Some(install) => EndpointTopology::Managed(install(door.clone())?),
@@ -257,6 +268,7 @@ impl EndpointEntry {
             requested_modes: door.session_setup.clone(),
             owner_sequence,
             topology,
+            recover_forks,
         })
     }
     /// An endpoint of managed accounts. It has no program of its own: each account's
@@ -264,12 +276,14 @@ impl EndpointEntry {
     pub(super) fn managed(
         identity: ProviderBindingIdentity,
         pool: Arc<dyn EndpointDoorPoolPort>,
+        recover_forks: Arc<AttachDoorHook>,
     ) -> Self {
         Self {
             identity,
             requested_modes: Arc::default(),
             owner_sequence: Arc::default(),
             topology: EndpointTopology::Managed(pool),
+            recover_forks,
         }
     }
     pub(super) fn install_boot(
@@ -398,6 +412,7 @@ impl SupervisorInner {
             permit: self.uncertainty.slot(&entry.identity.endpoint),
             sequence: entry.owner_sequence(),
             modes: entry.requested_modes.clone(),
+            recover_forks: entry.recover_forks.clone(),
         }
     }
 }

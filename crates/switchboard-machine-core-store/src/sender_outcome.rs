@@ -28,18 +28,8 @@ impl StoredSenderOutcome {
             (true, true) if self.outcome != previous.outcome => ContradictoryFinal,
             (true, _) => Keep,
             (false, true) => Replace,
-            (false, false) => {
-                if matches!(previous.outcome, MessageOutcome::DeliveryNotConfirmed)
-                    && matches!(
-                        self.outcome,
-                        MessageOutcome::DeliveredSeenNotConfirmed { .. }
-                    )
-                {
-                    Replace
-                } else {
-                    Keep
-                }
-            }
+            (false, false) if strength(self.outcome) > strength(previous.outcome) => Replace,
+            (false, false) => Keep,
         }
     }
 }
@@ -48,8 +38,23 @@ impl StoredSenderOutcome {
 fn is_final(outcome: MessageOutcome) -> bool {
     match outcome {
         MessageOutcome::Refused { .. } => true,
-        MessageOutcome::DeliveryNotConfirmed | MessageOutcome::DeliveredSeenNotConfirmed { .. } => {
-            false
-        }
+        MessageOutcome::DeliveryNotConfirmed
+        | MessageOutcome::DeliveredSeenNotConfirmed { .. }
+        | MessageOutcome::StillWaiting { .. } => false,
     }
 }
+
+/// How much an outcome settles. A message that still waits has not ended, so
+/// every ending is stronger, whichever arrives first.
+fn strength(outcome: MessageOutcome) -> u8 {
+    match outcome {
+        MessageOutcome::StillWaiting { .. } => 0,
+        MessageOutcome::DeliveryNotConfirmed => 1,
+        MessageOutcome::DeliveredSeenNotConfirmed { .. } => 2,
+        MessageOutcome::Refused { .. } => 3,
+    }
+}
+
+#[cfg(test)]
+#[path = "sender_outcome_test.rs"]
+mod tests;

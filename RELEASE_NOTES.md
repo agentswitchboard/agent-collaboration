@@ -1,5 +1,222 @@
 # Release Notes
 
+## 0.1.280
+
+**Local sockets check their caller**
+
+- **The Router's local sockets answer only its own signed programs.** Commands of the installed programs work as before, without a setting, also when an upgrade replaces a program while it runs. Another program is told why it is refused, where the socket has room for an answer.
+- On the address that other devices reach, a request needs a valid ticket of a person.
+- **`codex --remote` started by hand onto the socket of a Claude or Cursor session no longer connects.**
+- **Commands that somebody built without our signature are refused on macOS,** also by a Router built the same way. Debug builds signed as in `AGENTS.md` work with a debug Router.
+
+**Restarts**
+
+- `host restart` and `host router restart` start only a signed `codex-router`. The file is checked before anything stops and again right before the start.
+- If the new file is refused, the Router that ran before comes back and goes on writing its log. If no signed file is there, for instance in the middle of an upgrade, it tries again for 30 seconds. After that the message names the command that brings it back.
+- `host restart`, `host router restart` and `host stop` show the reason of a refusal at once. An older command line may still say "Broken pipe" or wait 40 seconds.
+
+**Known limits:** on Linux the check is "same user", as before. While the Codex app-server comes back after a refused restart, `host status` can answer up to about 20 seconds late.
+
+## 0.1.279
+
+**Codex sessions can ask**
+
+- **A Codex session that needs permission asks its parent, and waits for the answer.** Commands, file changes, wider permissions, tools of other servers, questions and forms arrive with the parent's other approvals, whole and not shortened. Before, the Router refused each one and the turn ended without a word.
+- A "no" goes back to Codex and its turn goes on. When nobody answers, Codex hears that the request failed, not that a person refused. Codex's two permanent permissions are not offered.
+- Known limit: a request that Codex reserves for a human is refused by Codex itself.
+
+**Answers and prompts that were lost**
+
+- **Claude's own answers.** When a command that Claude left in the background ends and Claude answers by itself, that answer is now saved and shown. Before, it was lost. An answer that was cut off this way earlier shows after the first start of this version.
+- **Slow saving.** A prompt that waits in a session's line is no longer dropped when the disk is slow, busy or full. It keeps its place, says why it waits, and is sent when saving has caught up.
+- `conversation prompt --new --effort` sends its first prompt again. Before, the session was created and the prompt refused.
+- A prompt that was waiting when its session is closed now always says that the session was closed.
+- A steer that makes the agent start a new turn is reported as that, with the turn's ID, and no longer as a finished turn.
+
+**Helpers**
+
+- A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit, failed or was cut off. The message says how to go on. (#747)
+- When the Router stops or crashes while a helper works, the session that started it is told once the Router runs again.
+- **Known limits:** a session on another Mac than its helper is not told yet; a Codex helper is reported for prompts and schedules of the Router only.
+
+**Messages and the board**
+
+- **A direct message waits seven days for its recipient** instead of 15 minutes. If it still waits after 15 minutes, the sender is told once, with the reason and the time at which it ends.
+- Posting to an open thread joins it in the same step.
+
+**Damaged records**
+
+- One damaged entry in a session's history no longer keeps the Router from starting or hides the rest of the page. It is shown as "This part could not be read." and stays as it is stored.
+- A turn whose reply text could not be captured says so. It no longer looks like an empty answer.
+
+**Commands and the terminal client**
+
+- A command that only reads the account store waits for a short lock instead of failing with "database is locked".
+- The terminal client can send a large picture in a few seconds.
+
+**Order: Central first, then the Macs at once.** Until a Mac is updated, a message to it waits 15 minutes at most, and as a sender it reads "not delivered" after 15 minutes although the message still waits. **There is no way back without a copy:** an older Router does not open the changed store of outgoing messages. If you want one, stop the Router first and copy its databases together with any `-wal` and `-shm` files.
+
+## 0.1.278
+
+**Prompts to open sessions**
+
+- **One prompt is enough.** After a session was reopened or the Router restarted, a prompt was refused with "not loaded" until the caller loaded the session. Now the prompt waits, the session is loaded once with its own folder and access, and the prompt is sent.
+- Several prompts wait for the same load and keep their order. A waiting prompt can be cancelled. If the load fails or the session is closed, the prompt is not sent and the reason is given.
+- An explicit load or resume that meets a running load gets the result of that load.
+- A prompt that meets a close is told that the session is closed, not that it is busy.
+- Steering a session without a running turn still loads nothing.
+
+**Antigravity sessions that the Router starts**
+
+- **They have the Router's tools once.** If you had added the Router's tools to your own Antigravity settings, a session that the Router started had each of them twice.
+- Your own chats in Antigravity, Claude Code and Codex keep their tools, and your settings are not changed.
+
+**Sessions on your other Mac**
+
+- A session can start a helper or a normal session on another of your enrolled Macs in the same workspace, prompt it, close it and open it again, with Claude Code, Codex, Cursor and Antigravity. (#759)
+- An answer that is lost on the way is not sent twice: the same call with the same ID gets its result once the Macs are connected again. (#759)
+- Full access cannot be started on another Mac, and between workspaces you can send messages but not start or control sessions. (#759)
+- **Order:** Central first, then the Macs. A Mac on an older version refuses these calls instead of doing something else. (#759)
+
+## 0.1.276
+
+**Codex sessions that the Router starts**
+
+- **They keep the Router's tools.** Codex drops a session a minute after nobody is connected to it. Until now the next prompt loaded it without the Router's tools, so a helper on Codex could no longer send messages, use the board or read sessions after its first answer.
+- They have the tools from the first prompt on, also when they take a moment to start. If the tools cannot start, the session is refused with the reason instead of going on without them.
+- Looking at a session no longer loads it without its tools.
+- Your own Codex chats are not changed.
+
+## 0.1.275
+
+**No limit on open approvals**
+
+- There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
+- When a session ends, or when a stopped Router starts again, all of its open requests end, however many there are. (#745)
+
+**Approvals, messages, wakes and schedules**
+
+- A session that this Mac knows is no longer refused because another program's list of sessions cannot be read. Before, without a running Codex app-server or with one unreadable record in Claude's folder, every session was told "This Mac could not verify that the reported session exists": it could not answer an approval, and messages to it were put off. (#754)
+- A message or a wake asks only the program that the session belongs to, when that program is saved on this Mac. A fault in one program no longer stops the sessions of another. (#754)
+- The log names the list that cannot be read, once, and says when it can be read again. (#754)
+- **Known limits:** while the Codex app-server hangs, each call waits 10 seconds and then goes on, and messages and wakes arrive, but can be some minutes late. While the record of a running Claude program cannot be read, a sleeping Claude session is not woken, because it could be that program; the Router tries again for up to an hour. A session without a saved program gets no notice while Codex hangs. (#754)
+
+**Install Central first, then the Macs.** For the limit, whichever side is older still refuses the 257th request; the rest is only for the Macs. Nothing stored changes. The order of installation of 0.1.259 still holds. To go back, install the version before.
+
+## 0.1.274
+
+**Before you install**
+
+- **Keep a copy of `credentials.sqlite`** from the Router's folder. This version adds a table to it, and an older Router does not open the file any more. Going back needs that copy; chats that you admit after it was made are not in it.
+- **If your settings already have `rex_fallback.enabled`,** the Router starts to use it now. Until this version it had no effect.
+
+**Messages in chats that run in Rex**
+
+- When a message or an approval waits for a chat in a Rex terminal and no other way reaches it, the Router types one line into the chat's pane, and the chat reads its inbox. It works for Claude, Codex, Antigravity and Cursor, also in a pane that you do not look at. It is off unless you switch it on.
+- **Only into a chat that rests.** While a program works, nothing is typed; the message is told when the turn has ended. After `/clear` or `/resume` in Claude, a line for the earlier chat is not typed into the new one.
+- **What you have half written is never touched.** The Router looks at the input line in every pane right before. Text of yours, an open question, a menu, a shell or a screen that it does not know: then it types nothing. In the last tenth of a second a key can still slip in between; Rex cannot prevent that.
+- The Router remembers a chat's pane over its own restart and over an update of the program. The pane comes back by itself when the chat runs an `agent-collaboration` command.
+- `codex-router session admit` says whether the chat's pane is known, and why not. `codex-router doctor` lists the chats in Rex with the last try.
+- It needs Rex 1.0.2 or later.
+
+## 0.1.273
+
+**For the terminal client**
+
+- The client can start a session on this Mac and gets the agents, models and recent folders to choose from. (#730)
+- It can show and change the model, effort and mode of a session, and list its skills and commands. Full access can not be reached this way.
+- It can send pictures and PDFs with a prompt. A file may have up to 768 KiB for now. The Router keeps it only until the prompt has been handed over.
+- It can find files in the folder of a session.
+
+**Stored data** gets new tables when the Router starts; nothing is removed.
+
+## 0.1.272
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
+## 0.1.271
+
+**Sessions**
+
+- The terminal client can now copy, compact, close, reopen and archive a session through the same call that sends a prompt. (#669)
+- A copy also works from a closed and from an archived session. The original is neither loaded nor changed.
+- A closed or archived session stays that way after a restart of the Router. An archived one can still be read and copied; everything else is refused with the reason.
+- After a reopen nothing starts by itself: prompts that waited go on when a person resumes them.
+
+**Stored data** gets new columns when the Router starts; nothing is removed.
+
+## 0.1.270
+
+- A session that could not be started no longer blocks later starts of the same program. Before, one refused start of Cursor held back every other one until Cursor's program was started again. This also holds for refused starts that an older version has stored.
+- When Cursor does not trust a folder yet, the answer says so and what to do: open the folder once in Cursor's own terminal program and trust it, then start the session again.
+- When a message has to wait because the end of earlier work on the session is unknown, the answer advises a reconcile only where that helps, and otherwise says what does.
+- When a session cannot be started on another Mac, the answer names the program and where to look there.
+
+## 0.1.269
+
+**The skill comes with the Router**
+
+- At each start the Router puts its skill `agent-collaboration` into Claude, Codex, Antigravity and Cursor, where you use them. Its text always fits the installed version. No plugin is needed for it.
+- A skill of this name that you wrote or changed stays as it is. `agent-collaboration skill status` and `codex-router doctor` show what stands where. `agent-collaboration skill remove` takes ours out, also for later updates; `skill setup` puts it in again.
+- The skill says now that a helper can start helpers of its own, one level further down.
+- If you have the plugin `sunstack-workflow-v2`, its own copy of this skill still shows up beside this one in Claude, until that plugin drops it.
+- Chats that are open keep the text that they have read.
+
+**No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
+## 0.1.268
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed, and a Codex thread that Codex has not loaded, cannot be started by the Router; open it again to answer. (#743)
+- When the Lead cannot be loaded at once, the Router tries again for up to an hour. (#743)
+- A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
+
+**Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
+
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.262
+
+**The Router's tools in sessions that the Router starts**
+
+- A Claude or Codex session that the Router starts sees the Router's tools once. Before, a session on a Mac whose own settings list the same servers saw them twice. The second set does not carry the session's proof, so its calls were refused with `authenticationRequired`. Your settings are only read; a server of your own under one of these names stays.
+- What you set for these servers in Codex, such as switched-off tools, also holds in such a session.
+- When a session still calls the wrong set, for example in Cursor or Antigravity, the refusal names the server to use.
+- The skill text says which names to use: `router-session`, `router-coordination` and `router-workspace` in a session that the Router started, the `agent-router-` names in a chat that you opened.
+- **Known limit:** a Codex session that has to be loaded again, for example after its Codex server restarted, gets only the set of your settings, as before.
+
+**No change** at Central or in stored data; to go back, install the version before.
+
+## 0.1.259
+
+**Before you install**
+
+- **Central and the website first, then the Macs.** An older Central closes the connection of a Router of this version when an agent asks for permission. An older website cannot show its list of approvals while that list holds a request from this version. (#734)
+- **Central cannot go back** below this version once it has stored such a request. (#734)
+
+**Approvals**
+
+- An approval shows the whole request. When an agent asks for permission to use a tool, you and an agent that approves get everything that decides what will run: the full input, every proposed change, texts and places. Before, long commands were cut and many arguments were left out. (#734)
+- A request over about 1 MB is put to nobody. It does not run, and the agent is told its size and to split it. (#734)
+- An agent can ask longer questions: labels and texts have no fixed limit of their own any more, and a question can have up to 255 fields, each with up to 255 choices. In all it can have up to about 900 KB, and its answer up to 128 KB. (#734)
+- An agent on a Mac with an older version gets a short notice in place of the request. It can decline it or pass it on, but not allow it. On such a Mac, `codex-router central approvals` cannot show the request until you update. (#734)
+
 ## 0.1.258
 
 **The Router's tools in chats you open yourself**

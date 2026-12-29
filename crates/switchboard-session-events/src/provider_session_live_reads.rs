@@ -25,6 +25,7 @@ pub trait TypedItemsFollowPort: Send + Sync {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LiveSessionOverlay {
     pub state: SessionState,
+    pub waiting_approval: bool,
     pub updated_at_seconds: Option<i64>,
     pub preview: String,
     pub name: Option<String>,
@@ -33,9 +34,22 @@ pub struct LiveSessionOverlay {
 }
 
 impl SessionHistory {
+    pub(super) fn clear_inactive_waits(&mut self, state: &SessionState) {
+        if matches!(
+            state,
+            SessionState::Closed | SessionState::Archived | SessionState::Unloaded
+        ) {
+            self.open_approval_waits.clear();
+        }
+    }
+    fn waiting_approval(&self) -> bool {
+        matches!(self.state, SessionState::Running | SessionState::Idle)
+            && !self.open_approval_waits.is_empty()
+    }
     fn overlay(&self) -> LiveSessionOverlay {
         LiveSessionOverlay {
             state: self.state.clone(),
+            waiting_approval: self.waiting_approval(),
             updated_at_seconds: self.inventory_metadata.latest_activity_at_seconds(),
             preview: self.inventory_metadata.preview().to_owned(),
             name: self.inventory_metadata.name().map(str::to_owned),
@@ -57,6 +71,25 @@ impl SessionHistory {
 // These operations project memory only. External readers must first pass the
 // visibility checks in the service that combines saved rows and live history.
 impl ProviderSessionEventHub {
+    pub async fn mark_approval_wait_opened(&self, session: &SessionRef, private_ref: String) {
+        if let Ok(history) = self.loaded_history(session).await {
+            let mut history = history.lock().await;
+            if !history.saved_inactive() {
+                history.open_approval_waits.insert(private_ref);
+            }
+        }
+    }
+    pub async fn mark_approval_wait_closed(&self, session: &SessionRef, private_ref: &str) {
+        if let Ok(history) = self.loaded_history(session).await {
+            history.lock().await.open_approval_waits.remove(private_ref);
+        }
+    }
+    pub async fn is_waiting_approval(&self, session: &SessionRef) -> bool {
+        match self.loaded_history(session).await {
+            Ok(history) => history.lock().await.waiting_approval(),
+            Err(_) => false,
+        }
+    }
     #[cfg(feature = "test-support")]
     pub async fn typed_subscriber_count_for_test(&self, session: &SessionRef) -> usize {
         let Ok(history) = self.loaded_history(session).await else {

@@ -1,7 +1,7 @@
 import { createInterface, type Interface } from "node:readline";
 import { once } from "node:events";
 import { createConnection } from "node:net";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, renameSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { decode, objectSchema } from "../exact-json.ts";
 
@@ -9,6 +9,12 @@ export { evidenceJson as wireJson } from "../evidence-json.ts";
 import { evidenceJson as wireJson } from "../evidence-json.ts";
 
 export { containsJsonSubset as containsExpected } from "../json-comparison.ts";
+
+/** Replaces the receipt whole: a test reads it at any time, so it is never there half written. */
+export function writeReceipt(path: string, received: unknown): void {
+  writeFileSync(`${path}.part`, wireJson(received));
+  renameSync(`${path}.part`, path);
+}
 
 /** Which way a captured line crossed, from the fixture agent's side. */
 export type WireCaptureDirection = "received" | "sent";

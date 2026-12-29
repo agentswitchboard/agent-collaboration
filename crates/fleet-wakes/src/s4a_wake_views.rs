@@ -42,7 +42,7 @@ pub(crate) fn delivery_state(view: DeliveryView) -> WakeDeliveryState {
         DeliveryView::Dispatching => WakeDeliveryState::Dispatching,
         DeliveryView::Uncertain => WakeDeliveryState::Uncertain,
         DeliveryView::Accepted => WakeDeliveryState::Accepted,
-        DeliveryView::NotDelivered => WakeDeliveryState::NotDelivered,
+        DeliveryView::NotDelivered { .. } => WakeDeliveryState::NotDelivered,
         DeliveryView::DiscardedPossiblyDelivered => WakeDeliveryState::DiscardedPossiblyDelivered,
     }
 }
@@ -72,6 +72,7 @@ pub(crate) fn summary(record: &WakeRecord) -> WakeSummaryView {
             occurrence_id: link.occurrence_id.clone(),
             covered_through_at: link.covered_through_at,
             state: delivery_state(link.view),
+            failure_reason: link.view.failure_reason(),
         }),
         latest_change_id: record.latest_change_id.clone(),
     }
@@ -90,6 +91,7 @@ pub(crate) fn delivery(record: &DeliveryRecord) -> WakeDeliveryView {
         occurrence_id: handoff.origin.occurrence_id.clone(),
         covered_through_at: record.covered_through_at,
         state: delivery_state(state.wake_view()),
+        failure_reason: state.wake_view().failure_reason(),
     }
 }
 

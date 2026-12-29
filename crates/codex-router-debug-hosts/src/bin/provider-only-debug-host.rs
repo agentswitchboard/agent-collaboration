@@ -179,7 +179,23 @@ async fn serve_provider_only(
     instance
         .clear_stale_endpoint_sockets(&service_directory)
         .await?;
-    let mut runtime = CollaborationRuntime::start_with_external_providers(
+    let own_program_policy = {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        {
+            let mut pins = Vec::new();
+            if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            ) {
+                pins.push(self_pin);
+            }
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+        }
+        #[cfg(not(all(target_os = "macos", debug_assertions)))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    };
+    let mut runtime = CollaborationRuntime::start_with_external_providers_and_policy(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
             owner_human_id: None,
@@ -192,6 +208,7 @@ async fn serve_provider_only(
             remote_control_server_name: None,
         },
         vec![ExternalProviderStartup::Launch(provider)],
+        own_program_policy,
     )
     .await?;
     // Provider retention uses the clock the Host already composed.

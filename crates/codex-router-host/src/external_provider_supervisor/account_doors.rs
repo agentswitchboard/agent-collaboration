@@ -7,7 +7,7 @@ use super::{
     SessionRef, failure,
 };
 use codex_router_antigravity_pool::{
-    AccountSlotTable, AntigravityAccountPool, DispatchLease, DoorEpoch, ModelFamily, PoolError,
+    AccountSlotTable, AntigravityAccountPool, DispatchLease, ModelFamily, PoolError,
 };
 use futures_util::future::BoxFuture;
 use std::sync::{
@@ -99,37 +99,6 @@ impl ManagedDoors {
         };
         pool.install_boot(door, profile)?;
         Ok(pool)
-    }
-    pub(super) fn install_boot(
-        &self,
-        door: Door,
-        profile: &ProfileLaunch,
-    ) -> Result<(), &'static str> {
-        let EndpointTopology::MultiAccount {
-            pool,
-            table,
-            exit_watchers,
-            ..
-        } = &self.topology
-        else {
-            return Err("external provider endpoint binding must be unique");
-        };
-        if !Arc::ptr_eq(&profile.pool, pool) {
-            return Err("account does not belong to this provider endpoint");
-        }
-        let id = profile.id;
-        let epoch = table
-            .install_boot(id, profile.revision, door.clone())
-            .map_err(|_| "invalid account slot")?;
-        self.saves.register(&door);
-        watch_door_exit(
-            exit_watchers,
-            Arc::downgrade(table),
-            id,
-            epoch,
-            door.retirement.clone(),
-        );
-        Ok(())
     }
     pub(super) fn pool(&self) -> Option<&Arc<AntigravityAccountPool>> {
         match &self.topology {
@@ -238,28 +207,8 @@ impl ManagedDoors {
     }
 }
 
-fn watch_door_exit(
-    watchers: &TaskTracker,
-    table: std::sync::Weak<DoorTable>,
-    id: Uuid,
-    epoch: DoorEpoch,
-    retirement: CancellationToken,
-) {
-    let on_exit = move || {
-        if let Some(table) = table.upgrade() {
-            table.on_exit(id, epoch);
-        }
-    };
-    // An already-exited child must be fenced before the starter can publish it.
-    if retirement.is_cancelled() {
-        on_exit();
-    } else {
-        watchers.spawn(async move {
-            retirement.cancelled().await;
-            on_exit();
-        });
-    }
-}
+#[path = "account_door_startup.rs"]
+mod account_door_startup;
 
 impl ManagedDoors {
     /// The older pool's account of a session. A managed account is not one of these.
@@ -270,45 +219,6 @@ impl ManagedDoors {
         self.pool()?
             .pin(&String::from(target.session_id.clone()))
             .ok()
-    }
-    async fn account_door(
-        &self,
-        builder: DoorBuilder,
-        id: Uuid,
-        lease: &DispatchLease,
-    ) -> Result<Door, PoolError> {
-        let EndpointTopology::MultiAccount {
-            pool,
-            table,
-            starter,
-            exit_watchers,
-            ..
-        } = &self.topology
-        else {
-            return Err(PoolError::Unavailable);
-        };
-        let weak = Arc::downgrade(table);
-        let watchers = exit_watchers.clone();
-        let profile = ProfileLaunch {
-            pool: pool.clone(),
-            id,
-            revision: lease.revision,
-            starter: starter.clone(),
-        };
-        let identity = builder.identity.clone();
-        let approvals = self.approvals.clone();
-        let saves = self.saves.clone();
-        table
-            .ensure_door_for_revision(id, lease, move |epoch| async move {
-                let started = profile.starter.start_account_door(id, epoch).await?;
-                let mut binding = started(identity);
-                watch_door_exit(&watchers, weak, id, epoch, binding.retirement.clone());
-                binding.profile = Some(profile);
-                let door = builder.build(binding.into_controller(approvals, None));
-                saves.register(&door);
-                Ok(door)
-            })
-            .await
     }
 }
 
@@ -356,7 +266,10 @@ impl EndpointDoorPoolPort for ManagedDoors {
         Box::pin(async move {
             if let Some(pool) = self.pool() {
                 let guard = pool
-                    .select_and_reserve(ModelFamily::for_model(model))
+                    .select_and_reserve_waiting(
+                        ModelFamily::for_model(model),
+                        codex_router_antigravity_pool::DEFAULT_CREATE_WAIT_BUDGET,
+                    )
                     .await
                     .map_err(|e| pool_failure(e, operation, None))?;
                 let reserved = Arc::new(crate::session_authority_adapters::PoolReservation(guard));
@@ -413,6 +326,44 @@ impl EndpointDoorPoolPort for ManagedDoors {
                     }),
                 })
             }
+        })
+    }
+    fn fork_worker<'a>(
+        &'a self,
+        builder: DoorBuilder,
+        target: &'a SessionRef,
+        operation: &'a OperationId,
+        account: Option<Uuid>,
+    ) -> BoxFuture<'a, DoorResult<(Door, Option<ports::DispatchLease>)>> {
+        Box::pin(async move {
+            if let Some(topology) = self.managed_topology() {
+                let refusal = |error| managed_failure(&error, operation, target);
+                let session = topology.session(target).map_err(refusal)?;
+                let spawner = Arc::new(ManagedSpawner {
+                    builder,
+                    topology: topology.clone(),
+                    approvals: self.approvals.clone(),
+                });
+                let (door, guard) = topology
+                    .pool
+                    .fork_worker(&session, spawner)
+                    .await
+                    .map_err(refusal)?;
+                let lease = Box::new(ForkLease { _guard: guard }) as ports::DispatchLease;
+                return Ok((door.0, Some(lease)));
+            }
+            let refusal = |error| pool_failure(error, operation, Some(target.clone()));
+            let id = account.ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let pool = self.pool().ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let lease = pool.dispatch_lease(id).await.map_err(refusal)?;
+            let door = self
+                .account_door(builder, id, &lease)
+                .await
+                .map_err(refusal)?;
+            Ok((
+                door,
+                Some(Box::new(Lease { _lease: lease }) as ports::DispatchLease),
+            ))
         })
     }
     fn passive<'a>(
@@ -617,6 +568,11 @@ impl EndpointDoorPoolPort for ManagedDoors {
         }
     }
 }
+struct ForkLease {
+    _guard:
+        switchboard_account_controller::ForkWork<switchboard_account_controller::ReservationGuard>,
+}
+impl ports::DispatchLeaseHandle for ForkLease {}
 pub(crate) struct Lease {
     pub(crate) _lease: DispatchLease,
 }

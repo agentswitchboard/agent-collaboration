@@ -37,7 +37,7 @@ const fn parent_profile(access: RouterAccess) -> &'static str {
 
 /// The profile one Router session selects: its access and every root it may write
 /// beyond what the parent profile already grants.
-pub(super) struct RouterSessionProfile {
+pub(crate) struct RouterSessionProfile {
     access: RouterAccess,
     /// The session's scratch folder as native sees it; also its shell `TMPDIR`.
     scratch: String,
@@ -167,7 +167,7 @@ async fn scratch_root_for_native(scratch: &Path) -> PathBuf {
 
 impl RouterSessionProfile {
     /// Resolves the profile for a session against the host's home and temporary directories.
-    pub(super) async fn for_session(
+    pub(crate) async fn for_session(
         access: RouterAccess,
         cwd: &Path,
         scratch: &Path,
@@ -209,12 +209,12 @@ impl RouterSessionProfile {
         }
     }
 
-    pub(super) const fn name(&self) -> &'static str {
+    pub(crate) const fn name(&self) -> &'static str {
         profile_name(self.access)
     }
 
     /// Native `config` entries selecting this profile on start, fork or resume.
-    pub(super) fn native_config(&self) -> Map<String, Value> {
+    pub(crate) fn native_config(&self) -> Map<String, Value> {
         let profile = self.name();
         let filesystem = self
             .writable_roots

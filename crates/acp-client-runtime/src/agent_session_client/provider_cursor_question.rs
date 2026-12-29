@@ -10,7 +10,10 @@ use session_event_model::{
     QuestionResponse,
 };
 
-use super::OwnerApprovalBindings;
+use super::{
+    OwnerApprovalBindings,
+    managed_refusal_reason::{CustodyFallthrough, refine_managed_refusal},
+};
 use crate::{AcpRequestPayloads, AcpRequestPolicy, owner_callback_routing::OwnerCallbackRouting};
 
 #[derive(Deserialize)]
@@ -42,6 +45,7 @@ pub(super) struct ProviderCursorQuestionHandler<P: AcpRequestPayloads> {
     approval_bindings: OwnerApprovalBindings<P>,
     request_policy: Arc<AcpRequestPolicy<P>>,
     callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+    no_answer_carriers: crate::approval_bridge::NoAnswerCarriers,
 }
 
 impl<P: AcpRequestPayloads> ProviderCursorQuestionHandler<P> {
@@ -50,12 +54,14 @@ impl<P: AcpRequestPayloads> ProviderCursorQuestionHandler<P> {
         approval_bindings: OwnerApprovalBindings<P>,
         request_policy: Arc<AcpRequestPolicy<P>>,
         callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+        no_answer_carriers: crate::approval_bridge::NoAnswerCarriers,
     ) -> Self {
         Self {
             tool_registry,
             approval_bindings,
             request_policy,
             callback_claims,
+            no_answer_carriers,
         }
     }
 
@@ -232,69 +238,148 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
         };
         let port = Arc::clone(&self.request_policy);
         let request_cancellation = responder.cancellation();
-        let (responder, response_guard) = if let Some(custody_scope) =
-            self.approval_bindings.approval_custody()
-            && let Some(admitted_turn) = context.turn
-            && let Ok(wire) = serde_json::from_value::<crate::approval_bridge::CursorAskQuestionWire>(
-                request.params().clone(),
-            )
-            && let Ok((offer, table)) =
-                crate::approval_bridge::translate_cursor_question_request(&wire)
-        {
-            let sdk_id = responder.id().clone();
-            let is_batch = self.callback_claims.is_batch_request(&sdk_id);
-            match custody_scope.admit_translated_ask(
-                crate::approval_bridge::AdmittedAskScope {
-                    provider_session_id: session_id.clone(),
-                    incarnation: context.incarnation,
-                    generation: context.generation,
-                    turn: admitted_turn,
-                    tool_call: switchboard_approval_ports::ApprovalToolCallId::from_agent(
-                        &wire.tool_call_id,
-                    ),
-                    sdk_id,
-                    callback_claims: Arc::clone(&self.callback_claims),
-                    is_batch,
-                },
-                offer,
-                crate::approval_bridge::PendingAgentResponder::CursorQuestion { responder, table },
-                response_guard,
-                request_cancellation.clone(),
-                &connection,
-            ) {
-                Ok(_wait_id) => return Ok(Handled::Yes),
-                Err(returned) => match *returned {
-                    crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
-                        responder:
-                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+        let (custody_translated, mut fallthrough) =
+            match (self.approval_bindings.approval_custody(), context.turn) {
+                (None, _) => (None, Some(CustodyFallthrough::NoApprovalCustody)),
+                (Some(_), None) => (None, Some(CustodyFallthrough::NoPromptTurn)),
+                (Some(custody_scope), Some(admitted_turn)) => {
+                    let wire = serde_json::from_value::<
+                        crate::approval_bridge::CursorAskQuestionWire,
+                    >(request.params().clone());
+                    let title = cursor.title.as_deref().unwrap_or("Answer questions");
+                    match wire {
+                        Ok(wire) => {
+                            match crate::approval_bridge::translate_cursor_question_request(&wire) {
+                                Ok((offer, table)) => (
+                                    Some((custody_scope, admitted_turn, wire, offer, table)),
+                                    None,
+                                ),
+                                Err(uncarriable) => {
+                                    let ask = crate::approval_bridge::OpenAsk::new(
+                                        crate::approval_bridge::AskingRun {
+                                            provider_session_id: session_id,
+                                            incarnation: context.incarnation,
+                                            generation: context.generation,
+                                        },
+                                        crate::UnansweredAskKind::Question,
+                                        title,
+                                        self.no_answer_carriers,
+                                        custody_scope.unanswered_ask_sink(),
+                                    );
+                                    match uncarriable {
+                                        switchboard_approval_ports::UncarriableAsk::TooLarge {
+                                            bytes,
+                                            maximum,
+                                        } => ask.finish_too_large(
+                                            bytes,
+                                            maximum,
+                                            responder,
+                                            response_guard,
+                                            &self.callback_claims,
+                                            || json!({"outcome":{"outcome":"cancelled"}}),
+                                        )?,
+                                        other => ask.finish_unshowable(
+                                            &other,
+                                            responder,
+                                            response_guard,
+                                            &self.callback_claims,
+                                            || json!({"outcome":{"outcome":"cancelled"}}),
+                                        )?,
+                                    }
+                                    return Ok(Handled::Yes);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            let ask = crate::approval_bridge::OpenAsk::new(
+                                crate::approval_bridge::AskingRun {
+                                    provider_session_id: session_id,
+                                    incarnation: context.incarnation,
+                                    generation: context.generation,
+                                },
+                                crate::UnansweredAskKind::Question,
+                                title,
+                                self.no_answer_carriers,
+                                custody_scope.unanswered_ask_sink(),
+                            );
+                            ask.finish_unshowable(
+                                &switchboard_approval_ports::UncarriableAsk::InvalidOffer(
+                                    switchboard_approval_ports::UncarriableShape::UnsupportedShape,
+                                ),
                                 responder,
-                                ..
-                            },
-                        response_guard,
-                    } => {
-                        let result = responder.respond(json!({"outcome":{"outcome":"cancelled"}}));
-                        drop(response_guard);
-                        result?;
-                        return Ok(Handled::Yes);
+                                response_guard,
+                                &self.callback_claims,
+                                || json!({"outcome":{"outcome":"cancelled"}}),
+                            )?;
+                            return Ok(Handled::Yes);
+                        }
                     }
-                    crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => {
-                        return Ok(Handled::Yes);
-                    }
-                    crate::approval_bridge::AdmitTranslatedAskError::Unbound {
-                        responder:
-                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
-                                responder,
-                                ..
-                            },
-                        response_guard,
-                    } => (responder, response_guard),
-                    _ => return Ok(Handled::Yes),
-                },
-            }
-        } else {
-            (responder, response_guard)
-        };
-        if let Some(refusal) = context.managed_refusal(port.as_ref()) {
+                }
+            };
+        let (responder, response_guard) =
+            if let Some((custody_scope, admitted_turn, wire, offer, table)) = custody_translated {
+                let sdk_id = responder.id().clone();
+                let is_batch = self.callback_claims.is_batch_request(&sdk_id);
+                match custody_scope.admit_translated_ask(
+                    crate::approval_bridge::AdmittedAskScope {
+                        provider_session_id: session_id.clone(),
+                        incarnation: context.incarnation,
+                        generation: context.generation,
+                        turn: admitted_turn,
+                        tool_call: switchboard_approval_ports::ApprovalToolCallId::from_agent(
+                            &wire.tool_call_id,
+                        ),
+                        sdk_id,
+                        callback_claims: Arc::clone(&self.callback_claims),
+                        is_batch,
+                    },
+                    offer,
+                    crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                        responder,
+                        table,
+                    },
+                    response_guard,
+                    request_cancellation.clone(),
+                    &connection,
+                ) {
+                    Ok(_wait_id) => return Ok(Handled::Yes),
+                    Err(returned) => match *returned {
+                        crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                            responder:
+                                crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                                    responder,
+                                    ..
+                                },
+                            response_guard,
+                        } => {
+                            let result =
+                                responder.respond(json!({"outcome":{"outcome":"cancelled"}}));
+                            drop(response_guard);
+                            result?;
+                            return Ok(Handled::Yes);
+                        }
+                        crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => {
+                            return Ok(Handled::Yes);
+                        }
+                        crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                            responder:
+                                crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                                    responder,
+                                    ..
+                                },
+                            response_guard,
+                        } => {
+                            fallthrough = Some(CustodyFallthrough::SessionUnbound);
+                            (responder, response_guard)
+                        }
+                        _ => return Ok(Handled::Yes),
+                    },
+                }
+            } else {
+                (responder, response_guard)
+            };
+        if let Some(policy_refusal) = context.managed_refusal(port.as_ref()) {
+            let refusal = refine_managed_refusal(policy_refusal, fallthrough);
             let claims = Arc::clone(&self.callback_claims);
             self.approval_bindings
                 .spawn_callback(&connection, async move {

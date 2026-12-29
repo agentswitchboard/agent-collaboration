@@ -56,7 +56,7 @@ async fn model_catalog_wait_does_not_block_other_native_requests()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .map_err(std::io::Error::other)
     });

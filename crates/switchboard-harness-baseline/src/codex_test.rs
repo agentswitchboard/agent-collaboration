@@ -122,7 +122,7 @@ enabled = false
             "tools": {"endpoints_list": {"approval_mode": "approve"}}
         },
         "agent-router-coordination": {"url": url("coordination"), "enabled": false},
-        "router-coordination": {"default_tools_approval_mode": "approve", "enabled": false},
+        "router-coordination": {"default_tools_approval_mode": "approve"},
         "agent-router-workspace": {"url": url("workspace"), "enabled": false},
         "router-workspace": {"default_tools_approval_mode": "approve"}
     });

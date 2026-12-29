@@ -1,5 +1,5 @@
 //! Public message tool inputs and results shared by the CLI, MCP, and application.
-use std::{future::Future, pin::Pin};
+use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,18 @@ pub trait MessageUnitPort: Send + Sync {
         write: DirectMessageWrite,
     ) -> MessageOperationFuture<'call, MessageSendOutcome>;
 
+    /// Submits a Router-authored direct message in `sender`'s name without active-caller
+    /// admission and with `notify_sender = 0` so its outbox outcomes are logged rather than
+    /// injected back into `sender`.
+    fn submit_silent<'call>(
+        &'call self,
+        sender: &'call SessionRef,
+        write: DirectMessageWrite,
+    ) -> MessageOperationFuture<'call, MessageSendOutcome> {
+        let _ = (sender, write);
+        Box::pin(std::future::ready(Err(MessageToolRefusal::NoMessageLink)))
+    }
+
     fn request_status<'call>(
         &'call self,
         caller: &'call AdmittedLocalSession,
@@ -244,6 +256,8 @@ pub struct MessageInboxArguments {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageInboxPage {
     pub messages: Vec<MessageRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_senders: BTreeMap<MessageId, workspace_model::ResolvedSender>,
 }
 
 /// A validated inbox read. Exact links carry the machine that issued them.

@@ -127,6 +127,13 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
                 "holdReport": root.join(HELD_REPORT),
             }),
         ),
+        Agent::HoldsLoads => (
+            "claude-usage-agent.ts",
+            serde_json::json!({
+                "resetsAt": RATE_LIMIT_RESET_SECONDS,
+                "holdLoad": root.join(HELD_LOADS),
+            }),
+        ),
     };
     node_test_fixture::write_node_fixture(&fixture, program, &configuration).unwrap();
     let wrapper = root.join("claude-agent-acp");
@@ -494,6 +501,7 @@ pub(super) async fn create_request_on(
         .unwrap()
         .endpoint;
     collaboration_protocol::ConversationCreateRequest {
+        session_kind: None,
         operation_id: collaboration_protocol::OperationId::generate(),
         endpoint,
         generation: None,
@@ -589,56 +597,8 @@ async fn claude_endpoint_retired(boot: &Boot) -> bool {
     }
 }
 
-/// When a worker retires, its confirmed epoch ends: the account door turns unhealthy and
-/// a session confirmed on that epoch can no longer dispatch.
-#[tokio::test]
-async fn retiring_a_worker_invalidates_its_confirmed_epoch() {
-    let profile = claude_profile(3, owner());
-    let boot = boot(
-        true,
-        std::slice::from_ref(&profile),
-        Some(owner()),
-        Agent::RejectsUsage,
-    )
-    .await;
-    assert!(boot.available);
-    let accounts = boot.runtime.harness_accounts().unwrap();
-    let (_, session) = create_claude_session(&boot).await;
-    let Some(claude_account_adapter::RuntimeState::Ready { epoch }) =
-        accounts.claude_door_state(profile.profile_id).unwrap()
-    else {
-        panic!("the worker never confirmed its epoch");
-    };
-    // The ordinary create pinned the session to the worker's profile and made it
-    // dispatchable on that worker's epoch.
-    let id = profile.profile_id;
-    assert_eq!(accounts.pinned_profile_for_test(&session).await, Some(id));
-    accounts
-        .validate_claude_prompt_dispatch(&session, id, epoch)
-        .unwrap();
-    // Stop the worker while the Host can still publish its retirement.
-    boot.runtime
-        .provider_supervisor_for_test()
-        .unwrap()
-        .shutdown()
-        .await
-        .unwrap();
-    wait_for_account_state(
-        "the Host to publish the Claude worker's retirement",
-        async || claude_endpoint_retired(&boot).await,
-    )
-    .await;
-    assert!(matches!(
-        accounts.claude_door_state(id).unwrap(),
-        Some(claude_account_adapter::RuntimeState::Unhealthy { last_epoch, .. }) if last_epoch == epoch
-    ));
-    assert!(
-        accounts
-            .validate_claude_prompt_dispatch(&session, id, epoch)
-            .is_err()
-    );
-    boot.runtime.shutdown().await.unwrap();
-}
+#[path = "boot_retirement_case.rs"]
+mod boot_retirement_case;
 
 /// The settings folder of an account, also before any program ran in it.
 pub(super) fn account_folder(boot: &Boot, profile: &AccountProfile) -> PathBuf {
@@ -750,31 +710,6 @@ pub(super) async fn wait_until_blocked(
     .await;
 }
 
-/// One line of the usage agent's `prompts` file.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GivenPrompt {
-    session_id: String,
-    text: String,
-}
-
-/// The prompts a session was given on its profile's own worker, in order.
-pub(super) fn prompts_to(
-    boot: &Boot,
-    profile: &AccountProfile,
-    target: &collaboration_protocol::SessionRef,
-) -> Vec<String> {
-    let prompts = boot
-        .root
-        .join("accounts/claude")
-        .join(String::from(profile.profile_id))
-        .join("config/prompts");
-    let session = String::from(target.session_id.clone());
-    std::fs::read_to_string(prompts)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str::<GivenPrompt>(line).unwrap())
-        .filter(|given| given.session_id == session)
-        .map(|given| given.text)
-        .collect()
-}
+#[path = "profile_exhaustion_cases.rs"]
+mod profile_exhaustion_cases;
+pub(super) use profile_exhaustion_cases::prompts_to;

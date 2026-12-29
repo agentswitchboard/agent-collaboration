@@ -16,6 +16,8 @@ pub enum OperationFailureCause {
     ResponseUnavailable,
     PromptRefused(PromptRefusal),
     CompactionUnconfirmed,
+    /// The turn ended, but nobody was left to capture its reply text.
+    OutputNotCaptured,
     PromptOutputLimitExceeded,
     MessageTooLarge,
     InvalidSetting {

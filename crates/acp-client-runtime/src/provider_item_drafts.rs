@@ -11,7 +11,10 @@ use agent_client_protocol::schema::v1::{
     ToolCallUpdateFields, ToolKind as AcpKind,
 };
 use serde_json::Value;
+#[path = "structured_tool_input.rs"]
+mod structured_tool_input;
 use session_event_model::{DraftItemBody, ItemFamily};
+use structured_tool_input::{StructuredInput, field};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, DecimalCount, FileChangeKind, FileLocation, PlanEntry,
     PlanEntryPriority, PlanEntryState, RawInput, SessionBody, ToolAction, ToolCall, ToolKind,
@@ -46,21 +49,22 @@ impl ToolInputReport {
     }
 }
 
-/// What a record keeps of a tool's requested input: the shell command and folder an
-/// execute tool names, and the raw input whole within its cap or only its size.
+/// Retain bounded structured fields even if the raw input exceeds its separate cap.
 #[derive(Clone, Debug)]
 struct KeptInput {
+    structured: StructuredInput,
     command: Option<BoundedText>,
     folder: Option<BoundedText>,
     raw: RawInput,
 }
 
-/// What a record keeps of the agent's raw output: the text it is shown as when no content
-/// block carries text, and the exit code it reports.
+/// Keep structured failure details separate from printable output.
 #[derive(Clone, Debug)]
 struct KeptRawOutput {
     text: KeptOutput,
     exit_code: Option<i32>,
+    declined: bool,
+    failure_message: Option<BoundedText>,
 }
 
 /// Everything the agent has reported about one tool call so far, each field kept only as
@@ -83,9 +87,15 @@ pub(crate) struct AcpToolCallRecord {
     omitted_locations: u64,
     input: Option<KeptInput>,
     raw_output: Option<KeptRawOutput>,
+    permission_declined: bool,
+    declined_message: Option<BoundedText>,
 }
 
 impl AcpToolCallRecord {
+    pub(crate) fn decline(&mut self, message: Option<String>) {
+        self.permission_declined = true;
+        self.declined_message = message.map(|s| bounded_head(&s, TITLE_CAP));
+    }
     pub(crate) fn is_final(&self) -> bool {
         final_tool_status(self.status)
     }
@@ -102,6 +112,8 @@ impl AcpToolCallRecord {
     pub(crate) fn replace_from_call(&mut self, call: &AcpToolCall) {
         let mut replacement = Self::started(call);
         replacement.status = self.status_after(call.status);
+        replacement.permission_declined = self.permission_declined;
+        replacement.declined_message = self.declined_message.take();
         *self = replacement;
     }
 
@@ -131,6 +143,8 @@ impl AcpToolCallRecord {
             omitted_locations: 0,
             input: None,
             raw_output: None,
+            permission_declined: false,
+            declined_message: None,
         }
     }
 
@@ -216,10 +230,16 @@ impl AcpToolCallRecord {
             ToolInputReport::Reported => self.action(),
             ToolInputReport::WithheldForDebugControl => ToolAction::NotReported,
         };
-        let fixed_metadata = self
-            .title
-            .as_ref()
-            .map_or(0, |title| encoded_text_bytes(title.text()))
+        let state = self.state();
+        let message = match &state {
+            ToolState::Declined { message } | ToolState::Failed { message, .. } => message.as_ref(),
+            _ => None,
+        };
+        let fixed_metadata = message.map_or(0, |m| encoded_text_bytes(m.text()))
+            + self
+                .title
+                .as_ref()
+                .map_or(0, |title| encoded_text_bytes(title.text()))
             + self
                 .name
                 .as_ref()
@@ -230,6 +250,12 @@ impl AcpToolCallRecord {
                         + folder
                             .as_ref()
                             .map_or(0, |folder| encoded_text_bytes(folder.text()))
+                }
+                ToolAction::FileRead { .. }
+                | ToolAction::Search { .. }
+                | ToolAction::Fetch { .. }
+                | ToolAction::SubAgent { .. } => {
+                    serde_json::to_vec(&action).map_or(METADATA_BUDGET, |bytes| bytes.len())
                 }
                 _ => 0,
             };
@@ -244,15 +270,13 @@ impl AcpToolCallRecord {
                 kind: tool_kind(self.kind),
                 title: self.title.clone(),
                 action,
-                state: self.state(),
+                state,
                 locations,
                 omitted_locations: (omitted > 0).then(|| DecimalCount::from(omitted)),
             }),
         })
     }
 
-    /// A file change when the agent sent diffs; a shell command when an execute tool named
-    /// its command; otherwise the raw input as "other", or "not reported" when absent.
     fn action(&self) -> ToolAction {
         let KeptFileChanges { changes, omitted } = &self.changes;
         if !changes.is_empty() || *omitted > 0 {
@@ -260,6 +284,18 @@ impl AcpToolCallRecord {
                 changes: changes.clone(),
                 omitted_changes: (*omitted > 0).then(|| DecimalCount::from(*omitted)),
             };
+        }
+        let absent = StructuredInput::default();
+        let structured = self
+            .input
+            .as_ref()
+            .map_or(&absent, |input| &input.structured);
+        if let Some(action) = structured.action(
+            self.kind,
+            self.name.as_ref().map_or("", BoundedText::text),
+            &self.locations,
+        ) {
+            return action;
         }
         match &self.input {
             Some(KeptInput {
@@ -285,6 +321,10 @@ impl AcpToolCallRecord {
             .as_ref()
             .or_else(|| self.raw_output.as_ref().map(|raw| &raw.text));
         let exit_code = self.raw_output.as_ref().and_then(|raw| raw.exit_code);
+        let failure_message = self
+            .raw_output
+            .as_ref()
+            .and_then(|raw| raw.failure_message.clone());
         match self.status {
             AcpStatus::InProgress => ToolState::Running {
                 output_so_far: output.map(KeptOutput::running),
@@ -293,10 +333,18 @@ impl AcpToolCallRecord {
                 output: output.map(KeptOutput::finished),
                 exit_code,
             },
+            AcpStatus::Failed
+                if self.permission_declined
+                    || self.raw_output.as_ref().is_some_and(|raw| raw.declined) =>
+            {
+                ToolState::Declined {
+                    message: self.declined_message.clone().or(failure_message),
+                }
+            }
             AcpStatus::Failed => ToolState::Failed {
                 output: output.map(KeptOutput::finished),
                 exit_code,
-                message: None,
+                message: failure_message,
             },
             _ => ToolState::Pending,
         }
@@ -331,17 +379,18 @@ impl AcpToolCallRecord {
                 .map(|location| text(&location.path))
                 .sum::<usize>()
             + self.input.as_ref().map_or(0, |input| {
-                input.command.as_ref().map_or(0, text)
+                input.structured.retained_bytes()
+                    + input.command.as_ref().map_or(0, text)
                     + input.folder.as_ref().map_or(0, text)
                     + match &input.raw {
                         RawInput::Value { value } => value.to_string().len(),
                         RawInput::NotReported | RawInput::TooLarge { .. } => 0,
                     }
             })
-            + self
-                .raw_output
-                .as_ref()
-                .map_or(0, |raw| raw.text.kept_bytes())
+            + self.raw_output.as_ref().map_or(0, |raw| {
+                raw.text.kept_bytes() + raw.failure_message.as_ref().map_or(0, text)
+            })
+            + self.declined_message.as_ref().map_or(0, text)
     }
 }
 
@@ -351,6 +400,7 @@ const fn final_tool_status(status: AcpStatus) -> bool {
 
 fn kept_input(input: &Value) -> KeptInput {
     KeptInput {
+        structured: StructuredInput::keep(input),
         command: shell_command(input).map(|command| bounded_head(&command, COMMAND_CAP)),
         folder: input
             .get("cwd")
@@ -362,6 +412,18 @@ fn kept_input(input: &Value) -> KeptInput {
 
 fn kept_raw_output(output: &Value) -> KeptRawOutput {
     KeptRawOutput {
+        declined: ["declined", "denied", "permission_denied"]
+            .iter()
+            .any(|key| output.get(key).and_then(Value::as_bool) == Some(true))
+            || ["status", "code"].iter().any(|key| {
+                matches!(
+                    output.get(key).and_then(Value::as_str),
+                    Some("declined" | "denied" | "rejected" | "cancelled")
+                )
+            }),
+        failure_message: field(output, &["error", "message", "error_message", "reason"])
+            .or_else(|| field(output.get("error")?, &["message"]))
+            .map(|s| bounded_head(s, TITLE_CAP)),
         text: match output {
             Value::String(text) => KeptOutput::keep(text),
             other => KeptOutput::keep(&other.to_string()),

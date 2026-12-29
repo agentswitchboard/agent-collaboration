@@ -1,10 +1,26 @@
 //! Attach held or persisted Codex sessions while preserving the original binding evidence.
 use super::{
     AcpSchemaCatalog, AcpSessionBinding, CodexGeneration, McpConfiguration, NativeOperation,
-    RouterSessionProfile, SessionSetupError, Value, json, map_native_failure, normalized_directory,
+    RouterSessionProfile, SessionSetupError, Value, json, map_thread_failure, normalized_directory,
 };
 
 impl AcpSessionBinding {
+    pub(crate) fn restore_grant(
+        &mut self,
+        servers: Option<&crate::RouterThreadServers>,
+        scopes: &std::sync::Arc<dyn crate::ScratchScopeRegister>,
+    ) {
+        if self.created_profile.is_none()
+            && let Some(grant) = servers.and_then(|servers| servers.grant.as_ref())
+        {
+            self.requested_access = Some(super::access_name(grant.access).to_owned());
+            self.created_profile = Some(super::CreatedSessionProfile {
+                access: grant.access,
+                scratch_lease: crate::ScratchScopeLease::open(scopes, &grant.scratch_folder),
+            });
+        }
+    }
+
     pub async fn adopt_unmaterialized(
         &self,
         catalog: &mut AcpSchemaCatalog,
@@ -41,11 +57,13 @@ impl AcpSessionBinding {
     }
     /// Reattaches only this known session. Successful resume never mints new configuration evidence.
     /// Caller must project historical updates before returning ACP LoadSessionResponse.
+    /// `tool_servers` is for a thread of the Router: Codex does not remember them.
     pub async fn resume_with_receipt(
         &mut self,
         catalog: &mut AcpSchemaCatalog,
         generation: &CodexGeneration,
         params: &Value,
+        tool_servers: Option<&crate::RouterThreadServers>,
     ) -> Result<Value, SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", params)
@@ -73,6 +91,18 @@ impl AcpSessionBinding {
         if !self.accepts_configuration(generation, session_id, &configuration) {
             return Err(SessionSetupError::ConfigurationMismatch);
         }
+        if let Some(grant) = tool_servers.and_then(|servers| servers.grant.as_ref())
+            && normalized_directory(
+                grant
+                    .working_directory
+                    .to_str()
+                    .ok_or(SessionSetupError::InvalidParameters)?,
+            )
+            .await?
+                != requested_cwd
+        {
+            return Err(SessionSetupError::ConfigurationMismatch);
+        }
         let profile = match self.created_profile.as_ref() {
             Some(created) => Some(
                 RouterSessionProfile::for_session(
@@ -84,15 +114,20 @@ impl AcpSessionBinding {
             ),
             None => None,
         };
+        let servers = tool_servers
+            .map(|servers| servers.native_config(catalog))
+            .transpose()
+            .map_err(|_| SessionSetupError::InvalidParameters)?
+            .unwrap_or_default();
         let result = self
             .connection
             .request_validated(
                 &self.schemas,
                 NativeOperation::ResumeThread,
-                resume_parameters(session_id, profile.as_ref()),
+                resume_parameters(session_id, profile.as_ref(), servers),
             )
-            .await
-            .map_err(map_native_failure)?;
+            .await;
+        let result = result.map_err(|error| map_thread_failure(error, &mut self.connection))?;
         let thread = result
             .get("thread")
             .ok_or(SessionSetupError::OutcomeUnknown)?;
@@ -107,6 +142,11 @@ impl AcpSessionBinding {
                 return Err(SessionSetupError::ConfigurationMismatch);
             }
         }
+        self.settings_observation = super::observe_settings(
+            &result,
+            super::SettingsObservationSource::ThreadResume,
+            self.created_profile.as_ref().map(|created| created.access),
+        );
         self.permission_differences = profile
             .as_ref()
             .map_or_else(Vec::new, |profile| profile.observed_differences(&result));
@@ -163,15 +203,22 @@ pub(crate) fn native_thread_activity(resume_response: &Value) -> NativeThreadAct
     }
 }
 
-fn resume_parameters(session_id: &str, profile: Option<&RouterSessionProfile>) -> Value {
-    let Some(profile) = profile else {
-        return json!({"threadId":session_id});
-    };
-    json!({
-        "threadId":session_id,
-        "permissions":profile.name(),
-        "config":profile.native_config()
-    })
+/// `config` holds what the thread is given again. A thread that is still loaded keeps what it
+/// has: Codex reads none of it then.
+fn resume_parameters(
+    session_id: &str,
+    profile: Option<&RouterSessionProfile>,
+    mut config: serde_json::Map<String, Value>,
+) -> Value {
+    let mut parameters = serde_json::Map::from_iter([("threadId".to_owned(), json!(session_id))]);
+    if let Some(profile) = profile {
+        parameters.insert("permissions".to_owned(), json!(profile.name()));
+        config.extend(profile.native_config());
+    }
+    if !config.is_empty() {
+        parameters.insert("config".to_owned(), Value::Object(config));
+    }
+    Value::Object(parameters)
 }
 
 #[cfg(test)]

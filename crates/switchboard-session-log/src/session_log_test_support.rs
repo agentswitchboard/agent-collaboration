@@ -139,6 +139,7 @@ pub(crate) fn queued_command(order: u32) -> crate::CommandEvent {
         expires_at_ms: u64::MAX,
     };
     CommandEvent::Queued {
+        waiting_reason: None,
         receipt: CommandReceipt {
             sender: authority.person_id.clone(),
             content_sha256: "0".repeat(64).parse().expect("digest"),
@@ -230,6 +231,7 @@ pub(crate) async fn seed_waiting_prompt(
         panic!("prompt")
     };
     WaitingEntry {
+        hold_reason: None,
         request_id: SECOND.parse().expect("request"),
         order: 2,
         version: 1,

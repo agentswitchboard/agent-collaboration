@@ -2,16 +2,15 @@ use super::{OwnerRejection, OwnerResult, OwnerTransition, publication_effects::L
 use crate::SessionGeneration;
 use crate::queued_entry_machine::{QueuedEntryEffect, SentOutcome};
 use crate::session_cell_machine::{QueuedOperation, SessionCellEffect, SessionCellEvent};
-use crate::session_lifecycle_machine::SessionLifecycle;
 use crate::session_owner::{
-    AuthorizedWork, DeliveryPlacementKind, EffectInProgress, OwnerEffect, RevokeReason,
-    TurnMembership,
+    AuthorizedWork, DeliveryPlacementKind, DispatchHolder, EffectInProgress, OwnerEffect,
+    RevokeReason, TurnMembership,
 };
 use crate::session_owner::{
     EffectOutcome, InputWait, LastLiveTurn, OwnerInput, PendingPrompt, PromptAdmission,
     PromptCompletion, RemoteEffect, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
     SessionOwnerReply, SessionPublication, SessionStoreRequest, SteerOrigin, TurnDispatchMark,
-    WireOutcome,
+    UndoProgress, WireOutcome,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::{InputId, TurnLostReason, TurnOutcome};
@@ -70,22 +69,6 @@ impl OwnerTransition {
         if self.next.cell.settings_held() {
             return Err(SessionOwnerRefusal::SettingsUnresolved.into());
         }
-        let earlier_work_waits = self.next.ports.delivery_evidence.contains_key(&input.input)
-            && matches!(admission, PromptAdmission::DeliveryAuto { .. })
-            && (!self.next.prompts.is_empty() || self.next.setting.is_some())
-            && self.next.turn() == SessionTurn::Idle;
-        let queued = admission == PromptAdmission::Queue
-            || earlier_work_waits
-            || matches!(self.next.lifecycle(), SessionLifecycle::Loading { .. })
-            || matches!(
-                (admission, self.next.turn()),
-                (
-                    PromptAdmission::DeliveryAuto {
-                        steering_supported: false
-                    },
-                    SessionTurn::Running { .. }
-                )
-            );
         if let SessionTurn::Running { turn } = self.next.turn() {
             match admission {
                 PromptAdmission::Auto { steering_supported } => {
@@ -107,12 +90,23 @@ impl OwnerTransition {
                 _ => {}
             }
         }
+        // The one exception: `Direct` waits for a setting change, when nothing else comes first.
+        // That takes seconds and always ends, by the deadlines of the change. A refusal would be
+        // worse for who changes the model and sends: the list of the command service would stop.
+        let waits_for_a_setting_only = admission == PromptAdmission::Direct
+            && self.next.prompts.is_empty()
+            && self.line_blocker() == Some(EffectInProgress::SettingChange);
         if admission == PromptAdmission::Direct
+            && !waits_for_a_setting_only
             && self.is_live(input.generation)
-            && let Some(blocker) = self.prompt_blocker()
+            && let Some(blocker) = self.new_prompt_blocker()
         {
             return Err(SessionOwnerRefusal::EffectInProgress(blocker).into());
         }
+        // Otherwise it starts at once or it waits, and whoever waits is told so.
+        let starts_at_once = self.line_can_start(input.generation) && self.next.prompts.is_empty();
+        let queued =
+            admission == PromptAdmission::Queue || !(starts_at_once || waits_for_a_setting_only);
         if queued
             && self
                 .next
@@ -145,10 +139,12 @@ impl OwnerTransition {
         self.next.prompts.insert(
             sequence,
             PendingPrompt {
+                undo: UndoProgress::Asked,
                 input,
                 wait: InputWait::Admission,
                 queued,
                 parked_mark: None,
+                recording: None,
                 choose_steer_if_a_turn_starts: matches!(
                     admission,
                     PromptAdmission::Auto {
@@ -232,19 +228,34 @@ impl OwnerTransition {
 
     pub(super) fn admit_idle_prompt(&mut self, input: OwnerInput) -> OwnerResult {
         self.require_live(input.generation)?;
-        let blocker = self
-            .prompt_blocker()
-            .or_else(|| {
-                self.next
-                    .setting
-                    .is_some()
-                    .then_some(EffectInProgress::SettingChange)
-            })
-            .or_else(|| (!self.next.prompts.is_empty()).then_some(EffectInProgress::QueuedPrompts));
-        if let Some(blocker) = blocker {
+        if let Some(blocker) = self.new_prompt_blocker() {
             return Err(SessionOwnerRefusal::EffectInProgress(blocker).into());
         }
         self.admit_prompt(input, PromptAdmission::Direct)
+    }
+
+    /// Whether the line may start its first prompt now. The line is driven by this, and an
+    /// admission asks the same, so that what waits and who is told cannot differ.
+    pub(super) fn line_can_start(&self, generation: SessionGeneration) -> bool {
+        self.next.ports.connection_alive
+            && self.is_live(generation)
+            && !self.next.cell.settings_held()
+            && self.line_blocker().is_none()
+    }
+
+    fn line_blocker(&self) -> Option<EffectInProgress> {
+        self.prompt_blocker().or_else(|| {
+            self.next
+                .setting
+                .is_some()
+                .then_some(EffectInProgress::SettingChange)
+        })
+    }
+
+    /// What comes before a prompt that is admitted now: what holds the line, or a prompt in it.
+    fn new_prompt_blocker(&self) -> Option<EffectInProgress> {
+        self.line_blocker()
+            .or_else(|| (!self.next.prompts.is_empty()).then_some(EffectInProgress::QueuedPrompts))
     }
 
     pub(super) fn prompt_in_progress(&self) -> bool {
@@ -294,17 +305,22 @@ impl OwnerTransition {
             }
             QueuedEntryEffect::SendRequest => {
                 self.require_live(input.generation)?;
-                self.next
+                let pending = self
+                    .next
                     .prompts
                     .get_mut(&sequence)
-                    .ok_or(OwnerRejection::IgnoredLate)?
-                    .wait = InputWait::Enqueue;
+                    .ok_or(OwnerRejection::IgnoredLate)?;
+                pending.wait = InputWait::Enqueue;
+                pending.recording = None;
                 self.issue_authorization(AuthorizedWork::Prompt(input))
             }
             QueuedEntryEffect::Unmark => {
                 self.release(SessionOwnerEffect::Store(
                     SessionStoreRequest::UndoDispatch(input),
                 ));
+                if let Some(pending) = self.next.prompts.get_mut(&sequence) {
+                    pending.undo = UndoProgress::Asked;
+                }
                 self.arm_prompt_deadline(sequence, InputWait::UndoStore)
             }
             QueuedEntryEffect::SettleNotSent(_)
@@ -431,7 +447,7 @@ impl OwnerTransition {
     pub(super) fn dispatch_blocked_by_live(
         &mut self,
         input: &OwnerInput,
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
     ) -> OwnerResult {
         let sequence = self.prompt_sequence(input, InputWait::DispatchStore)?;
         if self
@@ -442,10 +458,11 @@ impl OwnerTransition {
         {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.next.ports.unsent_prompts.insert(
-            input.clone(),
-            RevokeReason::EarlierSendInFlight { operation },
-        );
+        let reason = match holder {
+            DispatchHolder::Send { operation } => RevokeReason::EarlierSendInFlight { operation },
+            DispatchHolder::Close => RevokeReason::BeingClosed,
+        };
+        self.next.ports.unsent_prompts.insert(input.clone(), reason);
         self.dispatch_marked(input, EffectOutcome::Failed)
     }
 

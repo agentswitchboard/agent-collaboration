@@ -14,7 +14,7 @@ use switchboard_session_calls::{
     FollowFrame, FollowRequest, FollowStart, IssuedPosition, PageRequest, PageSelector,
     ReadContractVersion, SearchRequest, SearchSelector, SessionPosition,
 };
-use switchboard_session_payloads::{Item, ItemId, SessionEventPayload};
+use switchboard_session_payloads::{Item, ItemId, SessionEventPayload, TurnOutcome, TurnState};
 use workspace_ids::HistoryId;
 
 use super::live_session::{create_live_session, prompt};
@@ -87,7 +87,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         address: address.clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request");
     let mut follow = stack
@@ -171,7 +171,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         selector: PageSelector::Newest,
         limit: limit(20),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request");
     let page = stack
@@ -196,7 +196,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
             words: "before".parse().expect("words"),
         },
         limit: limit(10),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("search request");
     let search = stack
@@ -304,7 +304,7 @@ fn assistant_reply(item: &Item, expected: &str) -> bool {
     )
 }
 
-async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
+pub(super) async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
     let message = stream
         .next_message()
         .await
@@ -317,7 +317,7 @@ async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
     super::live_claude_haiku::checked_follow(&message["params"]["frame"])
 }
 
-/// The first frame must be a new saved item. Live text may follow its opening.
+/// Every saved frame advances, including the boundary after the previous reply.
 /// Every plain turn has the same reply, so also reject all previously seen items.
 async fn follow_through_plain_reply(
     stream: &mut FollowStream,
@@ -336,8 +336,10 @@ async fn follow_through_plain_reply(
                 assert_eq!(&history_id, history);
                 assert!(event > previous, "repeated or out-of-order event {event:?}");
                 previous = event;
-                let SessionEventPayload::Item { item } = record.payload else {
-                    panic!("expected a saved item")
+                let item = match record.payload {
+                    SessionEventPayload::TurnChanged { .. } => continue,
+                    SessionEventPayload::Item { item } => item,
+                    other => panic!("unexpected plain exchange {other:?}"),
                 };
                 assert!(!known.contains_key(&item.id), "old item replayed");
                 if assistant_reply(&item, "beforeafter") {
@@ -354,14 +356,13 @@ async fn follow_through_plain_reply(
     }
 }
 
-/// Read the independent log through the third reply. The wire skips internal turn,
-/// approval-wait and refill events. Every published record in this fixture is an item.
-async fn detached_items(
+/// Read the independent log through the third reply, including the turn boundaries.
+async fn detached_events(
     stack: &V10Stack,
     history: &HistoryId,
     after: IssuedPosition,
     through: IssuedPosition,
-) -> Vec<(u64, Item)> {
+) -> Vec<(u64, SessionEventPayload)> {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogEventPayload as Saved};
     let path = stack.work_directory().join("c").join(SESSION_LOG_FILE_NAME);
@@ -393,18 +394,44 @@ async fn detached_items(
                     third_replies += 1;
                     assert_eq!(u64::try_from(number).expect("third reply"), through.get());
                 }
-                items.push((u64::try_from(number).expect("number"), item));
+                items.push((
+                    u64::try_from(number).expect("number"),
+                    SessionEventPayload::Item {
+                        item: Box::new(item),
+                    },
+                ));
             }
             Saved::ItemOpened { item }
             | Saved::ItemCorrected { item }
-            | Saved::ItemInterrupted { item } => {
-                items.push((u64::try_from(number).expect("number"), item))
-            }
-            Saved::TurnStarted { .. }
-            | Saved::TurnEnded { .. }
-            | Saved::ApprovalWaitOpened { .. }
-            | Saved::ApprovalWaitClosed { .. }
-            | Saved::Refilled { .. } => {}
+            | Saved::ItemInterrupted { item } => items.push((
+                u64::try_from(number).expect("number"),
+                SessionEventPayload::Item {
+                    item: Box::new(item),
+                },
+            )),
+            Saved::TurnStarted { turn_id } => items.push((
+                u64::try_from(number).expect("number"),
+                SessionEventPayload::TurnChanged {
+                    turn_id,
+                    state: TurnState::Running,
+                    outcome: None,
+                },
+            )),
+            Saved::TurnEnded { turn_id, outcome } => items.push((
+                u64::try_from(number).expect("number"),
+                SessionEventPayload::TurnChanged {
+                    turn_id,
+                    state: TurnState::Ended,
+                    outcome: (outcome == switchboard_session_log::TurnEndOutcome::Lost)
+                        .then_some(TurnOutcome::Lost),
+                },
+            )),
+            Saved::ApprovalWaitOpened { turn_id, .. }
+            | Saved::ApprovalWaitClosed { turn_id, .. } => items.push((
+                u64::try_from(number).expect("number"),
+                SessionEventPayload::ApprovalsChanged { turn_id },
+            )),
+            Saved::Refilled { .. } => {}
             other => panic!("unexpected fixture event {other:?}"),
         }
     }
@@ -436,7 +463,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
             address: address.clone(),
             start,
             max_bytes: limit(1 << 20),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("follow request")
     };
@@ -523,13 +550,13 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         .expect("wait for the third reply");
     let third = follow_through_plain_reply(&mut signal, &history_id, last_event, &earlier).await;
     drop(signal);
-    let saved = detached_items(&stack, &history_id, last_event, third).await;
+    let saved = detached_events(&stack, &history_id, last_event, third).await;
     let page_request = serde_json::to_value(PageRequest {
         address: address.clone(),
         selector: PageSelector::Newest,
         limit: limit(64),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request");
     let answer = stack
@@ -579,7 +606,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         let mut previous = last_event;
         let mut replayed = BTreeMap::new();
         let mut numbers = Vec::new();
-        for (expected_number, expected_item) in &saved {
+        for (expected_number, expected_payload) in &saved {
             let FollowFrame::Event {
                 position:
                     SessionPosition::SavedHistory {
@@ -595,12 +622,11 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
             assert_eq!(current, history_id);
             assert!(event > previous && event <= page.as_of);
             assert_eq!(event.get(), *expected_number);
-            let SessionEventPayload::Item { item } = record.payload else {
-                panic!("expected a saved item")
-            };
-            assert!(!earlier.contains_key(&item.id), "first exchange repeated");
-            assert_eq!(item.as_ref(), expected_item);
-            replayed.insert(item.id.clone(), *item);
+            assert_eq!(&record.payload, expected_payload);
+            if let SessionEventPayload::Item { item } = record.payload {
+                assert!(!earlier.contains_key(&item.id), "first exchange repeated");
+                replayed.insert(item.id.clone(), *item);
+            }
             numbers.push(event.get());
             previous = event;
         }
@@ -617,8 +643,10 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
     // Keep both follows open past the last expected replay record, so a trailing
     // duplicate or a second baseline fails at the transition to live delivery.
     let mut known = earlier;
-    for (_, item) in saved {
-        known.insert(item.id.clone(), item);
+    for (_, payload) in saved {
+        if let SessionEventPayload::Item { item } = payload {
+            known.insert(item.id.clone(), *item);
+        }
     }
     prompt(
         &stack,
@@ -629,7 +657,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
     .await;
     let mut fourth_replies = Vec::new();
     for mut stream in streams {
-        let fourth = follow_through_plain_reply(&mut stream, &history_id, page.as_of, &known).await;
+        let fourth = follow_through_plain_reply(&mut stream, &history_id, third, &known).await;
         fourth_replies.push(fourth);
     }
     assert!(matches!(fourth_replies.as_slice(), [by_position, by_page] if by_position == by_page));

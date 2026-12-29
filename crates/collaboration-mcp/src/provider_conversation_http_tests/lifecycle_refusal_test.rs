@@ -106,17 +106,18 @@ async fn close_and_reopen_bind_the_parent_before_dispatch_and_only_accept_humans
         let authenticated = authorized_client(parent.bearer_token());
         let peer_client = authorized_client(peer.bearer_token());
         let anonymous = reqwest::Client::new();
-        for (client, actor) in [
-            (&authenticated, human.clone()),
-            (&authenticated, other),
-            (&peer_client, human.clone()),
-            (&peer_client, control_parent()),
-            (&anonymous, human.clone()),
-            (&anonymous, control_parent()),
+        for (client, actor, kind) in [
+            (&authenticated, human.clone(), "notAuthorized"),
+            (&authenticated, other, "notAuthorized"),
+            (&peer_client, human.clone(), "notAuthorized"),
+            (&peer_client, control_parent(), "notAuthorized"),
+            (&anonymous, human.clone(), "notAuthorized"),
+            // The Router started the parent, so it is told which server sends its token.
+            (&anonymous, control_parent(), "authenticationRequired"),
         ] {
             let reply = call_tool(client, &tcp, 1, &method, body(actor)).await;
             assert_eq!(
-                reply["result"]["structuredContent"]["kind"], "notAuthorized",
+                reply["result"]["structuredContent"]["kind"], kind,
                 "{reply}"
             );
             assert!(backend.calls().is_empty());
@@ -196,6 +197,7 @@ async fn saved_session_fork_stays_unsupported_for_every_external_provider_withou
             workspace_id: "019f0000-0000-7000-8000-00000000c404".parse().unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: ManagedEndpoint::Provider(provider).expected_harness(),
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

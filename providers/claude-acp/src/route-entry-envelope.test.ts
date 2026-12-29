@@ -30,7 +30,13 @@ await test("shipped entry carries the actual Host binding in both public SDK slo
       ...params,
       _meta: {
         vendor: "kept",
-        claudeCode: { options: { env: sessionEnvironment, settings: defaultSettings } },
+        claudeCode: {
+          options: {
+            askWhenAutoModeCannotCheck: false,
+            env: sessionEnvironment,
+            settings: defaultSettings,
+          },
+        },
       },
     });
   }
@@ -87,10 +93,14 @@ await test("shipped route overlay resets only its closed keys and preserves deep
       claudeCode: {
         emitRawSDKMessages: false,
         options: {
+          askWhenAutoModeCannotCheck: true,
+          executableArgs: ["--trace-warnings", "--settings-extra"],
+          extraArgs: { "debug-file": "safe.log", "settings-extra": "ok" },
           settingSources: ["user", "project", "local"],
           additionalDirectories: ["/other-workspace"],
           env: { ...conflicting, KEEP_ENV: "sdk-unrelated" },
           settings: {
+            idleCompaction: true,
             apiKeyHelper: "old-helper",
             permissions: { allow: ["Read"] },
             env: { ...conflicting, KEEP_SETTING_ENV: "settings-unrelated" },
@@ -109,9 +119,10 @@ await test("shipped route overlay resets only its closed keys and preserves deep
           ...params._meta.claudeCode,
           options: {
             ...params._meta.claudeCode.options,
+            askWhenAutoModeCannotCheck: false,
             env: { ...sessionEnvironment, KEEP_ENV: "sdk-unrelated" },
             settings: {
-              idleCompaction: false,
+              idleCompaction: true,
               apiKeyHelper: "",
               permissions: { allow: ["Read"] },
               env: { ...hostRoute, KEEP_SETTING_ENV: "settings-unrelated" },
@@ -156,7 +167,7 @@ for (const settings of [
       assert.equal(call.sameReceiver, true);
     }
     assert.equal(row.calls.length, 3);
-    assert.equal(row.ambientModelConfig, rawConfig);
+    assert.equal(row.ambientModelConfig, undefined);
     assert.equal(row.inputUnchanged, true);
     assert.deepEqual(row.forbiddenAccesses, []);
   });
@@ -176,7 +187,7 @@ for (const rawConfig of [
     assert.equal(row.calls.length, 3);
     for (const call of row.calls)
       assert.deepEqual(optionsFor(call.params).settings, defaultSettings);
-    assert.equal(row.ambientModelConfig, rawConfig);
+    assert.equal(row.ambientModelConfig, undefined);
     assert.equal(row.inputUnchanged, true);
   });
 }
@@ -196,7 +207,7 @@ for (const rawConfig of ['{"secret-sentinel":', "null", "[]", "[{}]", "42", "tru
           result.error,
           "Qualified Claude session creation is unsupported: UnsupportedSdkOptions",
         );
-      assert.equal(row.ambientModelConfig, rawConfig);
+      assert.equal(row.ambientModelConfig, undefined);
       assert.equal(row.inputUnchanged, true);
       assert.deepEqual(row.forbiddenAccesses, []);
     }
@@ -229,6 +240,15 @@ const unsupportedMetadata: { params: unknown; reason: string }[] = [
     { sandbox: {} },
     { sandbox: null },
     { sandbox: false },
+    { settingsDelivery: "argv" },
+    { mcpServersDelivery: "initialize" },
+    ...["--settings", "--sdk-url", "--mcp-config"].flatMap((arg) => [
+      { executableArgs: [arg] },
+      { executableArgs: [`${arg}=x`] },
+    ]),
+    ...["settings", "sdk-url", "mcp-config"].flatMap((name) =>
+      [name, `--${name}`, `${name}=x`, `-${name}=x`].map((key) => ({ extraArgs: { [key]: "x" } })),
+    ),
   ].map((options) => ({
     params: { sessionId: "fixture", _meta: { claudeCode: { options } } },
     reason: "UnsupportedSdkOptions",
@@ -407,6 +427,7 @@ for (const directAuth of ["oauth", "setupToken", "apiKey"] as const) {
     for (const call of row.calls) {
       assert.deepEqual(optionsFor(call.params), {
         plugins,
+        askWhenAutoModeCannotCheck: false,
         env: directEnvironment,
         settings: {
           ...routerLayer.workRootSettings,
@@ -458,7 +479,52 @@ await test("shipped Router work-root layer keeps the model-config fallback when 
       availableModels: configuredModels.availableModels,
       modelOverrides: configuredModels.modelOverrides,
       permissions: { additionalDirectories: ["/work-root"] },
+      ...defaultSettings,
+    });
+});
 
+await test("shipped Router names the servers that a session stands in for, beside the person's own denials", async (): Promise<void> => {
+  const deniedServers = ["agent-router-session", "agent-router-workspace"];
+  const ours = deniedServers.map((serverName) => ({ serverName }));
+  const theirs = { serverUrl: "https://example.com/*" };
+  const params = {
+    sessionId: "fixture",
+    _meta: {
+      claudeCode: { options: { settings: { deniedMcpServers: [theirs] } } },
+      codexRouter: { ...routerLayer, deniedServers },
+    },
+  };
+  const methods = [...lifecycleMethods, "unstable_forkSession"];
+  const row = await runEntry(params, methods);
+  assert.deepEqual(
+    row.calls.map((call) => call.method),
+    methods,
+  );
+  for (const call of row.calls) {
+    assert.equal(call.sameReceiver, true);
+    assert.deepEqual(optionsFor(call.params).settings, {
+      ...routerLayer.workRootSettings,
+      deniedMcpServers: [theirs, ...ours],
+      ...defaultSettings,
+    });
+    assert.equal(recordSchema.parse(call.params._meta).codexRouter, undefined);
+  }
+  for (const malformed of ["agent-router-session", [1]]) {
+    const refused = { sessionId: "fixture", _meta: { codexRouter: { deniedServers: malformed } } };
+    assert.deepEqual((await runEntry(refused, methods)).calls, []);
+  }
+});
+
+await test("shipped Router leaves the servers out of a session in a named mode too", async (): Promise<void> => {
+  const params = {
+    sessionId: "fixture",
+    _meta: { codexRouter: { deniedServers: ["agent-router-session"] } },
+  };
+  const row = await runEntry(params, lifecycleMethods);
+  assert.equal(row.calls.length, 3);
+  for (const call of row.calls)
+    assert.deepEqual(optionsFor(call.params).settings, {
+      deniedMcpServers: [{ serverName: "agent-router-session" }],
       ...defaultSettings,
     });
 });

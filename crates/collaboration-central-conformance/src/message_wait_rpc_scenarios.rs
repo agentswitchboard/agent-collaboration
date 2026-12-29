@@ -93,7 +93,7 @@ pub async fn recipient_reports_wait_and_sender_reads_it(
                     arrived_at: now,
                     deadline_passed: false
                 },
-                cutoff: now + chrono::TimeDelta::minutes(15),
+                cutoff: now + chrono::TimeDelta::days(7),
                 wait: Some(MessageWait {
                     reason,
                     observed_at: now

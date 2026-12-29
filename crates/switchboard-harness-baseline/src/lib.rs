@@ -5,7 +5,9 @@ mod antigravity;
 mod claude;
 mod codex;
 mod commands;
+mod router_descent;
 mod router_servers;
+pub use router_descent::{RouterDescent, RunningProgram, router_descent};
 mod settings_rules;
 
 pub use antigravity::{
@@ -24,7 +26,7 @@ pub use codex::{
 pub use commands::ALLOWED_COMMANDS;
 pub use router_servers::{
     CONNECTORS_SERVER, PlainServer, RouterEndpoints, RouterTools, drop_router_servers,
-    is_antigravity_mcp_cache, is_router_server, json_server_url,
+    is_antigravity_mcp_cache, is_router_address_of_this_mac, is_router_server, json_server_url,
 };
 pub use settings_rules::{UnexpectedShape, settings_rules};
 

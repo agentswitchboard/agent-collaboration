@@ -265,7 +265,7 @@ async fn started_new_turn_uses_the_steer_input_id_and_ends_on_provider_idle() {
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
             env_policy: Default::default(),
-            executable: PathBuf::from("node"),
+            executable: node_test_fixture::node_executable().expect("Node"),
             arguments: vec![
                 STARTED_STEER_FIXTURE.to_owned(),
                 "started".to_owned(),
@@ -550,5 +550,196 @@ async fn assert_submitted_user_item(
         SessionEvent::ItemCompleted {
             item_id: item.item_id
         }
+    );
+}
+
+/// Real session owner (`CHANGE-2.md` §1): a steer starts a new turn that ends via `provider_idle`;
+/// forwarding the owner's live events into `HelperTurnNotifier` produces one notice for that
+/// steered turn worded `"finished its turn"` (never `"lost its turn: provider_idle"`).
+#[tokio::test]
+async fn steer_started_turn_ending_on_provider_idle_notifies_parent_with_finished_its_turn() {
+    use collaboration_runtime::helper_turn_notifier::{
+        HelperParentLookup, HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts,
+        HelperTurnNoticeWrite, HelperTurnNotifier, HelperTurnOutcome, NotifierFuture,
+    };
+    use workspace_ids::SessionRef as MessageSessionRef;
+
+    struct RecordingNoticePorts {
+        sent: std::sync::Mutex<Vec<HelperTurnNoticeWrite>>,
+    }
+    impl HelperTurnNoticePorts for RecordingNoticePorts {
+        fn resolve_parent<'call>(
+            &'call self,
+            session_id: &'call str,
+            _stopping: bool,
+        ) -> NotifierFuture<'call, HelperParentResolution> {
+            let helper = MessageSessionRef {
+                machine_id: "019f0000-0000-7000-8000-000000000001"
+                    .parse()
+                    .expect("machine"),
+                session_id: session_id.parse().expect("helper session"),
+            };
+            let parent = MessageSessionRef {
+                machine_id: "019f0000-0000-7000-8000-000000000001"
+                    .parse()
+                    .expect("machine"),
+                session_id: "lead-session".parse().expect("parent session"),
+            };
+            let observe_target = collaboration_protocol::SessionRef {
+                endpoint: collaboration_protocol::EndpointRef {
+                    service_id: "019f0000-0000-7000-8000-000000000099"
+                        .to_owned()
+                        .try_into()
+                        .expect("service"),
+                    endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+                },
+                session_id: session_id.to_owned().try_into().expect("target session"),
+            };
+            Box::pin(async move {
+                HelperParentResolution::Resolved {
+                    helper,
+                    observe_target,
+                    parent: HelperParentLookup::Session(parent),
+                }
+            })
+        }
+        fn helper_title<'call>(
+            &'call self,
+            _session_id: &'call str,
+        ) -> NotifierFuture<'call, Option<String>> {
+            Box::pin(async { None })
+        }
+        fn send_notice<'call>(
+            &'call self,
+            write: HelperTurnNoticeWrite,
+            _stopping: bool,
+        ) -> NotifierFuture<'call, Result<(), String>> {
+            self.sent.lock().expect("sent lock").push(write);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let root = tempfile::tempdir().expect("fixture root");
+    let receipt = root.path().join("started-steer-notifier.jsonl");
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let client = AgentSessionClient::initialize(
+        ExternalProviderLaunch {
+            env_policy: Default::default(),
+            executable: node_test_fixture::node_executable().expect("Node"),
+            arguments: vec![
+                STARTED_STEER_FIXTURE.to_owned(),
+                "started".to_owned(),
+                receipt.display().to_string(),
+            ],
+            environment: Vec::new(),
+            persistence_target: ProviderPersistenceTarget::Unspecified,
+        },
+        Arc::new(NoopInteractionPort),
+        Arc::new(CaptureEventSink(sender)),
+        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+    )
+    .await
+    .expect("fixture initializes");
+    let session_id = client
+        .create_session(root.path().to_path_buf())
+        .await
+        .expect("session opens");
+    wait_for_activation(&mut events).await;
+
+    let ports = Arc::new(RecordingNoticePorts {
+        sent: std::sync::Mutex::new(Vec::new()),
+    });
+    let (notifier, task) = HelperTurnNotifier::pair(ports.clone());
+    let worker = tokio::spawn(task.run());
+
+    let first = held_foreground(&client, session_id.clone());
+    tokio::pin!(first);
+    expect_held_foreground(&mut events, &mut first).await;
+    let _ = events.recv().await;
+
+    let steer_input = InputId::new("new-turn-steer-idle").expect("input ID");
+    let steering = client
+        .steer_contents_with_input(
+            session_id.clone(),
+            steer_input.clone(),
+            session_event_model::ProviderSubmission::plain(vec![
+                session_event_model::PromptContent::text("Begin".to_owned()).expect("text steer"),
+            ]),
+            provider_session_machines::session_owner::SteerOrigin::Auto,
+        )
+        .await
+        .expect("steer accepted");
+    assert_eq!(
+        steering,
+        acp_client_runtime::ProviderSteeringOutcome::StartedNewTurn
+    );
+    let SessionEvent::TurnStarted {
+        turn_id: steered_turn_id,
+        input_id: observed_input,
+    } = next_turn_start(&mut events).await
+    else {
+        panic!("expected TurnStarted for steer");
+    };
+    assert_eq!(observed_input, steer_input);
+    notifier.observe_fact(HelperTurnFact::TurnStarted {
+        session_id: session_id.clone(),
+        turn_id: steered_turn_id.clone(),
+        input_id: Some(observed_input),
+        started_at_ms: 1_763_380_800_000,
+    });
+    assert_submitted_user_item(&mut events, "Begin").await;
+
+    crate::acp_owner_fixture::acp_wire_capture::release_fixture(&receipt, ".release-old")
+        .expect("release old prompt terminal");
+    let _ = first.await.expect("old prompt settles");
+    crate::acp_owner_fixture::acp_wire_capture::release_fixture(&receipt, ".release-idle")
+        .expect("release provider idle");
+
+    let mut steered_ended = false;
+    while !steered_ended {
+        let Some(event) = events.recv().await else {
+            panic!("event stream closed before steered turn ended");
+        };
+        if let SessionEvent::TurnEnded { turn_id, outcome } = event
+            && turn_id == steered_turn_id
+        {
+            notifier.observe_fact(HelperTurnFact::TurnEnded {
+                session_id: session_id.clone(),
+                turn_id,
+                outcome: HelperTurnOutcome::from(outcome),
+                at_ms: 1_763_380_805_000,
+            });
+            steered_ended = true;
+        }
+    }
+
+    notifier.stop_for_router_shutdown();
+    worker.await.expect("notifier stops");
+    client.shutdown().await;
+
+    let sent = ports.sent.lock().expect("sent lock");
+    assert_eq!(
+        sent.len(),
+        1,
+        "expected exactly one notice for steered turn"
+    );
+    let expected_target = serde_json::to_string(&collaboration_protocol::SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: "019f0000-0000-7000-8000-000000000099"
+                .to_owned()
+                .try_into()
+                .expect("service"),
+            endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+        },
+        session_id: session_id.clone().try_into().expect("target session"),
+    })
+    .expect("target json");
+    assert_eq!(
+        sent[0].body.as_str(),
+        format!(
+            "Router notice: your helper finished its turn. \
+             Read what it said with events_observe, target {expected_target} \
+             (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
+        )
     );
 }

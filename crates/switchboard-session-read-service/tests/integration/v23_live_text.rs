@@ -1,10 +1,6 @@
-//! V23 (R37, D22, D39): live text is coalesced, never saved, and joins without a loss or a
-//! repeat. One reader follows from before the item opened; a second joins mid-item after a
-//! page while text arrives before, inside and after its join. Both rebuild exactly the source
-//! text under the right item and part, the page never shows text in progress, and the finish
-//! carries the whole body. A running tool's output keeps its newest 16 KiB, for a reader
-//! attached throughout and one joining after the cap. Saves of other items, and approval waits
-//! naming the still-open item, never send an open part's text ahead of its cadence.
+//! V23 (R37, D22, D39): live text coalesces without being saved. Readers joining
+//! at different times reconstruct each part once, with a 16 KiB tool window.
+//! Neither saves nor approval waits may advance the live text cadence.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +42,7 @@ async fn follow_after(
                     as_of: as_of.into(),
                 },
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await
@@ -555,6 +551,7 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
         .force_wait_open(input, wait(), RUN.to_owned())
         .await
         .expect("wait opened");
+    assert_wait_hint(&mut follow, opened + 1).await;
     assert_eq!(
         next_within_turns(&mut follow, PROMPT_TURNS).await,
         None,
@@ -564,6 +561,7 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
         .record_wait_closed(wait())
         .await
         .expect("wait closed");
+    assert_wait_hint(&mut follow, opened + 2).await;
     assert_eq!(
         next_within_turns(&mut follow, PROMPT_TURNS).await,
         None,
@@ -599,4 +597,125 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
         view.additions, 2,
         "one send at the deadline, one at the finish"
     );
+}
+
+async fn assert_wait_hint(follow: &mut ReadFollow, position: u64) {
+    let FollowFrame::Event {
+        position: SessionPosition::SavedHistory { event, .. },
+        record,
+        ..
+    } = follow.next_frame().await.expect("saved wait change")
+    else {
+        panic!("expected wait change before text deadline")
+    };
+    assert_eq!(event.get(), position);
+    assert_eq!(
+        record.payload,
+        SessionEventPayload::ApprovalsChanged {
+            turn_id: Some("turn-1".parse().expect("turn")),
+        }
+    );
+}
+
+#[tokio::test]
+async fn both_read_versions_replace_the_open_tool_before_its_first_output() {
+    use switchboard_session_payloads::{
+        AssistantBody, BoundedText, ItemBody, ToolAction, ToolCall, ToolKind, ToolState,
+    };
+    let rig = Rig::open().await;
+    let a = workspace(1);
+    let reader = ticket_reader(person(2), &[&a]);
+    let session = rig.add_session("describe", Some(&a), true).await;
+    let mut item = reply("reply", 1, "");
+    let ItemBody::Assistant { body, .. } = &mut item.body else {
+        panic!("assistant")
+    };
+    *body = AssistantBody::ToolCall {
+        call: Box::new(ToolCall {
+            kind: ToolKind::Execute,
+            source_name: None,
+            title: Some(BoundedText::whole("Terminal")),
+            action: ToolAction::NotReported,
+            state: ToolState::Pending,
+            locations: vec![],
+            omitted_locations: None,
+        }),
+    };
+    let opened = rig
+        .save(
+            &session,
+            SessionLogEventPayload::ItemOpened { item: item.clone() },
+        )
+        .await;
+    let mut followers = Vec::new();
+    for read_version in [ReadContractVersion::V1, ReadContractVersion::V2] {
+        let connection = rig.connect();
+        let page = body_of(newest_page(&connection, &reader, &session, 5).await);
+        let follow = connection
+            .follow(
+                &reader,
+                FollowRequest {
+                    address: session.address.clone(),
+                    start: FollowStart::AfterPage {
+                        history_id: page.history_id,
+                        as_of: opened.into(),
+                    },
+                    max_bytes: limit(1 << 20),
+                    read_version,
+                },
+            )
+            .await;
+        followers.push((connection, follow));
+    }
+    let ItemBody::Assistant {
+        body: AssistantBody::ToolCall { call },
+        ..
+    } = &mut item.body
+    else {
+        panic!("tool")
+    };
+    call.action = ToolAction::Shell {
+        command: BoundedText::whole("pwd"),
+        folder: None,
+    };
+    call.title = Some(BoundedText::whole("pwd"));
+    let updated = rig
+        .save(
+            &session,
+            SessionLogEventPayload::ItemOpened { item: item.clone() },
+        )
+        .await;
+    rig.writer
+        .begin_live_part(
+            &session.key,
+            &item.id,
+            &"text".parse().unwrap(),
+            LivePartKind::ToolOutput,
+            1,
+        )
+        .unwrap();
+    rig.writer
+        .append_live_text(&session.key, addition(1, 0, "abc"))
+        .unwrap();
+    for (_connection, mut follow) in followers {
+        let FollowFrame::Event {
+            position: SessionPosition::SavedHistory { event, .. },
+            record,
+            ..
+        } = next_stepping_clock(&mut follow, &rig.clock, STEP).await
+        else {
+            panic!("description must arrive first")
+        };
+        assert_eq!(event.get(), updated);
+        assert_eq!(
+            record.payload,
+            SessionEventPayload::Item {
+                item: Box::new(item.clone())
+            }
+        );
+        let mut view = Rebuilt::new(Some(TOOL_WINDOW));
+        view.apply(next_stepping_clock(&mut follow, &rig.clock, STEP).await);
+        assert_eq!(view.text, "abc");
+        assert_eq!(view.additions, 1);
+    }
 }

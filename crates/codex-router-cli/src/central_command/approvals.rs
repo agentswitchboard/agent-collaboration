@@ -4,10 +4,11 @@ use central_person_link_client::{
     PersonLinkClient,
     approvals::{
         ApprovalDecideReply, ApprovalDecisionOutcome, ApprovalInvalidReason, ApprovalListReply,
-        ApprovalReadReply, ApprovalSummaryEnding, ApprovalSummaryState, DecidedBy, InvalidAnswer,
-        LinkCallRefusal, OptionEffect, OptionLifetime, OwnerDecisionOutcome, OwnerDecisionReply,
-        OwnerDecisionRequest, RequestId, RequestKind, RequestSummary, RequestView,
-        RetainedOptionStorage, TransientOptionStorage,
+        ApprovalReadReply, ApprovalSummaryEnding, ApprovalSummaryState, AttachmentKind, DecidedBy,
+        InvalidAnswer, LinkCallRefusal, OfferedOption, OptionEffect, OptionLifetime,
+        OwnerDecisionOutcome, OwnerDecisionReply, OwnerDecisionRequest, RequestId, RequestKind,
+        RequestSummary, RequestView, RetainedOptionStorage, ToolInput, ToolKind,
+        TransientOptionStorage,
     },
 };
 use router_clock::RuntimeClock;
@@ -400,32 +401,115 @@ fn write_request(stdout: &mut impl Write, view: &RequestView) -> std::io::Result
     write_summary(stdout, &RequestSummary::from(view))?;
     writeln!(stdout, "Deadline {}", view.window().deadline().to_rfc3339())?;
     if let Some(offer) = view.provider_approval_offer() {
-        writeln!(stdout, "{}", offer.title.as_str().escape_debug())?;
-        if let Some(description) = &offer.description {
+        writeln!(stdout, "{}", offer.title().as_str().escape_debug())?;
+        if let Some(description) = offer.description() {
             writeln!(stdout, "{}", description.as_str().escape_debug())?;
         }
-        for option in offer.options.as_slice() {
-            let effect = match option.effect {
-                OptionEffect::Allow => "allow",
-                OptionEffect::Decline => "decline",
-                OptionEffect::Abort => "abort",
-            };
-            let lifetime = option_lifetime_text(option.lasts);
-            writeln!(
-                stdout,
-                "Option {}  {}  (effect {effect}, {lifetime})",
-                option.id.get(),
-                option.label.as_str().escape_debug()
-            )?;
+        write_offered_options(stdout, offer.options().as_slice())?;
+    }
+    if let Some(offer) = view.provider_tool_request_offer() {
+        writeln!(stdout, "{}", offer.title().escape_debug())?;
+        let kind = tool_kind_text(offer.kind());
+        if let Some(tool) = offer.tool() {
+            writeln!(stdout, "Tool {} ({kind})", tool.escape_debug())?;
+        } else {
+            writeln!(stdout, "Kind {kind}")?;
         }
+        match offer.input() {
+            ToolInput::Reported { json } => {
+                writeln!(stdout, "Input {}", escape_terminal_json(json))?;
+            }
+            ToolInput::NotReported {} => {
+                writeln!(stdout, "The agent didn't say what the input is.")?;
+            }
+        }
+        for change in offer.changes() {
+            writeln!(stdout, "Change {}", change.path.escape_debug())?;
+            if let Some(old_text) = &change.old_text {
+                writeln!(stdout, "Old: {}", old_text.escape_debug())?;
+            }
+            writeln!(stdout, "New: {}", change.new_text.escape_debug())?;
+        }
+        for text in offer.texts() {
+            writeln!(stdout, "Text {}", text.escape_debug())?;
+        }
+        for location in offer.locations() {
+            match location.line {
+                Some(line) => writeln!(stdout, "Location {}:{line}", location.path.escape_debug())?,
+                None => writeln!(stdout, "Location {}", location.path.escape_debug())?,
+            }
+        }
+        for attachment in offer.attachments() {
+            let kind = attachment_kind_text(attachment.kind);
+            match (&attachment.name, attachment.size) {
+                (Some(name), Some(size)) => {
+                    writeln!(
+                        stdout,
+                        "Attachment {kind} {} ({size} bytes)",
+                        name.escape_debug()
+                    )?;
+                }
+                (Some(name), None) => {
+                    writeln!(stdout, "Attachment {kind} {}", name.escape_debug())?;
+                }
+                (None, Some(size)) => writeln!(stdout, "Attachment {kind} ({size} bytes)")?,
+                (None, None) => writeln!(stdout, "Attachment {kind}")?,
+            }
+        }
+        write_offered_options(stdout, offer.options().as_slice())?;
     }
     if let Some(offer) = view.provider_question_offer() {
-        writeln!(stdout, "{}", offer.prompt.as_str().escape_debug())?;
-        for field in offer.fields.as_slice() {
+        writeln!(stdout, "{}", offer.prompt().as_str().escape_debug())?;
+        for field in offer.fields().as_slice() {
             writeln!(stdout, "Field {}", field.field_id().get())?;
         }
     }
     Ok(())
+}
+
+fn write_offered_options(
+    stdout: &mut impl Write,
+    options: &[OfferedOption],
+) -> std::io::Result<()> {
+    for option in options {
+        let effect = match option.effect {
+            OptionEffect::Allow => "allow",
+            OptionEffect::Decline => "decline",
+            OptionEffect::Abort => "abort",
+        };
+        let lifetime = option_lifetime_text(option.lasts);
+        writeln!(
+            stdout,
+            "Option {}  {}  (effect {effect}, {lifetime})",
+            option.id.get(),
+            option.label.as_str().escape_debug()
+        )?;
+    }
+    Ok(())
+}
+
+const fn tool_kind_text(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "read",
+        ToolKind::Edit => "edit",
+        ToolKind::Delete => "delete",
+        ToolKind::Move => "move",
+        ToolKind::Search => "search",
+        ToolKind::Execute => "execute",
+        ToolKind::Think => "think",
+        ToolKind::Fetch => "fetch",
+        ToolKind::SwitchMode => "switchMode",
+        ToolKind::Other => "other",
+    }
+}
+
+const fn attachment_kind_text(kind: AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Image => "image",
+        AttachmentKind::Audio => "audio",
+        AttachmentKind::Resource => "resource",
+        AttachmentKind::Terminal => "terminal",
+    }
 }
 
 fn option_lifetime_text(lifetime: OptionLifetime) -> &'static str {
@@ -451,6 +535,21 @@ fn option_lifetime_text(lifetime: OptionLifetime) -> &'static str {
         } => "kept until changed in the agent's rules file",
         OptionLifetime::NotVerified {} => "lifetime and storage not verified",
     }
+}
+
+fn escape_terminal_json(json: &str) -> String {
+    let mut escaped = String::with_capacity(json.len());
+    for chunk in json.split_inclusive(['"', '\'', '\\']) {
+        let mut chars = chunk.chars();
+        match chars.next_back() {
+            Some(delim @ ('"' | '\'' | '\\')) => {
+                escaped.extend(chars.as_str().escape_debug());
+                escaped.push(delim);
+            }
+            _ => escaped.extend(chunk.escape_debug()),
+        }
+    }
+    escaped
 }
 
 #[cfg(test)]

@@ -7,6 +7,12 @@ use std::sync::Arc;
 use switchboard_account_contracts::{AccountProfileId, DoorEpoch, PinnedModelLimit};
 use workspace_ids::SessionRef;
 
+/// Holds the worker through fork dispatch and reserves load for a cold parent.
+pub struct ForkWork<G> {
+    _worker: WorkLease,
+    _reservation: Option<G>,
+}
+
 /// A session's worker, for as long as the work on it is held.
 pub struct PlacedWork<D> {
     pub door: D,
@@ -15,6 +21,36 @@ pub struct PlacedWork<D> {
 }
 
 impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P, G> {
+    /// A fork needs its parent's account, but does not load or place the parent.
+    pub async fn fork_worker(
+        self: &Arc<Self>,
+        session: &SessionRef,
+        spawner: Arc<dyn WorkerSpawner<D>>,
+    ) -> Result<(D, ForkWork<G>), WorkerPoolError> {
+        let (door, work, reservation) = if let Some((profile, epoch)) = self.placement(session)? {
+            let work = self.lease(&mut self.state(), profile)?;
+            self.accounts
+                .admit_dispatch(session, profile, epoch, PinnedModelLimit::WindowsOnly)
+                .await?;
+            let (door, _) = self
+                .placed_on(session, profile)
+                .filter(|(_, current)| *current == epoch)
+                .ok_or(WorkerPoolError::WorkerExited(self.harness))?;
+            (door, work, None)
+        } else {
+            let (profile, reservation) = self.accounts.acquire_pinned(session).await?;
+            let (door, work) = self.running_worker(profile, spawner).await?;
+            (door, work, Some(reservation))
+        };
+        Ok((
+            door,
+            ForkWork {
+                _worker: work,
+                _reservation: reservation,
+            },
+        ))
+    }
+
     /// The running worker of `profile` with this session on it, for a caller that already
     /// knows the account. A session that has its place is admitted there; another one is
     /// acquired on its account, whose worker is started if none runs.

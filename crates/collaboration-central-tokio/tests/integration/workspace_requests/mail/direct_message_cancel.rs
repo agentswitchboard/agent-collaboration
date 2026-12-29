@@ -46,6 +46,8 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
         panic!("send refused: {answer:?}")
     };
     let mark = fleet_mail::message_deadline::direct_receipt_mark(sent_at, sent_at).unwrap();
+    let notice_mark =
+        fleet_mail::message_deadline::direct_still_waiting_mark(sent_at, sent_at).unwrap();
     let stored = |sql: &'static str| {
         let runtime = &runtime;
         let message_id = message_id.clone();
@@ -70,18 +72,19 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
         terms[0].iter().map(row_text).collect::<Vec<_>>(),
         vec![
             Some(
-                mark.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                notice_mark
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
                     .as_str()
             ),
             Some(id::<workspace_ids::RequestId>(1500).to_string().as_str()),
             Some("queued"),
             Some(
-                (sent_at + chrono::Duration::minutes(15))
+                (sent_at + chrono::Duration::days(7))
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
                     .as_str()
             ),
         ],
-        "accept stores the cancel mark and the sender's request id"
+        "accept stores its first mark, the still-waiting one, and the sender's request id"
     );
     assert_eq!(
         runtime
@@ -89,12 +92,14 @@ async fn an_unconfirmed_direct_message_passes_its_mark_and_the_sender_is_told() 
             .statement_host()
             .published_alarm()
             .unwrap(),
-        Some(mark),
-        "the cancel is timed work: the accept arms the alarm at its mark"
+        Some(notice_mark),
+        "the notice is timed work: the accept arms the alarm at its mark"
     );
 
     // One minute before the mark is outside the batch's 50 s look-ahead.
-    fixture.set_utc(mark - chrono::Duration::minutes(1)).await;
+    fixture
+        .set_utc(notice_mark - chrono::Duration::minutes(1))
+        .await;
     runtime.after_event().await.unwrap();
     assert_eq!(
         stored("SELECT state FROM mail_messages WHERE message_id=?").await[0][0],

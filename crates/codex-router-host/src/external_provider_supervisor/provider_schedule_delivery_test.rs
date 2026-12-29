@@ -1,7 +1,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use super::*;
+use super::{
+    Arc, BoxFuture, ExternalProviderSupervisor, LiveSessionOwnershipCheck, LoadPolicy,
+    ProviderSessionLoadOutcome, ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunOutcome,
+    ScheduleRunReporter, ScheduledLoad, ScheduledPrompt, ScheduledPromptOutcomes,
+    ScheduledPromptRunner, ScheduledPromptTier, ScheduledSessionBackend,
+    ScheduledSessionReadFailed, ScheduledSubmission, SessionDesiredState, SessionEventHub,
+    SessionId, SessionRef, SessionSnapshot, StartScheduleRun, ensure_provider_session_loaded,
+    managed_schedule_runner, schedule_execution_port,
+};
 use collaboration_contracts::{
     HubEvent, HubFuture, HubSessionSummary, SessionEventAttachment, SessionEventHubError,
     SkillViewAttachment,
@@ -34,8 +42,12 @@ async fn stored_session(
     Arc<dyn SessionEventHub>,
     Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
 ) {
-    let root = tempfile::tempdir().unwrap();
-    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
+    let root = tempfile::tempdir().unwrap_or_else(|error| panic!("fixture: {error:?}"));
+    let clock = Arc::new(ManualClock::new(
+        "2030-01-01T10:00:00Z"
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+    ));
     let mut identity = ExternalProviderSupervisor::schedule_fixture_binding();
     identity.capabilities = vec![ProviderCapability {
         name: ProviderCapabilityName::Load,
@@ -43,21 +55,29 @@ async fn stored_session(
         evidence: ProviderCapabilityEvidence::Advertised,
     }]
     .try_into()
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let target = SessionRef {
         endpoint: identity.endpoint.clone(),
-        session_id: "stored-schedule-session".to_owned().try_into().unwrap(),
+        session_id: "stored-schedule-session"
+            .to_owned()
+            .try_into()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
     };
     let mut store = ProviderOperationStore::open(&root.path().join("provider.sqlite"))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     store
         .record_session(&ProviderSessionRecord {
             account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
-            working_directory: root.path().display().to_string().try_into().unwrap(),
+            working_directory: root
+                .path()
+                .display()
+                .to_string()
+                .try_into()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
@@ -67,7 +87,7 @@ async fn stored_session(
             resume: Default::default(),
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
 
     let script = AcpFixtureScript::new()
         .expect_request("init", "initialize", json!({"protocolVersion":1}))
@@ -102,7 +122,7 @@ async fn stored_session(
         clock.clone(),
     )
     .await
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let supervisor = Arc::new(supervisor);
     let joined = Arc::new(collaboration_service::JoinedSessionEventHub::new(
         hub,
@@ -120,13 +140,25 @@ fn start(
     instruction: &str,
 ) -> StartScheduleRun {
     StartScheduleRun {
-        run_id: run.to_owned().try_into().unwrap(),
-        schedule_id: "019f0000-0000-7000-8000-000000000602".parse().unwrap(),
+        run_id: run
+            .to_owned()
+            .try_into()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        schedule_id: "019f0000-0000-7000-8000-000000000602"
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         attempt: switchboard_coordination_ports::schedule_tools::StartAttempt::AT_MARK,
         due_at,
-        machine_id: "019f0000-0000-7000-8000-000000000603".parse().unwrap(),
-        session_id: session.parse().unwrap(),
-        frozen_instruction: instruction.to_owned().try_into().unwrap(),
+        machine_id: "019f0000-0000-7000-8000-000000000603"
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        session_id: session
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        frozen_instruction: instruction
+            .to_owned()
+            .try_into()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         open_if_unloaded: Default::default(),
         run_timeout_seconds: Default::default(),
         reply_budget_ms: None,
@@ -177,7 +209,10 @@ impl ScheduleRunReporter for RecordedOutcomes {
     }
 
     fn report(&self, outcome: ScheduleRunOutcome) -> ScheduleRunFuture<'_> {
-        self.outcomes.lock().unwrap().push(outcome);
+        self.outcomes
+            .lock()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"))
+            .push(outcome);
         Box::pin(std::future::ready(()))
     }
 }
@@ -467,7 +502,7 @@ impl SessionEventHub for ReplayHub {
         let attachment = self
             .0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"))
             .take()
             .ok_or(SessionEventHubError::Unavailable);
         Box::pin(std::future::ready(attachment))
@@ -555,143 +590,5 @@ async fn a_lagged_subscriber_replays_the_exact_start_and_end_in_order() {
     ));
 }
 
-#[derive(Clone, Copy)]
-enum Ownership {
-    Absent,
-    Busy,
-    Gone,
-    Ambiguous,
-    ReadFailure,
-}
-
-struct CandidateStore(Ownership);
-
-impl ScheduledSessionBackend for CandidateStore {
-    fn saved_state<'call>(
-        &'call self,
-        _: &'call str,
-    ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-
-    fn candidates(&self, id: &SessionId) -> Vec<SessionRef> {
-        let candidate = |name: &str| {
-            let mut endpoint = ExternalProviderSupervisor::schedule_fixture_binding().endpoint;
-            endpoint.endpoint_id = name.to_owned().try_into().unwrap();
-            SessionRef {
-                endpoint,
-                session_id: id.clone(),
-            }
-        };
-        let mut targets = vec![candidate("claude-local")];
-        if matches!(self.0, Ownership::Ambiguous) {
-            targets.push(candidate("cursor-local"));
-        }
-        targets
-    }
-    fn snapshot(&self, _: &SessionRef) -> Option<SessionSnapshot> {
-        None
-    }
-    fn recorded<'a>(
-        &'a self,
-        _: &'a SessionRef,
-    ) -> BoxFuture<'a, Result<bool, ScheduledSessionReadFailed>> {
-        Box::pin(std::future::ready(match self.0 {
-            Ownership::ReadFailure => Err(ScheduledSessionReadFailed),
-            Ownership::Absent => Ok(false),
-            Ownership::Busy | Ownership::Gone | Ownership::Ambiguous => Ok(true),
-        }))
-    }
-    fn load<'a>(&'a self, _: &'a SessionRef) -> BoxFuture<'a, ScheduledLoad> {
-        Box::pin(std::future::ready(match self.0 {
-            Ownership::Busy => ScheduledLoad::Busy,
-            Ownership::Gone => ScheduledLoad::SessionNotFound,
-            Ownership::Absent | Ownership::ReadFailure | Ownership::Ambiguous => {
-                panic!("no unique owner")
-            }
-        }))
-    }
-    fn submit<'a>(
-        &'a self,
-        _: &'a SessionRef,
-        _: ScheduledPrompt,
-        _: &'a (dyn Fn() + Send + Sync),
-    ) -> BoxFuture<'a, ScheduledSubmission> {
-        panic!("no ready target")
-    }
-}
-
-fn managed(owner: Ownership, clock: Arc<ManualClock>) -> ScheduledPromptRunner {
-    ScheduledPromptRunner::new(
-        Arc::new(CandidateStore(owner)),
-        Arc::new(ReplayHub(std::sync::Mutex::new(None))),
-        clock,
-    )
-}
-
-const THREAD: &str = "01960000-0000-7000-8000-000000000001";
-
-async fn assert_refusal(
-    port: Arc<dyn ScheduleRunExecutionPort>,
-    clock: &ManualClock,
-    reason: Reason,
-) {
-    let outcomes = RecordedOutcomes::default();
-    port.execute(
-        start(
-            clock.utc_now(),
-            "01960000-0000-7000-8000-000000000002",
-            THREAD,
-            "frozen",
-        ),
-        &outcomes,
-    )
-    .await;
-    assert!(!outcomes.submission_started());
-    assert_eq!(
-        *outcomes.outcomes.lock().unwrap(),
-        [ScheduleRunOutcome::StartFailed { reason }]
-    );
-}
-
-#[tokio::test]
-async fn managed_refusals_are_final_even_for_native_shaped_ids() {
-    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-    for (owner, reason) in [
-        (Ownership::Busy, Reason::SessionBusy),
-        (Ownership::Gone, Reason::SessionGone),
-        (Ownership::Ambiguous, Reason::SessionGone),
-        (Ownership::ReadFailure, Reason::SessionBusy),
-    ] {
-        let port = schedule_execution_port(Some(managed(owner, clock.clone())), UnexpectedFallback);
-        assert_refusal(port, &clock, reason).await;
-    }
-}
-
-#[tokio::test]
-async fn absent_managed_owner_or_supervisor_reaches_native_admission() {
-    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-    let backend = NativeControlBackend {
-        account: None,
-        endpoint: serde_json::from_value(
-            json!({"serviceId":"01960000-0000-7000-8000-000000000003","endpointId":"codex-local"}),
-        )
-        .unwrap(),
-        gate: Default::default(),
-        codex_home: Default::default(),
-    };
-    // Only native admission can produce Busy here. Exhausted tiers would report Gone.
-    for owner in [None, Some(managed(Ownership::Absent, clock.clone()))] {
-        let native = NativeScheduledPromptRunner::new(
-            backend.clone(),
-            Arc::new(UnmaterializedThreadHolder::new()),
-            clock.clone(),
-        );
-        assert_refusal(
-            schedule_execution_port(owner, native),
-            &clock,
-            Reason::SessionBusy,
-        )
-        .await;
-    }
-}
+#[path = "provider_schedule_delivery_refusals_test.rs"]
+mod refusal_tests;

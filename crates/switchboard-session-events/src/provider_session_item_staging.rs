@@ -28,6 +28,7 @@ pub(crate) type StagedCommitUndo = (ItemLogUndo, TypedAllocatorUndo);
 
 /// One owner batch staged against the typed view and planned against `log_record`.
 pub(crate) struct PlannedCommit {
+    pub(crate) replay: Vec<switchboard_session_payloads::Item>,
     pub(crate) facts: Vec<HubPublicationFact>,
     pub(crate) events: Vec<(SessionLogEventPayload, SessionLogEventContext)>,
     pub(crate) live: Vec<(usize, LiveTextStep)>,
@@ -35,6 +36,26 @@ pub(crate) struct PlannedCommit {
 }
 
 impl PlannedCommit {
+    pub(crate) fn correlate_turn_inputs(&mut self) {
+        let starts: std::collections::HashMap<_, _> = self
+            .facts
+            .iter()
+            .filter_map(|fact| match fact {
+                HubPublicationFact::Event(session_event_model::SessionEvent::TurnStarted {
+                    turn_id,
+                    input_id,
+                }) => Some((turn_id.as_str(), input_id.as_str())),
+                _ => None,
+            })
+            .collect();
+        for (event, context) in &mut self.events {
+            if let SessionLogEventPayload::TurnStarted { turn_id } = event {
+                context.agent_turn_id = starts
+                    .get(turn_id.as_str())
+                    .map(|input| (*input).to_owned());
+            }
+        }
+    }
     /// A batch with nothing to stage against (no hub): only its lasting turn facts are saved.
     pub(crate) fn unstaged(facts: Vec<HubPublicationFact>) -> Self {
         let events = facts
@@ -43,6 +64,7 @@ impl PlannedCommit {
             .map(|payload| (payload, SessionLogEventContext::default()))
             .collect();
         Self {
+            replay: Vec::new(),
             facts,
             events,
             live: Vec::new(),
@@ -68,15 +90,18 @@ impl StagedSessionLock {
         self.history.typed.begin_staging();
         let staged = stage_facts(&mut self.history, facts, self.observed_at_ms);
         let allocator_undo = self.history.typed.end_staging();
-        let (facts, steps) = match staged {
+        let (facts, steps, replay) = match staged {
             Ok(staged) => staged,
             Err(err) => {
                 self.history.typed.revert_allocator(allocator_undo);
                 return Err(err);
             }
         };
-        let plan = self.history.typed.log_record.plan_batch(steps);
+        let record = &mut self.history.typed.log_record;
+        let mut plan = record.plan_batch(steps);
+        record.defer_tool_refreshes(&mut plan.undo);
         Ok(PlannedCommit {
+            replay,
             facts,
             events: plan.events,
             live: plan.live,
@@ -88,6 +113,61 @@ impl StagedSessionLock {
 /// The allocator needs another place lookup or could not place a typed item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StagingRefused;
+
+impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
+    fn history_replaced(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.lock().await.typed.log_record.replace_history();
+        })
+    }
+
+    fn submit_wait<'a>(
+        &'a self,
+        writer: &'a SessionLogWriter,
+        session: switchboard_session_log::SessionLogSessionInput,
+        wait: switchboard_session_log::NewSessionLogEvent,
+    ) -> crate::session_log_writer::WaitSubmission<'a> {
+        Box::pin(async move {
+            let (receipt, fallback) = {
+                let mut history = self.lock().await;
+                let mut events = Vec::new();
+                let fallback = history
+                    .typed
+                    .log_record
+                    .approval_description(&wait.payload)
+                    .map(|(payload, context, undo)| {
+                        let mut refresh = writer.new_event(payload);
+                        refresh.context = context;
+                        events.push(refresh);
+                        (undo, session.clone(), wait.clone())
+                    });
+                events.push(wait);
+                (
+                    writer.submit_events(session.session_key.clone(), Some(session), events),
+                    fallback,
+                )
+            };
+            let result = match receipt {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or(Err(crate::SessionLogCommitFailure::WriterStopped)),
+                Err(error) => Err(error),
+            };
+            if let (Err(error), Some((undo, session, wait))) = (&result, fallback) {
+                self.lock().await.typed.log_record.undo_approval(undo);
+                // Only a refused savepoint guarantees neither event landed.
+                // Preserve the wait's identity and leave uncertainty to the writer.
+                if matches!(error, crate::SessionLogCommitFailure::Refused(_)) {
+                    return writer
+                        .commit_events(session.session_key.clone(), Some(session), vec![wait])
+                        .await
+                        .map(|_| ());
+                }
+            }
+            result.map(|_| ())
+        })
+    }
+}
 
 impl ProviderSessionEventHub {
     async fn owned_history(&self, session: &SessionRef) -> OwnedMutexGuard<SessionHistory> {
@@ -109,6 +189,7 @@ impl ProviderSessionEventHub {
         key: &SessionLogKey,
     ) -> Result<StagedSessionLock, StagingRefused> {
         let mut history = self.owned_history(session).await;
+        writer.register_tool_waits(key, OwnedMutexGuard::mutex(&history).clone());
         if history.typed.needs_place_floor() {
             let next_place = writer.next_item_place(key).await.map_err(|error| {
                 tracing::warn!(
@@ -173,7 +254,11 @@ impl ProviderSessionEventHub {
     }
 }
 
-type StagedFacts = (Vec<HubPublicationFact>, Vec<ItemLogStep>);
+type StagedFacts = (
+    Vec<HubPublicationFact>,
+    Vec<ItemLogStep>,
+    Vec<switchboard_session_payloads::Item>,
+);
 
 /// Each fact in order: typed items staged, turn boundaries observed, lasting facts noted.
 fn stage_facts(
@@ -181,6 +266,8 @@ fn stage_facts(
     facts: Vec<HubPublicationFact>,
     observed_at_ms: u64,
 ) -> Result<StagedFacts, StagingRefused> {
+    let complete = matches!(facts.first(), Some(HubPublicationFact::ReplayBoundary));
+    let mut replay = std::collections::BTreeMap::new();
     let mut staged_facts = Vec::with_capacity(facts.len());
     let mut steps = Vec::new();
     for fact in facts {
@@ -195,9 +282,18 @@ fn stage_facts(
                     changes: staged,
                 }));
             }
-            // A replayed item takes its place in the view in order, but is never saved again.
+            // Keep the latest body at each allocated place in this complete load.
             HubPublicationFact::ReplayedItem(item) => {
                 let staged = stage_item(history, item, observed_at_ms)?;
+                if complete {
+                    for step in &staged {
+                        if let crate::TypedItemChange::Placed(item)
+                        | crate::TypedItemChange::Updated(item) = &step.change
+                        {
+                            replay.insert(item.order.get(), item.clone());
+                        }
+                    }
+                }
                 staged_facts.push(HubPublicationFact::StagedItems(StagedItemChanges {
                     changes: staged,
                 }));
@@ -210,8 +306,10 @@ fn stage_facts(
                 history.typed.observe_event(&event);
                 staged_facts.push(HubPublicationFact::ReplayedEvent(event));
             }
-            HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                history.typed.reset_allocator(true, None, false);
+            HubPublicationFact::ReplayBoundary
+            | HubPublicationFact::PartialReplayBoundary
+            | HubPublicationFact::HistoryUnavailable => {
+                steps.extend(history.typed.reset_allocator_impl(true, None, false));
                 staged_facts.push(fact);
             }
             HubPublicationFact::PreviousTurnEnded { .. }
@@ -220,7 +318,7 @@ fn stage_facts(
             | HubPublicationFact::Durable(_) => staged_facts.push(fact),
         }
     }
-    Ok((staged_facts, steps))
+    Ok((staged_facts, steps, replay.into_values().collect()))
 }
 
 fn stage_item(
