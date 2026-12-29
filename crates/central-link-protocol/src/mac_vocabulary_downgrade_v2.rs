@@ -40,6 +40,9 @@ pub(super) fn adapt_data_frame_below_2(frame: &DataFrame) -> Option<DataFrame> {
         | DataFrame::CallCentral { .. }
         | DataFrame::MacCallReply { .. }
         | DataFrame::RenewMachineToken { .. }
+        | DataFrame::SubscribeChanges { .. }
+        | DataFrame::ChangesSubscribed { .. }
+        | DataFrame::CentralChanged { .. }
         | DataFrame::SubscribeTicketAuthority(_) => None,
     }
 }

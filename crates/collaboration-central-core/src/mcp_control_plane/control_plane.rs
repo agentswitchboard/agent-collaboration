@@ -17,6 +17,7 @@ use workspace_model::{RequestId, Timestamp};
 /// Central's MCP control plane for one organization.
 pub struct McpControlPlane<'plane, Host: CentralStore> {
     pub(crate) host: &'plane Host,
+    live_changes: Option<&'plane crate::LiveChanges>,
     pass: Option<&'plane fleet_engine::RunningPass>,
     ids: &'plane dyn IdSource,
     pub(crate) organization: &'plane OrganizationId,
@@ -50,11 +51,34 @@ impl<'plane, Host: CentralStore> McpControlPlane<'plane, Host> {
     ) -> Self {
         Self {
             host,
+            live_changes: None,
             pass: None,
             ids,
             organization,
             person_write: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn with_live_changes(mut self, changes: &'plane crate::LiveChanges) -> Self {
+        self.live_changes = Some(changes);
+        self
+    }
+
+    pub(super) async fn commit_tool_approval(
+        &self,
+        plan: impl Into<fleet_engine::DueWritePlan>,
+    ) -> Result<Committed, StoreFailure> {
+        let result = self.commit(plan).await?;
+        if result == Committed::Applied
+            && let Some(changes) = self.live_changes
+        {
+            if self.pass.is_some() {
+                changes.mark_due_approval_committed();
+            } else {
+                changes.mark_committed(central_link_protocol::LiveTopic::Approvals);
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn for_sweep(mut self, pass: Option<&'plane fleet_engine::RunningPass>) -> Self {

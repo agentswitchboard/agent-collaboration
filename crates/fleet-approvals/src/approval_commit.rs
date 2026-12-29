@@ -122,6 +122,7 @@ pub enum ApprovalLeaseDelivery {
 #[derive(Default)]
 pub struct CommittedApprovalEffects {
     pub leases: Vec<ApprovalLeaseDelivery>,
+    pub person_visible_changed: bool,
     pub settled_mac_calls: Vec<SettledApprovalMacCall>,
     pub endings: Vec<CommittedApprovalOffer>,
     pub notices: Vec<CommittedApprovalNotice>,

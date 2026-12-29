@@ -563,6 +563,7 @@ where
                 let (next, effects) = pending;
                 match effects.release(&proof) {
                     Ok(effects) => {
+                        state.delivery.application.mark_committed(&effects);
                         state
                             .delivery
                             .reclaim_settled(effects.settled_mac_calls)

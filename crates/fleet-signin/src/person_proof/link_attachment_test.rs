@@ -66,3 +66,26 @@ fn only_passkey_is_fresh_at_generated_ages(case: hegel::TestCase) {
         name == "passkey" && (0..=60000).contains(&age)
     );
 }
+
+#[test]
+fn snapshot_limits_survive_restore_and_the_session_can_end_first() {
+    let mut link = attachment(Value::Null);
+    let start = link.authorization_snapshot_at_ms.0;
+    link.authorization_snapshot_valid_until_ms.0 = start + 3_600_000;
+    link.session_expires_at_ms.0 = start + 1_200_000;
+    assert!(link.is_well_formed());
+    assert!(link.is_current(start + 1_199_999));
+    assert!(!link.is_current(start + 1_200_000));
+    assert!(!link.is_current(start + 1_260_000));
+    link.authorization_snapshot_valid_until_ms.0 += 1;
+    assert!(!link.is_well_formed());
+    link.client_type = PersonClientType::Cli;
+    link.authorization_snapshot_valid_until_ms.0 = start + 360_000;
+    assert!(!link.is_well_formed());
+    link.client_type = PersonClientType::TuiGateway;
+    link.target_machine_id =
+        Some(serde_json::from_value(json!("019a3dce-2000-7000-8000-000000000004")).unwrap());
+    assert!(!link.is_well_formed());
+    link.authorization_snapshot_valid_until_ms.0 = start + 300_000;
+    assert!(link.is_well_formed());
+}

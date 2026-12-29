@@ -80,6 +80,7 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) signin_authority: crate::organization_authority_cache::OrganizationAuthority,
     /// The host's ticket signing-key custody (`sessions/DEL-23`).
     pub(crate) ticket_custody: Option<Arc<dyn crate::ticket_authority_feed::TicketCustodyPort>>,
+    pub(crate) live_changes: Arc<crate::LiveChanges>,
     /// Wakes the host's open ticket authority sessions after a commit.
     pub(crate) revocation_feed_advanced: Arc<dyn Fn() + Send + Sync>,
     /// A test's hold on that wake: `(held, a wake arrived while held)`.
@@ -140,6 +141,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             session_admission_approved: Arc::new(|_| {}),
             person_revision_committed: Arc::new(|_| {}),
             ticket_custody: None,
+            live_changes: Arc::default(),
             revocation_feed_advanced: Arc::new(|| {}),
             #[cfg(feature = "test-support")]
             revocation_feed_wake_hold: Default::default(),
@@ -164,6 +166,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             governance_expiry_hold: Default::default(),
         }
+    }
+
+    pub fn with_live_changes(mut self, changes: Arc<crate::LiveChanges>) -> Self {
+        self.live_changes = changes;
+        self
+    }
+
+    pub fn live_change_scope(&self) -> crate::EventScope<'_> {
+        self.live_changes.event()
     }
 
     pub fn with_alarm_owner(mut self, owner: &fleet_engine::AlarmOwner) -> Self {
@@ -319,6 +330,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let reply_was_admitted = applied.is_admitted();
         let publication_failure = applied.publication_failure();
         let (answer, offers) = applied.publish(&proof)?;
+        if matches!(answer, PersonApprovalAnswer::Decide(_)) && offers.person_visible_changed {
+            self.live_changes
+                .mark_committed(central_link_protocol::LiveTopic::Approvals);
+        }
         drop(turn);
         if let Some(completion) = transactions.delivery_after_commit(offers) {
             schedule(completion);

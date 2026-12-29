@@ -9,6 +9,8 @@ use crate::ConformanceResult;
 pub trait PersonApprovalHarness {
     fn person_socket(&self) -> super::approval_socket::PersonApprovalEndpoint<'_>;
 
+    fn drive_approval_alarm(&self) -> impl Future<Output = ConformanceResult<()>>;
+
     fn post_revision(
         &self,
         body: &Value,

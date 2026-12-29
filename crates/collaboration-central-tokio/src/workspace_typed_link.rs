@@ -39,6 +39,7 @@ pub(super) fn spawn_deferred_typed_call(
     let replaced = writes.replaced.clone();
     let vocabulary = writes.mac_vocabulary();
     tasks.spawn(async move {
+        let _scope = runtime.live_change_scope();
         let outcome = runtime
             .dispatch_typed_central_call(
                 connection.attachment_ref(),

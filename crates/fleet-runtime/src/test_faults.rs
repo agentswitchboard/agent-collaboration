@@ -23,6 +23,7 @@ pub enum WorkspaceReadStage {
 
 #[derive(Default)]
 struct StorageCounts {
+    statements: usize,
     returned: u64,
     affected: u64,
     alarm_publications: usize,
@@ -148,7 +149,16 @@ impl TestFaults {
         )
     }
 
+    pub fn live_activity(&self) -> [usize; 2] {
+        let counts = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
+        [counts.statements, counts.alarm_publications]
+    }
+
     pub fn record_read(&self, count: usize) {
+        self.storage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .statements += 1;
         self.storage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -162,6 +172,7 @@ impl TestFaults {
         } = outcome
         {
             let mut counts = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.statements += rows_affected.len();
             counts.affected += rows_affected.iter().sum::<u64>();
             if !matches!(publication, central_storage::AlarmPublication::Unchanged) {
                 counts.alarm_publications += 1;

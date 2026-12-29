@@ -14,6 +14,7 @@ mod native_approval_store;
 mod review;
 #[cfg(test)]
 mod scope;
+mod waiting_page_cost;
 
 #[cfg(test)]
 mod model_ledger;

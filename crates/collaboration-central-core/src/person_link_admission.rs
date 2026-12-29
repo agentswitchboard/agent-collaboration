@@ -386,6 +386,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::CreateSession { .. }
             | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
+            | PersonFrame::SubscribeChanges { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::McpPerson { .. }
             | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation {

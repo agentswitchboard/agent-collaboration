@@ -24,6 +24,11 @@ impl PersonApprovalHarness for ApprovalFixture<'_> {
         }
     }
 
+    async fn drive_approval_alarm(&self) -> ConformanceResult<()> {
+        self.fixture.runtime().await.after_event().await?;
+        Ok(())
+    }
+
     async fn post_revision(&self, body: &Value) -> ConformanceResult<(u16, Vec<u8>)> {
         Ok(self.fixture.post_bytes(REVISIONS, body, &[]).await)
     }

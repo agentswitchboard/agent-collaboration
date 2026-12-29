@@ -521,7 +521,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Pending,
             now,
         )?);
-        if self.commit(statements).await? == Committed::Raced {
+        if self.commit_tool_approval(statements).await? == Committed::Raced {
             return Ok(StartedToolCall {
                 reply: refused(McpPortalRefusal::OperationConflict),
                 raised: None,

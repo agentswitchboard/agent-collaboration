@@ -18,9 +18,9 @@ mod connection_lifetime;
 pub use connection_lifetime::{PersonConnectionState, PersonRevision};
 
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
-    ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
-    decode_text,
+    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, LiveTopic,
+    LiveTopicSet, ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
+    TokenRenewalResult, decode_text,
     mcp_control_plane_rpc::McpPersonOp,
     ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
@@ -47,6 +47,22 @@ fn approval_lease(
             operation,
         }),
     )
+}
+
+pub fn granted_live_topics(
+    connection: &PersonSocketAttachment,
+    topics: Vec<LiveTopic>,
+) -> LiveTopicSet {
+    topics
+        .into_iter()
+        .filter(|topic| {
+            connection.client_type() == PersonClientType::Web
+                && match topic {
+                    LiveTopic::Approvals => connection.client_type().allows_approval(),
+                    LiveTopic::Machines => connection.permits(FleetPermission::ViewOrganization),
+                }
+        })
+        .collect()
 }
 
 fn approval(
@@ -490,6 +506,11 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 },
             })
         }
+        LinkFrame::Data(DataFrame::SubscribeChanges { topics })
+            if connection.client_type() == PersonClientType::Web =>
+        {
+            PersonFrame::SubscribeChanges { topics }
+        }
         LinkFrame::Pong
         | LinkFrame::Data(
             DataFrame::MacCallReply { .. }
@@ -505,6 +526,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | DataFrame::TicketAuthorityRefused(_)
             | DataFrame::RevocationSyncChunk(_)
             | DataFrame::RevocationPush(_)
+            | DataFrame::SubscribeChanges { .. }
+            | DataFrame::ChangesSubscribed { .. }
+            | DataFrame::CentralChanged { .. }
             | DataFrame::RevocationSyncReady(_),
         ) => PersonFrame::ProtocolViolation {
             reason: UNSUPPORTED_PERSON_FRAME,

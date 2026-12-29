@@ -427,6 +427,7 @@ impl DurableObject for CentralObject {
                 }
             };
             use tower_service::Service;
+            let scope = runtime.live_change_scope();
             let mut response =
                 collaboration_central_core::organization_signin_router(runtime.clone())
                     .call(http::Request::from_parts(parts, body))
@@ -434,6 +435,7 @@ impl DurableObject for CentralObject {
             self.flush_ready_mail(&runtime).await;
             let after = collaboration_central_core::take_http_after_reply(&mut response)
                 .map(|(_, after)| after);
+            drop(scope);
             return self.write_http_reply(response.try_into()?, runtime, after);
         }
         if let Some((route, _)) = upgrade_route {
