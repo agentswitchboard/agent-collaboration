@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT last_warm_input_id FROM provider_session_records\n             WHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "last_warm_input_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "last_warm_input_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "5c5959d3bce6edad049fc0b626843f6eb6e2e141724baafb839262f4787ca15d"
+}

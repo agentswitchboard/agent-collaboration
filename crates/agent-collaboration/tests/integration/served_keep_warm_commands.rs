@@ -25,6 +25,7 @@ use collaboration_service::{
 };
 
 const ORG_ID: &str = "019a0000-0000-7000-8000-00000000060f";
+const CLAUDE_LOCAL: &str = "7c812071-b4ec-46ab-91db-d508943516a9";
 const SESSION_ID: &str = "019a0000-0000-7000-8000-000000000611";
 const OVERRIDE_ID: &str = "019a0000-0000-7000-8000-000000000612";
 
@@ -89,7 +90,16 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
             }),
             KeepWarmRequest::ResolveEffective { session_id, model } => {
                 Ok(KeepWarmAnswer::Effective {
-                    effective: effective(org, session_id, model, true),
+                    effective: effective(
+                        org,
+                        if session_id.as_str() == CLAUDE_LOCAL {
+                            SESSION_ID.parse().unwrap()
+                        } else {
+                            session_id.as_str().parse().unwrap()
+                        },
+                        model,
+                        true,
+                    ),
                 })
             }
             KeepWarmRequest::SetSessionToggle { enabled, model } => {
@@ -239,8 +249,8 @@ async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordin
         &[
             "keep-warm",
             "effective",
-            "--session-id",
-            SESSION_ID,
+            "--session",
+            CLAUDE_LOCAL,
             "--json",
         ],
     )

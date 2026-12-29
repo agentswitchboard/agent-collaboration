@@ -14,17 +14,19 @@ impl SessionLogStore {
         &mut self,
         history_id: &SessionLogHistoryId,
     ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT items.place, items.item_state, events.event_number, events.format_version, \
-                    events.encoding, events.event_kind, events.request_id, events.body \
-             FROM session_items AS items \
-             JOIN session_events AS events ON events.event_id = items.latest_event_id \
-             WHERE items.history_id = ? ORDER BY items.place, items.item_id",
-        )
-        .bind(history_id.as_str())
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        self.bounded_view(history_id, -1).await
+    }
+    pub(crate) async fn bounded_view(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        limit: i64,
+    ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
+        let rows = sqlx::query(include_str!("bounded_view.sql"))
+            .bind(history_id.as_str())
+            .bind(limit)
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
                 let item = stored_event(&self.codec, &row, 3)?

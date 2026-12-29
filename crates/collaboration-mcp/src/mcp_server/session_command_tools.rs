@@ -20,6 +20,10 @@
 //! (R67, R78), and a rename echoes the title.
 
 use std::sync::Arc;
+use switchboard_session_calls::side_question::SideQuestionAction;
+use switchboard_session_calls::side_question::{
+    SideQuestionCancelRequest, SideQuestionReply, SideQuestionRequest, SideQuestionStatusRequest,
+};
 
 use axum::{body::Body, response::Response};
 use rmcp::model::{RequestId, Tool};
@@ -53,6 +57,9 @@ pub(crate) enum SessionCommandTool {
     StageCancel,
     Status,
     BodyRange,
+    SideQuestion,
+    SideQuestionCancel,
+    SideQuestionStatus,
     Capabilities,
     ChangeSettings,
     FilesFind,
@@ -60,7 +67,7 @@ pub(crate) enum SessionCommandTool {
 }
 
 impl SessionCommandTool {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Submit,
         Self::StageBegin,
         Self::StageAppend,
@@ -68,6 +75,9 @@ impl SessionCommandTool {
         Self::StageCancel,
         Self::Status,
         Self::BodyRange,
+        Self::SideQuestion,
+        Self::SideQuestionCancel,
+        Self::SideQuestionStatus,
         Self::Capabilities,
         Self::ChangeSettings,
         Self::FilesFind,
@@ -85,6 +95,9 @@ impl SessionCommandTool {
             Self::FilesFind => "session_files_find",
             Self::StartOptions => "session_start_options",
             Self::ChangeSettings => "session_settings_change",
+            Self::SideQuestion => "session_side_question",
+            Self::SideQuestionCancel => "session_side_question_cancel",
+            Self::SideQuestionStatus => "session_side_question_status",
             Self::Capabilities => "session_capabilities",
             Self::BodyRange => "session_command_body_range",
         }
@@ -207,6 +220,57 @@ pub(crate) async fn answer_command(
             };
             unary(&id, reply).await
         }
+        SessionCommandTool::SideQuestion => {
+            let reply = match admitted::<SideQuestionRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Ask(request.question),
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideQuestionCancel => {
+            let reply = match admitted::<SideQuestionCancelRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Cancel,
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideQuestionStatus => {
+            let reply = match admitted::<SideQuestionStatusRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_question(
+                            &principal,
+                            request.address,
+                            request.read_version,
+                            request.request_id,
+                            SideQuestionAction::Status,
+                        )
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
         SessionCommandTool::Capabilities => {
             let reply = match admitted::<CapabilitiesRequest>(principal, arguments) {
                 Ok((principal, request)) => commands.capabilities(&principal, request).await,
@@ -297,6 +361,21 @@ pub(crate) fn command_tool_catalog() -> Vec<Tool> {
                 SessionCommandTool::ChangeSettings => (
                     schema::<SettingsChangeRequest>(),schema::<ClientReply<SettingsChange>>(),
                     "Changes model, effort and mode in order until the first refusal.",
+                ),
+                SessionCommandTool::SideQuestion => (
+                    schema::<SideQuestionRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Asks one inline question in a disposable fork.",
+                ),
+                SessionCommandTool::SideQuestionCancel => (
+                    schema::<SideQuestionCancelRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Cancels one inline question by request id.",
+                ),
+                SessionCommandTool::SideQuestionStatus => (
+                    schema::<SideQuestionStatusRequest>(),
+                    schema::<ClientReply<SideQuestionReply>>(),
+                    "Reads the current or retained result of an inline question.",
                 ),
                 SessionCommandTool::Capabilities => (
                     schema::<CapabilitiesRequest>(),schema::<ClientReply<SessionCapabilities>>(),

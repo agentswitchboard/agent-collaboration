@@ -11,7 +11,7 @@ use central_link_protocol::{
 use collaboration_protocol::{
     ConversationBindingIdentity, ConversationOperationFailure, ConversationOperationSubmission,
     ConversationOperationWaitOutput, ConversationPromptRequest, MessageText, OperationId,
-    SessionRef,
+    ProviderPromptStopReason, SessionRef,
 };
 use std::{
     pin::Pin,
@@ -23,9 +23,26 @@ use switchboard_message_system::{
 use tokio::sync::Mutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+pub(super) fn stop_label(stop_reason: ProviderPromptStopReason) -> String {
+    match stop_reason {
+        ProviderPromptStopReason::EndTurn => "endTurn".into(),
+        ProviderPromptStopReason::MaxTokens => "maxTokens".into(),
+        ProviderPromptStopReason::MaxTurnRequests => "maxTurnRequests".into(),
+        ProviderPromptStopReason::Cancelled => "cancelled".into(),
+        ProviderPromptStopReason::Refusal => "refusal".into(),
+        ProviderPromptStopReason::Unknown(value) => value,
+    }
+}
+
+#[path = "remote_reply_log.rs"]
+mod remote_reply_log;
+pub use remote_reply_log::RemoteReplyLogPort;
 pub type RuntimeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum NativeAnswer {
-    Completed(Option<MessageText>),
+    Completed {
+        text: Option<MessageText>,
+        turn: Option<String>,
+    },
     LimitExceeded,
     Failed(String),
     Unknown,
@@ -55,6 +72,7 @@ pub trait RemoteHarnessPort: Send + Sync {
 
 #[derive(Clone)]
 pub struct RemoteSessionRuntime {
+    pub(super) reply_log: Option<Arc<dyn RemoteReplyLogPort>>,
     registration: Arc<OnceLock<ProviderSessionRegistration>>,
     pub(super) harness: Arc<dyn RemoteHarnessPort>,
     pub(super) tasks: TaskTracker,
@@ -70,6 +88,7 @@ impl RemoteSessionRuntime {
         shutdown: CancellationToken,
     ) -> Self {
         Self {
+            reply_log: None,
             registration,
             harness,
             tasks,
@@ -78,6 +97,11 @@ impl RemoteSessionRuntime {
         }
     }
 
+    #[must_use]
+    pub fn with_reply_log(mut self, log: Arc<dyn RemoteReplyLogPort>) -> Self {
+        self.reply_log = Some(log);
+        self
+    }
     fn checked_link(
         &self,
         target: &CreateSessionTarget,
@@ -141,9 +165,22 @@ impl RemoteSessionOpsPort for RemoteSessionRuntime {
                     MacCallReply::PromptSession(Envelope { target, body })
                 }
                 MacCall::ReadPromptPart(Envelope { target, body }) => {
-                    self.checked_link(&target)?;
+                    let (registrar, link) = self.checked_link(&target)?;
                     let mut state = self.prompts.lock().await;
-                    let reply = state.read(&body);
+                    state.check_link(&link);
+                    let reply = if state.contains(&body.operation_id) {
+                        state.read(&body)
+                    } else {
+                        drop(state);
+                        let reply = self.saved_part(registrar, &body).await;
+                        if self.checked_link(&target)?.1 != link {
+                            return Err(LinkCallRefusal::NotPermitted);
+                        }
+                        return Ok(MacCallReply::ReadPromptPart(Envelope {
+                            target,
+                            body: reply,
+                        }));
+                    };
                     if matches!(
                         reply,
                         ReadPromptPartReply::Part {

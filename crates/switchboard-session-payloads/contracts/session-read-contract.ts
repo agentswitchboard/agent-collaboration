@@ -12,7 +12,7 @@ export type AgentEndpoint = { endpointId: string; serviceId: string };
 
 export type AgentLoadState = ("loaded" | "notLoaded");
 
-export type AgentMode = { id: string; name: string };
+export type AgentMode = { id: string; name: string; requiresFullAccessApproval?: boolean };
 
 export type AgentModel = { efforts: Array<string>; id: string; name: string };
 
@@ -524,6 +524,20 @@ export type SettingsChangeResponse = (SettingsChange | ClientEnding);
  * A whole body's SHA-256, as 64 lower-case hex digits.
  */
 export type Sha256Hex = string;
+
+export type SideQuestionCancelRequest = { address: SessionReadAddress; readVersion: ReadContractVersion; requestId: RequestId };
+
+export type SideQuestionFailureReason = ("timedOut" | "cancelled" | "endedUnknown" | "providerFailed");
+
+export type SideQuestionRefusalReason = ("notOfferedByAgent" | "chatNotLoaded" | "busy");
+
+export type SideQuestionReply = ({ outcome: "answered"; text: string } | { outcome: "running" } | { outcome: "refused"; reason: SideQuestionRefusalReason } | { outcome: "failed"; reason: SideQuestionFailureReason });
+
+export type SideQuestionRequest = { address: SessionReadAddress; question: string; readVersion: ReadContractVersion; requestId: RequestId };
+
+export type SideQuestionResponse = (SideQuestionReply | ClientEnding);
+
+export type SideQuestionStatusRequest = { address: SessionReadAddress; readVersion: ReadContractVersion; requestId: RequestId };
 
 export type SkillsNote = ("agentDoesNotTellThemApart" | "unreadable");
 

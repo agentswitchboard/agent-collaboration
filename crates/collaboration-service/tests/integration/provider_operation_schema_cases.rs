@@ -121,6 +121,9 @@ async fn migration_reopens_populated_database_and_schema_is_metadata_only() -> T
             "updated_at_ms",
             "terminal_stop_reason",
             "antigravity_account_id",
+            "caller_central_session_id",
+            "turn_id",
+            "history_id",
         ]
     );
     let forbidden = [
@@ -177,8 +180,22 @@ async fn terminal_stop_reason_migration_preserves_existing_operation_records() -
 
     let mut connection =
         SqliteConnection::connect(&format!("sqlite:{}", database.path.display())).await?;
-    // Unwind the later pin columns as well, so the fixture replays the
-    // stop-reason migration in the same order as a fresh database.
+    // Undo later additions first so the populated fixture replays migrations in order.
+    sqlx::query("DROP TABLE ephemeral_side_forks")
+        .execute(&mut connection)
+        .await?;
+    sqlx::query("ALTER TABLE provider_session_records DROP COLUMN last_real_turn_ended_at_ms")
+        .execute(&mut connection)
+        .await?;
+    sqlx::query("ALTER TABLE provider_operations DROP COLUMN history_id")
+        .execute(&mut connection)
+        .await?;
+    sqlx::query("ALTER TABLE provider_operations DROP COLUMN turn_id")
+        .execute(&mut connection)
+        .await?;
+    sqlx::query("ALTER TABLE provider_operations DROP COLUMN caller_central_session_id")
+        .execute(&mut connection)
+        .await?;
     sqlx::query("ALTER TABLE provider_session_records DROP COLUMN antigravity_account_id")
         .execute(&mut connection)
         .await?;
@@ -188,9 +205,11 @@ async fn terminal_stop_reason_migration_preserves_existing_operation_records() -
     sqlx::query("ALTER TABLE provider_operations DROP COLUMN terminal_stop_reason")
         .execute(&mut connection)
         .await?;
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (202609250001,202612110001)")
-        .execute(&mut connection)
-        .await?;
+    sqlx::query(
+        "DELETE FROM _sqlx_migrations WHERE version IN (202609250001,202612110001,20261228000001,20261228000002)",
+    )
+    .execute(&mut connection)
+    .await?;
     connection.close().await?;
 
     let mut store = ProviderOperationStore::open(&database.path).await?;

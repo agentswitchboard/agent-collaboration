@@ -4,9 +4,13 @@
 //! mappings here are the ones Central's answers must use; this test holds the machines and the
 //! wire together.
 use super::tests::delivery;
-use super::*;
+use super::{
+    DeliveryEvent, DeliveryState, DeliveryView, HandoffOutcome, PermanentFailure, TemporaryFailure,
+    WakeDeliveryMachine,
+};
 use crate::s4a_test_fixtures::{SequenceIds, as_session, at, context, owner, receipt, repeating};
 use crate::s4a_wake_machine::{DeliveryReport, WakeEffect, WakeEvent, WakeMachine};
+use central_engine_model::Machine;
 use workspace_model::automation_timing::WakeState;
 use workspace_model::s4a_wake_wire::{CancelDeliveryOutcome, DeliveryEvidence, WakeDeliveryState};
 
@@ -32,7 +36,7 @@ fn wire_state(view: DeliveryView) -> WakeDeliveryState {
         DeliveryView::Dispatching => WakeDeliveryState::Dispatching,
         DeliveryView::Uncertain => WakeDeliveryState::Uncertain,
         DeliveryView::Accepted => WakeDeliveryState::Accepted,
-        DeliveryView::NotDelivered => WakeDeliveryState::NotDelivered,
+        DeliveryView::NotDelivered { .. } => WakeDeliveryState::NotDelivered,
         DeliveryView::DiscardedPossiblyDelivered => WakeDeliveryState::DiscardedPossiblyDelivered,
     }
 }

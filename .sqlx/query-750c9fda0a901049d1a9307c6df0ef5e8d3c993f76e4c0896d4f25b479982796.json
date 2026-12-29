@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET last_warm_input_id = ?\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n  AND desired_state = 'open' AND (registration_phase IS NULL OR registration_phase = 'registered')\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "750c9fda0a901049d1a9307c6df0ef5e8d3c993f76e4c0896d4f25b479982796"
+}

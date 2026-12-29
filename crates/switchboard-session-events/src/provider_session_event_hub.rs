@@ -71,6 +71,7 @@ struct SessionHistory {
     subscriber_capacity: usize,
     state: SessionState,
     settings: Option<SessionSettings>,
+    open_approval_waits: std::collections::BTreeSet<String>,
     pending: BTreeMap<String, PendingInteraction>,
     turn_running: bool,
     inventory_metadata: SessionInventoryMetadata,
@@ -113,6 +114,7 @@ impl SessionHistory {
             subscriber_capacity,
             state: SessionState::Unloaded,
             settings: None,
+            open_approval_waits: Default::default(),
             pending: BTreeMap::new(),
             turn_running: false,
             inventory_metadata: SessionInventoryMetadata::default(),
@@ -145,6 +147,7 @@ impl SessionHistory {
                 };
             }
             SessionEvent::TurnEnded { outcome, .. } => {
+                self.open_approval_waits.clear();
                 if !self.pending.is_empty() {
                     return Err(HubProjectionDiagnostic::PendingAtTurnEnd);
                 }
@@ -180,6 +183,7 @@ impl SessionHistory {
                 };
             }
             SessionEvent::StateChanged { state } => {
+                self.clear_inactive_waits(state);
                 if matches!(state, SessionState::Closed | SessionState::Archived) {
                     self.pending.clear();
                     self.settings = None;
@@ -245,6 +249,7 @@ impl SessionHistory {
         self.items.clear();
         self.typed.reset(replay_epoch, true);
         self.pending.clear();
+        self.open_approval_waits.clear();
         self.turn_running = false;
         self.state = SessionState::Unloaded;
         self.settings = None;
@@ -550,6 +555,7 @@ impl ProviderSessionEventHub {
         history.items.clear();
         history.typed.reset(replay_epoch, true);
         history.pending.clear();
+        history.open_approval_waits.clear();
         history.turn_running = false;
         history.state = SessionState::Unloaded;
         history.settings = None;

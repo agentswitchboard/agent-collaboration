@@ -14,7 +14,7 @@ pub(super) const REVISION: &str = "session-read-contract-v1-r11";
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
 /// The read-call roots `switchboard-session-calls` owns and writes into this directory.
-pub(super) const CALL_ROOTS: [&str; 24] = [
+pub(super) const CALL_ROOTS: [&str; 28] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -39,6 +39,10 @@ pub(super) const CALL_ROOTS: [&str; 24] = [
     "StageResponse",
     "FilesFindRequest",
     "FilesFindResponse",
+    "SideQuestionRequest",
+    "SideQuestionCancelRequest",
+    "SideQuestionStatusRequest",
+    "SideQuestionResponse",
 ];
 
 /// The read-call roots whose refusals are published beside their examples.
@@ -91,6 +95,7 @@ pub(super) fn manifest() -> Value {
         "StartOptionsResponse",
         "SettingsChangeResponse",
         "FilesFindResponse",
+        "SideQuestionResponse",
     ];
     let address_roots = every_root_except(
         &[
@@ -277,6 +282,10 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
             "StageResponse",
             "FilesFindRequest",
             "FilesFindResponse",
+            "SideQuestionRequest",
+            "SideQuestionCancelRequest",
+            "SideQuestionStatusRequest",
+            "SideQuestionResponse",
         ]))
     );
     assert_eq!(

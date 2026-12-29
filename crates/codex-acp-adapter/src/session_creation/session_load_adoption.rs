@@ -5,6 +5,22 @@ use super::{
 };
 
 impl AcpSessionBinding {
+    pub(crate) fn restore_grant(
+        &mut self,
+        servers: Option<&crate::RouterThreadServers>,
+        scopes: &std::sync::Arc<dyn crate::ScratchScopeRegister>,
+    ) {
+        if self.created_profile.is_none()
+            && let Some(grant) = servers.and_then(|servers| servers.grant.as_ref())
+        {
+            self.requested_access = Some(super::access_name(grant.access).to_owned());
+            self.created_profile = Some(super::CreatedSessionProfile {
+                access: grant.access,
+                scratch_lease: crate::ScratchScopeLease::open(scopes, &grant.scratch_folder),
+            });
+        }
+    }
+
     pub async fn adopt_unmaterialized(
         &self,
         catalog: &mut AcpSchemaCatalog,
@@ -75,6 +91,18 @@ impl AcpSessionBinding {
         if !self.accepts_configuration(generation, session_id, &configuration) {
             return Err(SessionSetupError::ConfigurationMismatch);
         }
+        if let Some(grant) = tool_servers.and_then(|servers| servers.grant.as_ref())
+            && normalized_directory(
+                grant
+                    .working_directory
+                    .to_str()
+                    .ok_or(SessionSetupError::InvalidParameters)?,
+            )
+            .await?
+                != requested_cwd
+        {
+            return Err(SessionSetupError::ConfigurationMismatch);
+        }
         let profile = match self.created_profile.as_ref() {
             Some(created) => Some(
                 RouterSessionProfile::for_session(
@@ -114,6 +142,11 @@ impl AcpSessionBinding {
                 return Err(SessionSetupError::ConfigurationMismatch);
             }
         }
+        self.settings_observation = super::observe_settings(
+            &result,
+            super::SettingsObservationSource::ThreadResume,
+            self.created_profile.as_ref().map(|created| created.access),
+        );
         self.permission_differences = profile
             .as_ref()
             .map_or_else(Vec::new, |profile| profile.observed_differences(&result));

@@ -98,16 +98,27 @@ pub trait WarmPolicyResolver: Send + Sync + 'static {
 /// previous model never warms the one the session runs now.
 pub use provider_session_machines::session_owner::ModelAuthorization as WarmModelFence;
 
-/// The warm prompt was not sent: the session is busy, held, uncertain, fenced, or gone.
+/// Why the submitter could not confirm a warm prompt start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WarmPromptRefused;
+pub enum WarmPromptRefusalReason {
+    FenceCancelled,
+    RecordMissing,
+    SupervisorUnavailable,
+    PinGateRefused,
+    SessionBusy,
+    OwnerRefused,
+    Unknown,
+}
 
 pub type WarmPromptFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), WarmPromptRefused>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<(), WarmPromptRefusalReason>> + Send + 'a>>;
 
 /// Sends the warm prompt to an idle session. Must refuse busy sessions, honour
 /// `fence`, and refuse when the session's owner no longer confirms `model`'s model.
 pub trait WarmPromptSubmitter: Send + Sync + 'static {
+    fn history(&self) -> Option<&dyn WarmHistory> {
+        None
+    }
     fn submit_warm_prompt(
         &self,
         target: SessionRef,
@@ -116,4 +127,16 @@ pub trait WarmPromptSubmitter: Send + Sync + 'static {
         fence: CancellationToken,
         model: WarmModelFence,
     ) -> WarmPromptFuture<'_>;
+}
+
+pub trait WarmHistory: Send + Sync {
+    fn last_end<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> Pin<Box<dyn Future<Output = Option<i64>> + Send + 'a>>;
+    fn record_end<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        ended_at_ms: i64,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }

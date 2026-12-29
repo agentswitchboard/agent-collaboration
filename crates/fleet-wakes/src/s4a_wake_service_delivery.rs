@@ -210,6 +210,10 @@ where
                     evidence,
                     state,
                 )
+                .and_then(|mut answer| {
+                    answer.set_failure_reason(after.delivery.state.wake_view().failure_reason())?;
+                    Ok(answer)
+                })
                 .map_err(|_| corrupt("automation_wake_deliveries.state_json"))?,
             ),
             None => WakeAnswer::DeliveryDiscarded {

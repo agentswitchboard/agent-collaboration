@@ -249,9 +249,9 @@ async fn review_674_program_exit_releases_both_sessions_while_the_first_history_
 
         setup.target = first;
         let new_first = load_on_current_door(&mut setup).await;
-        assert_eq!(new_first.save_status_for_test().unsaved, 3);
+        assert_eq!(new_first.save_status_for_test().unsaved, 4);
         let following = finished_prompt(&mut setup, 0).await;
-        assert_eq!(new_first.save_status_for_test().unsaved, 5);
+        assert_eq!(new_first.save_status_for_test().unsaved, 6);
         drop(history);
         retiring.await;
         assert!(!failed.load(Ordering::Acquire));
@@ -420,7 +420,7 @@ async fn review_674_old_door_finishes_while_successor_saves_are_still_waiting() 
         switch_program(&mut setup, next);
         let owner = load_on_current_door(&mut setup).await;
         let later = finished_prompt(&mut setup, 0).await;
-        assert_eq!(owner.save_status_for_test().unsaved, 3);
+        assert_eq!(owner.save_status_for_test().unsaved, 4);
 
         let stop_now = CancellationToken::new();
         let mut retiring = Box::pin(old.finish_saves(&stop_now));
@@ -438,7 +438,7 @@ async fn review_674_old_door_finishes_while_successor_saves_are_still_waiting() 
         );
         drop(held_writer);
         within_steps(250_000, "old save finished with newer save held", retiring).await;
-        assert_eq!(owner.save_status_for_test().unsaved, 2);
+        assert_eq!(owner.save_status_for_test().unsaved, 3);
         let reports = stop_lines(&mut lines);
         assert_eq!(reports.len(), 1, "{reports:?}");
         assert!(reports[0].1.contains(SAVED));

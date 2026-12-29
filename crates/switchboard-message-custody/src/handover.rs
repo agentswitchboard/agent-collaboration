@@ -30,6 +30,7 @@ impl StateTag for Handoff {
     fn state_tag(&self) -> &'static str {
         match self.phase {
             DirectHandoff::Waiting => "Waiting",
+            DirectHandoff::PendingPickup { .. } => "PendingPickup",
             DirectHandoff::Writing { .. } => "Writing",
             DirectHandoff::NotKnown => "NotKnown",
             DirectHandoff::NotSeen { .. } => "NotSeen",
@@ -47,6 +48,7 @@ impl StateTag for Handoff {
                 !matches!(receipt, HandoffReceiptState::Owed)
             }
             DirectHandoff::Waiting
+            | DirectHandoff::PendingPickup { .. }
             | DirectHandoff::Writing { .. }
             | DirectHandoff::NotSeen { .. }
             | DirectHandoff::NotKnown => false,
@@ -56,6 +58,7 @@ impl StateTag for Handoff {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoticeWriteOutcome {
+    SteerPendingPickup,
     Written {
         taken_at: Timestamp,
     },
@@ -98,6 +101,14 @@ pub enum HandoffEvent {
         outcome: NoticeWriteOutcome,
         now: Timestamp,
     },
+    PickupConfirmed {
+        attempt: NoticeAttemptId,
+        completed_at: Timestamp,
+    },
+    PickupLost {
+        attempt: NoticeAttemptId,
+        reason: Option<switchboard_machine_core_store::NotSeenReason>,
+    },
     RecoverWriting,
     /// The session the message is for received its text from its inbox.
     ReadBySession {
@@ -116,6 +127,8 @@ impl EventTag for HandoffEvent {
             Self::EligibleAtMark { .. } => "EligibleAtMark",
             Self::Cutoff { .. } => "Cutoff",
             Self::WriteFinished { .. } => "WriteFinished",
+            Self::PickupConfirmed { .. } => "PickupConfirmed",
+            Self::PickupLost { .. } => "PickupLost",
             Self::RecoverWriting => "RecoverWriting",
             Self::ReadBySession { .. } => "ReadBySession",
             Self::ReceiptAnswered { .. } => "ReceiptAnswered",
@@ -169,10 +182,12 @@ impl StateMachine for DirectHandoffMachine {
     type Error = HandoffRefusal;
 
     fn transition(state: &Handoff, event: HandoffEvent) -> StateMachineResult<Self> {
-        use DirectHandoff::{NotKnown, NotSeen, NoticeRefused, Seen, Waiting, Writing};
+        use DirectHandoff::{
+            NotKnown, NotSeen, NoticeRefused, PendingPickup, Seen, Waiting, Writing,
+        };
         use HandoffEvent::{
-            Cutoff, EligibleAtMark, ReadBySession, ReceiptAnswered, RecoverWriting, SessionClosed,
-            WriteFinished,
+            Cutoff, EligibleAtMark, PickupConfirmed, PickupLost, ReadBySession, ReceiptAnswered,
+            RecoverWriting, SessionClosed, WriteFinished,
         };
         use HandoffReceiptState::{Owed, Recorded, Rejected};
 
@@ -207,6 +222,7 @@ impl StateMachine for DirectHandoffMachine {
                 }
                 // A notice counts only when it was written before expiry.
                 match outcome {
+                    NoticeWriteOutcome::SteerPendingPickup => (PendingPickup { attempt }, vec![]),
                     NoticeWriteOutcome::Written { taken_at } if taken_at < state.expires_at => {
                         seen(taken_at)
                     }
@@ -237,7 +253,68 @@ impl StateMachine for DirectHandoffMachine {
                     NoticeWriteOutcome::NotKnown(_) => (NotKnown, vec![]),
                 }
             }
-            (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
+            (
+                PendingPickup { attempt: active },
+                PickupConfirmed {
+                    attempt,
+                    completed_at,
+                },
+            ) => {
+                if active != attempt {
+                    return Err(TransitionError::Stale);
+                }
+                if completed_at >= state.expires_at {
+                    return Err(TransitionError::Domain(
+                        HandoffRefusal::TakeOutsideDeliveryWindow,
+                    ));
+                }
+                seen(completed_at)
+            }
+            (
+                PendingPickup { attempt: active },
+                WriteFinished {
+                    attempt,
+                    outcome: NoticeWriteOutcome::SteerRefused,
+                    ..
+                },
+            ) => {
+                if active != attempt {
+                    return Err(TransitionError::Stale);
+                }
+                (
+                    NoticeRefused {
+                        reason: NoticeRefusalReason::CannotSteer,
+                        receipt: Owed,
+                    },
+                    vec![HandoffEffect::WakeReceiptPump],
+                )
+            }
+            (PendingPickup { attempt: active }, PickupLost { attempt, reason }) => {
+                if active != attempt {
+                    return Err(TransitionError::Stale);
+                }
+                if reason.is_some() {
+                    (NotSeen { reason }, vec![])
+                } else {
+                    (Waiting, vec![])
+                }
+            }
+            (PendingPickup { .. }, SessionClosed) => (
+                NotSeen {
+                    reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+                },
+                vec![],
+            ),
+            (
+                Waiting
+                | Writing { .. }
+                | NotKnown
+                | NotSeen { .. }
+                | NoticeRefused { .. }
+                | Seen { .. },
+                PickupConfirmed { .. } | PickupLost { .. },
+            ) => return Err(TransitionError::Stale),
+            (Writing { .. } | PendingPickup { .. }, RecoverWriting) => (NotKnown, vec![]),
             // "inbox to session sent is seen" (owner, messages/D11): the text itself
             // reached the session, so no notice is owed and expiry does not matter.
             (Waiting | NotKnown | NotSeen { .. }, ReadBySession { now }) => seen(now),
@@ -279,6 +356,14 @@ impl StateMachine for DirectHandoffMachine {
                 SessionClosed,
             )
             | (Writing { .. } | NoticeRefused { .. } | Seen { .. }, ReadBySession { .. })
+            | (
+                PendingPickup { .. },
+                EligibleAtMark { .. }
+                | ReceiptAnswered { .. }
+                | WriteFinished { .. }
+                | Cutoff { .. }
+                | ReadBySession { .. },
+            )
             | (Waiting, RecoverWriting)
             | (Writing { .. }, EligibleAtMark { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
@@ -309,6 +394,13 @@ impl StateMachine for DirectHandoffMachine {
 
     fn transitions() -> &'static [Transition] {
         const TRANSITIONS: &[Transition] = &[
+            edge("Writing", "WriteFinished", "PendingPickup", false),
+            edge("PendingPickup", "WriteFinished", "NoticeRefused", false),
+            edge("PendingPickup", "RecoverWriting", "NotKnown", false),
+            edge("PendingPickup", "SessionClosed", "NotSeen", false),
+            edge("PendingPickup", "PickupConfirmed", "Seen", false),
+            edge("PendingPickup", "PickupLost", "Waiting", false),
+            edge("PendingPickup", "PickupLost", "NotSeen", false),
             edge("Waiting", "SessionClosed", "NotSeen", false),
             edge("Waiting", "EligibleAtMark", "Writing", false),
             edge("Waiting", "EligibleAtMark", "NotSeen", false),

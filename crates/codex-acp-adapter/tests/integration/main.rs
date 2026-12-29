@@ -17,6 +17,8 @@ mod assistant_text_projection;
 mod cancellation_reload;
 mod connection_negotiation;
 mod history_projection;
+#[cfg(feature = "test-support")]
+mod managed_resume;
 mod mcp_configuration;
 #[cfg(test)]
 #[path = "../../src/test_support/native_approval_peer.rs"]

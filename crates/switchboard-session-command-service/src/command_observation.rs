@@ -34,7 +34,7 @@ impl SessionCommandService {
     ) {
         // A lagged watcher may have missed the fenced turn's end. Only a
         // snapshot naming a different turn (or idle) proves it has settled.
-        if let Some(turn) = state.stop_fence.clone() {
+        if let Some(turn) = state.gate.stop_fence.clone() {
             if self
                 .core
                 .agent

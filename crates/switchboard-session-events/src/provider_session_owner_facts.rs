@@ -50,7 +50,9 @@ impl SessionHistory {
                 HubPublicationFact::Skills(skills) => {
                     self.skill_view.send_replace(skills);
                 }
-                HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
+                HubPublicationFact::ReplayBoundary
+                | HubPublicationFact::PartialReplayBoundary
+                | HubPublicationFact::HistoryUnavailable => {
                     self.reset_owner_history(true)?;
                 }
                 // Durable events are installed by the inbox against its coverage.
@@ -75,7 +77,9 @@ impl SessionHistory {
             HubPublicationFact::PreviousTurnEnded { .. } => {
                 self.advance_owner_sequence()?;
             }
-            HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
+            HubPublicationFact::ReplayBoundary
+            | HubPublicationFact::PartialReplayBoundary
+            | HubPublicationFact::HistoryUnavailable => {
                 self.reset_owner_history(true)?;
             }
             HubPublicationFact::Skills(_)
@@ -156,6 +160,7 @@ impl SessionHistory {
         self.typed
             .reset_with_turn(replay_epoch, replace_history, active_turn_id, turn_running);
         if replace_history {
+            self.open_approval_waits.clear();
             self.events.clear();
             self.items.clear();
             self.next_sequence = 1;

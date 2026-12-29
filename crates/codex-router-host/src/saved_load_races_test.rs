@@ -90,6 +90,9 @@ struct LoadRig {
 
 impl LoadRig {
     async fn start(hold_load: bool) -> Self {
+        Self::with_recovery(hold_load, false).await
+    }
+    async fn with_recovery(hold_load: bool, human: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new("2026-12-27T12:00:00Z".parse().unwrap()));
         let identity = ExternalProviderSupervisor::schedule_fixture_binding();
@@ -116,7 +119,14 @@ impl LoadRig {
                     requested_policy: ProviderRequestedPolicy {
                         access: RouterAccess::WriteRestricted,
                     },
-                    created_by: target.clone().into(),
+                    created_by: if human {
+                        collaboration_protocol::ProviderIdentity::try_human(
+                            "test-operator".to_owned(),
+                        )
+                        .unwrap()
+                    } else {
+                        target.clone().into()
+                    },
                     approver: target.clone().into(),
                     updated_at_ms: 1,
                     resume: Default::default(),
@@ -147,7 +157,12 @@ impl LoadRig {
             .expect_request("init","initialize",json!({"protocolVersion":1}))
             .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{}}}}))
             .expect_recorded_request("load","session/load",id.clone(),&wire);
-        let script = if hold_load {
+        let script = if human {
+            script
+                .respond("load", json!({}))
+                .expect_recorded_request("prompt", "session/prompt", id, &wire)
+                .respond("prompt", json!({"stopReason":"end_turn"}))
+        } else if hold_load {
             script
                 .respond("load", json!({}))
                 .expect_recorded_request("close", "session/close", id, &wire)
@@ -268,6 +283,8 @@ enum SavedChange {
     Revoked,
 }
 
+#[path = "restart_resume_adapter_test.rs"]
+mod restart_resume_adapter_test;
 #[path = "saved_wake_race.rs"]
 mod saved_wake_race;
 use saved_wake_race::wake_after_save;

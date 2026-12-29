@@ -90,6 +90,24 @@ impl ProviderSettingsCatalog {
         }
     }
 
+    pub(crate) fn preserve_setting_value(
+        &mut self,
+        kind: ProviderSettingKind,
+        value: &crate::session_setting_machine::SettingValueId,
+    ) {
+        let Some(selected) = self.config_option(kind) else {
+            return;
+        };
+        let id = selected.id.clone();
+        if let Some(option) = self
+            .config_options
+            .iter_mut()
+            .find(|option| option.category == Some(kind) && option.id == id)
+        {
+            option.current_value = ProviderConfigValue::Select(value.0.clone());
+        }
+    }
+
     pub(crate) fn apply_late_setting_readback(
         &mut self,
         kind: ProviderSettingKind,

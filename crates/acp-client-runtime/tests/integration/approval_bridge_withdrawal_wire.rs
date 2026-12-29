@@ -562,3 +562,6 @@ async fn real_sdk_jsonrpc_batch_suppresses_withdrawn_member_and_delivers_live_si
         "real SDK commit-path batch reply must suppress PeerWithdrawn member 711 and deliver ONLY live sibling 712"
     );
 }
+
+#[path = "ephemeral_side_question.rs"]
+mod side_question;

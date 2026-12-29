@@ -1,11 +1,6 @@
-//! T-0257 Change 3 + Change 4 joined E2E proofs through the **one shared composite assembly**
-//! (`CompositeApprovalNoticeDeliveryPort::assemble`) using ONLY real parts' inputs (real
-//! `CodexAppServerDeliveryRoute`, real `ClaudeCodeSessionRegistry` directory on disk with an
-//! unreadable live Claude record `<pid>.json`, real `ClaudePeerMessageWriter`):
-//!
-//! One joined case for EACH of the four programs (`Claude`, `Codex`, `Cursor`, `Antigravity`),
-//! with an unreadable live Claude record lying in the registry folder and Codex once UP
-//! (scripted Unix WebSocket app-server) and once DOWN (unactivated `NativeGenerationGate`).
+//! Joined approval notices through the shared composite with a real peer registry.
+//! Each harness faces an unreadable Claude record with Codex serving or down.
+//! The scripted server closes after accepting a turn so it can serve the next connection.
 
 use std::{
     collections::BTreeMap,
@@ -156,13 +151,13 @@ impl ScriptedCodexAppServer {
                     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
                     let reply = match method {
                         "initialize" => json!({"id": id, "result": {}}),
-                        "thread/read" => {
+                        "thread/read" | "thread/resume" => {
                             let tid = msg
                                 .pointer("/params/threadId")
                                 .and_then(Value::as_str)
                                 .unwrap_or("unknown");
                             if live_thread_id == Some(tid) {
-                                json!({"id": id, "result": {"thread": {"id": tid, "status": {"type": "idle"}}}})
+                                json!({"id": id, "result": {"thread": {"id": tid, "status": {"type": "idle"}, "turns":[]}}})
                             } else {
                                 json!({"id": id, "error": {"code": -32600, "message": format!("thread not loaded: {tid}")}})
                             }
@@ -171,6 +166,9 @@ impl ScriptedCodexAppServer {
                         _ => json!({"id": id, "result": {}}),
                     };
                     let _ = socket.send(Message::Text(reply.to_string().into())).await;
+                    if method == "turn/start" {
+                        break;
+                    }
                 }
             }
         });

@@ -203,6 +203,7 @@ pub struct CollaborationRuntime {
     /// Single worker turning helper turn ends into silent outbox notices (T-0286).
     helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
     helper_turn_notifier_task: Option<tokio::task::JoinHandle<()>>,
+    restart_recovery_task: Option<tokio::task::JoinHandle<()>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
     /// The command owner of every provider session (`session-stream/DEL-15`), when this Mac is
     /// enrolled and managed providers run; `mac-cutover/DEL-16` mounts its MCP tools on it.

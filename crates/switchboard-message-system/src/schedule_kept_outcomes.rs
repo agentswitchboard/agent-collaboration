@@ -16,6 +16,7 @@ pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 /// One run's outcomes, and how many of them, counted from the first, are where they belong.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct KeptRun {
+    pub(crate) context: Option<switchboard_machine_core_store::AcceptedTurnContext>,
     pub(crate) outcomes: Vec<ScheduleRunOutcome>,
     /// How many Central has answered for.
     pub(crate) told: usize,
@@ -34,6 +35,17 @@ impl KeptRun {
 pub(crate) struct KeptOutcomes(BTreeMap<ReportKey, KeptRun>);
 
 impl KeptOutcomes {
+    pub(crate) fn target(
+        &mut self,
+        key: &ReportKey,
+        context: switchboard_machine_core_store::AcceptedTurnContext,
+    ) {
+        let run = self.0.entry(key.clone()).or_default();
+        if run.context.as_ref() != Some(&context) {
+            run.context = Some(context);
+            run.saved = 0;
+        }
+    }
     pub(crate) fn heard(&mut self, key: ReportKey, outcome: ScheduleRunOutcome) {
         let run = self.0.entry(key).or_default();
         run.ended |= !matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. });
@@ -116,7 +128,6 @@ impl KeptOutcomes {
             .collect()
     }
 
-    #[cfg(test)]
     pub(crate) fn contains(&self, key: &ReportKey) -> bool {
         self.0.contains_key(key)
     }

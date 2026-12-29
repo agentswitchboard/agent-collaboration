@@ -4,7 +4,11 @@ use switchboard_session_ports::test_support::{
 };
 use switchboard_session_ports::{TicketAuthorityFloors, WorkspaceSessionPermission};
 
-use super::*;
+use super::{
+    Arc, CommandCall, CommandRequest, EndedBeforeLookup, ReadCaller, RequestId, SessionCommandTool,
+    VerifiedHttpCaller, VerifiedReadPrincipal, answer_command, command_principal,
+    command_tool_catalog,
+};
 
 const PERSON: &str = "019f0000-0000-7000-8000-00000000d001";
 const WORKSPACE: &str = "019f0000-0000-7000-8000-00000000d002";
@@ -81,6 +85,7 @@ fn an_agent_or_refused_caller_never_reaches_the_command_owner() {
 fn every_command_tool_is_named_once_and_listed_with_object_schemas() {
     let catalog = command_tool_catalog();
     assert_eq!(catalog.len(), SessionCommandTool::ALL.len());
+    assert_eq!(catalog.len(), 14);
     for (tool, listed) in SessionCommandTool::ALL.into_iter().zip(&catalog) {
         assert_eq!(SessionCommandTool::named(tool.name()), Some(tool));
         assert_eq!(listed.name, tool.name());

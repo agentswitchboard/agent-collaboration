@@ -51,7 +51,7 @@ impl MacVocabulary {
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(4);
+    pub const CURRENT: Self = Self(5);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]

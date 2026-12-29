@@ -102,8 +102,8 @@ impl MemberWriter<'_> {
             } => {
                 sqlx::query(
                     "INSERT INTO approval_waits (wait_row_id, private_ref, history_id, turn_id, item_id, \
-                     router_run_id, local_state, opened_event_id, created_at, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     router_run_id, local_state, opened_event_id, opened_event_number, created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(self.ids.mint_text(self.at_ms))
                 .bind(private_ref)
@@ -113,6 +113,7 @@ impl MemberWriter<'_> {
                 .bind(&event.context.router_run_id)
                 .bind(WaitLocalState::Open.as_stored())
                 .bind(event_id)
+                .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
                 .bind(self.at_ms)
                 .bind(self.at_ms)
                 .execute(&mut *self.connection)
@@ -130,11 +131,12 @@ impl MemberWriter<'_> {
                     WaitCloseState::Interrupted => WaitLocalState::Interrupted,
                 };
                 sqlx::query(
-                    "UPDATE approval_waits SET local_state = ?, closed_event_id = ?, updated_at = ? \
+                    "UPDATE approval_waits SET local_state = ?, closed_event_id = ?, closed_event_number = ?, updated_at = ? \
                      WHERE private_ref = ?",
                 )
                 .bind(state.as_stored())
                 .bind(event_id)
+                .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
                 .bind(self.at_ms)
                 .bind(private_ref)
                 .execute(&mut *self.connection)
@@ -142,7 +144,18 @@ impl MemberWriter<'_> {
                 .map_err(SessionLogStoreError::from_sqlx)?;
                 self.hit(SessionLogFaultPoint::ViewUpdated);
             }
-            Payload::Refilled { .. } => {}
+            Payload::Refilled { from_turn_id, .. } => {
+                sqlx::query(include_str!("refilled_turns.sql"))
+                    .bind(event_id)
+                    .bind(self.at_ms)
+                    .bind(history_id)
+                    .bind(history_id)
+                    .bind(from_turn_id.as_str())
+                    .execute(&mut *self.connection)
+                    .await
+                    .map_err(SessionLogStoreError::from_sqlx)?;
+                self.hit(SessionLogFaultPoint::ViewUpdated);
+            }
             Payload::Command { .. } | Payload::TitleChanged { .. } | Payload::Forked { .. } => {
                 crate::command_projection::apply_command_indexes(
                     self.connection,

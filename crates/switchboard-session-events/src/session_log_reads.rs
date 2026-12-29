@@ -44,6 +44,51 @@ impl SessionLogWriter {
         Ok(())
     }
 
+    pub(crate) async fn refill_or_backfill(
+        &self,
+        key: &SessionLogKey,
+        items: Vec<switchboard_session_payloads::Item>,
+    ) -> Result<
+        Vec<(
+            switchboard_session_log::SessionLogEventPayload,
+            switchboard_session_log::SessionLogEventContext,
+        )>,
+        SessionLogStoreError,
+    > {
+        self.store.lock().await.refill_or_backfill(key, items).await
+    }
+    pub async fn turn_for_input(
+        &self,
+        key: &SessionLogKey,
+        input: &str,
+    ) -> Result<
+        Option<(SessionLogHistoryId, switchboard_session_payloads::TurnId)>,
+        SessionLogReadError,
+    > {
+        Ok(self.reader()?.turn_for_input(key, input).await?)
+    }
+    pub async fn turn_assistant_reply_text(
+        &self,
+        key: &SessionLogKey,
+        history: &SessionLogHistoryId,
+        turn: &switchboard_session_payloads::TurnId,
+    ) -> Result<Option<String>, SessionLogReadError> {
+        Ok(self
+            .reader()?
+            .turn_assistant_reply_text(key, history, turn)
+            .await?)
+    }
+    pub async fn item_agent_message_id(
+        &self,
+        key: &SessionLogKey,
+        item: &switchboard_session_payloads::ItemId,
+    ) -> Result<Option<String>, SessionLogStoreError> {
+        self.store
+            .lock()
+            .await
+            .item_agent_message_id(key, item)
+            .await
+    }
     pub async fn recent_session_keys(
         &self,
         workspace: &workspace_ids::WorkspaceId,
@@ -170,6 +215,14 @@ impl SessionLogWriter {
             .await
             .item_as_of(history, item, at)
             .await?)
+    }
+
+    pub async fn open_waits_at(
+        &self,
+        history_id: &SessionLogHistoryId,
+        as_of: u64,
+    ) -> Result<Vec<switchboard_session_log::OpenApprovalWaitRow>, SessionLogReadError> {
+        Ok(self.reader()?.open_waits_at(history_id, as_of).await?)
     }
 
     /// The saved events of a history after `after`, in order, at most `limit`.

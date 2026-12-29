@@ -142,13 +142,16 @@ async fn run_driver(scenario: DriverScenario) {
             .await
             .expect("credentials store"),
     ));
-    supervisor.require_central_start_authority(
-        store.clone(),
-        mac.system.central_calls(),
-        custody.clone(),
-        credentials.clone(),
-        host_root.path(),
-    );
+    let install_authority = |supervisor: &ExternalProviderSupervisor| {
+        supervisor.require_central_start_authority(
+            store.clone(),
+            mac.system.central_calls(),
+            custody.clone(),
+            credentials.clone(),
+            host_root.path(),
+        );
+    };
+    install_authority(&supervisor);
     supervisor
         .start_central_registration_reconciliation(mac.system.status())
         .await;
@@ -166,6 +169,14 @@ async fn run_driver(scenario: DriverScenario) {
         &workspace_id,
     )
     .await;
+    let parent_record = async || {
+        store
+            .lock()
+            .await
+            .session_record(&parent_session)
+            .await
+            .unwrap()
+    };
     if scenario.uses_managed_account()
         && !matches!(
             scenario,
@@ -182,25 +193,12 @@ async fn run_driver(scenario: DriverScenario) {
             .await
             .unwrap();
         supervisor = boot.start(scenario, true, mcp_tokens.clone()).await;
-        supervisor.require_central_start_authority(
-            store.clone(),
-            mac.system.central_calls(),
-            custody.clone(),
-            credentials.clone(),
-            host_root.path(),
-        );
+        install_authority(&supervisor);
         supervisor
             .start_central_registration_reconciliation(mac.system.status())
             .await;
         let mut changes = store.lock().await.subscribe_read_scope_changes();
-        while store
-            .lock()
-            .await
-            .session_record(&parent_session)
-            .await
-            .unwrap()
-            .is_none()
-        {
+        while parent_record().await.is_none() {
             changes.changed().await.unwrap();
         }
     }
@@ -221,11 +219,8 @@ async fn run_driver(scenario: DriverScenario) {
         Arc::new(NoPeer),
     ));
     let session_id: workspace_ids::SessionId = "main-session".parse().unwrap();
-    let key = directory
-        .locate(&session_id)
-        .await
-        .expect("live entry")
-        .log_key;
+    let parent = directory.locate(&session_id).await.expect("live entry");
+    let key = parent.log_key;
     writer
         .ensure_session(&switchboard_session_log::SessionLogSessionInput {
             session_key: key.clone(),
@@ -334,13 +329,13 @@ async fn run_driver(scenario: DriverScenario) {
                     ..
                 }
             ));
+            let missing_cut = command(Action::ForkSession {
+                cut_item_id: Some("item".parse().unwrap()),
+            });
             assert!(matches!(
-                send(command(Action::ForkSession {
-                    cut_item_id: Some("item".parse().unwrap())
-                }))
-                .await,
+                send(missing_cut).await,
                 Ending::Refused {
-                    reason: Reason::ForkUnsupported,
+                    reason: Reason::ForkRefused,
                     ..
                 }
             ));
@@ -352,34 +347,20 @@ async fn run_driver(scenario: DriverScenario) {
                 .record_session_mode(&parent_session, "bypassPermissions", 42)
                 .await
                 .unwrap();
-            if matches!(
+            let archived_parent = matches!(
                 scenario,
                 DriverScenario::ForkWithoutModes { archived: true }
-            ) {
-                assert!(matches!(
-                    send(command(Action::CloseSession)).await,
-                    Ending::Closed { .. }
-                ));
-                assert!(matches!(
-                    send(command(Action::ArchiveSession)).await,
-                    Ending::Archived { .. }
-                ));
+            );
+            if archived_parent {
+                let closed = send(command(Action::CloseSession)).await;
+                assert!(matches!(closed, Ending::Closed { .. }));
+                let archived = send(command(Action::ArchiveSession)).await;
+                assert!(matches!(archived, Ending::Archived { .. }));
                 assert!(directory.locate(&session_id).await.is_none());
                 assert!(directory.history(&session_id).await.is_some());
             }
-            assert_eq!(
-                store
-                    .lock()
-                    .await
-                    .session_record(&parent_session)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .resume
-                    .requested_mode
-                    .as_deref(),
-                Some("bypassPermissions")
-            );
+            let mode = parent_record().await.unwrap().resume.requested_mode;
+            assert_eq!(mode.as_deref(), Some("bypassPermissions"));
             let answer = send(request.clone()).await;
             assert_eq!(send(request).await, answer);
             let Ending::Forked { child, .. } = answer else {
@@ -390,13 +371,9 @@ async fn run_driver(scenario: DriverScenario) {
                 .await
                 .expect("registered child");
             assert_eq!(entry.log_key.hub_session().unwrap().2, "child-session");
+            let head = writer.head(&entry.log_key).await.unwrap().unwrap();
             assert_eq!(
-                writer
-                    .head(&entry.log_key)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .central_session_id,
+                head.central_session_id,
                 Some(child.central_session_id.clone())
             );
             let child_record = directory
@@ -444,10 +421,7 @@ async fn run_driver(scenario: DriverScenario) {
                     assert!(directory.history(&session_id).await.is_some());
                 }
             }
-            if !matches!(
-                scenario,
-                DriverScenario::ForkWithoutModes { archived: true }
-            ) {
+            if !archived_parent {
                 faults::pinned_parent(&supervisor, &directory, &session_id).await;
             }
         }
@@ -465,15 +439,13 @@ async fn run_driver(scenario: DriverScenario) {
             };
             drop(peer);
             let closed = close.await;
+            assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
+            assert!(directory.locate(&session_id).await.is_some());
             if matches!(scenario, DriverScenario::RefuseClose) {
-                assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
-                assert!(directory.locate(&session_id).await.is_some());
                 supervisor.shutdown().await.unwrap();
                 let _ = mac.system.close().await;
                 return;
             }
-            assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
-            assert!(directory.locate(&session_id).await.is_some());
             let request = command(Action::ArchiveSession);
             if matches!(
                 scenario,
@@ -501,23 +473,11 @@ async fn run_driver(scenario: DriverScenario) {
                 )
                 .await;
                 let fresh = boot.start(scenario, true, mcp_tokens.clone()).await;
-                fresh.require_central_start_authority(
-                    store.clone(),
-                    mac.system.central_calls(),
-                    custody,
-                    credentials.clone(),
-                    host_root.path(),
-                );
+                install_authority(&fresh);
                 let fresh_slot = fresh.registration_slot();
                 let restarted = fresh_slot.get().unwrap();
                 assert!(restarted.registered_link().is_err());
-                let record = store
-                    .lock()
-                    .await
-                    .session_record(&parent_session)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let record = parent_record().await.unwrap();
                 assert_eq!(
                     matches!(
                         record.desired_state,
@@ -547,15 +507,8 @@ async fn run_driver(scenario: DriverScenario) {
                         .unwrap(),
                     Some(ProviderRegistrationState::Ended { .. })
                 ));
-                assert_eq!(
-                    directory
-                        .history(&session_id)
-                        .await
-                        .unwrap()
-                        .attachment_generation
-                        .get(),
-                    7
-                );
+                let history = directory.history(&session_id).await.unwrap();
+                assert_eq!(history.attachment_generation.get(), 7);
                 Box::pin(pending_settlement::assert_blocked(
                     &fresh,
                     &parent_session,

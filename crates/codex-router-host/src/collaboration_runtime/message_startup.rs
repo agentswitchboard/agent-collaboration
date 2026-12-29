@@ -4,6 +4,7 @@ use super::session_read_composition::{
     SessionReadHostFacts, SessionReadInputs, compose_session_read,
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
+use collaboration_runtime::provider_cache_warm::TerminalClaudeWarmCoordinator;
 use collaboration_service::collaboration_application::message_operations::{
     AdmittedInboxReader, MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence,
     V0MessageAdmission,
@@ -34,7 +35,8 @@ use switchboard_message_system::{
     schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
 };
 use switchboard_session_registration::{
-    InteractiveSessionAdmissionService, SessionAdmissionPushWake,
+    ApprovalSessionRecord, InteractiveSessionAdmissionService, SessionAdmissionPushWake,
+    WakeSessionProof,
 };
 
 #[path = "remote_harness_composition.rs"]
@@ -89,6 +91,8 @@ pub(super) struct HostMessageServices {
         Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
     pub(super) helper_turn_notifier:
         Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    pub(super) terminal_warm: Option<TerminalClaudeWarmCoordinator>,
+    pub(super) restart_recovery: Option<futures_util::future::BoxFuture<'static, ()>>,
     pub(super) helper_turn_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) broker: Option<super::broker_composition::BrokerServing>,
@@ -107,36 +111,7 @@ pub(super) struct HostMessageServices {
     pub(super) session_commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
-pub(super) fn schedule_executor(
-    store: Option<&Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
-    supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
-    route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
-    hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
-    native: collaboration_runtime::NativeScheduledPromptRunner,
-) -> Arc<dyn ScheduleRunExecutionPort> {
-    use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
-    let managed =
-        supervisor
-            .zip(route)
-            .zip(hub)
-            .zip(store)
-            .map(|(((owner, route), hub), store)| {
-                let shared = Arc::new(switchboard_session_store::SharedSessionStore::new(
-                    store.clone(),
-                ));
-                let events = Arc::new(collaboration_service::JoinedSessionEventHub::new(
-                    hub.clone(),
-                    shared,
-                ));
-                managed_schedule_runner(
-                    owner.clone(),
-                    route.ownership_check(),
-                    events,
-                    store.clone(),
-                )
-            });
-    schedule_execution_port(managed, native)
-}
+pub(super) use crate::provider_schedule_delivery::schedule_executor;
 
 pub(super) async fn start_message_services(
     startup: Option<HostMessageStartup>,
@@ -187,38 +162,36 @@ pub(super) async fn start_message_services(
             AdmittedInteractiveSessionInventory::new(Arc::downgrade(&interactive_sessions)),
         )),
     );
-    let proof_provider = Arc::new(
-        provider_store_for_warm
-            .as_ref()
-            .map_or_else(
-                switchboard_session_registration::WakeSessionProof::default,
-                |_| {
-                    switchboard_session_registration::WakeSessionProof::new(Arc::downgrade(
-                        &inventories.registration,
-                    ))
-                },
-            )
-            .with_interactive_sessions(Arc::downgrade(&interactive_sessions)),
-    );
-    let approval_record = inventories
+    let registration = Arc::downgrade(&inventories.registration);
+    let proof = provider_store_for_warm
+        .as_ref()
+        .map(|_| WakeSessionProof::new(registration.clone()))
+        .unwrap_or_default();
+    let terminal_proof = WakeSessionProof::default()
+        .with_interactive_sessions(Arc::downgrade(&interactive_sessions));
+    let proof_provider =
+        Arc::new(proof.with_interactive_sessions(Arc::downgrade(&interactive_sessions)));
+    let effects = inventories
+        .approval_log_effects
+        .clone()
+        .with_live_hub(inventories.provider_hub.clone());
+    let composed_approvals = inventories
         .provider_supervisor
         .as_ref()
         .map(|supervisor| supervisor.approval_session_record())
         .or_else(|| {
-            provider_store_for_warm.as_ref().map(|_| {
-                switchboard_session_registration::ApprovalSessionRecord::new(Arc::downgrade(
-                    &inventories.registration,
-                ))
-            })
+            provider_store_for_warm
+                .as_ref()
+                .map(|_| ApprovalSessionRecord::new(registration))
+        })
+        .map(|record| {
+            super::approval_startup::compose_approval_core(
+                clock.clone(),
+                record,
+                inventories.session_log.clone(),
+                effects,
+            )
         });
-    let composed_approvals = approval_record.map(|record| {
-        super::approval_startup::compose_approval_core(
-            clock.clone(),
-            record,
-            Arc::clone(&inventories.session_log),
-            inventories.approval_log_effects.clone(),
-        )
-    });
     // The machine link's ticket authority feed drives the session read release barrier
     // (`sessions/DEL-23`): fenced until Central's feed is ready, cut on every loss.
     let key_custody = startup.session_key_custody();
@@ -314,13 +287,16 @@ pub(super) async fn start_message_services(
                 &inventories.mcp_tokens,
             )),
         };
-        let operations =
-            switchboard_session_registration::remote_session_runtime::RemoteSessionRuntime::new(
-                inventories.registration.clone(),
-                Arc::new(harness),
-                inventories.unmaterialized_threads.host_tasks(),
-                inventories.shutdown.clone(),
-            );
+        use switchboard_session_registration::remote_session_runtime::RemoteSessionRuntime;
+        let operations = RemoteSessionRuntime::new(
+            inventories.registration.clone(),
+            Arc::new(harness),
+            inventories.unmaterialized_threads.host_tasks(),
+            inventories.shutdown.clone(),
+        )
+        .with_reply_log(Arc::new(
+            remote_harness_composition::SessionLogRemoteReplyPort(inventories.session_log.clone()),
+        ));
         let codex = inventories.codex_create_adapter.map(|adapter| {
             let endpoint = adapter.endpoint.clone();
             let run: switchboard_session_registration::RunAdmittedRemoteCreate =
@@ -354,7 +330,7 @@ pub(super) async fn start_message_services(
             .as_ref()
             .map(|route| route.ownership_check()),
         routes: inventories.host_text_routes,
-        claude_sessions: claude_sessions_for_push,
+        claude_sessions: claude_sessions_for_push.clone(),
         machine_label: inventories.machine_label,
         proof_provider: proof_provider.clone(),
         directory: directory.clone(),
@@ -372,6 +348,9 @@ pub(super) async fn start_message_services(
     events = events
         .with_managed_notice(move |machine| push.notice_port(machine))
         .with_wake_delivery(move |machine| wake_push.wake_port(machine));
+    use crate::restart_interrupted_resumer::{recovery_task, restart_evidence};
+    let repaired = &inventories.repaired_turns;
+    let evidence = restart_evidence(&router_root, repaired).await;
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
@@ -380,7 +359,7 @@ pub(super) async fn start_message_services(
         Some(super::session_command_composition::CommandProviders {
             supervisor: inventories.provider_supervisor.clone()?,
             hub,
-            delivery: inventories.provider_delivery?,
+            delivery: inventories.provider_delivery.clone()?,
             store: provider_store_for_warm.clone()?,
         })
     });
@@ -496,7 +475,7 @@ pub(super) async fn start_message_services(
         Some(store) => {
             crate::helper_turn_notifier_wiring::feed_repaired_turns(
                 &inventories.helper_turn_notifier,
-                &inventories.repaired_turns,
+                repaired,
             );
             let ports = Arc::new(
                 crate::helper_turn_notifier_wiring::HostHelperTurnNoticePorts::new(
@@ -504,7 +483,7 @@ pub(super) async fn start_message_services(
                     service_id.clone(),
                     front.clone(),
                     notice_credentials.clone(),
-                    Arc::clone(&inventories.session_log),
+                    inventories.session_log,
                     inventories.helper_turn_notifier.stop_waiting_token(),
                 )
                 .with_registration(Arc::downgrade(&inventories.registration)),
@@ -514,6 +493,16 @@ pub(super) async fn start_message_services(
         }
         None => (None, None),
     };
+    let restart_recovery = evidence.and_then(|evidence| {
+        Some(recovery_task(
+            repaired,
+            Arc::downgrade(inventories.provider_supervisor.as_ref()?),
+            Arc::downgrade(provider_store_for_warm.as_ref()?),
+            inventories.provider_delivery.as_ref()?.ownership_check(),
+            evidence,
+            inventories.shutdown.clone(),
+        ))
+    });
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
     let calls = system.central_calls();
     let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
@@ -532,7 +521,8 @@ pub(super) async fn start_message_services(
         .first()
         .map(|warm| warm.model_ledger())
         .unwrap_or_default();
-    let keep_warm = KeepWarmCoordinator::new(calls, proof_provider, clock.clone())
+    let keep_warm = KeepWarmCoordinator::new(calls, proof_provider.clone(), clock.clone())
+        .with_session_lookup(proof_provider)
         .with_change_hook(Arc::new(move |notice| {
             for weak in &warm_hooks {
                 if let Some(warm) = weak.upgrade() {
@@ -546,20 +536,27 @@ pub(super) async fn start_message_services(
                 .as_ref()
                 .and_then(crate::provider_cache_warm::wire_model)
         }));
-    if let Some(store) = provider_store_for_warm {
-        let runtime_client =
-            KeepWarmRuntimePolicyClient::new(system.central_calls(), clock.clone());
-        let resolver = Arc::new(
-            crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
-                runtime_client,
-                Arc::downgrade(&store),
-            ),
-        );
-        for warm in &inventories.provider_cache_warms {
-            warm.install_policy_resolver(resolver.clone());
-        }
+    let resolver = Arc::new(
+        crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
+            KeepWarmRuntimePolicyClient::new(system.central_calls(), clock.clone()),
+            provider_store_for_warm
+                .as_ref()
+                .map(Arc::downgrade)
+                .unwrap_or_default(),
+        ),
+    );
+    for warm in &inventories.provider_cache_warms {
+        warm.install_policy_resolver(resolver.clone());
     }
+    let terminal = crate::provider_cache_warm::terminal_coordinator(
+        claude_sessions_for_push,
+        clock.clone(),
+        resolver,
+        terminal_proof,
+    );
+
     Ok(HostMessageServices {
+        terminal_warm: Some(terminal),
         account_machine: enrolled_machine,
         account_credentials: notice_credentials,
         account_messages: inventories.harness_accounts_v2.then(|| {
@@ -570,6 +567,7 @@ pub(super) async fn start_message_services(
         }),
         helper_turn_notifier,
         helper_turn_task,
+        restart_recovery,
         broker,
         system: Some(system),
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
@@ -586,40 +584,9 @@ pub(super) async fn start_message_services(
     })
 }
 
-/// Startup reload of admitted sessions' tokens runs before the MCP endpoints serve. A
-/// missing or refused token file leaves its session usable over MCP; the operator re-admits
-/// to repair its command line.
-/// A store that cannot be read leaves every interactive proof refused (fail closed) until an
-/// admission reloads successfully; the Host keeps serving managed sessions meanwhile.
-pub(super) fn log_bearer_reload(
-    reloaded: Result<
-        switchboard_session_registration::BearerReloadReport,
-        switchboard_session_registration::InteractiveAdmissionFailure,
-    >,
-) {
-    match reloaded {
-        Ok(report) => {
-            if report.rebound > 0 || report.missing > 0 {
-                tracing::info!(
-                    rebound = report.rebound,
-                    missing = report.missing,
-                    outside_active_enrollment = report.outside_active_enrollment,
-                    "re-bound admitted interactive session tokens"
-                );
-            }
-            for (_, refusal) in report.refused {
-                tracing::warn!(%refusal, next_step = refusal.next_step(), "an admitted session's token file was refused; its MCP tools work, its command line stays refused");
-            }
-        }
-        Err(error) => {
-            tracing::error!(
-                %error,
-                "admitted interactive sessions could not be read from credentials.sqlite; every admitted session's proof stays refused until the next successful reload"
-            );
-        }
-    }
-}
-
+#[path = "bearer_reload.rs"]
+mod bearer_reload;
+pub(super) use bearer_reload::log_bearer_reload;
 #[path = "message_start_inputs.rs"]
 mod message_start_inputs;
 pub(crate) use message_start_inputs::HostMessageStartup;

@@ -548,3 +548,6 @@ mod delegate_parent;
 
 #[path = "provider_session_registration_store.rs"]
 mod managed_registration;
+
+#[path = "provider_turn_history.rs"]
+mod provider_turn_history;

@@ -31,7 +31,8 @@ impl SessionCommandService {
             Err(reason) => return previous.unwrap_or_else(|| unrecorded(reason)),
         };
         if (state.pending_hold.is_some()
-            || state.pause_owed == Some(switchboard_session_log::QueuePauseReason::SessionClosed))
+            || state.gate.pause_owed
+                == Some(switchboard_session_log::QueuePauseReason::SessionClosed))
             && !matches!(request.action, CommandAction::InterruptTurn { .. })
             && !self
                 .core

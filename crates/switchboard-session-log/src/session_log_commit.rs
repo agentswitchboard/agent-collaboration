@@ -28,6 +28,8 @@ mod event_projections;
 /// The agent's ids and the Router run beside an event's Router ids.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogEventContext {
+    /// Reject a replay plan if another save or history replacement won the race.
+    pub refill_base: Option<(Option<SessionLogHistoryId>, u64)>,
     pub agent_message_id: Option<String>,
     pub agent_tool_call_id: Option<String>,
     /// A description checkpoint may update an open tool but never create one.
@@ -310,6 +312,13 @@ impl MemberWriter<'_> {
         };
         let history_id: String = row.try_get(0)?;
         let mut newest = stored_count(row.try_get(1)?, "newest_event_number")?;
+        if let Some((base, number)) = events
+            .first()
+            .and_then(|event| event.context.refill_base.as_ref())
+            && (*number != newest || base.as_ref().is_some_and(|id| id.as_str() != history_id))
+        {
+            return Ok(Err(SessionLogEventRefusal::ItemPlaceChanged));
+        }
         let mut saved = Vec::with_capacity(events.len());
         for event in events {
             newest = newest.saturating_add(1);

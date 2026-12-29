@@ -59,7 +59,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(session.len(), 41, "{session:?}");
+    assert_eq!(session.len(), 44, "{session:?}");
     assert_eq!(coordination.len(), 35, "{coordination:?}");
     assert_eq!(workspace.len(), 43, "{workspace:?}");
     assert_eq!(
@@ -127,6 +127,9 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "workspace_sessions_list",
         "session_capabilities",
         "session_files_find",
+        "session_side_question",
+        "session_side_question_cancel",
+        "session_side_question_status",
         "session_start_options",
         "session_settings_change",
     ] {
@@ -212,35 +215,50 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
 #[tokio::test]
 async fn each_endpoint_names_its_own_server_and_issues_no_session_id() {
     // Arrange
-    let (_directory, api) = served().await;
-    let client = reqwest::Client::new();
+    let mut previous = None;
+    for _ in 0..2 {
+        let (_directory, api) = served().await;
+        let client = reqwest::Client::new();
+        let mut boot = None;
+        for (endpoint, name) in [
+            (McpEndpoint::Session, "codex-router-session"),
+            (McpEndpoint::Coordination, "codex-router-coordination"),
+            (McpEndpoint::Workspace, "codex-router-workspace"),
+        ] {
+            // Act
+            let response = client
+                .post(api.url(endpoint))
+                .header(CONTENT_TYPE, "application/json")
+                .header(ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", TEST_PROTOCOL_VERSION)
+                .json(&post_body("initialize", &initialize_params()))
+                .send()
+                .await
+                .expect("initialize");
 
-    for (endpoint, name) in [
-        (McpEndpoint::Session, "codex-router-session"),
-        (McpEndpoint::Coordination, "codex-router-coordination"),
-        (McpEndpoint::Workspace, "codex-router-workspace"),
-    ] {
-        // Act
-        let response = client
-            .post(api.url(endpoint))
-            .header(CONTENT_TYPE, "application/json")
-            .header(ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", TEST_PROTOCOL_VERSION)
-            .json(&post_body("initialize", &initialize_params()))
-            .send()
-            .await
-            .expect("initialize");
-
-        // Assert
-        assert!(response.status().is_success(), "{endpoint:?}");
-        assert!(
-            response.headers().get("mcp-session-id").is_none(),
-            "{endpoint:?} issued an MCP session id"
-        );
-        let body: Value = response.json().await.expect("initialize answer");
-        assert_eq!(body["result"]["serverInfo"]["name"], name, "{endpoint:?}");
+            // Assert
+            assert!(response.status().is_success(), "{endpoint:?}");
+            assert!(
+                response.headers().get("mcp-session-id").is_none(),
+                "{endpoint:?} issued an MCP session id"
+            );
+            let epoch = response
+                .headers()
+                .get("x-router-boot-epoch")
+                .unwrap()
+                .clone();
+            assert_eq!(boot.get_or_insert(epoch.clone()), &epoch);
+            let body: Value = response.json().await.expect("initialize answer");
+            assert_eq!(
+                body.pointer("/result/capabilities/tools/listChanged"),
+                Some(&Value::Bool(true))
+            );
+            assert_eq!(body["result"]["serverInfo"]["name"], name, "{endpoint:?}");
+        }
+        assert_ne!(boot, previous);
+        previous = boot;
+        api.stop().await;
     }
-    api.stop().await;
 }
 
 #[tokio::test]

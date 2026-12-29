@@ -148,13 +148,23 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
             "mode": "auto"})
     };
     let mut remote = create("claude-local");
-    remote["targetMachineId"] = json!("019f0000-0000-7000-8000-000000002522");
+    assert!(remote.is_object(), "expected create arguments");
+    if let Value::Object(fields) = &mut remote {
+        fields.insert(
+            "targetMachineId".to_owned(),
+            json!("019f0000-0000-7000-8000-000000002522"),
+        );
+    }
     let control = json!({"operationId": OPERATION, "target": target, "requestedBy": actor,
         "approver": actor});
     let with = |more: Value| {
         let mut arguments = control.clone();
-        for (name, value) in more.as_object().expect("arguments") {
-            arguments[name] = value.clone();
+        assert!(
+            arguments.is_object() && more.is_object(),
+            "expected argument maps"
+        );
+        if let (Value::Object(fields), Value::Object(extra)) = (&mut arguments, more) {
+            fields.extend(extra);
         }
         arguments
     };
@@ -210,7 +220,7 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
 
 /// The tools of the session server in which nobody says who calls. No proof of a session is
 /// missing there; the reads and commands of the clients take credentials of their own.
-const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 30] = [
+const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 33] = [
     "conversation_operation_reconcile",
     "conversation_operation_show",
     "conversation_operation_wait",
@@ -238,6 +248,9 @@ const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 30] = [
     "session_read_waiting_approvals",
     "session_rename",
     "session_settings_change",
+    "session_side_question",
+    "session_side_question_cancel",
+    "session_side_question_status",
     "session_start_options",
     "sessions_list",
     "turn_interrupt",

@@ -56,7 +56,7 @@ pub use prompt_connection_task::{
     run_prompt_task_with_observer,
 };
 pub use queued_frame_budget::{AcpOutputSender, QueuedAcpFrame, bounded_acp_output};
-pub use router_thread_servers::RouterThreadServers;
+pub use router_thread_servers::{RouterThreadGrant, RouterThreadResumeConfig, RouterThreadServers};
 pub use scratch_scope_register::{ScratchScopeLease, ScratchScopeRegister};
 pub use session_connection_registry::{
     AcpSessionRegistry, HeldBindingCheckout, SessionRegistryError, UnmaterializedBindingStore,

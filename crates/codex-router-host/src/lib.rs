@@ -20,6 +20,7 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
+mod claude_launch_log;
 mod claude_peer_notice_delivery;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
@@ -327,6 +328,7 @@ mod harness_accounts_composition;
 mod harness_accounts_cursor;
 mod harness_accounts_grok;
 mod helper_turn_notifier_wiring;
+mod restart_interrupted_resumer;
 pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_claude::apply_claude_launch_spec;

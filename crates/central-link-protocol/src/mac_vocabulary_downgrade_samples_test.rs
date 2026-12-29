@@ -45,7 +45,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "dueAt": ts,
         "startedAt": null,
         "finishedAt": ts,
-        "missedReason": "sessionClosed",
+        "missedReason": if variant>=77 {"internalFault"} else {"sessionClosed"},
         "failureSummary": null,
         "updatedAt": ts
     });
@@ -240,8 +240,12 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        51 => (
-            "downgrade:missed_reason_in_runs_listed",
+        51 | 77 => (
+            if variant == 77 {
+                "v5:internal_fault_listed"
+            } else {
+                "downgrade:missed_reason_in_runs_listed"
+            },
             call_reply(
                 id,
                 "scheduleCommand",
@@ -262,8 +266,12 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        52 => (
-            "downgrade:missed_reason_in_run_shown",
+        52 | 78 => (
+            if variant == 78 {
+                "v5:internal_fault_shown"
+            } else {
+                "downgrade:missed_reason_in_run_shown"
+            },
             call_reply(
                 id,
                 "scheduleCommand",
@@ -380,7 +388,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                                     "answer": 1
                                 }
                             },
-                            "endedAt": format!("2030-01-01T00:{}", ts.get(14..).expect("fixture RFC3339 timestamp includes minutes")),
+                            "endedAt": format!("2030-01-01T00:{}", ts.get(14..).unwrap_or_else(|| panic!("fixture RFC3339 timestamp includes minutes missing"))),
                             "delivery": { "kind": "receivedByHolder" }
                         },
                         "window": {
@@ -442,6 +450,41 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                     "state": { "kind": "queued" }, "source": null
                 }
             })),
+        ),
+        79..=85 => {
+            let cause = [
+                "sessionGone",
+                "sessionClosed",
+                "machineRevoked",
+                "generationMismatch",
+                "machineNotConnected",
+                "retryableRefusal",
+                "discarded",
+            ][variant - 79];
+            (
+                cause,
+                call_reply(
+                    id,
+                    "wakeCommand",
+                    json!(org),
+                    json!({
+                    "subject":{"kind":"deliveryShow","operationId":null,"wakeId":null,"deliveryId":other,"listFilter":null,"page":null},
+                    "result":{"kind":"answered","value":{"kind":"deliveryShown","delivery":{"deliveryId":other,"wakeId":id,"occurrenceId":id,"coveredThroughAt":ts,"state":"notDelivered","failureReason":cause}}}
+                    }),
+                ),
+            )
+        }
+        86 => (
+            "v5:reconciled",
+            call_reply(
+                id,
+                "wakeCommand",
+                json!(org),
+                json!({
+                "subject":{"kind":"deliveryReconcile","operationId":id,"wakeId":null,"deliveryId":other,"listFilter":null,"page":null},
+                "result":{"kind":"answered","value":{"kind":"deliveryReconciled","deliveryId":other,"operationId":id,"evidence":{"kind":"notDelivered"},"state":"notDelivered","failureReason":"machineNotConnected"}}
+                }),
+            ),
         ),
         other => panic!("unexpected downgrade variant index {other}"),
     }

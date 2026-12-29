@@ -85,7 +85,6 @@ pub mod supervisor_test_pauses;
 test_visible! { pub(crate) use provider_operation_failure::runtime_failure; }
 use provider_operation_failure::{admission_failure, create_failure, invalid_setting_failure};
 
-use crate::provider_operation_custody::CustodyEnd;
 use crate::provider_operation_settlement::{
     ProviderOperationCompletion, effective_settings, optional_message_text,
     provider_applied_setting, provider_failed_setting, provider_session_record,
@@ -162,6 +161,7 @@ test_visible! {
         pub(crate) prompt_session_loader:
             std::sync::OnceLock<Arc<dyn provider_prompt_session_load::PromptSessionLoader>>,
         pub(crate) prompts_before_load: prompts_before_load::PromptsBeforeLoad,
+        pub(crate) side_questions: side_questions::Questions,
         pub(crate) session_load_turns: session_load_turns::SessionLoadTurns,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
         pub(crate) latest_catalogs: Arc<StdMutex<HashMap<EndpointRef, provider_session_machines::ProviderSettingsCatalog>>>,
@@ -520,98 +520,9 @@ fn failure_with_provider_code(
     operation_failure
 }
 
-impl SupervisorInner {
-    pub fn now_ms(&self) -> i64 {
-        self.clock.utc_now().timestamp_millis()
-    }
-
-    pub(crate) fn revoke_session_mcp_token(&self, session: &SessionRef) {
-        if let Some(tokens) = &self.mcp_tokens {
-            crate::session_access_log::access_revoked(
-                &session.session_id,
-                crate::session_access_log::AccessEnd::EndedByCentral,
-                tokens.revoke_session(session),
-                &self.central_registration_stop,
-            );
-        }
-    }
-
-    pub(crate) fn wake_operation_eligibility(&self, live: &LiveOperation) {
-        if let Some(binding) = live.binding() {
-            self.uncertainty.slot(binding).eligibility_changed();
-        }
-    }
-
-    pub(crate) fn finish_late_write(&self, live: &LiveOperation, reason: CustodyEnd) {
-        if live.finish_write(reason) {
-            self.wake_operation_eligibility(live);
-            self.live_operations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .trim_results();
-            self.completions
-                .send_modify(|revision| *revision = revision.wrapping_add(1));
-        }
-    }
-
-    pub(crate) async fn record_settings_catalog(
-        &self,
-        target: SessionRef,
-        catalog: provider_session_machines::ProviderSettingsCatalog,
-    ) {
-        self.latest_catalogs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(target.endpoint.clone(), catalog.clone());
-        self.settings_catalogs
-            .lock()
-            .await
-            .insert(target.clone(), catalog);
-
-        #[cfg(any(test, feature = "test-support"))]
-        self.catalog_writes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Registers the settlement for retention before making it visible to waiters.
-    pub async fn publish_result(
-        &self,
-        operation_id: OperationId,
-        live: &LiveOperation,
-        result: Result<ConversationOperationSettlement, ConversationOperationFailure>,
-        retention: provider_operation_finish::Retention,
-    ) {
-        #[cfg(any(test, feature = "test-support"))]
-        let publication_pause = self
-            .result_published_test_pause
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take_if(|(selected, _)| *selected == operation_id)
-            .map(|(_, pause)| pause);
-        // Waiters can read the result slot directly before a wake, so the
-        // slot stays locked until the retention index and result agree.
-        let mut result_slot = live.result.lock().await;
-        {
-            let mut operations = self
-                .live_operations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            operations.retain_result(operation_id, retention);
-            *result_slot = Some(result);
-        }
-        drop(result_slot);
-        live.changed.notify_waiters();
-        self.completions
-            .send_modify(|revision| *revision = revision.wrapping_add(1));
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(pause) = publication_pause {
-            let _entered = pause.entered.send(());
-            let _released = pause.release.await;
-        }
-    }
-}
-
 pub mod controller_ports;
+pub mod side_questions;
+mod supervisor_operations;
 #[cfg(test)]
 #[path = "external_provider_supervisor/controller_test_binding.rs"]
 mod tests;

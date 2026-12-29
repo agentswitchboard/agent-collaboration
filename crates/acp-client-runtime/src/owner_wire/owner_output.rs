@@ -262,6 +262,7 @@ impl ResponseKind {
                 idle,
                 completion,
                 wire: crate::SteerWire::ConcurrentPrompt,
+                ..
             } => {
                 let AuthorizationTarget::ExistingTurn { turn } = authorization.target else {
                     completion.send(WorkReply::Dispatch(steer_prompt_required(
@@ -281,6 +282,13 @@ impl ResponseKind {
                         None
                     }
                 }
+            }
+            Self::Steer {
+                pickup: Some(ref pickup),
+                ..
+            } => {
+                pickup.sent();
+                Some(self)
             }
             other => Some(other),
         }
@@ -362,8 +370,22 @@ impl ResponseKind {
                 authorization,
                 idle,
                 completion,
+                pickup,
                 ..
             } => {
+                if let Some(Ok(body)) = &reply
+                    && super::steer_pickup::pending_reply(body)
+                {
+                    if let Some(pickup) = pickup {
+                        pickup.queued(authorization, completion);
+                    } else {
+                        completion.send(WorkReply::Dispatch(DispatchResult::SteerFinished {
+                            authorization,
+                            outcome: WireOutcome::Unknown,
+                        }));
+                    }
+                    return;
+                }
                 completion.send(WorkReply::Dispatch(settle_steer_reply(
                     authorization,
                     idle,

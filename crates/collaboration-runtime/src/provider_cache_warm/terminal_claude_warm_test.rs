@@ -1,0 +1,163 @@
+use super::{
+    Arc, BoxFuture, Duration, PolicyWarmCadence, REFRESH, TerminalClaudePeerPort,
+    TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort, TerminalPeerSnapshot,
+    TerminalPeerStatus, TerminalWarmWriteOutcome, WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT,
+    WINDOW,
+};
+use router_clock::ManualClock;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+const SESSION: &str = "019f0000-0000-7000-8000-000000000001";
+const EVERY: Duration = Duration::from_secs(240);
+const SECOND: Duration = Duration::from_secs(1);
+
+struct Terminal {
+    peer: Mutex<Option<TerminalPeerSnapshot>>,
+    enabled: AtomicBool,
+    writes: AtomicUsize,
+}
+
+impl TerminalClaudePeerPort for Terminal {
+    fn live_interactive_cli_sessions(&self) -> BoxFuture<'_, Option<Vec<TerminalPeerSnapshot>>> {
+        let peer = self.peer.lock().unwrap().clone();
+        Box::pin(std::future::ready(Some(peer.into_iter().collect())))
+    }
+
+    fn write_warm_if_idle(
+        &self,
+        session_id: String,
+        text: String,
+    ) -> BoxFuture<'_, TerminalWarmWriteOutcome> {
+        assert_eq!(session_id, SESSION);
+        assert_eq!(text, WARM_PROMPT_TEXT);
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(TerminalWarmWriteOutcome::Delivered))
+    }
+}
+
+impl TerminalKeepWarmPolicyPort for Terminal {
+    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>> {
+        assert_eq!(session_id, SESSION);
+        let cadence = PolicyWarmCadence {
+            every: EVERY,
+            keep_warm_for: WINDOW * 2,
+        };
+        Box::pin(std::future::ready(
+            self.enabled.load(Ordering::SeqCst).then_some(cadence),
+        ))
+    }
+}
+
+struct Fixture {
+    terminal: Arc<Terminal>,
+    clock: Arc<ManualClock>,
+    coordinator: TerminalClaudeWarmCoordinator,
+}
+
+impl Fixture {
+    async fn start(enabled: bool) -> Self {
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let terminal = Arc::new(Terminal {
+            peer: Mutex::new(Some(TerminalPeerSnapshot {
+                session_id: SESSION.to_owned(),
+                started_at: 0,
+                status: TerminalPeerStatus::Idle,
+                status_updated_at: Some(0),
+            })),
+            enabled: AtomicBool::new(enabled),
+            writes: AtomicUsize::new(0),
+        });
+        let mut coordinator =
+            TerminalClaudeWarmCoordinator::new(terminal.clone(), terminal.clone(), clock.clone());
+        coordinator.scan().await;
+        Self {
+            terminal,
+            clock,
+            coordinator,
+        }
+    }
+
+    async fn poll(&mut self, delay: Duration, status: TerminalPeerStatus, updated: i64) {
+        self.clock.advance(delay).unwrap();
+        {
+            let mut peer = self.terminal.peer.lock().unwrap();
+            let snapshot = peer.as_mut().unwrap();
+            snapshot.status = status;
+            snapshot.status_updated_at = Some(updated);
+        }
+        self.coordinator.scan().await;
+    }
+
+    fn in_flight(&self) -> bool {
+        self.coordinator.sessions[SESSION].warm_in_flight.is_some()
+    }
+
+    fn writes(&self) -> usize {
+        self.terminal.writes.load(Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn fast_and_observed_warms_preserve_the_window_and_real_completion_restarts_it() {
+    use TerminalPeerStatus::{Busy, Idle};
+    for fast in [true, false] {
+        let mut fixture = Fixture::start(true).await;
+        let late = Duration::from_secs(10_000);
+        fixture.poll(late, Idle, 0).await;
+        assert_eq!(fixture.writes(), 1);
+        assert!(fixture.in_flight());
+        if fast {
+            fixture.poll(SECOND, Idle, 10_001).await;
+        } else {
+            fixture.poll(SECOND, Busy, 0).await;
+            assert!(fixture.in_flight());
+            fixture.poll(Duration::ZERO, Idle, 0).await;
+        }
+        assert!(!fixture.in_flight());
+
+        fixture.poll(WINDOW - late - SECOND, Idle, 10_001).await;
+        assert_eq!(fixture.writes(), 1);
+        fixture.poll(SECOND, Busy, 10_801).await;
+        fixture.poll(SECOND, Idle, 10_802).await;
+        fixture.poll(EVERY, Idle, 10_802).await;
+        assert_eq!(fixture.writes(), 2);
+    }
+}
+
+#[tokio::test]
+async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
+    use TerminalPeerStatus::Idle;
+    let mut fixture = Fixture::start(true).await;
+    fixture.poll(EVERY, Idle, 240).await;
+    fixture
+        .poll(WARM_IN_FLIGHT_SETTLE_GRACE - SECOND, Idle, 240)
+        .await;
+    assert!(fixture.in_flight());
+    fixture.poll(SECOND, Idle, 240).await;
+    assert!(!fixture.in_flight());
+    fixture.poll(EVERY, Idle, 240).await;
+    assert_eq!(fixture.writes(), 2);
+}
+
+#[tokio::test]
+async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes() {
+    use TerminalPeerStatus::{Busy, Idle};
+    let mut fixture = Fixture::start(false).await;
+    fixture.poll(EVERY, Idle, 0).await;
+    assert_eq!(fixture.writes(), 0);
+    fixture.terminal.enabled.store(true, Ordering::SeqCst);
+    fixture.poll(REFRESH, Idle, 0).await;
+    assert_eq!(fixture.writes(), 1);
+    fixture.poll(SECOND, Busy, 301).await;
+    fixture.poll(EVERY, Busy, 301).await;
+    assert!(fixture.in_flight());
+    fixture.poll(SECOND, Idle, 542).await;
+    fixture.poll(EVERY, Busy, 782).await;
+    assert_eq!(fixture.writes(), 1);
+    *fixture.terminal.peer.lock().unwrap() = None;
+    fixture.coordinator.scan().await;
+    assert!(fixture.coordinator.sessions.is_empty());
+}

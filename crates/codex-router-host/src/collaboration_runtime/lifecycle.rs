@@ -44,7 +44,7 @@ impl CollaborationRuntime {
     ) -> io::Result<()> {
         // Held until this stop returns, after the session log has stopped: the provider
         // sessions and the message system that own custody stop first.
-        let _approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
+        let approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
         self.manifest.take();
         if let Some(notifier) = self.helper_turn_notifier.take() {
             notifier.stop_for_router_shutdown();
@@ -55,6 +55,9 @@ impl CollaborationRuntime {
             let _ = task.await;
         }
         self.shutdown.cancel();
+        if let Some(task) = self.restart_recovery_task.take() {
+            let _ = task.await;
+        }
         // Retired before the registry is revoked: once `retire` resolves, no admission of
         // this runtime can write a token file or bind a token into the retired registry.
         if let Some(admission) = self.interactive_admission.take() {
@@ -124,6 +127,7 @@ impl CollaborationRuntime {
         if let Err(error) = self.session_log.drain_then_stop(stop_now).await {
             failure.get_or_insert(error);
         }
+        drop(approval_custody_until_the_log_stops);
         if let Some(task) = self.provider_retention.take()
             && task.await.is_err()
         {

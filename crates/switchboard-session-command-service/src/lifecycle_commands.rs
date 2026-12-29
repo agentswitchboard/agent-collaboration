@@ -1,10 +1,11 @@
 //! Non-message commands. Only a confirmed effect earns a terminal receipt.
-use crate::command_core::{Admitted, AfterStop, CommandCore, EffectCheck, OwnerState};
+use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState};
 use crate::command_ports::{
-    AgentLiveState, ArchiveOutcome, CommandSender, CompactOutcome, ControlOutcome, SessionControl,
+    ArchiveOutcome, CommandSender, CompactOutcome, ControlOutcome, SessionControl,
 };
 use crate::command_steps::CommandStep;
 use crate::command_values::{QueueTrigger, command, unrecorded};
+use crate::owner_state_machine::GateEvent;
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, QueuePauseReason, ReceiptAction,
@@ -19,23 +20,6 @@ impl Admitted {
         } else {
             CommandSender::Person(self.person.clone())
         }
-    }
-}
-impl OwnerState {
-    /// A confirmed close or End has already parked this turn's queue.
-    /// Its later turn-end notification must not pause a new release.
-    fn settle_closed_turn(&mut self, live: Option<AgentLiveState>) {
-        let stopped = self.stop_fence.take();
-        let closing_turn = live
-            .as_ref()
-            .and_then(|snapshot| snapshot.running_turn().cloned())
-            .or(stopped)
-            .or_else(|| live.and_then(|snapshot| snapshot.last_ended.map(|(turn, _)| turn)));
-        if let Some(turn) = closing_turn {
-            self.settled_turn = Some(turn);
-        }
-        self.after_stop = AfterStop::Pause;
-        self.pause_owed = None;
     }
 }
 
@@ -108,7 +92,7 @@ impl CommandCore {
     ) -> CommandEnding {
         let key = &admitted.log_key;
         let live = self.agent.live_state(key).await;
-        let refusal = if state.stop_fence.is_some() {
+        let refusal = if state.gate.stop_fence.is_some() {
             Some(Reason::StopNotSettled)
         } else if live.as_ref().is_some_and(|s| s.running_turn().is_some()) {
             Some(Reason::TurnRunning)
@@ -173,7 +157,7 @@ impl CommandCore {
         {
             CompactOutcome::Started { turn_id } if turn_id == turn => {
                 if after_stop {
-                    state.started_after_stop = Some(turn_id.clone());
+                    state.advance_gate(GateEvent::ObserveTurnStarted(Some(turn_id.clone())));
                 }
                 self.finish_action(admitted, id)
                     .await
@@ -215,7 +199,7 @@ impl CommandCore {
             if !self.park_closed_queue(state, &admitted.log_key).await {
                 return unknown;
             }
-            state.closures_seen = Some(count);
+            state.advance_gate(GateEvent::RecordClosedCount(count));
             if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
                 return self
                     .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
@@ -303,8 +287,8 @@ impl CommandCore {
         } else {
             match self.agent.save_control(key, SessionControl::Close).await {
                 ControlOutcome::Lost => {
-                    state.authority_wait = None;
-                    state.started_after_stop = None;
+                    state.advance_gate(GateEvent::SetAuthorityWait(None));
+                    state.advance_gate(GateEvent::ObserveTurnStarted(None));
                     return unknown;
                 }
                 ControlOutcome::Refused(reason) => Some(reason),
@@ -331,14 +315,14 @@ impl CommandCore {
             }
             return self.end_claimed_before_effect(admitted, id, reason).await;
         }
-        state.authority_wait = None;
-        state.started_after_stop = None;
+        state.advance_gate(GateEvent::SetAuthorityWait(None));
+        state.advance_gate(GateEvent::ObserveTurnStarted(None));
         if archive {
             let Ok(outcome) = self.central.end_session(key, admitted.generation).await else {
                 // The turn may still be running. Only its real end can settle a later stop.
                 return unknown;
             };
-            state.settle_closed_turn(live);
+            state.advance_gate(GateEvent::CloseTurn(live));
             return match outcome {
                 ArchiveOutcome::Archived => self.finish_archive(state, admitted, id, claim).await,
                 ArchiveOutcome::EndedElsewhere => {
@@ -347,7 +331,7 @@ impl CommandCore {
                 }
             };
         }
-        state.settle_closed_turn(live);
+        state.advance_gate(GateEvent::CloseTurn(live));
         self.report_wait(key, None);
         self.finish_action(admitted, id)
             .await
@@ -367,7 +351,7 @@ impl CommandCore {
             event_number: claim,
         };
         let key = &admitted.log_key;
-        state.authority_wait = None;
+        state.advance_gate(GateEvent::SetAuthorityWait(None));
         if self
             .end_waiting_prompts(state, key, Reason::SessionArchived)
             .await
@@ -444,7 +428,7 @@ impl CommandCore {
             .release_ended_files(key)
             .await
             .map_err(|_| RecordingBlocked)?;
-        state.authority_wait = None;
+        state.advance_gate(GateEvent::SetAuthorityWait(None));
         self.report_wait(key, None);
         Ok(())
     }

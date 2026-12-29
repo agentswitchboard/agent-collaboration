@@ -158,9 +158,12 @@ impl HandoverRunner {
                 | NoticeWriteOutcome::SteerRefused
                 | NoticeWriteOutcome::DefinitelyNotWritten(_),
             ) => OutcomeVisit::NotWritten(kept),
-            Some(NoticeWriteOutcome::Written { .. } | NoticeWriteOutcome::NotKnown(_)) | None => {
-                OutcomeVisit::Consumed
-            }
+            Some(
+                NoticeWriteOutcome::Written { .. }
+                | NoticeWriteOutcome::SteerPendingPickup
+                | NoticeWriteOutcome::NotKnown(_),
+            )
+            | None => OutcomeVisit::Consumed,
         };
         (RecipientTurn::Continue, visit)
     }

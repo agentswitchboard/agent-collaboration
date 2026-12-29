@@ -166,7 +166,7 @@ pub struct KeepWarmListArguments {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepWarmEffectiveArguments {
     pub caller_session_id: SessionId,
-    pub session_id: CentralSessionId,
+    pub session_id: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
@@ -230,7 +230,7 @@ pub enum KeepWarmRequest {
         limit: Option<u16>,
     },
     ResolveEffective {
-        session_id: CentralSessionId,
+        session_id: SessionId,
         model: Option<KeepWarmModelWire>,
     },
     /// The calling session's own toggle, for the model it runs when known.

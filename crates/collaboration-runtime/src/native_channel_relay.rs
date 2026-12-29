@@ -100,7 +100,7 @@ async fn with_thread_servers(
     let Some(thread) = request.pointer("/params/threadId").and_then(Value::as_str) else {
         return Ok(message);
     };
-    let servers = match threads.managed_thread_config(thread).await {
+    let resume = match threads.managed_thread_config(thread).await {
         Ok(None) => return Ok(message),
         Ok(Some(servers)) => servers,
         Err(error) => {
@@ -118,7 +118,10 @@ async fn with_thread_servers(
     let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
         return Ok(message);
     };
-    set_servers(params.entry("config").or_insert(Value::Null), servers);
+    if let Some(permissions) = resume.permissions {
+        params.insert("permissions".to_owned(), Value::String(permissions));
+    }
+    set_servers(params.entry("config").or_insert(Value::Null), resume.config);
     Ok(Message::text(request.to_string()))
 }
 
@@ -139,13 +142,23 @@ const SERVERS: &str = "mcp_servers";
 /// what the Router says, whole: the client can neither change it nor switch it off. The client's
 /// other settings and servers stay.
 fn set_servers(theirs: &mut Value, mut ours: Map<String, Value>) {
-    let Some(Value::Object(ours)) = ours.remove(SERVERS) else {
-        return;
-    };
     if !theirs.is_object() {
         *theirs = json!({});
     }
     let Some(theirs) = theirs.as_object_mut() else {
+        return;
+    };
+    let servers = ours.remove(SERVERS);
+    if let Some(profile) = ours.get("default_permissions").and_then(Value::as_str) {
+        let prefix = format!("permissions.{profile}");
+        let children = format!("{prefix}.");
+        theirs.retain(|key, _| key != &prefix && !key.starts_with(&children));
+        if let Some(profiles) = theirs.get_mut("permissions").and_then(Value::as_object_mut) {
+            profiles.remove(profile);
+        }
+    }
+    theirs.extend(ours);
+    let Some(Value::Object(ours)) = servers else {
         return;
     };
     // Codex reads `mcp_servers.<name>.enabled` as one key too.

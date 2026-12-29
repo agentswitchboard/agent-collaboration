@@ -282,6 +282,7 @@ impl Case<'_> {
             .supervisor
             .fork_provider_session(
                 record,
+                None,
                 Box::new(crate::session_authority_adapters::LaunchRegistration(
                     opening,
                 )),

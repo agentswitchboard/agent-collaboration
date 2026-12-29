@@ -407,13 +407,15 @@ fn stop_open_delivery(wake: &mut TrackedWake, effects: &mut Vec<WakeEffect>) -> 
     };
     let report = match link.view {
         DeliveryView::Undispatched => {
-            link.view = DeliveryView::NotDelivered;
+            link.view = DeliveryView::NotDelivered {
+                reason: Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::Discarded),
+            };
             DeliveryReport::Dropped
         }
         DeliveryView::Dispatching => DeliveryReport::InProgress,
         DeliveryView::Uncertain => DeliveryReport::Uncertain,
         DeliveryView::Accepted => return DeliveryReport::Accepted,
-        DeliveryView::NotDelivered => return DeliveryReport::NotDelivered,
+        DeliveryView::NotDelivered { .. } => return DeliveryReport::NotDelivered,
         DeliveryView::DiscardedPossiblyDelivered => {
             return DeliveryReport::DiscardedPossiblyDelivered;
         }
@@ -431,7 +433,7 @@ fn delivery_report(wake: &TrackedWake) -> DeliveryReport {
         Some(DeliveryView::Dispatching) => DeliveryReport::InProgress,
         Some(DeliveryView::Uncertain) => DeliveryReport::Uncertain,
         Some(DeliveryView::Accepted) => DeliveryReport::Accepted,
-        Some(DeliveryView::NotDelivered) => DeliveryReport::NotDelivered,
+        Some(DeliveryView::NotDelivered { .. }) => DeliveryReport::NotDelivered,
         Some(DeliveryView::DiscardedPossiblyDelivered) => {
             DeliveryReport::DiscardedPossiblyDelivered
         }
