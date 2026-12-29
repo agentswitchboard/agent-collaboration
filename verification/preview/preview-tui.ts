@@ -32,6 +32,19 @@ const tuiPrograms = [
   "fixture-relay",
 ] as const;
 type TuiProgram = (typeof tuiPrograms)[number];
+const expectedAppIdentifiers: Record<TuiProgram, readonly string[]> = {
+  agstui: ["dev.shravansunder.agstui.debug", "dev.shravansunder.agstui"],
+  "agstui-ui": ["dev.shravansunder.agstui-ui.debug", "dev.shravansunder.agstui-ui"],
+  "agentstudio-daemon": [
+    "dev.shravansunder.agentstudio-daemon.debug",
+    "dev.shravansunder.agentstudio-daemon",
+  ],
+  "agentstudio-gateway": [
+    "dev.shravansunder.agentstudio-gateway.debug",
+    "dev.shravansunder.agentstudio-gateway",
+  ],
+  "fixture-relay": ["dev.shravansunder.test.fixture-relay"],
+};
 /** Programs a person runs: the hardened runtime must grant them nothing extra. */
 const withoutEntitlements: readonly TuiProgram[] = ["agstui", "agstui-ui"];
 const readySeconds = 40;
@@ -136,7 +149,7 @@ export function prepareTui(options: {
     else manifestCheckout(directory, commit);
   }
   const program = (name: TuiProgram): Binary => {
-    const binary = signedBinary(join(directory, name));
+    const binary = signedBinary(join(directory, name), expectedAppIdentifiers[name]);
     if (withoutEntitlements.includes(name)) requireNoEntitlements(binary.path, run);
     return binary;
   };

@@ -25,7 +25,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
     net::{Ipv4Addr, SocketAddr},
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
+    os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::Path,
     sync::Arc,
 };
@@ -86,11 +86,12 @@ pub(super) fn prepare_root_resume(router_root: &Path) -> PreviewResult<PreparedR
 /// Clears what the last run enrolled or registered, and keeps the signed-in accounts.
 pub(super) fn prepare_root(router_root: &Path) -> PreviewResult<PreparedRoot> {
     let exclusive = lock_preview(router_root)?;
-    reset_last_run(router_root)?;
     // Before the proxy starts: a root it finds undeclared would send it to the login Keychain.
     drop(FileSecretStore::initialize_debug_plaintext(
         &router_root.join("secrets"),
     )?);
+    validate_reset_targets(router_root)?;
+    reset_last_run(router_root)?;
     let custody_folder = router_root.join(SESSION_CUSTODY);
     fs::DirBuilder::new().mode(0o700).create(&custody_folder)?;
     let key = RunKeychain::generate()?;
@@ -130,15 +131,51 @@ fn refuse_running_host(router_root: &Path) -> PreviewResult<()> {
     }
 }
 
-fn reset_last_run(router_root: &Path) -> io::Result<()> {
+fn validate_reset_target(path: &Path, expected: fn(&fs::Metadata) -> bool) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(metadata) if expected(&metadata) => Ok(()),
+        Ok(_) => Err(io::Error::other(format!(
+            "unexpected reset target: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn validate_reset_targets(router_root: &Path) -> io::Result<()> {
     for database in RUN_DATABASES {
         for suffix in DATABASE_SUFFIXES {
-            remove_run_file(&router_root.join(format!("{database}{suffix}")))?;
+            validate_reset_target(
+                &router_root.join(format!("{database}{suffix}")),
+                fs::Metadata::is_file,
+            )?;
+        }
+    }
+    validate_reset_target(&router_root.join(HOST_LOCK), fs::Metadata::is_file)?;
+    validate_reset_target(&router_root.join("host.sock"), |metadata| {
+        metadata.is_file() || metadata.file_type().is_socket()
+    })?;
+    for folder in RUN_FOLDERS {
+        validate_reset_target(&router_root.join(folder), fs::Metadata::is_dir)?;
+    }
+    Ok(())
+}
+
+fn visit_run_files(router_root: &Path, visit: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    for database in RUN_DATABASES {
+        for suffix in DATABASE_SUFFIXES {
+            visit(&router_root.join(format!("{database}{suffix}")))?;
         }
     }
     for file in RUN_FILES {
-        remove_run_file(&router_root.join(file))?;
+        visit(&router_root.join(file))?;
     }
+    Ok(())
+}
+
+fn reset_last_run(router_root: &Path) -> io::Result<()> {
+    visit_run_files(router_root, remove_run_file)?;
     for folder in RUN_FOLDERS {
         let folder = router_root.join(folder);
         match folder.symlink_metadata() {

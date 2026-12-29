@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { requestIdentity } from "../clients/request-identity.ts";
@@ -365,9 +365,12 @@ export async function requireConnected(
 function proveIsolation(run: PreviewRun, plans: readonly MacPlan[]): IsolationProof {
   for (const child of descendantsOf(run.state.processes)) run.record(child);
   const inspectedProcesses = livingRecords(run.state.processes).map((record) => record.pid);
-  const connectionsToProduction = connectionsTo(19742, inspectedProcesses);
+  const connectionsToProduction = [
+    ...connectionsTo(19741, inspectedProcesses),
+    ...connectionsTo(19742, inspectedProcesses),
+  ];
   if (connectionsToProduction.length > 0)
-    throw new Error(`a preview process is on port 19742:\n${connectionsToProduction.join("\n")}`);
+    throw new Error(`preview on 19741 or 19742:\n${connectionsToProduction.join("\n")}`);
   return {
     scannedConfigurations: plans.flatMap((plan) => plan.configurations),
     inspectedProcesses,
@@ -561,40 +564,5 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
     return run.finish(addresses, proveIsolation(run, plans));
   } finally {
     link.close();
-  }
-}
-
-/** Runs a walk that somebody else wrote. It gets the state and says where it wrote its rows. */
-export function runWalkCommand(command: string, stateDirectory: string, output: string): void {
-  const result = spawnSync("/bin/sh", ["-c", command], {
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      PREVIEW_STATE_FILE: join(stateDirectory, "state.json"),
-      PREVIEW_WALK_OUTPUT: output,
-    },
-  });
-  if (result.error) throw result.error;
-  if (!existsSync(output))
-    throw new Error(`the walk ended with ${result.status} and wrote no ${output}`);
-}
-
-export async function withInterruptSignal<Value>(
-  work: (signal: AbortSignal) => Promise<Value>,
-): Promise<Value> {
-  const controller = new AbortController();
-  const stopped = Promise.withResolvers<never>();
-  const onSignal = (name: NodeJS.Signals): void => {
-    const error = new Error(`stopped by ${name}`);
-    stopped.reject(error);
-    controller.abort(error);
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-  try {
-    return await Promise.race([stopped.promise, work(controller.signal)]);
-  } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
   }
 }

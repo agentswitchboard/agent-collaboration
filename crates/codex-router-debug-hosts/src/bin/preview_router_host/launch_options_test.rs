@@ -185,6 +185,7 @@ fn an_isolated_home_and_file_tokens_are_required() {
 #[test]
 fn a_home_inside_the_router_root_is_refused() {
     let mut fixture = Fixture::new();
+    std::fs::write(fixture.path(STATE_SENTINEL), b"preview").unwrap();
     let inside = fixture.path("root").join("home");
     private_folder(&inside);
     fixture.inherited.home = Some(inside.into());
@@ -219,6 +220,41 @@ fn shared_folders_and_roots_without_a_sentinel_are_refused() {
     assert!(require_preview_root(outside.path()).is_err());
     std::fs::write(outside.path().join(ACCOUNTS_ROOT_SENTINEL), b"").unwrap();
     require_preview_root(outside.path()).unwrap();
+}
+
+#[test]
+fn populated_temporary_roots_require_preview_ownership() {
+    let fixture = Fixture::new();
+    let root = fixture.path("root");
+    std::fs::write(root.join("credentials.sqlite"), b"keep-me").unwrap();
+    assert!(
+        fixture
+            .validate(None)
+            .unwrap_err()
+            .to_string()
+            .contains("positive preview ownership")
+    );
+    std::fs::write(fixture.path(STATE_SENTINEL), b"preview").unwrap();
+    fixture.validate(None).unwrap();
+}
+
+#[test]
+fn protected_ports_are_refused_for_both_outgoing_origins() {
+    let fixture = Fixture::new();
+    for port in PROTECTED_PORTS.into_iter().chain([0]) {
+        for (flag, scheme) in [
+            ("--sign-in-origin", "http"),
+            ("--central-link-origin", "ws"),
+        ] {
+            let origin = format!("{scheme}://127.0.0.1:{port}");
+            assert!(
+                fixture
+                    .refusal(flag, &origin)
+                    .contains("not available to a preview"),
+                "{flag} {origin}"
+            );
+        }
+    }
 }
 
 #[test]

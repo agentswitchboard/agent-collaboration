@@ -40,22 +40,53 @@ export const runBuildCommand: RunCommand = (cwd, command, args) => {
 };
 
 const developerTeam = "974QD84WVC";
+const routerIdentifiers = [
+  "dev.shravansunder.codex-router.debug",
+  "dev.shravansunder.codex-router",
+];
+const collaborationIdentifiers = [
+  "dev.shravansunder.agent-collaboration.debug",
+  "dev.shravansunder.agent-collaboration",
+];
+const hostIdentifiers = ["dev.shravansunder.test.preview-router-host"];
+
+export function verifySignatureOutput(
+  executable: string,
+  metadataStderr: string,
+  expectedIdentifiers?: readonly string[],
+): void {
+  const lines = metadataStderr.split("\n");
+  const identifier = lines
+    .find((line) => line.startsWith("Identifier="))
+    ?.slice("Identifier=".length);
+  if (
+    !lines.includes(`TeamIdentifier=${developerTeam}`) ||
+    !lines.some((line) => line.startsWith("Authority=Developer ID Application:")) ||
+    !lines.some((line) =>
+      /^CodeDirectory .*\bflags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/u.test(line),
+    ) ||
+    !identifier ||
+    !(expectedIdentifiers
+      ? expectedIdentifiers.includes(identifier)
+      : identifier.startsWith("dev.shravansunder."))
+  )
+    throw new Error(
+      `${executable} is not signed by team ${developerTeam} with the required Developer ID, runtime and identifier; it was not started`,
+    );
+}
 
 /**
  * Stops before macOS would: every unsigned program it meets opens a "Verifying" window that takes
  * the owner's focus. Reads the signature and never runs the program.
  */
-export function requireSigned(executable: string): string {
+export function requireSigned(executable: string, expectedIdentifiers?: readonly string[]): string {
   const verified = spawnSync("/usr/bin/codesign", ["--verify", "--strict", executable], {
     encoding: "utf8",
   });
-  const shown = spawnSync("/usr/bin/codesign", ["-dv", executable], { encoding: "utf8" });
-  if (
-    verified.status !== 0 ||
-    shown.status !== 0 ||
-    !shown.stderr.split("\n").includes(`TeamIdentifier=${developerTeam}`)
-  )
+  const shown = spawnSync("/usr/bin/codesign", ["-dvv", executable], { encoding: "utf8" });
+  if (verified.status !== 0 || shown.status !== 0)
     throw new Error(`${executable} is not signed by team ${developerTeam}; it was not started`);
+  verifySignatureOutput(executable, shown.stderr, expectedIdentifiers);
   return executable;
 }
 
@@ -127,8 +158,8 @@ export function sourceDigest(routerDir: string, run: RunCommand): string {
   );
 }
 
-export function signedBinary(path: string): Binary {
-  return { path: requireSigned(path), sha512: localInspector.hash(path) };
+export function signedBinary(path: string, expectedIdentifiers?: readonly string[]): Binary {
+  return { path: requireSigned(path, expectedIdentifiers), sha512: localInspector.hash(path) };
 }
 
 function inodeOf(path: string): string {
@@ -186,8 +217,9 @@ function buildAndSign(routerDir: string, allowDirty: boolean, run: RunCommand): 
     "signing",
     run(routerDir, "scripts/cargo_debug_signing_runner.sh", ["--sign-only", host]),
   );
-  for (const built of [routerReceipt.routerBinaryPath, routerReceipt.cliBinaryPath, host])
-    requireSigned(built);
+  requireSigned(routerReceipt.routerBinaryPath, routerIdentifiers);
+  requireSigned(routerReceipt.cliBinaryPath, collaborationIdentifiers);
+  requireSigned(host, hostIdentifiers);
   if (
     localInspector.hash(routerReceipt.routerBinaryPath) !== routerReceipt.expectedRouterBinarySha512
   )
@@ -246,9 +278,9 @@ export function buildRouter(options: {
     checkout: { directory: routerDir, commit, dirty },
     receipt: { ...build.receipt, routerDirty: dirty || build.receipt.routerDirty },
     binaries: {
-      codexRouter: signedBinary(build.codexRouter.path),
-      agentCollaboration: signedBinary(build.receipt.cliBinaryPath),
-      previewRouterHost: signedBinary(build.receipt.routerBinaryPath),
+      codexRouter: signedBinary(build.codexRouter.path, routerIdentifiers),
+      agentCollaboration: signedBinary(build.receipt.cliBinaryPath, collaborationIdentifiers),
+      previewRouterHost: signedBinary(build.receipt.routerBinaryPath, hostIdentifiers),
     },
   };
 }

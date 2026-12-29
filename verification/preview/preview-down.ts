@@ -16,7 +16,8 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { join, sep } from "node:path";
+import { checkedPreviewPath } from "./preview-accounts.ts";
 import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
 import { readJson, sha512 } from "../release/release-schemas.ts";
 import { openCentralRoot, unlockCentral } from "./preview-central-root.ts";
@@ -297,17 +298,21 @@ const stateDirectoryLimit = 50;
 
 /** Makes the folder that this run owns and may remove again. */
 export function createStateDirectory(requested: string): string {
-  mkdirSync(dirname(requested), { recursive: true });
-  const directory = join(realpathSync(dirname(requested)), requested.split(sep).at(-1) ?? "");
+  const directory = checkedPreviewPath(requested);
   if (!temporaryFolders().some((folder) => directory.startsWith(folder + sep)))
     throw new Error(`--state-dir must lie in system temp, such as /private/tmp/sb-preview-1`);
   if (directory.length > stateDirectoryLimit)
     throw new Error(`--state-dir is too long for Unix sockets; use /private/tmp/sb-preview-1`);
-  if (existsSync(directory) && readdirSync(directory).length > 0)
+  const entry = lstatSync(directory, { throwIfNoEntry: false });
+  if (entry && (!entry.isDirectory() || entry.uid !== userInfo().uid))
+    throw new Error(`${directory} must be your own directory`);
+  if (entry && readdirSync(directory).length > 0)
     throw new Error(`${directory} is not empty; take that preview down first`);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
-  writeFileSync(join(directory, stateSentinelName), `${directory}\n`, { mode: 0o600 });
+  // The launcher checks the parent of a populated temporary Router root.
+  writeFileSync(join(directory, ".preview-state"), "", { mode: 0o600, flag: "wx" });
+  writeFileSync(join(directory, stateSentinelName), `${directory}\n`, { mode: 0o600, flag: "wx" });
   return directory;
 }
 
@@ -327,7 +332,7 @@ export function loadState(requested: string): PreviewState {
   return state;
 }
 
-export function removeStateDirectory(directory: string): void {
+function assertOwnStateDirectory(directory: string): void {
   const entry = lstatSync(directory);
   const sentinel = join(directory, stateSentinelName);
   if (
@@ -335,10 +340,14 @@ export function removeStateDirectory(directory: string): void {
     entry.uid !== userInfo().uid ||
     realpathSync(directory) !== directory ||
     !temporaryFolders().some((folder) => directory.startsWith(folder + sep)) ||
-    !existsSync(sentinel) ||
+    !lstatSync(sentinel, { throwIfNoEntry: false })?.isFile() ||
     readFileSync(sentinel, "utf8") !== `${directory}\n`
   )
     throw new Error(`${directory} is not a folder that a preview made; it stays`);
+}
+
+export function removeStateDirectory(directory: string): void {
+  assertOwnStateDirectory(directory);
   rmSync(directory, { recursive: true });
 }
 
@@ -388,15 +397,25 @@ export async function takeDown(
   state: PreviewState,
   options: TeardownOptions = {},
 ): Promise<TeardownReceipt> {
+  assertOwnStateDirectory(state.stateDirectory);
+  const productionPids = new Set(
+    [...state.production.routers, ...(options.productionNow ?? snapshotProduction)().routers].map(
+      (record) => record.pid,
+    ),
+  );
+  const preview = state.processes.filter((record) => !productionPids.has(record.pid));
   // Look before the first signal: afterwards an orphan can no longer be traced to its parent.
-  const children = [...state.processes.filter(isChild), ...descendantsOf(state.processes)];
+  const children = [...state.processes.filter(isChild), ...descendantsOf(preview)];
   const started = state.processes.filter((record) => !isChild(record)).toReversed();
   const outcomes: Record<"stopped" | "leftAlone" | "running", ProcessRecord[]> = {
     stopped: [],
     leftAlone: [],
     running: [],
   };
-  for (const record of [...started, ...children]) outcomes[await stopRecorded(record)].push(record);
+  for (const record of [...started, ...children])
+    outcomes[productionPids.has(record.pid) ? "leftAlone" : await stopRecorded(record)].push(
+      record,
+    );
   const openPorts = listenersOn(state.ports).map((listener) => listener.port);
   const changes = productionChanges(
     state.production,
@@ -430,7 +449,7 @@ export function renderTeardown(receipt: TeardownReceipt): string {
   return [
     `stopped ${receipt.stopped.length} recorded processes`,
     ...receipt.stopped.map(line),
-    `ended before their turn, no signal sent: ${receipt.leftAlone.length}`,
+    `left alone, no signal sent: ${receipt.leftAlone.length}`,
     `still running: ${receipt.stillRunning.length}`,
     ...receipt.stillRunning.map(line),
     `preview ports still open: ${receipt.openPorts.join(", ") || "none"}`,

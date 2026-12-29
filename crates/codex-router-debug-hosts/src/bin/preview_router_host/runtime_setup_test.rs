@@ -70,8 +70,28 @@ fn a_linked_run_folder_never_leads_the_reset_outside() {
     let elsewhere = tempfile::tempdir().unwrap();
     write(elsewhere.path(), "kept");
     symlink(elsewhere.path(), folder.path().join("agent-communication")).unwrap();
+    let credentials = folder.path().join("credentials.sqlite");
+    fs::write(&credentials, b"keep-me").unwrap();
     assert!(prepare_root(folder.path()).is_err());
+    assert_eq!(fs::read(credentials).unwrap(), b"keep-me");
     assert!(elsewhere.path().join("kept").exists());
+}
+
+#[test]
+fn invalid_run_files_preserve_earlier_databases() {
+    for name in ["machine_local.sqlite-wal", "host.sock"] {
+        let folder = tempfile::tempdir().unwrap();
+        let credentials = folder.path().join("credentials.sqlite");
+        fs::write(&credentials, b"keep-me").unwrap();
+        let target = folder.path().join(name);
+        symlink(&credentials, &target).unwrap();
+        assert!(prepare_root(folder.path()).is_err());
+        assert_eq!(fs::read(&credentials).unwrap(), b"keep-me");
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(target).unwrap();
+        assert!(prepare_root(folder.path()).is_err());
+        assert_eq!(fs::read(credentials).unwrap(), b"keep-me");
+    }
 }
 
 #[test]
@@ -81,7 +101,10 @@ fn an_encrypted_secret_store_is_refused() {
     fs::DirBuilder::new().mode(0o700).create(&secrets).unwrap();
     // What an ordinary Router keeps beside its sealed credentials.
     fs::write(secrets.join("store-id"), uuid::Uuid::now_v7().to_string()).unwrap();
+    let credentials = folder.path().join("credentials.sqlite");
+    fs::write(&credentials, b"keep-me").unwrap();
     assert!(prepare_root(folder.path()).is_err());
+    assert_eq!(fs::read(credentials).unwrap(), b"keep-me");
 }
 
 #[tokio::test]

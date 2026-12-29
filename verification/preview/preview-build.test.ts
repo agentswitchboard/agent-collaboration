@@ -19,16 +19,38 @@ import {
   previewHostBuild,
   receiptForRunningHost,
   requireSigned,
+  verifySignatureOutput,
   sourceDigest,
 } from "./preview-build.ts";
 import { millisecondsUntilTickets, serverSettings, totpCode } from "./preview-central-signin.ts";
 import { launchProcess } from "./preview-down.ts";
 import { daemonIsReady, requireNoEntitlements } from "./preview-tui.ts";
 
-const scratch = mkdtempSync("/private/tmp/sbp-build-");
-after(() => rmSync(scratch, { recursive: true, force: true }));
+test("a signed program must match the team, distribution authority, runtime and identifier", () => {
+  const identifier = "dev.shravansunder.codex-router.debug";
+  const valid = `Identifier=${identifier}
+CodeDirectory v=20500 size=104 flags=0x10300(hard,kill,runtime)
+Authority=Developer ID Application: Example
+TeamIdentifier=974QD84WVC`;
+  const verify = (metadata: string): void =>
+    verifySignatureOutput("codex-router", metadata, [identifier]);
+  verify(valid);
+  for (const invalid of [
+    valid.replace(identifier, "dev.shravansunder.other.debug"),
+    valid.replace("Developer ID Application", "Apple Development"),
+    valid.replace(",runtime", ""),
+    valid.replace("974QD84WVC", "974QD84WVCX"),
+  ])
+    assert.throws(() => verify(invalid), /not signed by team/u);
+});
+
+let scratch: string | undefined;
+after(() => {
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
+});
 let folders = 0;
 function folder(name = "case"): string {
+  scratch ??= mkdtempSync("/private/tmp/sbp-build-");
   const path = join(scratch, `${name}${(folders += 1)}`);
   mkdirSync(path, { mode: 0o700 });
   return path;

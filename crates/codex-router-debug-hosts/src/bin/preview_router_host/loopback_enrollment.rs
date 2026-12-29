@@ -160,6 +160,14 @@ impl LoopbackHttpRefreshSource {
         })
     }
 
+    fn with_clock(&self, clock: Arc<dyn RuntimeClock>) -> Self {
+        Self {
+            http: self.http.clone(),
+            token_endpoint: self.token_endpoint.clone(),
+            clock,
+        }
+    }
+
     async fn exchange(&self, credential: &RefreshCredential) -> reqwest::Result<RefreshAnswer> {
         let answer = self
             .http
@@ -337,7 +345,8 @@ pub(super) fn message_system(
     let started = Arc::new(started);
     HostMessageSystemFixture::new(move |roots, clock, recipients, events| {
         let (root, machine) = (root.clone(), machine.clone());
-        let (client, refresh) = (client.clone(), refresh.clone());
+        let client = client.clone();
+        let refresh = refresh.with_clock(Arc::clone(&clock));
         let (link, custody) = (link.clone(), custody.clone());
         let started = Arc::clone(&started);
         Box::pin(async move {

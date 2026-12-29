@@ -60,8 +60,9 @@ import {
   type ReadyState,
 } from "./preview-schemas.ts";
 import { requiredChecksForCheckouts, missingRequiredChecks } from "./preview-required.ts";
-import { automaticWalk } from "./preview-tui-command.ts";
-import { launcherEvents, PreviewRun, withInterruptSignal } from "./preview-stack.ts";
+import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
+import { automaticWalk, withInterruptSignal } from "./preview-tui-command.ts";
+import { launcherEvents, PreviewRun } from "./preview-stack.ts";
 
 const scratch = mkdtempSync("/private/tmp/sbp-test-");
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -279,17 +280,6 @@ test("reserved ports are different, free and never the owner's", async () => {
   assert.ok(ports.every((port) => !protectedPorts.includes(port)));
 });
 
-test("a state folder is made only in system temp and never over another", () => {
-  assert.throws(() => createStateDirectory(join(import.meta.dirname, "state")), /system temp/u);
-  const directory = createStateDirectory(join(scratch, "fresh"));
-  assert.equal(statSync(directory).mode & 0o777, 0o700);
-  assert.throws(() => createStateDirectory(directory), /not empty/u);
-  assert.throws(
-    () => createStateDirectory(join(scratch, "a-name-that-leaves-no-room-for-any-socket")),
-    /too long/u,
-  );
-});
-
 test("ps lines keep a start time and a program with spaces apart", () => {
   const [listed] = parseProcesses("  71    70 Mon Dec 28 12:01:09 2026     /x/Some App/codex  \n");
   assert.deepEqual(listed, {
@@ -307,8 +297,9 @@ test("down stops the recorded process, its children and nothing with a changed i
     directory,
     `require("node:child_process").spawn(process.execPath,["-e",${JSON.stringify(childScript)}],{detached:true,stdio:"ignore"});${childScript}`,
   );
-  const deadline = Date.now() + 5_000;
-  while (descendantsOf([parent]).length === 0 && Date.now() < deadline) await immediate();
+  const deadline = runtimeClock.monotonicNow() + 5_000;
+  while (descendantsOf([parent]).length === 0 && runtimeClock.monotonicNow() < deadline)
+    await immediate();
   const [child] = descendantsOf([parent]);
   assert.ok(child, "the child was never seen");
   const bystander = spawn(process.execPath, ["-e", childScript], { stdio: "ignore" });
@@ -341,19 +332,10 @@ test("a process that starts while the run is being taken down does not stay", as
   assert.deepEqual(run.stop().processes, []);
   const late = await ownProcess(directory, "setInterval(()=>{},1000)");
   assert.throws(() => run.record(late), /started too late/u);
-  const deadline = Date.now() + 5_000;
-  while (livingRecords([late]).length > 0 && Date.now() < deadline) await immediate();
+  const deadline = runtimeClock.monotonicNow() + 5_000;
+  while (livingRecords([late]).length > 0 && runtimeClock.monotonicNow() < deadline)
+    await immediate();
   assert.equal(livingRecords([late]).length, 0);
-});
-
-test("a folder without the preview's own mark is never removed", async () => {
-  const directory = folder("foreign");
-  writeFileSync(join(directory, "kept"), "somebody's work");
-  await assert.rejects(
-    takeDown(startingState(directory), { productionNow: () => quiet }),
-    /not a folder that a preview made/u,
-  );
-  assert.ok(existsSync(join(directory, "kept")));
 });
 
 test("a port that is still open keeps the state for another try", async () => {

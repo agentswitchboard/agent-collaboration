@@ -188,6 +188,19 @@ interface HttpAnswer {
   readonly text: string;
 }
 
+async function withAnswerDeadline<T>(
+  name: string,
+  work: (signal: AbortSignal, accept: (reply: T) => void, fail: (error: unknown) => void) => void,
+): Promise<T> {
+  const reason = `${name}: no answer in ${answerSeconds} s`;
+  const deadline = runtimeClock.deadline(answerSeconds * 1000, reason);
+  try {
+    return await new Promise<T>((resolve, reject) => work(deadline.signal, resolve, reject));
+  } finally {
+    deadline.release();
+  }
+}
+
 /** `fetch` adds browser headers, and Sign-in's verification entry refuses a browser. */
 function plainRequest(
   url: URL,
@@ -195,16 +208,11 @@ function plainRequest(
   headers: Readonly<Record<string, string>>,
   body?: string,
 ): Promise<HttpAnswer> {
-  return new Promise((resolve, reject) => {
+  return withAnswerDeadline<HttpAnswer>("Sign-in", (signal, resolve, reject) => {
     const length = body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) };
     const outgoing = request(
       url,
-      {
-        method,
-        agent: false,
-        signal: AbortSignal.timeout(answerSeconds * 1000),
-        headers: { ...headers, ...length },
-      },
+      { method, agent: false, signal, headers: { ...headers, ...length } },
       (incoming) => {
         const chunks: Buffer[] = [];
         incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -295,9 +303,13 @@ export class PreviewOwner {
     );
     const socket = new WebSocket(link.url, ["switchboard.v1", `bearer.${link.token}`], {
       origin: this.#origin,
-      handshakeTimeout: answerSeconds * 1000,
     });
-    await new Promise<void>((resolve, reject) => {
+    await withAnswerDeadline<void>("Central handshake", (signal, resolve, reject) => {
+      const abort = () => {
+        reject(signal.reason);
+        socket.terminate();
+      };
+      signal.addEventListener("abort", abort, { once: true });
       socket.once("open", resolve);
       socket.once("error", () => reject(new Error("Central did not open the owner's link")));
     });
@@ -383,15 +395,15 @@ export class CentralLink {
 
   async call<Answer>(name: string, body: object, answer: z.ZodType<Answer>): Promise<Answer> {
     const correlationId = requestIdentity();
-    const reply = this.#nextText(name);
-    this.#socket.send(
+    const reply = await this.#nextText(
+      name,
       JSON.stringify({
         kind: "callCentral",
         correlationId,
         request: { call: name, envelope: { target: this.organizationId, body } },
       }),
     );
-    const frame = linkReplySchema.parse(JSON.parse(await reply));
+    const frame = linkReplySchema.parse(JSON.parse(reply));
     if (frame.correlationId !== correlationId) throw new Error(`${name}: another call's answer`);
     if (frame.result.kind === "refused")
       throw new Error(`Central refused ${name}: ${frame.result.reason.kind}`);
@@ -399,10 +411,10 @@ export class CentralLink {
     return answer.parse(frame.result.reply.envelope.body);
   }
 
-  #nextText(name: string): Promise<string> {
-    return new Promise((resolve, reject) => {
+  #nextText(name: string, requestText: string): Promise<string> {
+    return withAnswerDeadline<string>(name, (signal, resolve, reject) => {
       const settle = (action: () => void): void => {
-        clearTimeout(late);
+        signal.removeEventListener("abort", abort);
         this.#socket.off("message", onMessage);
         this.#socket.off("close", onClose);
         action();
@@ -411,12 +423,18 @@ export class CentralLink {
         settle(() => resolve(Buffer.isBuffer(data) ? data.toString("utf8") : ""));
       const onClose = (code: number): void =>
         settle(() => reject(new Error(`${name}: Central closed the link (${code})`)));
-      const late = setTimeout(
-        () => settle(() => reject(new Error(`${name}: no answer in ${answerSeconds} s`))),
-        answerSeconds * 1000,
-      );
+      const abort = () => {
+        settle(() => reject(signal.reason));
+        this.#socket.terminate();
+      };
+      signal.addEventListener("abort", abort, { once: true });
       this.#socket.on("message", onMessage);
       this.#socket.on("close", onClose);
+      try {
+        this.#socket.send(requestText);
+      } catch (error) {
+        settle(() => reject(error));
+      }
     });
   }
 }

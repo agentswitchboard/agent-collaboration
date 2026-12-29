@@ -1,6 +1,6 @@
 import { configPath, readSettings, saveSettings, withSettings } from "./preview-config.ts";
 import { restartMac } from "./preview-restart.ts";
-import { automaticWalk } from "./preview-tui-command.ts";
+import { automaticWalk, runWalkCommand, withInterruptSignal } from "./preview-tui-command.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -67,9 +67,7 @@ import {
   flagList,
   PreviewRun,
   readMacLinks,
-  runWalkCommand,
   type MacLink,
-  withInterruptSignal,
 } from "./preview-stack.ts";
 
 const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
@@ -194,7 +192,7 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
   const warm = root === undefined ? undefined : warmCentralAt(root);
   const centralRoot = warm?.storage;
   const production = snapshotProduction();
-  const stateDirectory = createStateDirectory(resolve(requested));
+  const stateDirectory = createStateDirectory(requested);
   let run: PreviewRun | undefined;
   let locked = false;
   try {
@@ -257,7 +255,7 @@ function printReady(state: ReadyState, json: boolean): void {
     [
       "The preview is up.\n",
       renderAddresses(state.addresses),
-      `connections to port 19742: ${state.isolation.connectionsToProduction.length}, from ${state.isolation.inspectedProcesses.length} live processes`,
+      `connections to ports 19741 and 19742: ${state.isolation.connectionsToProduction.length}, from ${state.isolation.inspectedProcesses.length} live processes`,
       `state   ${join(directory, "state.json")}`,
       `target  ${join(directory, "target.json")}`,
       `stop    node verification/preview/preview.ts down --state-dir ${directory}\n`,
@@ -300,7 +298,9 @@ async function status(options: Options): Promise<boolean> {
   const servers = state.processes.filter((record) => !isChild(record));
   const processes = servers.map((record) => ({ ...record, alive: alive.has(record.pid) }));
   const macs = await describeMacs(state);
-  const connections = alive.size === 0 ? [] : connectionsTo(19742, [...alive]);
+  const connectionsTo19741 = alive.size === 0 ? [] : connectionsTo(19741, [...alive]);
+  const connectionsTo19742 = alive.size === 0 ? [] : connectionsTo(19742, [...alive]);
+  const connections = [...connectionsTo19741, ...connectionsTo19742];
   const healthy =
     state.phase === "ready" &&
     processes.every((record) => record.alive) &&
@@ -311,7 +311,8 @@ async function status(options: Options): Promise<boolean> {
     healthy,
     processes,
     macs,
-    connectionsTo19742: connections,
+    connectionsTo19741,
+    connectionsTo19742,
   };
   if (options.json === true) {
     const output = { ...answer, state: reportedState(state) };
@@ -325,7 +326,7 @@ async function status(options: Options): Promise<boolean> {
       ...macs.map(
         (mac) => `  ${mac.connected ? "linked" : "NOT LINKED"}  ${mac.label}: ${mac.observed}`,
       ),
-      `  connections to port 19742: ${connections.length}`,
+      `  connections to ports 19741 and 19742: ${connections.length}`,
       ...(state.phase === "ready" ? ["", renderAddresses(state.addresses)] : [""]),
     ].join("\n"),
   );
@@ -451,7 +452,10 @@ function report(
 
 function requireFreshEvidence(requested: string): string {
   const evidence = resolve(requested);
-  if (existsSync(join(evidence, "preview-report.json")))
+  if (
+    existsSync(join(evidence, "preview-report.json")) ||
+    existsSync(join(evidence, "app-walk.json"))
+  )
     throw new Error("use a fresh --evidence folder");
   return evidence;
 }

@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { accessSync, existsSync, constants, readFileSync, statSync } from "node:fs";
 import { join, resolve, isAbsolute } from "node:path";
 import { walkNotRun } from "./preview-report.ts";
 import { type ReadyState, type WalkReport, walkReportSchema } from "./preview-schemas.ts";
@@ -67,4 +67,42 @@ export async function automaticWalk(
   });
   const report = readFileSync(join(evidence, "app-walk.json"), "utf8");
   return walkReportSchema.parse(JSON.parse(report));
+}
+
+/** Runs a walk that somebody else wrote. It gets the state and says where it wrote its rows. */
+export function runWalkCommand(command: string, stateDirectory: string, output: string): void {
+  if (existsSync(output))
+    throw new Error(`stale ${output} already exists; use a fresh --evidence folder`);
+  const result = spawnSync("/bin/sh", ["-c", command], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      PREVIEW_STATE_FILE: join(stateDirectory, "state.json"),
+      PREVIEW_WALK_OUTPUT: output,
+    },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`the walk ended with ${result.signal ?? result.status}`);
+  if (!existsSync(output))
+    throw new Error(`the walk ended with ${result.status} and wrote no ${output}`);
+}
+
+export async function withInterruptSignal<Value>(
+  work: (signal: AbortSignal) => Promise<Value>,
+): Promise<Value> {
+  const controller = new AbortController();
+  const stopped = Promise.withResolvers<never>();
+  const onSignal = (name: NodeJS.Signals): void => {
+    const error = new Error(`stopped by ${name}`);
+    stopped.reject(error);
+    controller.abort(error);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    return await Promise.race([stopped.promise, work(controller.signal)]);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
 }

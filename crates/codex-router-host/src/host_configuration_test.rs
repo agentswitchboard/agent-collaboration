@@ -18,8 +18,9 @@ fn host_config(root: &Path) -> HostConfig {
 #[cfg(not(all(debug_assertions, feature = "runtime-test-support")))]
 #[test]
 fn a_release_host_has_no_custody_seam() {
-    let text = format!("{:?}", host_config(Path::new("/tmp/preview-custody")));
+    let text = format!("{:?}", host_config(Path::new("/tmp/preview-host-root")));
     assert!(text.contains("coordination_paths"));
+    assert!(!text.contains("session_key_custody_fixture"));
     assert!(!text.contains("custody"));
 }
 

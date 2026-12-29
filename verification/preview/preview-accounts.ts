@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { stringify } from "smol-toml";
 import { z } from "zod";
 import type { Target } from "../observations/features/target.ts";
@@ -34,18 +34,47 @@ export function realOwnerHome(): string {
   return realpathSync(userInfo().homedir);
 }
 
-function makePrivateFolder(folder: string): string {
+/** Check each component before resolving it, including dangling links. */
+export function checkedPreviewPath(target: string, root: string = sep): string {
+  if (target.split(sep).includes("..")) throw new Error(`${target} contains a parent traversal`);
+  const boundary = resolve(root);
+  const path = resolve(target);
+  const suffix = relative(boundary, path);
+  if (suffix === ".." || suffix.startsWith(".." + sep))
+    throw new Error(`${target} escapes ${root}`);
+  let ancestor = boundary;
+  const parts = suffix.split(sep).filter(Boolean);
+  for (const part of ["", ...parts]) {
+    const candidate = join(ancestor, part);
+    const entry = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!entry) break;
+    if (entry.isSymbolicLink()) throw new Error(`${candidate} is a symbolic link`);
+    ancestor = candidate;
+  }
+  return join(realpathSync(ancestor), relative(ancestor, path));
+}
+
+function requireNoSymlinkEscape(root: string, target: string): void {
+  const path = checkedPreviewPath(target, root);
+  const boundary = realpathSync(root);
+  if (path !== boundary && !path.startsWith(boundary === sep ? sep : boundary + sep))
+    throw new Error(`${target} escapes ${root}`);
+}
+
+function makePrivateFolder(boundaryRoot: string, folder: string): string {
+  requireNoSymlinkEscape(boundaryRoot, folder);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);
   return folder;
 }
 
-function writePrivate(file: string, text: string): void {
-  makeParent(file);
+function writePrivate(boundaryRoot: string, file: string, text: string): void {
+  makeParent(boundaryRoot, file);
   writeFileSync(file, text, { mode: 0o600 });
 }
 
-function makeParent(file: string): void {
+function makeParent(boundaryRoot: string, file: string): void {
+  requireNoSymlinkEscape(boundaryRoot, file);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 }
 
@@ -132,25 +161,31 @@ export function initializeRoot(requested: string, ownerHome = realOwnerHome()): 
   if (root.length > lastingRootLimit)
     throw new Error(`${root} is longer than ${lastingRootLimit} characters: its sockets need room`);
   if (existsSync(root)) throw new Error(`${root} already exists; it was not changed`);
-  const made = lastingRootAt(makePrivateFolder(root));
-  makePrivateFolder(made.home);
-  makePrivateFolder(made.routerRoot);
-  writePrivate(join(made.routerRoot, "settings.jsonc"), routerSettings(true));
+  const made = lastingRootAt(makePrivateFolder(sep, root));
+  makePrivateFolder(root, made.home);
+  makePrivateFolder(root, made.routerRoot);
+  writePrivate(root, join(made.routerRoot, "settings.jsonc"), routerSettings(true));
   // The Host looks for the mark in its own root, this command in the outer one. The outer one
   // comes last, so a half-made root is never taken for one.
-  writePrivate(join(made.routerRoot, accountsSentinelName), "");
-  writePrivate(join(root, accountsSentinelName), "");
+  writePrivate(root, join(made.routerRoot, accountsSentinelName), "");
+  writePrivate(root, join(root, accountsSentinelName), "");
   return made;
 }
 
 export function openLastingRoot(requested: string): LastingRoot {
+  requireNoSymlinkEscape(sep, requested);
   const root = requireSeparatePlace(requested);
-  const entry = lstatSync(root);
-  if (!entry.isDirectory() || entry.uid !== userInfo().uid || (entry.mode & 0o7777) !== 0o700)
-    throw new Error(`${root} must be your own 0700 folder`);
-  if (!existsSync(join(root, accountsSentinelName)))
+  const lasting = lastingRootAt(root);
+  for (const folder of [root, lasting.routerRoot, lasting.home]) {
+    requireNoSymlinkEscape(root, folder);
+    const entry = lstatSync(folder, { throwIfNoEntry: false });
+    if (!entry && folder !== root) continue;
+    if (!entry?.isDirectory() || entry.uid !== userInfo().uid || (entry.mode & 0o7777) !== 0o700)
+      throw new Error(`${folder} must be your own 0700 folder`);
+  }
+  if (!lstatSync(join(root, accountsSentinelName), { throwIfNoEntry: false })?.isFile())
     throw new Error(`${root} was not made by "preview init-root"`);
-  return lastingRootAt(root);
+  return lasting;
 }
 
 /** How a person signs in once, inside the root's own home. */
@@ -197,21 +232,27 @@ export interface MacRequest {
   readonly codexRelease: string;
 }
 
-function readObject(file: string): JsonObject {
+function readObject(home: string, file: string): JsonObject {
+  requireNoSymlinkEscape(home, file);
   if (!existsSync(file)) return {};
   return jsonObject.parse(JSON.parse(readFileSync(file, "utf8")));
 }
 
 /** Points a program's Router entries at this Mac and keeps everything else the file holds. */
-function mergeServers(file: string, servers: JsonObject, extra: JsonObject = {}): string {
-  const current = readObject(file);
+function mergeServers(
+  home: string,
+  file: string,
+  servers: JsonObject,
+  extra: JsonObject = {},
+): string {
+  const current = readObject(home, file);
   const mcpServers = { ...jsonObject.parse(current["mcpServers"] ?? {}), ...servers };
-  writePrivate(file, `${JSON.stringify({ ...current, ...extra, mcpServers }, null, 2)}\n`);
+  writePrivate(home, file, `${JSON.stringify({ ...current, ...extra, mcpServers }, null, 2)}\n`);
   return file;
 }
 
-function trustedProjects(file: string, folder: string): JsonObject {
-  const projects = jsonObject.parse(readObject(file)["projects"] ?? {});
+function trustedProjects(home: string, file: string, folder: string): JsonObject {
+  const projects = jsonObject.parse(readObject(home, file)["projects"] ?? {});
   return { projects: { ...projects, [folder]: { hasTrustDialogAccepted: true } } };
 }
 
@@ -227,12 +268,16 @@ function writeToolSettings(home: string, folder: string, mcpPort: number): strin
   // The Router reads the first; Claude itself, with CLAUDE_CONFIG_DIR, reads the second.
   const claudeFiles = [join(home, ".claude.json"), join(home, ".claude", ".claude.json")];
   return [
-    ...claudeFiles.map((file) => mergeServers(file, claude, trustedProjects(file, folder))),
+    ...claudeFiles.map((file) =>
+      mergeServers(home, file, claude, trustedProjects(home, file, folder)),
+    ),
     mergeServers(
+      home,
       join(home, ".cursor", "mcp.json"),
       entries((url) => ({ url })),
     ),
     mergeServers(
+      home,
       join(home, ".gemini", "config", "mcp_config.json"),
       entries((serverUrl) => ({ serverUrl })),
     ),
@@ -240,11 +285,12 @@ function writeToolSettings(home: string, folder: string, mcpPort: number): strin
 }
 
 function writeCodexHome(plan: Omit<MacPlan, "configurations">, codexRelease: string): string[] {
-  makePrivateFolder(plan.codexHome);
+  makePrivateFolder(dirname(plan.codexHome), plan.codexHome);
   const profile = join(plan.codexHome, "codex-router-debug.config.toml");
   const config = join(plan.codexHome, "config.toml");
   const projects = { [plan.folder]: { trust_level: "trusted" } };
   writePrivate(
+    plan.codexHome,
     profile,
     stringify({
       model_provider: "codex-router-debug",
@@ -262,6 +308,7 @@ function writeCodexHome(plan: Omit<MacPlan, "configurations">, codexRelease: str
     }),
   );
   writePrivate(
+    plan.codexHome,
     config,
     stringify({
       projects,
@@ -274,7 +321,7 @@ function writeCodexHome(plan: Omit<MacPlan, "configurations">, codexRelease: str
     }),
   );
   const current = join(plan.codexHome, "packages", "standalone", "current");
-  makeParent(current);
+  makeParent(plan.codexHome, current);
   symlinkSync(codexRelease, current);
   return [profile, config];
 }
@@ -290,7 +337,8 @@ export function installedCodexRelease(ownerHome = realOwnerHome()): string {
 export function prepareMac(request: MacRequest): MacPlan {
   const { name, stateDirectory, lastingRoot } = request;
   const lasting = lastingRoot === undefined ? undefined : openLastingRoot(lastingRoot);
-  const own = (part: string): string => makePrivateFolder(join(stateDirectory, `${name}-${part}`));
+  const own = (part: string): string =>
+    makePrivateFolder(stateDirectory, join(stateDirectory, `${name}-${part}`));
   const plan = {
     name,
     label: name === "mac-a" ? "Preview Mac A" : "Preview Mac B",
@@ -299,7 +347,10 @@ export function prepareMac(request: MacRequest): MacPlan {
         ? ({ kind: "none" } as const)
         : ({ kind: "lasting", root: lasting.root } as const),
     routerRoot: lasting?.routerRoot ?? own("root"),
-    home: makePrivateFolder(lasting?.home ?? join(stateDirectory, `${name}-home`)),
+    home: makePrivateFolder(
+      lasting?.root ?? stateDirectory,
+      lasting?.home ?? join(stateDirectory, `${name}-home`),
+    ),
     codexHome: own("codex"),
     appServerSocket: join(own("app"), "app.sock"),
     folder: own("work"),
@@ -307,7 +358,8 @@ export function prepareMac(request: MacRequest): MacPlan {
     mcpPort: request.mcpPort,
   };
   const settings = join(plan.routerRoot, "settings.jsonc");
-  if (lasting === undefined) writePrivate(settings, routerSettings(false));
+  requireNoSymlinkEscape(plan.routerRoot, settings);
+  if (lasting === undefined) writePrivate(plan.routerRoot, settings, routerSettings(false));
   const configurations = [
     settings,
     ...writeToolSettings(plan.home, plan.folder, plan.mcpPort),

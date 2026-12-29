@@ -13,6 +13,7 @@ use switchboard_machine_enrollment::OrganizationId;
 
 /// Marks a lasting account root; only `preview init-root` writes it.
 pub(super) const ACCOUNTS_ROOT_SENTINEL: &str = "preview-accounts-root-v1";
+const STATE_SENTINEL: &str = ".preview-state";
 /// The production Router's, the debug Router's and the older Router's ports.
 const PROTECTED_PORTS: [u16; 7] = [8787, 8788, 18787, 18788, 19741, 19742, 19743];
 /// The owner's folders that no preview path may be, contain or lie in.
@@ -223,7 +224,7 @@ fn require_private_folder(folder: &Path, user_id: u32) -> PreviewResult<()> {
     Ok(())
 }
 
-/// A root in system temp is this run's own; any other must carry the sentinel.
+/// A populated temporary root also needs proof that it belongs to a preview.
 fn require_preview_root(root: &Path) -> PreviewResult<()> {
     let resolved = root.canonicalize()?;
     let temporary = [PathBuf::from("/tmp"), std::env::temp_dir()]
@@ -234,14 +235,16 @@ fn require_preview_root(root: &Path) -> PreviewResult<()> {
         .join(ACCOUNTS_ROOT_SENTINEL)
         .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_file());
-    if temporary || lasting {
+    let in_preview = resolved.parent().is_some_and(|parent| {
+        parent
+            .join(STATE_SENTINEL)
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+    });
+    if lasting || (temporary && (in_preview || std::fs::read_dir(root)?.next().is_none())) {
         return Ok(());
     }
-    Err(format!(
-        "{} is neither in system temp nor made by preview init-root",
-        root.display()
-    )
-    .into())
+    Err(format!("{} lacks positive preview ownership", root.display()).into())
 }
 
 fn require_app_server_socket(
@@ -278,10 +281,13 @@ fn require_free_choice_of_port(port: u16) -> PreviewResult<()> {
 }
 
 fn loopback_origin(origin: Url, scheme: &str) -> PreviewResult<Url> {
+    let Some(port) = origin.port() else {
+        return Err(format!("expected {scheme}://127.0.0.1:PORT").into());
+    };
+    require_free_choice_of_port(port)?;
     let is_numeric_loopback = origin.host_str() == Some("127.0.0.1");
     if origin.scheme() != scheme
         || !is_numeric_loopback
-        || origin.port().is_none()
         || origin.path() != "/"
         || origin.query().is_some()
         || origin.fragment().is_some()
