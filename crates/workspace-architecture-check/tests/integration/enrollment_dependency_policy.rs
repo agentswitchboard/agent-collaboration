@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{CargoMetadata, CargoPackage, DependencyKind, harness_stage_policy::CRATES_IO};
+use super::{
+    CargoMetadata, CargoPackage, DependencyKind, ManifestDependency,
+    harness_stage_policy::CRATES_IO,
+};
 
 pub(super) const ENROLLMENT: &str = "switchboard-machine-enrollment";
 
@@ -97,6 +100,40 @@ fn feature_contract(kind: DependencyKind, name: &str) -> (bool, &'static [&'stat
     }
 }
 
+const DEBUG_HOSTS: &str = "codex-router-debug-hosts";
+const PREVIEW_HOST: &str = "preview-host";
+
+/// The preview launcher signs in over loopback HTTP, which only the enrollment fixture allows. Its
+/// crate is never shipped, and only its one feature may reach the fixture: that feature names the
+/// optional dependency and forwards exactly `test-support`. The authenticated provider launcher
+/// needs only the dependency itself.
+fn is_gated_preview_launcher(consumer: &CargoPackage, dependency: &ManifestDependency) -> bool {
+    if consumer.name != DEBUG_HOSTS
+        || dependency.rename.is_some()
+        || !dependency.features.is_empty()
+    {
+        return false;
+    }
+    // Cargo accepts `dep:name` only for an optional dependency.
+    let activation = format!("dep:{ENROLLMENT}");
+    let fixture = format!("{ENROLLMENT}/test-support");
+    let gate = consumer.package_features.get(PREVIEW_HOST);
+    gate.is_some_and(|entries| entries.contains(&activation) && entries.contains(&fixture))
+        && consumer.package_features.iter().all(|(name, entries)| {
+            entries.iter().all(|entry| {
+                let names_enrollment = entry == ENROLLMENT
+                    || entry.strip_prefix("dep:") == Some(ENROLLMENT)
+                    || entry
+                        .split_once('/')
+                        .is_some_and(|(alias, _)| alias.trim_end_matches('?') == ENROLLMENT);
+                entry != PREVIEW_HOST
+                    && (!names_enrollment
+                        || (name == "local-central-debug-host" && entry == &activation)
+                        || (name == PREVIEW_HOST && (entry == &activation || entry == &fixture)))
+            })
+        })
+}
+
 fn check_normal_consumers(metadata: &CargoMetadata, target: &CargoPackage) -> PolicyResult {
     for consumer in metadata
         .packages
@@ -116,7 +153,9 @@ fn check_normal_consumers(metadata: &CargoMetadata, target: &CargoPackage) -> Po
                     .split_once('/')
                     .is_some_and(|(alias, _)| alias.trim_end_matches('?') == local_name)
             });
-            if forwarded || !dependency.features.is_empty() {
+            if (forwarded || !dependency.features.is_empty())
+                && !is_gated_preview_launcher(consumer, dependency)
+            {
                 return Err(format!(
                     "BD1: {} enables an enrollment feature on a shipping dependency",
                     consumer.name

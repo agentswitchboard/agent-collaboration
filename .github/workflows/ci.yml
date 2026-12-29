@@ -296,6 +296,11 @@ jobs:
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
           cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
+      - name: Lint the non-default preview launcher
+        if: needs.plan.outputs.run_rust == 'true'
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-tui-input-ownership.ts
@@ -741,6 +746,10 @@ jobs:
           df -h /
       - name: Reject fixture SQL from the native Central production graph
         run: node verification/tooling/check-central-native-artifacts.ts "$RUNNER_TEMP"
+      - name: Test the preview launcher
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
+          cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
       - if: needs.plan.outputs.run_quota == 'true'
         uses: actions/setup-node@v5
         with:

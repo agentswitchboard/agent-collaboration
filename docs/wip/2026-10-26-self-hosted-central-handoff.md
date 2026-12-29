@@ -25,6 +25,8 @@ codex-router central serve --root "$CENTRAL_ROOT" --listen 127.0.0.1:19843
 
 Leave it running. Ctrl-C or SIGTERM drains the server; start the same command on the same root to resume. Its signing key uses Router's Keychain-protected secret store. The public keys are served at `/.well-known/jwks.json`.
 
+For ML-DSA-65 session tickets, set the optional `ticketSigningKekFile` field in the configuration passed to `codex-router central serve --config`. Point it to a private (`0600`) JSON file containing the key-encryption key. Self-hosted Central refuses to start if the configured file is invalid or non-private. It never prints key material.
+
 In another terminal, mint and enroll. These commands hand the credential through the local secret store and print no token:
 
 ```sh
