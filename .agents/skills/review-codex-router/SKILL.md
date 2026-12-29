@@ -19,7 +19,7 @@ Load `AGENTS.md`, [REVIEW.md](../../../REVIEW.md), this skill, the matching refe
    - **Host, CLI, proxy, accounts, harnesses, MCP, architecture, signing scripts, TUI:** [references/architecture-and-runtime.md](references/architecture-and-runtime.md)
    - **Verification, review, skills, release, CI, docs, fallback, or any behavioral change:** [references/verification-and-hygiene.md](references/verification-and-hygiene.md)
 3. **Rebuild the obligation.** Open the governing spec, ADR, or owner words cited by the change; inspect `<target>` source directly rather than trusting summaries.
-4. **Check proof and hygiene.** Confirm required `CI Gate` is green on `<target>`, the design's tests and matching [VERIFICATION.md](../../../VERIFICATION.md#the-preview-first) feature/component checks ran honestly (with `notRun` never counted as a pass), tests can fail for the wrong behavior (`D192`), and diff, commit messages, and PR body pass three-surface public hygiene.
+4. **Check proof and hygiene.** Confirm required `CI Gate` is green on `<target>`, [the preview](../../../VERIFICATION.md#the-preview-first) (when applicable), the design's tests, and matching [feature/component checks](../../../VERIFICATION.md#which-features-to-check) ran honestly (with `notRun` never counted as a pass), tests can fail for the wrong behavior (`D192`), and diff, commit messages, and PR body pass three-surface public hygiene.
 5. **Grade findings.** Every finding cites repo-relative `path:line` on `<target>`, rule/source, wrong behavior or exposure, and `Blocking` vs `Non-blocking` per [REVIEW.md](../../../REVIEW.md#severity). Report checked and unchecked surfaces honestly.
 
 ## Evidence boundaries
@@ -42,7 +42,7 @@ When a diff changes one of the sources below, check whether the matching review 
 | `docs/upstream-workarounds/uw-21-croner-jiff-0-2-seam.md`, `croner_seam.rs`, `keychain-test-guard`, or `scripts/cargo_debug_signing_runner.sh` | [architecture-and-runtime.md](references/architecture-and-runtime.md) |
 | `crates/workspace-architecture-check/**`, `architecture/module-cycle-baseline.json`, or `verification/tooling/check-*.ts` | [architecture-and-runtime.md](references/architecture-and-runtime.md) or [storage-and-central-parity.md](references/storage-and-central-parity.md) |
 | `.agents/skills/verify-codex-router/SKILL.md` or `references/open-routes.md` | [verification-and-hygiene.md](references/verification-and-hygiene.md) |
-| `VERIFICATION.md` or `.github/workflows/**` (`CI Gate` coverage) | [REVIEW.md#routing](../../../REVIEW.md#routing) |
+| `VERIFICATION.md`, `verification/preview/preview-required.ts`, or `.github/workflows/**` (`CI Gate` coverage) | [REVIEW.md#routing](../../../REVIEW.md#routing) and `PREVIEW-01` |
 
 ## Not this skill's job
 

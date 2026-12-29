@@ -168,7 +168,7 @@ Build from clean isolated worktrees pinned to the exact verified `origin/main` S
 
 Every production Cloudflare candidate **MUST** pass a full staging cutover on the isolated staging account first.
 
-Before staging starts, the candidate must have passed the [preview](verification/preview/REVIEWER.md) on the same commit.
+Before staging starts, the candidate must have passed the [preview](VERIFICATION.md#the-preview-first) on the same commit.
 
 ### 3.1 Account & Declaration Guard
 
