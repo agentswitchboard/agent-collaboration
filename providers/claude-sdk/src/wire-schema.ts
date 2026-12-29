@@ -1,7 +1,7 @@
 import { z } from "zod";
-import type { Options } from "../../../verification/node_modules/.pnpm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
+import type { Options } from "../../../verification/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
 export type Sdk =
-  typeof import("../../../verification/node_modules/.pnpm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js");
+  typeof import("../../../verification/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js");
 const text = z.string().min(1);
 const mode = z.enum(["default", "plan", "acceptEdits", "dontAsk", "auto", "bypassPermissions"]);
 export const effort = z.enum(["default", "low", "medium", "high", "xhigh", "max"]);

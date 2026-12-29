@@ -11,7 +11,7 @@ use acp_client_runtime::{LaunchEnvPolicy, McpHttpServer};
 use claude_sdk_harness::{
     ClaudeSdkProvider, inspect_claude_sdk_installation,
     provider_binding::ProviderConfig,
-    session_controls::{Controls, SideQuestion, prepare_prompt},
+    session_controls::{Controls, PromptPreparationError, SideQuestion, prepare_prompt},
     settings_catalog::capabilities,
 };
 use collaboration_protocol::{OperationId, ProviderBindingIdentity, ProviderTransport};
@@ -229,9 +229,16 @@ impl HarnessConnection for ClaudeSdkRuntime {
         _: Option<CapabilityReport>,
     ) -> RequestFuture<'_, Result<PreparedPrompt, PromptRefusal>> {
         Box::pin(async move {
-            prepare_prompt(input).ok_or_else(|| PromptRefusal::Selection {
-                kind: PromptSelectionRefusal::InvalidSelection,
-                message: "Claude requires one selected skill in the prompt".into(),
+            prepare_prompt(input).map_err(|error| PromptRefusal::Selection {
+                kind: match &error {
+                    PromptPreparationError::InvalidSelection => {
+                        PromptSelectionRefusal::InvalidSelection
+                    }
+                    PromptPreparationError::UnsupportedMediaType(_) => {
+                        PromptSelectionRefusal::Unsupported
+                    }
+                },
+                message: error.to_string(),
             })
         })
     }

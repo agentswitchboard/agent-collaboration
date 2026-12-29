@@ -8,8 +8,11 @@ use super::{
     TurnId, Uuid, Value, WireOutcome, Work, WorkOfferRefusal, WorkReply, json, locked,
 };
 use crate::protocol::Reply;
+use crate::session_controls::validate_media;
+use session_event_model::PromptEmbeddedSource;
 use switchboard_harness_contracts::WriterState;
 fn block(b: &PromptContent) -> Result<Value, WorkOfferRefusal> {
+    validate_media(b).map_err(|_| WorkOfferRefusal::PreparationFailed)?;
     match b {
         PromptContent::Text { text } => Ok(json!({"type":"text","text":text.as_str()})),
         PromptContent::ResourceLink { uri, name, .. } => {
@@ -20,9 +23,20 @@ fn block(b: &PromptContent) -> Result<Value, WorkOfferRefusal> {
         } => Ok(
             json!({"type":"image","source":{"type":"base64","media_type":mime_type.as_str(),"data":data.as_str()}}),
         ),
-        PromptContent::EmbeddedResource { .. } | PromptContent::Audio { .. } => {
-            Err(WorkOfferRefusal::PreparationFailed)
-        }
+        PromptContent::EmbeddedResource {
+            uri,
+            source: PromptEmbeddedSource::Text(text),
+            ..
+        } => Ok(json!({
+            "type":"text", "text":format!("Attached file ({}):\n{}", uri.as_str(),text.as_str())
+        })),
+        PromptContent::EmbeddedResource {
+            source: PromptEmbeddedSource::Blob(data),
+            ..
+        } => Ok(json!({
+            "type":"document", "source":{"type":"base64","media_type":"application/pdf","data":data.as_str()}
+        })),
+        PromptContent::Audio { .. } => Err(WorkOfferRefusal::PreparationFailed),
     }
 }
 fn offer_error(refusal: OfferRefusal) -> WorkOfferRefusal {
@@ -303,3 +317,7 @@ impl<C> HarnessBinding for ClaudeSdkOwnerBinding<C> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_test.rs"]
+mod tests;

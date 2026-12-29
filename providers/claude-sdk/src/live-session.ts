@@ -7,7 +7,7 @@ import type {
   PermissionResult,
   PermissionMode,
   SettingSource,
-} from "../../../verification/node_modules/.pnpm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
+} from "../../../verification/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
 import {
   notify,
   Refusal,
@@ -253,7 +253,8 @@ export class LiveSession {
       uuid,
       message: { role: "user", content: p.isCompaction ? "/compact" : p.contentBlocks },
       parent_tool_use_id: null,
-      priority: steer && !idle ? "now" : undefined,
+      // "now" interrupts foreground tools. "next" joins at their next boundary.
+      priority: steer && !idle ? "next" : undefined,
       client_composed: p.clientComposed && !p.isCompaction ? true : undefined,
     });
     this.wake?.();
@@ -333,31 +334,45 @@ async function modeForOpen(sdk: Sdk, p: Open): Promise<PermissionMode> {
     throw new Refusal("settings_unavailable");
   }
 }
+async function readModel(query: Query): Promise<string> {
+  return (await query.getContextUsage({ detail: "summary" })).model;
+}
+
+async function restoreBaseModel(session: LiveSession, wanted: string): Promise<string> {
+  const offered = (await session.query.supportedModels()).find(
+    (model) => model.value === wanted || model.resolvedModel === wanted,
+  );
+  if (!offered) throw new Refusal("not_restored");
+  try {
+    await session.query.setModel(wanted);
+  } catch {
+    throw new Refusal("not_restored");
+  }
+  const observed = await readModel(session.query);
+  // A resumed query may already be in plan mode. Its context names the
+  // answering model, so the requested base is then checked by offer and setter.
+  if (observed !== offered.value && observed !== offered.resolvedModel && session.mode !== "plan")
+    throw new Refusal("not_restored");
+  return observed;
+}
+
 async function applyOpeningSettings(
   session: LiveSession,
   p: Open,
   mode: PermissionMode,
 ): Promise<string> {
+  const savedModel = p.kind === "create" ? undefined : p.model;
+  if (mode === "plan" && savedModel) await restoreBaseModel(session, savedModel);
   const confirmation = await session.query.setPermissionMode(mode);
   if (!confirmation?.mode) throw new Refusal("mode_unconfirmed");
   if (confirmation.mode === "bypassPermissions" && !session.authorised) throw new Refusal(blocked);
-  if (p.kind !== "create" && p.permissionMode && confirmation.mode !== p.permissionMode)
+  if (p.kind !== "create" && (p.permissionMode || mode === "plan") && confirmation.mode !== mode)
     throw new Refusal("not_restored");
   session.mode = confirmation.mode;
-  const readModel = async (): Promise<string> =>
-    (await session.query.getContextUsage({ detail: "summary" })).model;
-  let model = await readModel();
-  if (p.kind !== "create" && p.model && model !== p.model) {
-    await session.query.setModel(p.model);
-    model = await readModel();
-    if (
-      model !== p.model &&
-      !(await session.query.supportedModels()).some(
-        (m) => m.value === p.model && m.resolvedModel === model,
-      )
-    )
-      throw new Refusal("not_restored");
-  }
+  const model =
+    savedModel && mode !== "plan"
+      ? await restoreBaseModel(session, savedModel)
+      : await readModel(session.query);
   if (p.effort !== undefined && p.effort !== session.level) await session.setEffort(p.effort);
   return model;
 }

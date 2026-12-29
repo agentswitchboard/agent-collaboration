@@ -162,6 +162,12 @@ impl Fixture {
             .unwrap();
     }
     fn prompt(&mut self, text: &str) -> (oneshot::Receiver<WorkReply>, Box<dyn ApprovalLease>) {
+        self.prompt_blocks(&[PromptContent::text(text.into()).unwrap()])
+    }
+    fn prompt_blocks(
+        &mut self,
+        blocks: &[PromptContent],
+    ) -> (oneshot::Receiver<WorkReply>, Box<dyn ApprovalLease>) {
         let turn = TurnId(Uuid::now_v7());
         let run = self.run.generation;
         let key = DispatchAuthorization {
@@ -188,12 +194,7 @@ impl Fixture {
             .unwrap();
         let (reply, result) = channel();
         self.binding
-            .offer_prompt(
-                key.clone(),
-                turn,
-                HarnessContent::Input(&[PromptContent::text(text.into()).unwrap()]),
-                reply,
-            )
+            .offer_prompt(key.clone(), turn, HarnessContent::Input(blocks), reply)
             .unwrap();
         assert_eq!(
             self.binding.hand_over(&key, &mut || true).unwrap(),
@@ -346,7 +347,10 @@ async fn created_session_uses_held_settings_and_reports_plan_model_drift() {
     let CreatedSetupFact::Configured { report, .. } = result.await.unwrap() else {
         panic!("unconfigured")
     };
-    assert_eq!(report.effective_settings.model.as_deref(), Some("haiku"));
+    assert_eq!(
+        report.effective_settings.model.as_deref(),
+        Some("claude-sonnet-5-6")
+    );
     let accepted = AcceptedRunSettings {
         catalogue: report.catalogue,
         router_auto_requested: false,
@@ -377,7 +381,7 @@ async fn created_session_uses_held_settings_and_reports_plan_model_drift() {
     let mut changed = false;
     while let Ok(event) = f.facts.try_recv() {
         if let SessionLifecycleFact::StreamFlush { observations, .. } = event {
-            changed|=observations.iter().any(|o|matches!(o,SessionObservation::Event(session_event_model::SessionEvent::SettingsChanged{settings}) if settings.model.as_deref()==Some("sonnet")&&settings.mode.as_deref()==Some("plan")));
+            changed|=observations.iter().any(|o|matches!(o,SessionObservation::Event(session_event_model::SessionEvent::SettingsChanged{settings}) if settings.model.as_deref()==Some("claude-sonnet-5-6")&&settings.mode.as_deref()==Some("plan")));
         }
     }
     assert!(changed);
@@ -478,3 +482,6 @@ async fn only_the_injected_server_gets_catalogue_allowance() {
 
 #[path = "restore_window.rs"]
 mod restore_window;
+
+#[path = "attachments.rs"]
+mod attachments;

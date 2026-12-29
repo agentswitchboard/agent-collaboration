@@ -89,14 +89,6 @@ test("real bridge, ordered replay, steering, asks, drift and fork custody", asyn
   const steer = async (): Promise<unknown> =>
     (await rpc("session/steer", input("now"))).result?.outcome;
   assert.equal(await steer(), "needsPrompt");
-  await rpc("session/prompt", input("hold"));
-  await until("partial");
-  assert.equal(await steer(), "enqueued");
-  assert.deepEqual((await until("result")).params?.modelUsage, { sonnet: {} });
-  assert.equal(
-    z.object({ model: z.string() }).parse((await until("assistant")).params?.message).model,
-    "sonnet",
-  );
   for (const [text, method] of [
     ["ask", "approval_request"],
     ["question", "question_request"],
@@ -125,7 +117,7 @@ test("real bridge, ordered replay, steering, asks, drift and fork custody", asyn
     effort: "high",
   })) {
     const result = (await rpc("session/set_setting", { ...s, kind, value })).result;
-    assert.equal(result?.value, value);
+    assert.equal(result?.value, kind === "model" ? "claude-sonnet-5-6" : value);
   }
   for (const question of ["ok", "fail"]) {
     assert.equal(
@@ -291,4 +283,98 @@ test("effort default clears the override and init reconciles the effective value
     contentBlocks: [{ type: "text", text: "next" }],
   });
   assert.equal((await until("init_observed")).params?.effort, "high");
+});
+
+test("reload confirms the offered base model before reading the plan answer", async (t) => {
+  const { rpc, uid } = connect(t);
+  for (const [kind, cwd, model] of [
+    ["load", "/before-plan", "haiku"],
+    ["load", "/work", "haiku"],
+    ["resume", "/already-plan", "claude-haiku-5-5"],
+  ] as const) {
+    const sessionId = uid();
+    const opened = await rpc("session/open", {
+      sessionId,
+      kind,
+      cwd,
+      permissionMode: "plan",
+      model,
+      effort: "low",
+    });
+    assert.equal(opened.ok, true, JSON.stringify(opened.error));
+    assert.equal(opened.result?.model, "claude-sonnet-5-6");
+    assert.equal(opened.result?.permissionMode, "plan");
+    assert.equal(opened.result?.effort, "low");
+    assert.ok((await rpc("session/close", { sessionId })).ok);
+  }
+});
+test("plan overrides never excuse an unoffered or rejected model, or silent default-mode failure", async (t) => {
+  const { rpc, uid } = connect(t);
+  for (const [cwd, permissionMode, model] of [
+    ["/work", "plan", "nonexistent-model"],
+    ["/reject-model", "plan", "haiku"],
+    ["/ignore-model", "default", "haiku"],
+    ["/work", "default", "invalid"],
+  ] as const) {
+    const sessionId = uid();
+    const response = await rpc("session/open", {
+      sessionId,
+      kind: "load",
+      cwd,
+      model,
+      permissionMode,
+    });
+    assert.equal(response.error?.code, "not_restored", cwd);
+    assert.equal((await rpc("session/close", { sessionId })).error?.code, "not_open");
+  }
+});
+test("unsafe confirmation during plan restore closes the session", async (t) => {
+  const { rpc, uid } = connect(t);
+  const sessionId = uid();
+  const response = await rpc("session/open", {
+    sessionId,
+    kind: "load",
+    cwd: "/unsafe-confirmation",
+    model: "haiku",
+    permissionMode: "plan",
+  });
+  assert.equal(response.error?.code, "unauthorized_full_access");
+  assert.equal((await rpc("session/close", { sessionId })).error?.code, "not_open");
+});
+
+test("steer waits for the foreground tool and the first result credits both inputs", async (t) => {
+  const { rpc, uid, until } = connect(t);
+  const sessionId = uid();
+  const input = (text: string): object => ({
+    sessionId,
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text", text }],
+  });
+  assert.ok((await rpc("session/open", { kind: "create", sessionId, cwd: "/work" })).ok);
+  const held = await rpc("session/prompt", input("hold"));
+  await until("partial");
+  const steering = await rpc("session/steer", input("continue"));
+  assert.equal(steering.result?.outcome, "enqueued");
+  const tool = await until("user");
+  assert.deepEqual(tool.params?.message, {
+    content: [
+      {
+        type: "tool_result",
+        tool_use_id: held.result?.messageUuid,
+        is_error: false,
+        content: "phase-one",
+      },
+    ],
+  });
+  const first = (await until("result")).params;
+  assert.equal(first?.stop_reason, "end_turn");
+  assert.deepEqual(first?.user_message_uuids, [
+    held.result?.messageUuid,
+    steering.result?.messageUuid,
+  ]);
+  assert.deepEqual(first?.modelUsage, { sonnet: {} });
+  assert.equal(
+    z.object({ model: z.string() }).parse((await until("assistant")).params?.message).model,
+    "sonnet",
+  );
 });

@@ -59,3 +59,11 @@ fn default_reset_is_selectable_and_unconfirmed_effort_does_not_replace_current()
     );
     assert_eq!(settings.effort.as_deref(), Some("default"));
 }
+
+#[test]
+fn claude_sdk_capabilities_enable_images_and_embedded_files_without_audio() {
+    let report = super::capabilities().prompt_content;
+    assert!(report.image);
+    assert!(report.embedded_context);
+    assert!(!report.audio);
+}

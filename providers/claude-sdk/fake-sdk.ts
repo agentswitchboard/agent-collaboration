@@ -7,7 +7,7 @@ import type {
   ModelInfo,
   PermissionMode,
   Query,
-} from "../../verification/node_modules/.pnpm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
+} from "../../verification/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
 type Json = Record<string, unknown>;
 export function resolveSettings({ cwd }: { cwd: string }): object {
   if (cwd === "/settings-threw") throw Error("could not read settings");
@@ -35,6 +35,7 @@ export function getSessionMessages(): object[] {
 const models: ModelInfo[] = [
   {
     value: "haiku",
+    resolvedModel: "claude-haiku-5-5",
     displayName: "Haiku",
     description: "test",
     supportedEffortLevels: ["low", "high"],
@@ -42,6 +43,7 @@ const models: ModelInfo[] = [
   },
   {
     value: "sonnet",
+    resolvedModel: "claude-sonnet-5-6",
     displayName: "Sonnet",
     description: "test",
     supportedEffortLevels: ["low", "high"],
@@ -105,10 +107,11 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
-  let model = o.model ?? "haiku",
+  let model = o.cwd === "/ignore-model" ? "sonnet" : (o.model ?? "haiku"),
     fast = false,
-    mode = o.permissionMode ?? "default",
+    mode: PermissionMode = o.cwd === "/before-plan" ? "default" : (o.permissionMode ?? "default"),
     effort = o.effort;
+  let baseModelRead = false;
   const signal = new AbortController();
   const init = (): View => ({
     models,
@@ -124,12 +127,21 @@ export function query({
       initializationResult: init,
       reinitialize: init,
       supportedModels: (): object[] => models,
-      getContextUsage: (): object => ({ model }),
+      getContextUsage: (): object => {
+        if (mode === "plan") return { model: "claude-sonnet-5-6" };
+        if (o.cwd === "/before-plan") {
+          baseModelRead = model === "haiku";
+          return { model: "claude-haiku-5-5" };
+        }
+        return { model };
+      },
       setModel(m: string): void {
-        model = m;
+        if (o.cwd === "/reject-model") throw Error("model refused");
+        if (o.cwd !== "/ignore-model") model = m;
       },
       setPermissionMode(m: PermissionMode): object {
-        mode = m;
+        if (o.cwd === "/before-plan" && !baseModelRead) throw Error("missing base model readback");
+        mode = o.cwd === "/unsafe-confirmation" ? "bypassPermissions" : m;
         return { mode };
       },
       applyFlagSettings(p: Parameters<Query["applyFlagSettings"]>[0]): void {
@@ -159,9 +171,27 @@ async function* run(
   for await (const raw of stream) {
     if (!o.canUseTool) throw Error("missing tool callback");
     const { uuid, message, priority } = input.parse(raw);
-    const text = typeof message.content === "string" ? message.content : message.content[0]?.text;
-    if (held && priority !== "now") throw Error("steer interrupted");
-    yield initEvent(current(), text);
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content.find((b) => b.type === "text")?.text;
+    if (held) {
+      if (priority !== "next" && priority !== "now")
+        throw Error("active steer requires next priority");
+      yield foregroundResult(held, priority === "now");
+      if (priority === "now") {
+        yield {
+          type: "result",
+          subtype: "success",
+          stop_reason: "tool_use",
+          result: "",
+          is_error: false,
+          user_message_uuids: [held],
+        };
+        held = undefined;
+      }
+    }
+    if (!held) yield initEvent(current(), text);
     if (text === "orphan") {
       yield* orphanedTurn();
       continue;
@@ -175,30 +205,9 @@ async function* run(
       yield { type: "system", subtype: "status", permissionMode: "bypassPermissions" };
       continue;
     }
-    let result = "done";
-    if (text === "router" || text === "external") {
-      result = JSON.stringify(
-        await o.canUseTool(
-          "mcp__router__inspect",
-          {},
-          {
-            requestId: uuid,
-            toolUseID: uuid,
-            signal: signal.signal,
-            mcpServer: { name: "router", source: text === "router" ? "dynamic" : "project" },
-          },
-        ),
-      );
-    }
-    if (text === "ask" || text === "question") {
-      const question = text === "question";
-      const input = askInput(question);
-      const decision = await o.canUseTool(question ? "AskUserQuestion" : "Bash", input, {
-        requestId: uuid,
-        signal: signal.signal,
-        toolUseID: uuid,
-      });
-      result = JSON.stringify(decision);
+    let result = text?.trim() === "echo attachments" ? JSON.stringify(message.content) : "done";
+    if (text && ["router", "external", "ask", "question"].includes(text)) {
+      result = await askHost({ text, uuid, signal, canUseTool: o.canUseTool });
     }
     if (text === "/compact")
       yield {
@@ -206,13 +215,14 @@ async function* run(
         subtype: "compact_boundary",
         compact_metadata: { trigger: "manual" },
       };
+    const answerModel = current().mode === "plan" ? "claude-sonnet-5-6" : "sonnet";
     yield {
       type: "assistant",
       uuid,
       user_message_uuid: uuid,
       message: {
         id: uuid,
-        model: "sonnet",
+        model: answerModel,
         content: [
           { type: "thinking", thinking: "reason" },
           { type: "text", text: result },
@@ -222,16 +232,19 @@ async function* run(
     };
     yield {
       type: "user",
-      message: { content: [{ type: "tool_result", tool_use_id: uuid, content: "hi" }] },
+      message: {
+        content: [{ type: "tool_result", tool_use_id: uuid, is_error: false, content: "hi" }],
+      },
       tool_use_result: { stdout: "hi" },
     };
     yield {
       type: "result",
       subtype: "success",
+      stop_reason: "end_turn",
       result,
       is_error: false,
       total_cost_usd: 0.02,
-      modelUsage: { sonnet: {} },
+      modelUsage: { [answerModel]: {} },
       structured_output: { ok: true },
       usage: { input_tokens: 1, output_tokens: 2 },
       user_message_uuids: held ? [held, uuid] : [uuid],
@@ -241,10 +254,60 @@ async function* run(
   }
 }
 
+async function askHost({
+  text,
+  uuid,
+  signal,
+  canUseTool,
+}: {
+  text: string;
+  uuid: string;
+  signal: AbortController;
+  canUseTool: NonNullable<Options["canUseTool"]>;
+}): Promise<string> {
+  const mcp = text === "router" || text === "external";
+  const question = text === "question";
+  const name = mcp ? "mcp__router__inspect" : question ? "AskUserQuestion" : "Bash";
+  return JSON.stringify(
+    await canUseTool(name, mcp ? {} : askInput(question), {
+      requestId: uuid,
+      signal: signal.signal,
+      toolUseID: uuid,
+      mcpServer: mcp
+        ? { name: "router", source: text === "router" ? "dynamic" : "project" }
+        : undefined,
+    }),
+  );
+}
+const image = z.object({
+  type: z.literal("image"),
+  source: z.object({
+    type: z.literal("base64"),
+    media_type: z.enum(["image/png", "image/webp", "image/jpeg", "image/gif"]),
+    data: z.string().min(1),
+  }),
+});
+const document = z.object({
+  type: z.literal("document"),
+  source: z.object({
+    type: z.literal("base64"),
+    media_type: z.literal("application/pdf"),
+    data: z.string().min(1),
+  }),
+});
 const input = z.object({
   uuid: z.string(),
   message: z.object({
-    content: z.union([z.string(), z.array(z.object({ text: z.string() }))]),
+    content: z.union([
+      z.string(),
+      z.array(
+        z.discriminatedUnion("type", [
+          z.object({ type: z.literal("text"), text: z.string() }),
+          image,
+          document,
+        ]),
+      ),
+    ]),
   }),
   priority: z.string().optional(),
 });
@@ -294,4 +357,20 @@ function initEvent({ mode, model, effort }: Current, text: string | undefined): 
     | "effort"
     | "fast_mode_state"
   >;
+}
+
+function foregroundResult(id: string, cancelled: boolean): Json {
+  return {
+    type: "user",
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: id,
+          is_error: cancelled,
+          content: cancelled ? "foreground tool cancelled" : "phase-one",
+        },
+      ],
+    },
+  };
 }

@@ -129,10 +129,7 @@ fn attachment_limits(
         .into_iter()
         .filter(|media| {
             report.is_some_and(|cap| match media {
-                // UW-24: claude-agent-acp discards embedded blobs without an error.
-                AttachmentMediaType::Pdf => {
-                    program != AgentProgram::Claude && cap.prompt_content.embedded_context
-                }
+                AttachmentMediaType::Pdf => cap.prompt_content.embedded_context,
                 _ => cap.prompt_content.image,
             })
         })

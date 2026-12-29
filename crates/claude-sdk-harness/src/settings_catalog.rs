@@ -60,6 +60,11 @@ pub fn capabilities() -> CapabilityReport {
         config_options: true,
         elicitation: true,
         usage: true,
+        prompt_content: session_event_model::PromptContentCapabilities {
+            image: true,
+            audio: false,
+            embedded_context: true,
+        },
         ..Default::default()
     }
 }

@@ -59,7 +59,7 @@ async fn load_replay_and_controls() {
             )
             .await
             .unwrap()["value"],
-            "sonnet"
+            "claude-sonnet-5-6"
         );
         assert_eq!(
             c.call(
@@ -128,16 +128,16 @@ async fn live_steer_drift_and_items() {
             .unwrap()["outcome"],
         "needsPrompt"
     );
-    c.call(Method::Prompt, prompt(&session, "hold"))
+    let held = c
+        .call(Method::Prompt, prompt(&session, "hold"))
         .await
         .unwrap();
     assert_eq!(c.next_event().await.unwrap().method, Notice::Init);
-    assert_eq!(
-        c.call(Method::Steer, prompt(&session, "continue"))
-            .await
-            .unwrap()["outcome"],
-        "enqueued"
-    );
+    let steer = c
+        .call(Method::Steer, prompt(&session, "continue"))
+        .await
+        .unwrap();
+    assert_eq!(steer["outcome"], "enqueued");
     let mut p = Projection::default();
     let mut items = vec![];
     loop {
@@ -145,12 +145,17 @@ async fn live_steer_drift_and_items() {
         settings.reconcile(&n);
         items.extend(p.observe(&n));
         if n.method == Notice::Result {
+            assert_eq!(n.params["stop_reason"], "end_turn");
+            assert_eq!(
+                n.params["user_message_uuids"],
+                json!([held["messageUuid"], steer["messageUuid"]])
+            );
             break;
         }
     }
     assert_eq!(
         settings.catalogue().effective_settings().model.as_deref(),
-        Some("sonnet")
+        Some("claude-sonnet-5-6")
     );
     let draft = format!("{items:?}");
     for token in [

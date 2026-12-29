@@ -88,6 +88,7 @@ fn policy() -> ProviderRequestedPolicy {
 }
 
 struct Host {
+    directory: collaboration_runtime::EndpointDirectory,
     root: tempfile::TempDir,
     supervisor: Arc<ExternalProviderSupervisor>,
     hub: Arc<ProviderSessionEventHub>,
@@ -183,6 +184,8 @@ impl Host {
             "{:?}",
             endpoint.availability
         );
+        let directory = collaboration_runtime::EndpointDirectory::new(identity.clone());
+        directory.publish(endpoint.clone()).unwrap();
         let supervisor = startup.supervisor.unwrap();
         let binding = supervisor.binding(&endpoint.endpoint).unwrap();
         assert_eq!(binding.transport, ProviderTransport::LocalProtocol);
@@ -216,6 +219,7 @@ impl Host {
         let mut actor = super::tests::requester();
         actor.endpoint.service_id = identity;
         Self {
+            directory,
             root,
             supervisor,
             hub: startup.hub.unwrap(),
@@ -274,7 +278,10 @@ impl Host {
             panic!("create did not apply settings")
         };
         assert_eq!(effective_settings.mode.as_deref(), Some("plan"));
-        assert_eq!(effective_settings.model.as_deref(), Some("haiku"));
+        assert_eq!(
+            effective_settings.model.as_deref(),
+            Some("claude-sonnet-5-6")
+        );
         target
     }
 
@@ -395,7 +402,7 @@ async fn managed_profile_starts_native_session_and_publishes_typed_tool_output_a
     let snapshot = host.supervisor.owner_session_snapshot(&target).unwrap();
     let effective = snapshot.settings_catalogue.unwrap().effective_settings();
     assert_eq!(effective.mode.as_deref(), Some("plan"));
-    assert_eq!(effective.model.as_deref(), Some("sonnet"));
+    assert_eq!(effective.model.as_deref(), Some("claude-sonnet-5-6"));
     host.supervisor.shutdown().await.unwrap();
 }
 
@@ -596,3 +603,6 @@ async fn side_question_removes_the_ephemeral_fork_without_editing_parent_history
     );
     host.supervisor.shutdown().await.unwrap();
 }
+
+#[path = "claude_sdk_attachments_test.rs"]
+mod attachments;
