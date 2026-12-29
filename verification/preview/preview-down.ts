@@ -69,8 +69,13 @@ export function parseProcesses(text: string): ListedProcess[] {
   });
 }
 
+const psCommand = (): string => ["/bin/ps", "/usr/bin/ps"].find(existsSync) ?? "ps";
+const lsofCommand = (): string | undefined => ["/usr/sbin/lsof", "/usr/bin/lsof"].find(existsSync);
+const ssCommand = (): string | undefined =>
+  ["/usr/bin/ss", "/bin/ss", "/sbin/ss", "/usr/sbin/ss"].find(existsSync);
+
 function listProcesses(): ListedProcess[] {
-  return parseProcesses(listing("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="]));
+  return parseProcesses(listing(psCommand(), ["-axo", "pid=,ppid=,lstart=,comm="]));
 }
 
 function recordOf(role: string, listed: ListedProcess): ProcessRecord {
@@ -224,20 +229,30 @@ export async function reservePorts(count: number, fixedFirst?: number): Promise<
 export function connectionsTo(port: number, pids: readonly number[]): string[] {
   if (pids.length === 0) throw new Error("no process to inspect");
   // Without `-a` lsof answers "either of them", which would list every file of every process.
-  return listing("/usr/sbin/lsof", ["-nP", "-a", "-p", pids.join(","), `-iTCP:${port}`])
+  return listing(lsofCommand() ?? "lsof", ["-nP", "-a", "-p", pids.join(","), `-iTCP:${port}`])
     .split("\n")
     .slice(1)
     .filter((line) => line !== "");
 }
 
 function listenersOn(ports: readonly number[]): { port: number; pid: number }[] {
-  return ports.flatMap((port) =>
-    [
-      ...listing("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]).matchAll(
-        /^p(\d+)$/gmu,
-      ),
-    ].map(([, pid]) => ({ port, pid: Number(pid) })),
-  );
+  const lsof = lsofCommand();
+  return ports.flatMap((port) => {
+    if (lsof) {
+      const output = listing(lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]);
+      return [...output.matchAll(/^p(\d+)$/gmu)].map(([, pid]) => ({ port, pid: Number(pid) }));
+    }
+    const ss = ssCommand();
+    if (!ss) throw new Error("Cannot check listening ports without lsof or ss");
+    const output = listing(ss, ["-H", "-ltnp", "sport", "=", `:${port}`]);
+    return output.split("\n").flatMap((line) => {
+      if (!line.trim()) return [];
+      const owners = [...line.matchAll(/pid=(\d+)/gu)];
+      // A socket is still open when ss cannot show its owner.
+      if (!owners.length) return [{ port, pid: 0 }];
+      return owners.map(([, pid]) => ({ port, pid: Number(pid) }));
+    });
+  });
 }
 
 export function snapshotProduction(

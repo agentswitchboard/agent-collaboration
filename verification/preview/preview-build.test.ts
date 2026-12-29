@@ -70,10 +70,14 @@ test("the preview Host is built alone, so its test features reach no other progr
 test("an unsigned or ad-hoc signed program is refused before it can start", async () => {
   const directory = folder();
   const adHoc = join(directory, "ad-hoc");
-  copyFileSync("/usr/bin/true", adHoc);
-  chmodSync(adHoc, 0o700);
-  // Apple's own signature comes off; what is left is what a plain Cargo build carries.
-  assert.equal(spawnSync("codesign", ["--force", "--sign", "-", adHoc]).status, 0);
+  if (process.platform === "darwin") {
+    copyFileSync("/usr/bin/true", adHoc);
+    chmodSync(adHoc, 0o700);
+    // Apple's own signature comes off; what is left is what a plain Cargo build carries.
+    assert.equal(spawnSync("codesign", ["--force", "--sign", "-", adHoc]).status, 0);
+  } else {
+    writeFileSync(adHoc, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  }
   assert.throws(() => requireSigned(adHoc), /not signed by team 974QD84WVC/u);
   assert.throws(() => requireSigned("/usr/bin/true"), /not signed by team/u, "another team");
   await assert.rejects(

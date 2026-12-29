@@ -249,6 +249,22 @@ test("approval waits the remainder of 800 ms before Enter", async () => {
   }
 });
 
+test("Switch session dismisses a failed palette search before opening Chats", async () => {
+  const screen = scriptedScreen(
+    "Ask anything",
+    "Switch session   esc\nNo results found",
+    "Ask anything",
+    "Sessions\n> nonce\nEnter switch",
+    "prompt nonce reply nonce",
+  );
+  screen.command = async (name) => {
+    screen.actions.push(name);
+    if (name === "Switch session") throw new Error("timed out waiting for palette");
+  };
+  await switchChat(screen, "nonce");
+  assert.deepEqual(screen.actions, ["Switch session", "Escape", "Chats", "Enter"]);
+});
+
 test("Switch session dismisses a rename dialog before F6 and retries with /sessions on timeout", async () => {
   for (const retry of [false, true]) {
     const screen = scriptedScreen(

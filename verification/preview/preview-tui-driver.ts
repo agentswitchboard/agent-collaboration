@@ -161,9 +161,12 @@ async function openPicker(
     await waitFor(screen, command, shown, 3_000);
     return;
   } catch {
-    if (commandSent || screen.raw().includes("New session title")) {
+    const failedSearch = pickerText(screen).includes("No results found");
+    if (commandSent || modalOpen(screen, /No results found|New session title/u)) {
       screen.send("Escape");
       await runtimeClock.delay(100);
+      if (failedSearch && command === "Switch session")
+        return openPicker(screen, "Chats", shortcut, shown);
     }
   }
   screen.send(shortcut);
