@@ -171,6 +171,20 @@ async fn host_status_reports_a_router_replaced_since_start_with_no_timer() -> Pr
     .kill_on_drop(true)
     .stdout(Stdio::null())
     .stderr(Stdio::inherit());
+    #[cfg(target_os = "macos")]
+    {
+        let parent_pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        )
+        .map_err(|_| "signed parent test binary unavailable")?;
+        let hex_hash: String = parent_pin
+            .cdhash
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        host.env("CODEX_HOST_STATUS_PARENT_ID", &parent_pin.identifier)
+            .env("CODEX_HOST_STATUS_PARENT_CDHASH", hex_hash);
+    }
     let mut host = host.spawn()?;
 
     let proof_result: ProofResult = async {
@@ -234,6 +248,45 @@ async fn owned_copy_host_child_entrypoint() -> ProofResult {
         identity,
         "1.2.3".to_owned(),
     );
+    let own_program_policy = {
+        #[cfg(target_os = "macos")]
+        {
+            let mut pins = Vec::new();
+            if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            ) {
+                pins.push(self_pin);
+            }
+            if let (Ok(parent_id), Ok(parent_hex)) = (
+                std::env::var("CODEX_HOST_STATUS_PARENT_ID"),
+                std::env::var("CODEX_HOST_STATUS_PARENT_CDHASH"),
+            ) && parent_hex.len() == 40
+            {
+                let mut cdhash = [0u8; 20];
+                let (pairs, _) = parent_hex.as_bytes().as_chunks::<2>();
+                for (slot, pair) in cdhash.iter_mut().zip(pairs) {
+                    *slot = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
+                }
+                pins.push(switchboard_local_peer_auth::PinnedTestProgram::new(
+                    switchboard_local_peer_auth::OwnProgram::Router,
+                    parent_id,
+                    cdhash,
+                ));
+            }
+            #[cfg(debug_assertions)]
+            {
+                switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(pins)
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    };
     let result = Box::pin(HostRuntime::run(
         HostConfig::new(HostConfigInputs {
             coordination_paths: HostCoordinationPaths::new(
@@ -251,7 +304,8 @@ async fn owned_copy_host_child_entrypoint() -> ProofResult {
                 endpoint_inspection: Duration::from_millis(200),
                 operator_request: Duration::from_secs(15),
             })?,
-        }),
+        })
+        .with_own_program_policy(own_program_policy),
         ManagedChildLaunchPlans::new(None, app_server),
         ManagedUpdateInputs::production(),
     ))

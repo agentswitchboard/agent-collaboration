@@ -99,6 +99,8 @@ impl Rig {
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}));
         if let Some(credential) = credential {
             request = request.header("authorization", credential);
+        } else if let Some(proof) = self.api.readiness_proof() {
+            request = request.header(crate::READINESS_PROOF_HEADER, proof.header_value());
         }
         let response = request.send().await.unwrap();
         (response.status(), response.text().await.unwrap())

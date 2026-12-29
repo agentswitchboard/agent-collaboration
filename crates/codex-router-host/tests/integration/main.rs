@@ -18,6 +18,7 @@ mod harness_accounts;
 #[path = "../support/host_replacement_cleanup.rs"]
 mod host_replacement_cleanup;
 mod host_replacement_failures;
+mod host_restart_signature;
 #[cfg(debug_assertions)]
 mod joined_approval_stack;
 #[cfg(debug_assertions)]

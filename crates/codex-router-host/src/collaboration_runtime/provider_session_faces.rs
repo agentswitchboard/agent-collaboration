@@ -21,6 +21,7 @@ pub(super) struct ProviderSessionFaceInputs<'inputs> {
     pub clock: &'inputs Arc<dyn router_clock::RuntimeClock>,
     pub service_directory: &'inputs Path,
     pub codex_home: &'inputs Path,
+    pub own_program_policy: &'inputs switchboard_local_peer_auth::OwnProgramPolicy,
 }
 
 /// Attaches each supervised provider endpoint to `acp` and binds its router-session
@@ -99,10 +100,10 @@ pub(super) fn bind_provider_session_faces(
             "{}.sock",
             String::from(description.endpoint.endpoint_id.clone())
         ));
-        app_servers.push(RouterSessionAppServerListener::bind(
-            &socket_path,
-            Arc::new(context),
-        )?);
+        app_servers.push(
+            RouterSessionAppServerListener::bind(&socket_path, Arc::new(context))?
+                .with_own_program_policy(inputs.own_program_policy.clone()),
+        );
     }
     Ok((acp, app_servers))
 }

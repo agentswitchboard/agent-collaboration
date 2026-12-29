@@ -40,8 +40,9 @@ mod stored_session_listing;
 pub mod test_support;
 pub use acp_connection_dispatch::{AcpConnectionInputs, AcpStoredSessions, serve_acp_connection};
 pub use acp_connection_router::{
-    AcpConnectionContext, AcpFrontendClose, AcpRouteFuture, AcpSessionRoute,
+    AcpConnectionContext, AcpFirstRequestGate, AcpFrontendClose, AcpRouteFuture, AcpSessionRoute,
     serve_acp_router_connection, serve_acp_router_connection_until,
+    serve_acp_router_connection_until_with_gate,
 };
 pub use acp_connection_transport::{
     AcpRouterChannels, AcpWireChannels, acp_connection_channels, run_acp_transport,

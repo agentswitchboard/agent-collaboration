@@ -53,6 +53,7 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+switchboard-local-peer-auth.workspace = true
 switchboard-outbound-tls.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 switchboard-session-events = { workspace = true, features = ["test-support"] }

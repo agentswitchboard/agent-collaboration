@@ -4,7 +4,6 @@ use super::request_admission::*;
 use super::*;
 use crate::OperatorFrame;
 use std::net::TcpListener;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AdmissionCase {
@@ -122,7 +121,17 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             source: crate::HostPortSource::SettingsPorts,
         },
     };
-    let executable = PathBuf::from("/bin/sh");
+    let executable = std::env::current_exe().expect("current exe");
+    #[cfg(target_os = "macos")]
+    let own_program_policy = {
+        let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        )
+        .expect("signed test binary");
+        switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![pin])
+    };
+    #[cfg(not(target_os = "macos"))]
+    let own_program_policy = switchboard_local_peer_auth::OwnProgramPolicy::for_current_build();
     let mut config = HostConfig::new(crate::HostConfigInputs {
         coordination_paths: crate::HostCoordinationPaths::for_router_root(root.path()),
         router_endpoint: router,
@@ -131,6 +140,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
         managed_executable: executable.clone(),
         deadlines: crate::HostDeadlines::production(),
     })
+    .with_own_program_policy(own_program_policy)
     .with_port_selection(selection);
     if exposes_https {
         config = config.with_remote_access(crate::RemoteAccess::tailscale(
@@ -175,6 +185,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
     handle_operator_work(
         OperatorWork {
             peer: None,
+            verified_program: Some(switchboard_local_peer_auth::OwnProgram::Router),
             request: if scenario == AdmissionCase::MalformedRouterOnly {
                 OperatorRequest::RestartRouter
             } else {
@@ -194,6 +205,8 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             mcp_listen_address: Some(mcp),
             child_launch_plans: &plans,
             update_inputs: &updates,
+            last_good_router_executable: Some(executable.clone()),
+            active_router_restore_active: false,
             active_app_server_restart: &mut active_app_server_restart,
             active_router_restart: &mut active_router_restart,
             active_update: &mut active_update,
@@ -205,10 +218,6 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             )),
             local_owner_proofs: &switchboard_ticket_authority::LocalOwnerProofAuthority::new(0)
                 .expect("proof key"),
-            // Nothing here issues a proof; the clock is fixed so no test reads real time.
-            clock: std::sync::Arc::new(router_clock::ManualClock::new(
-                chrono::DateTime::UNIX_EPOCH,
-            )),
             interactive_admission: None,
             connection_tasks: &mut connection_tasks,
         },

@@ -406,7 +406,7 @@ async fn omitted_tui_cwd_gets_a_typed_launch_instruction() -> Result<(), Box<dyn
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve");
     });

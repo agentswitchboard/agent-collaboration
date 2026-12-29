@@ -237,6 +237,8 @@ async fn start_cursor_host() -> (
             None,
             None,
             false,
+            super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(
+            ),
             &CancellationToken::new(),
         ),
     )

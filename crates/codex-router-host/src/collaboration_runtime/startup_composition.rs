@@ -12,7 +12,7 @@ use super::{
 mod operator_stop;
 
 #[path = "runtime_start_entrypoints.rs"]
-mod runtime_start_entrypoints;
+pub(crate) mod runtime_start_entrypoints;
 impl CollaborationRuntime {
     #[expect(
         clippy::too_many_arguments,
@@ -29,6 +29,7 @@ impl CollaborationRuntime {
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
         enforce_mcp_session_auth: bool,
+        own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
         stop_now: &CancellationToken,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
@@ -76,7 +77,11 @@ impl CollaborationRuntime {
             .map(|prepared| prepared.authority().clone());
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
-        let exposure = prepared_exposure.zip(collaboration_api.proxied_address());
+        let exposure = prepared_exposure.zip(
+            collaboration_api
+                .proxied_address()
+                .zip(collaboration_api.proxied_readiness_proof()),
+        );
         let mcp_selectors = collaboration_api.mcp_selectors();
         let mcp_tokens = std::sync::Arc::new(
             collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -352,7 +357,8 @@ impl CollaborationRuntime {
                 worker_clock.clone(),
             ),
         ))
-        .with_connection_budget(permits);
+        .with_connection_budget(permits)
+        .with_own_program_policy(own_program_policy.clone());
         if !provider_face_endpoints.is_empty() && external_provider_supervisor.is_some() {
             owner_human_id =
                 crate::owner_identity_resolution::resolve_face_owner_human_id(owner_human_id).await;
@@ -373,6 +379,7 @@ impl CollaborationRuntime {
                     clock: &worker_clock,
                     service_directory: &inputs.directory,
                     codex_home: &inputs.codex_home,
+                    own_program_policy: &own_program_policy,
                 },
             )?;
         #[cfg(any(test, feature = "runtime-test-support"))]
@@ -582,9 +589,14 @@ impl CollaborationRuntime {
             collaboration_api,
             tailscale_exposure: None,
         };
-        if let Some((prepared, backend)) = exposure {
+        if let Some((prepared, (backend, readiness_proof))) = exposure {
             match prepared
-                .start(backend, &runtime.service_id, &runtime.service_epoch)
+                .start(
+                    backend,
+                    &readiness_proof,
+                    &runtime.service_id,
+                    &runtime.service_epoch,
+                )
                 .await
             {
                 Ok(exposure) => {

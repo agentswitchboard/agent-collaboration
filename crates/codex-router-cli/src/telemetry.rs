@@ -52,36 +52,33 @@ pub(crate) struct TelemetryGuard {
 }
 
 #[derive(Clone)]
-pub(crate) struct TelemetryShutdownHandle {
+pub(crate) struct TelemetryFlushHandle {
     tracer_provider: Option<SdkTracerProvider>,
     meter_provider: Option<SdkMeterProvider>,
     logger_provider: Option<SdkLoggerProvider>,
     completed: Arc<AtomicBool>,
 }
 
-impl TelemetryShutdownHandle {
-    pub(crate) fn flush_and_shutdown(&self) {
-        if self.completed.swap(true, Ordering::AcqRel) {
+impl TelemetryFlushHandle {
+    pub(crate) fn flush(&self) {
+        if self.completed.load(Ordering::Acquire) {
             return;
         }
         if let Some(tracer_provider) = &self.tracer_provider {
             let _ = tracer_provider.force_flush();
-            let _ = tracer_provider.shutdown();
         }
         if let Some(meter_provider) = &self.meter_provider {
             let _ = meter_provider.force_flush();
-            let _ = meter_provider.shutdown();
         }
         if let Some(logger_provider) = &self.logger_provider {
             let _ = logger_provider.force_flush();
-            let _ = logger_provider.shutdown();
         }
     }
 }
 
 impl TelemetryGuard {
-    pub(crate) fn shutdown_handle(&self) -> TelemetryShutdownHandle {
-        TelemetryShutdownHandle {
+    pub(crate) fn flush_handle(&self) -> TelemetryFlushHandle {
+        TelemetryFlushHandle {
             tracer_provider: self.tracer_provider.clone(),
             meter_provider: self.meter_provider.clone(),
             logger_provider: self.logger_provider.clone(),
@@ -433,14 +430,15 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_shutdown_completion_is_shared_across_guard_and_handles() {
+    fn telemetry_flush_leaves_providers_open_until_guard_drops() {
+        let completed = Arc::new(AtomicBool::new(false));
         let guard = TelemetryGuard {
             tracer_provider: None,
             meter_provider: None,
             logger_provider: None,
-            completed: Arc::new(AtomicBool::new(false)),
+            completed: Arc::clone(&completed),
         };
-        let first_handle = guard.shutdown_handle();
+        let first_handle = guard.flush_handle();
         let second_handle = first_handle.clone();
 
         assert!(Arc::ptr_eq(&guard.completed, &first_handle.completed));
@@ -449,10 +447,17 @@ mod tests {
             &second_handle.completed
         ));
 
-        first_handle.flush_and_shutdown();
-        assert!(guard.completed.load(Ordering::Acquire));
+        first_handle.flush();
+        assert!(
+            !completed.load(Ordering::Acquire),
+            "flush must not mark providers shut down"
+        );
         drop(guard);
-        second_handle.flush_and_shutdown();
+        assert!(
+            completed.load(Ordering::Acquire),
+            "dropping the guard shuts providers down"
+        );
+        second_handle.flush();
     }
 
     #[test]

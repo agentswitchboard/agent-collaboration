@@ -10,6 +10,15 @@ pub(super) struct ClientProofRequest<'a> {
     pub second: &'a str,
     pub cwd: &'a Path,
     pub directory: &'a Path,
+    pub router_cli: &'a Path,
+}
+
+fn resolve_acp_bridge(router_cli: &Path) -> Option<std::path::PathBuf> {
+    if let Some(configured) = std::env::var_os("CODEX_ROUTER_ACP_PROOF_BRIDGE") {
+        return Some(std::path::PathBuf::from(configured));
+    }
+    let sibling = router_cli.parent()?.join("agent-collaboration");
+    sibling.is_file().then_some(sibling)
 }
 
 pub(super) async fn run_client_proof(
@@ -22,6 +31,7 @@ pub(super) async fn run_client_proof(
         second,
         cwd,
         directory,
+        router_cli,
     } = request;
     if let MessageProof::Acp(sdk) = messages {
         // Materialize only our Luna-pinned thread so ACP load has persisted history.
@@ -42,18 +52,18 @@ pub(super) async fn run_client_proof(
             return Err("ACP target model is not Luna".into());
         }
         let script = cwd.join("scripts/proof-tools/acp-client-proof.mjs");
-        let output = tokio::time::timeout(
-            Duration::from_secs(130),
-            Command::new("node")
-                .kill_on_drop(true)
-                .arg(script)
-                .arg(sdk)
-                .arg(directory.join("codex-acp.sock"))
-                .arg(second)
-                .arg(cwd)
-                .output(),
-        )
-        .await??;
+        let mut command = Command::new("node");
+        command
+            .kill_on_drop(true)
+            .arg(script)
+            .arg(sdk)
+            .arg(directory.join("codex-acp.sock"))
+            .arg(second)
+            .arg(cwd);
+        if let Some(bridge) = resolve_acp_bridge(router_cli) {
+            command.env("CODEX_ROUTER_ACP_PROOF_BRIDGE", bridge);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(130), command.output()).await??;
         if !output.status.success() {
             eprintln!(
                 "Independent ACP client failed with exit {:?}",

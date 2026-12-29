@@ -270,7 +270,8 @@ async fn positions_from_another_run_or_history_start_again_after_a_restart() {
 /// V10 case 7 (`pq-cryptography/R3`, V2): Central's canonical ticket for the owner's 160
 /// served workspaces reads the session on loopback and on the Tailscale route the runtime
 /// serves through Tailscale Serve, with normal MCP headers; a 16,385-byte token gets the one
-/// refusal on both routes, before any decode or signature check could tell it apart.
+/// refusal on loopback and HTTP 401 before the MCP layer on the proxied Tailscale listener,
+/// before any decode or signature check could tell it apart.
 #[tokio::test]
 async fn a_160_workspace_ticket_reads_on_loopback_and_through_tailscale() {
     let mut stack = V10Stack::start_with(Exposure::Tailscale).await;
@@ -288,7 +289,10 @@ async fn a_160_workspace_ticket_reads_on_loopback_and_through_tailscale() {
     let loopback = stack.inspect_when_ready(&ticket).await.structured();
     assert_eq!(loopback["kind"], "ok", "{loopback}");
     let tailnet = stack.tailnet_reader();
-    for (route, reader) in [("loopback", &stack.reader), ("tailscale", &tailnet)] {
+    for (route, reader, proxied) in [
+        ("loopback", &stack.reader, false),
+        ("tailscale", &tailnet, true),
+    ] {
         let page = reader
             .call("session_read_page", &page_request(&stack), Some(&ticket))
             .await
@@ -304,12 +308,16 @@ async fn a_160_workspace_ticket_reads_on_loopback_and_through_tailscale() {
             .call("session_read_page", &page_request(&stack), Some(&over_cap))
             .await
             .expect("over-cap exchange");
-        assert_eq!(
-            refused_page.structured(),
-            refused(),
-            "{route}: {}",
-            refused_page.body
-        );
+        if proxied {
+            assert_eq!(refused_page.status, 401, "{route}: {}", refused_page.body);
+        } else {
+            assert_eq!(
+                refused_page.structured(),
+                refused(),
+                "{route}: {}",
+                refused_page.body
+            );
+        }
     }
     stack.stop().await;
 }
@@ -341,7 +349,10 @@ async fn a_160_workspace_ticket_reads_over_real_tailscale_serve() {
     let loopback = stack.inspect_when_ready(&ticket).await.structured();
     assert_eq!(loopback["kind"], "ok", "{loopback}");
     let tailnet = real_tailscale::tailnet_https_reader(https_port);
-    for (route, reader) in [("loopback", &stack.reader), ("tailscale https", &tailnet)] {
+    for (route, reader, proxied) in [
+        ("loopback", &stack.reader, false),
+        ("tailscale https", &tailnet, true),
+    ] {
         let page = reader
             .call("session_read_page", &page_request(&stack), Some(&ticket))
             .await
@@ -357,12 +368,16 @@ async fn a_160_workspace_ticket_reads_over_real_tailscale_serve() {
             .call("session_read_page", &page_request(&stack), Some(&over_cap))
             .await
             .unwrap_or_else(|error| panic!("{route} over-cap exchange: {error}"));
-        assert_eq!(
-            refused_page.structured(),
-            refused(),
-            "{route}: {}",
-            refused_page.body
-        );
+        if proxied {
+            assert_eq!(refused_page.status, 401, "{route}: {}", refused_page.body);
+        } else {
+            assert_eq!(
+                refused_page.structured(),
+                refused(),
+                "{route}: {}",
+                refused_page.body
+            );
+        }
     }
     stack.stop().await;
     assert_eq!(

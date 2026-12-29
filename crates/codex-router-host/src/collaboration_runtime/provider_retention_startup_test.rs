@@ -122,6 +122,8 @@ async fn exercise_host_retention(first_prune: FirstPrune) {
                 remote_access: None,
                 harness_accounts_v2: false,
                 provider_operation_retention_days: NonZeroU32::new(30),
+                own_program_policy:
+                    switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
             },
             vec![configured],
             Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

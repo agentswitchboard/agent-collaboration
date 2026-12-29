@@ -43,7 +43,10 @@ use crate::require_unowned_app_server_endpoint;
 mod collaboration_lifecycle;
 #[cfg(test)]
 mod host_restart_admission_tests;
+mod host_restart_executable;
+pub(crate) use host_restart_executable::select_verified_router_executable;
 mod lifecycle_convergence;
+#[cfg(test)]
 mod local_owner_proof_work;
 #[cfg(all(
     debug_assertions,
@@ -69,6 +72,7 @@ use retained_lifecycle::restart_lifecycle_classification;
 
 const OPERATOR_QUEUE_CAPACITY: usize = 8;
 const OPERATOR_CONNECTION_LIMIT: usize = 8;
+const OPERATOR_PRE_AUTH_CONNECTION_LIMIT: usize = 64;
 
 /// Managed-child launch projections retained by the lifecycle owner.
 pub struct ManagedChildLaunchPlans {
@@ -98,6 +102,7 @@ pub struct ManagedUpdateInputs {
     updater_command: Option<ChildCommandSpec>,
     replacement_command: Option<ChildCommandSpec>,
     pre_exec_telemetry: Option<Arc<dyn PreExecTelemetry>>,
+    clock: Option<Arc<dyn router_clock::RuntimeClock>>,
 }
 
 impl ManagedUpdateInputs {
@@ -109,7 +114,15 @@ impl ManagedUpdateInputs {
             updater_command: None,
             replacement_command: None,
             pre_exec_telemetry: None,
+            clock: None,
         }
+    }
+
+    /// Replaces the wall clock used for bounded restore retries in deterministic tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// Replaces production update bounds for deterministic fixtures.
@@ -141,10 +154,11 @@ impl ManagedUpdateInputs {
     }
 }
 
-/// Provider-specific bounded blocking work run only at the terminal exec edge.
+/// Provider-specific bounded blocking flush run before replacement verification and exec.
 pub trait PreExecTelemetry: Send + Sync + 'static {
-    /// Flushes and shuts down existing providers without exposing runtime authority.
-    fn flush_and_shutdown(&self);
+    /// Flushes buffered telemetry without shutting down providers so logging stays alive
+    /// if replacement verification fails.
+    fn flush(&self);
 }
 
 /// Normal foreground runtime terminal reason.
@@ -342,6 +356,12 @@ impl HostRuntime {
         progress: Option<HostProgressCallback<'_>>,
         stop_signals: &stop_signals::HostStopSignals,
     ) -> Result<HostExit, HostError> {
+        if config.own_program_policy().is_same_user_only() {
+            tracing::info!(
+                policy = config.own_program_policy().policy_summary(),
+                "local socket caller verification policy"
+            );
+        }
         let running_version = std::env::var("CODEX_ROUTER_DEBUG_RUNNING_VERSION")
             .ok()
             .filter(|_| cfg!(debug_assertions))
@@ -367,6 +387,19 @@ impl HostRuntime {
         )
         .await;
         let host_clock = Arc::new(router_clock::SystemRuntimeClock::new());
+        let restore_clock: Arc<dyn router_clock::RuntimeClock> = update_inputs
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&host_clock) as Arc<dyn router_clock::RuntimeClock>);
+        let mut last_good_router_executable = child_launch_plans
+            .router_command
+            .as_ref()
+            .and_then(|spec| std::fs::canonicalize(spec.executable()).ok())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|path| std::fs::canonicalize(path).ok())
+            });
         // mac-cutover/G11: one read run per Host start; positions survive link reconnects.
         let session_read_facts =
             crate::collaboration_runtime::session_read_composition::SessionReadHostFacts::mint(
@@ -451,6 +484,9 @@ impl HostRuntime {
             mpsc::channel::<request_admission::OperatorWork>(OPERATOR_QUEUE_CAPACITY);
         let mut connection_tasks = tokio::task::JoinSet::new();
         let connection_permits = Arc::new(Semaphore::new(OPERATOR_CONNECTION_LIMIT));
+        let pre_auth_permits = Arc::new(Semaphore::new(OPERATOR_PRE_AUTH_CONNECTION_LIMIT));
+        let operator_peer_tracker =
+            Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new());
         let mut accept_failure_reported = false;
         let mut app_server = Some(app_server);
         let mut recovery = None::<lifecycle_convergence::RecoveryFuture>;
@@ -459,6 +495,7 @@ impl HostRuntime {
         let mut active_router_restart = None::<request_admission::ActiveRouterRestart>;
         let mut active_update = None::<request_admission::ActiveUpdate>;
         let mut active_host_replacement = None::<request_admission::ActiveHostReplacement>;
+        let mut active_router_restore = None::<update_activation::ActiveRouterRestore>;
         let mut active_status = None::<request_admission::ActiveStatusObservation>;
         let mut pending_identity = None::<codex_native_integration::ExecutableIdentityTask>;
         let mut retained_updater = None::<ProcessGroupChild>;
@@ -498,6 +535,7 @@ impl HostRuntime {
                             error,
                             lifecycle_convergence::ShutdownContext {
                                 activation: &mut active_host_replacement,
+                                active_router_restore: &mut active_router_restore,
                                 active_update: &mut active_update,
                                 pending_identity: &mut pending_identity,
                                 retained_updater: &mut retained_updater,
@@ -536,6 +574,7 @@ impl HostRuntime {
                             };
                             return lifecycle_convergence::settle_failed_tailnet_exposure(error, lifecycle_convergence::ShutdownContext {
                                 activation: &mut active_host_replacement,
+                                active_router_restore: &mut active_router_restore,
                                 active_update: &mut active_update,
                                 pending_identity: &mut pending_identity,
                                 retained_updater: &mut retained_updater,
@@ -561,7 +600,7 @@ impl HostRuntime {
                         tracing::warn!(reason = "callerNotVerified", "Host declined operator connection");
                         continue;
                     }
-                    let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned() else {
+                    let Ok(pre_auth_permit) = Arc::clone(&pre_auth_permits).try_acquire_owned() else {
                         tracing::warn!(reason = "tooManyConnections", "Host declined operator connection");
                         continue;
                     };
@@ -570,7 +609,14 @@ impl HostRuntime {
                         stream,
                         operator_sender.clone(),
                         config.deadlines().operator_request(),
-                        permit,
+                        request_admission::OperatorConnectionAdmission {
+                            pre_auth_permit,
+                            connection_permits: Arc::clone(&connection_permits),
+                            own_program_policy: config.own_program_policy().clone(),
+                            peer_tracker: Arc::clone(&operator_peer_tracker),
+                            #[cfg(all(test, target_os = "macos"))]
+                            initial_peer_admitted: None,
+                        },
                     );
                 }
                 Some(work) = operator_receiver.recv() => {
@@ -585,6 +631,8 @@ impl HostRuntime {
                         mcp_listen_address: collaboration.as_ref().and_then(|owner| owner.mcp_listen_address()),
                         child_launch_plans: &child_launch_plans,
                         update_inputs: &update_inputs,
+                        last_good_router_executable: last_good_router_executable.clone(),
+                        active_router_restore_active: active_router_restore.is_some(),
                         active_app_server_restart: &mut active_restart,
                         active_router_restart: &mut active_router_restart,
                         active_update: &mut active_update,
@@ -593,7 +641,6 @@ impl HostRuntime {
                         update_drain_active,
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
                         local_owner_proofs: &local_owner_proofs,
-                        clock: Arc::clone(&host_clock) as Arc<dyn router_clock::RuntimeClock>,
                         rex_binding:collaboration.as_ref().and_then(|owner|owner.rex_binding()),
                         interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
                         connection_tasks: &mut connection_tasks,
@@ -665,6 +712,11 @@ impl HostRuntime {
                         continue;
                     };
                     router_child = router_restart_completion.child;
+                    if router_restart_completion.succeeded
+                        && let Some(verified) = router_restart_completion.verified_executable
+                    {
+                        last_good_router_executable = Some(verified);
+                    }
                     let classification = if router_restart_completion.succeeded {
                         request_admission::send_progress(&active.response, crate::HostProgress::RouterReady);
                         state.router = RouterCondition::OwnedReachable;
@@ -723,11 +775,30 @@ impl HostRuntime {
                         completion: activation_completion,
                         active,
                         state: &mut state,
+                        config: &config,
+                        child_launch_plans: &child_launch_plans,
+                        host_clock: Arc::clone(&host_clock),
+                        restore_clock: Arc::clone(&restore_clock),
+                        last_good_router_executable: &mut last_good_router_executable,
+                        active_router_restore: &mut active_router_restore,
+                        collaboration: &mut collaboration,
                         app_server: &mut app_server,
                         router: &mut router_child,
                         update_inputs: &update_inputs,
                         instance: &instance,
                     }).await?;
+                }
+                restore_outcome = lifecycle_convergence::wait_for_router_restore(&mut active_router_restore), if active_router_restore.is_some() && !stop_signals.stop_requested.is_cancelled() => {
+                    let Some(active) = active_router_restore.take() else {
+                        continue;
+                    };
+                    update_activation::finish_router_restore(
+                        active,
+                        restore_outcome,
+                        &mut state,
+                        &mut router_child,
+                        &mut last_good_router_executable,
+                    );
                 }
                 identity_result = lifecycle_convergence::wait_for_pending_identity(&mut pending_identity), if pending_identity.is_some() => {
                     let _identity_result = identity_result;
@@ -866,6 +937,7 @@ impl HostRuntime {
                     state.phase = HostPhase::Stopping;
                     lifecycle_convergence::settle_for_shutdown(lifecycle_convergence::ShutdownContext {
                         activation: &mut active_host_replacement,
+                        active_router_restore: &mut active_router_restore,
                         active_update: &mut active_update,
                         pending_identity: &mut pending_identity,
                         retained_updater: &mut retained_updater,

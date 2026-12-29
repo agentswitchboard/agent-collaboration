@@ -1,5 +1,22 @@
 # Release Notes
 
+## 0.1.280
+
+**Local sockets check their caller**
+
+- **The Router's local sockets answer only its own signed programs.** Commands of the installed programs work as before, without a setting, also when an upgrade replaces a program while it runs. Another program is told why it is refused, where the socket has room for an answer.
+- On the address that other devices reach, a request needs a valid ticket of a person.
+- **`codex --remote` started by hand onto the socket of a Claude or Cursor session no longer connects.**
+- **Commands that somebody built without our signature are refused on macOS,** also by a Router built the same way. Debug builds signed as in `AGENTS.md` work with a debug Router.
+
+**Restarts**
+
+- `host restart` and `host router restart` start only a signed `codex-router`. The file is checked before anything stops and again right before the start.
+- If the new file is refused, the Router that ran before comes back and goes on writing its log. If no signed file is there, for instance in the middle of an upgrade, it tries again for 30 seconds. After that the message names the command that brings it back.
+- `host restart`, `host router restart` and `host stop` show the reason of a refusal at once. An older command line may still say "Broken pipe" or wait 40 seconds.
+
+**Known limits:** on Linux the check is "same user", as before. While the Codex app-server comes back after a refused restart, `host status` can answer up to about 20 seconds late.
+
 ## 0.1.279
 
 **Codex sessions can ask**

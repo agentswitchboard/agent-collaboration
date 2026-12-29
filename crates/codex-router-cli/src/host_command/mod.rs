@@ -252,7 +252,7 @@ pub(crate) async fn run_host_command<W: Write + Send>(
     stdout: &mut W,
     command: HostCommand,
     context: &CliContext,
-    telemetry: Option<crate::telemetry::TelemetryShutdownHandle>,
+    telemetry: Option<crate::telemetry::TelemetryFlushHandle>,
 ) -> Result<(), HostCommandError> {
     if context
         .env_var("CODEX_ROUTER_DEBUG_RUNNING_VERSION")

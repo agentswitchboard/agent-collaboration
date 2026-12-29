@@ -92,7 +92,8 @@ async fn held_first_start_cannot_overwrite_overlapping_same_cwd_and_read_does_no
         super::test_support::model_catalog(tokio::sync::watch::channel(models).1),
     ));
     let path = root.path().join("native.sock");
-    let listener = RouterSessionAppServerListener::bind(&path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let serving = tokio::spawn(listener.run(shutdown.clone()));
     let (mut client, _) =

@@ -20,6 +20,41 @@ pub(super) async fn start_router(
     clock: &dyn RuntimeClock,
     #[cfg(test)] first_retry: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(RouterCondition, Option<RouterChild>), HostError> {
+    start_router_with_executable(
+        config,
+        router_command.map(|command| (command, command.executable())),
+        clock,
+        #[cfg(test)]
+        first_retry,
+    )
+    .await
+}
+
+/// Starts a Router child strictly from a [`VerifiedRouterExecutable`] produced by
+/// `select_verified_router_executable`. Used on recovery/restore paths so no unchecked
+/// path can ever be spawned.
+pub(super) async fn start_verified_router(
+    config: &HostConfig,
+    router_command: &ChildCommandSpec,
+    verified: &super::host_restart_executable::VerifiedRouterExecutable,
+    clock: &dyn RuntimeClock,
+) -> Result<(RouterCondition, Option<RouterChild>), HostError> {
+    start_router_with_executable(
+        config,
+        Some((router_command, verified.launch_path())),
+        clock,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+async fn start_router_with_executable(
+    config: &HostConfig,
+    router_launch: Option<(&ChildCommandSpec, &Path)>,
+    clock: &dyn RuntimeClock,
+    #[cfg(test)] first_retry: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(RouterCondition, Option<RouterChild>), HostError> {
     let started_at = clock.monotonic_now();
     match probe_router_with_clock(
         config.router_endpoint(),
@@ -35,14 +70,14 @@ pub(super) async fn start_router(
         RouterProbeResult::AuthenticationRequired => Err(HostError::RouterAuthenticationRequired),
         RouterProbeResult::Incompatible => Err(HostError::RouterIncompatible),
         RouterProbeResult::Unavailable => {
-            let command = router_command.ok_or(HostError::RouterUnavailable)?;
+            let (command, launch_path) = router_launch.ok_or(HostError::RouterUnavailable)?;
             let secret_root = config
                 .coordination_paths()
                 .router_secret_root()
                 .ok_or(HostError::RouterSecretRootUnavailable)?;
             provision_local_router_token(&secret_root)?;
             crate::router_credential_migration::migrate_before_router_spawn(&secret_root).await;
-            let mut command = command.command();
+            let mut command = command.command_for_executable(launch_path);
             let mut child = RouterChild::spawn(&mut command)?;
             #[cfg(debug_assertions)]
             let readiness_started = clock.monotonic_now();

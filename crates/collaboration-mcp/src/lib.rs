@@ -66,8 +66,10 @@ mod provider_stdio_diagnostic_http_tests;
 mod proxy_authority;
 #[cfg(test)]
 mod proxy_authority_tests;
+mod readiness_proof;
 #[cfg(test)]
 mod ticket_header_budget_http_tests;
 #[cfg(test)]
 mod unix_origin_tests;
 pub use proxy_authority::ProxyAuthority;
+pub use readiness_proof::{READINESS_PROOF_HEADER, ReadinessProof};

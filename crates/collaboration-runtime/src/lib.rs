@@ -7,8 +7,10 @@ pub use native_channel_relay::{
 };
 mod native_generation_gate;
 pub use native_generation_gate::{NativeAdmission, NativeGenerationGate};
+mod local_peer_gate;
 mod native_relay_listener;
 mod private_socket_listener;
+pub use local_peer_gate::verify_unix_socket_peer;
 pub use native_relay_listener::NativeRelayListener;
 pub use private_socket_listener::{OwnerOnlySocket, SocketCleanup};
 mod codex_conversation_operation_recorder;
@@ -47,6 +49,7 @@ use collaboration_contracts::{
 pub use router_session_app_server::{
     AppServerConnectionError, RouterSessionAppServerContext, RouterSessionAppServerListener,
     serve_router_session_app_server_connection,
+    serve_router_session_app_server_connection_with_policy,
 };
 mod session_delivery_router;
 pub use provider_acp_session_route::ProviderAcpSessionRoute;

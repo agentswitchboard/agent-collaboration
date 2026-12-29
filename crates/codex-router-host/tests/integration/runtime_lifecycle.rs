@@ -121,7 +121,8 @@ async fn runtime_recovery_restart_is_bounded_and_idle_is_event_driven()
     .with_collaboration_directory(
         collaboration_directory.clone(),
         collaboration_directory.clone(),
-    );
+    )
+    .with_own_program_policy(crate::operator_client::test_own_program_policy());
     let child_launch_plans = ManagedChildLaunchPlans::new(None, app_server);
 
     let runtime = tokio::spawn(HostRuntime::run(

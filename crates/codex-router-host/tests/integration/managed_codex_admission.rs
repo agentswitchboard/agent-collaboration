@@ -14,17 +14,21 @@ async fn unavailable_provider_store_refuses_codex_creates_on_control_and_raw_acp
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let store = root.path().join("provider-operations.sqlite");
     std::fs::create_dir(&store).unwrap();
-    let runtime = CollaborationRuntime::start(CollaborationRuntimeInputs {
-        directory: root.path().to_owned(),
-        codex_home: root.path().to_owned(),
-        backend_socket: root.path().join("backend.sock"),
-        mcp_bind: ([127, 0, 0, 1], 0).into(),
-        mcp_stdio_bridge: None,
-        native_schema: None,
-        peer_registry_directory: None,
-        remote_control_server_name: None,
-        owner_human_id: None,
-    })
+    let runtime = CollaborationRuntime::start_with_external_providers_and_policy(
+        CollaborationRuntimeInputs {
+            directory: root.path().to_owned(),
+            codex_home: root.path().to_owned(),
+            backend_socket: root.path().join("backend.sock"),
+            mcp_bind: ([127, 0, 0, 1], 0).into(),
+            mcp_stdio_bridge: None,
+            native_schema: None,
+            peer_registry_directory: None,
+            remote_control_server_name: None,
+            owner_human_id: None,
+        },
+        Vec::new(),
+        crate::operator_client::test_own_program_policy(),
+    )
     .await
     .unwrap();
     assert!(store.is_dir());

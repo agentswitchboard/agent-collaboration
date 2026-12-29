@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 router-clock.workspace = true
+switchboard-local-peer-auth.workspace = true
 collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
 runtime-primitives = { workspace = true, features = ["tokio"] }
 collaboration-mail-protocol = { path = "../collaboration-mail-protocol", version = "0.1.93" }

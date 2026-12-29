@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -38,6 +37,24 @@ use host_replacement_cleanup::terminate_logged_fixture_processes;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn pinned_router_policy()
+-> Result<switchboard_local_peer_auth::OwnProgramPolicy, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        )
+        .map_err(|_| std::io::Error::other("signed test binary identity unavailable"))?;
+        Ok(switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(
+            vec![pin],
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(switchboard_local_peer_auth::OwnProgramPolicy::for_current_build())
+    }
+}
+
 #[tokio::test]
 async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -49,10 +66,6 @@ async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes(
     let app_server_log = directory.path().join("app-server.log");
     std::fs::write(&router_log, b"")?;
     std::fs::write(&app_server_log, b"")?;
-    let invalid_executable = directory.path().join("invalid-codex-router");
-    std::fs::write(&invalid_executable, b"#!/missing/interpreter\n")?;
-    std::fs::set_permissions(&invalid_executable, std::fs::Permissions::from_mode(0o700))?;
-
     let current_executable = std::env::current_exe()?;
     let app_server_socket = directory.path().join("app.sock");
     let identity = codex_native_integration::executable_identity(&current_executable).await?;
@@ -72,7 +85,7 @@ async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes(
         identity,
         "1.2.3".to_owned(),
     );
-    let router_command = ChildCommandSpec::new(current_executable)
+    let router_command = ChildCommandSpec::new(current_executable.clone())
         .with_arguments([
             "--exact",
             &crate::child_test_selector(
@@ -99,7 +112,8 @@ async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes(
             app_server_socket,
             managed_executable: directory.path().join("unused-managed-codex"),
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(pinned_router_policy()?),
         ManagedChildLaunchPlans::new(Some(router_command), app_server),
         ManagedUpdateInputs::production().with_replacement_command(ChildCommandSpec::new(
             PathBuf::from("/configured/old/codex-router"),
@@ -121,7 +135,7 @@ async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes(
         let router_process_id = wait_for_router_signal(&router_log, false).await?;
         let app_server_process_id = wait_for_process_id(&app_server_log).await?;
         let first_socket = coordination_paths.operator_socket().to_owned();
-        let first_executable = invalid_executable.clone();
+        let first_executable = current_executable.clone();
         let first_restart = tokio::spawn(async move {
             send_operator_request(
                 &first_socket,
@@ -143,7 +157,7 @@ async fn retained_router_teardown_failure_keeps_restart_busy_and_never_executes(
         let overlapping_restart = send_operator_request(
             coordination_paths.operator_socket(),
             OperatorRequest::RestartHost {
-                executable: invalid_executable,
+                executable: current_executable,
             },
             Duration::from_secs(2),
         )
@@ -197,9 +211,6 @@ async fn signal_owns_shutdown_while_host_replacement_teardown_is_retained()
     let app_server_socket = directory.path().join("app.sock");
     std::fs::write(&router_log, b"")?;
     std::fs::write(&app_server_log, b"")?;
-    let invalid_executable = directory.path().join("invalid-codex-router");
-    std::fs::write(&invalid_executable, b"#!/missing/interpreter\n")?;
-    std::fs::set_permissions(&invalid_executable, std::fs::Permissions::from_mode(0o700))?;
     let current_executable = std::env::current_exe()?;
     let mut host_process = tokio::process::Command::new(&current_executable);
     host_process
@@ -246,11 +257,12 @@ async fn signal_owns_shutdown_while_host_replacement_teardown_is_retained()
         let router_process_id = wait_for_router_signal(&router_log, false).await?;
         let app_server_process_id = wait_for_process_id(&app_server_log).await?;
         let restart_socket = coordination_paths.operator_socket().to_owned();
+        let restart_executable = current_executable.clone();
         let restart_task = tokio::spawn(async move {
             send_operator_request(
                 &restart_socket,
                 OperatorRequest::RestartHost {
-                    executable: invalid_executable,
+                    executable: restart_executable,
                 },
                 Duration::from_secs(20),
             )
@@ -361,7 +373,8 @@ async fn host_replacement_signal_child_entrypoint() -> Result<(), Box<dyn std::e
             app_server_socket,
             managed_executable: PathBuf::from("/unused/managed-codex"),
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(pinned_router_policy()?),
         ManagedChildLaunchPlans::new(Some(router_command), app_server),
         ManagedUpdateInputs::production().with_replacement_command(ChildCommandSpec::new(
             PathBuf::from("/configured/old/codex-router"),
