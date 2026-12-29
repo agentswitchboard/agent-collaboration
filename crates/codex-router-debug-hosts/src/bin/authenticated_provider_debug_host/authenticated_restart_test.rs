@@ -70,8 +70,10 @@ async fn run_lifetime(
     };
     let central = LocalCentral::start(&options.run, clock.clone()).await?;
     let (binding, _) = launch_provider(options)?;
-    let (runtime, context) =
-        Box::pin(start_runtime(options, &central, clock, binding, previous)).await?;
+    let (runtime, context) = Box::pin(start_runtime(
+        options, &central, clock, binding, None, previous,
+    ))
+    .await?;
     context.publish()?;
     let manifest: ServiceManifest = serde_json::from_reader(std::fs::File::open(
         options.run.join("agent-communication/service.json"),
@@ -184,7 +186,10 @@ async fn authenticated_create_and_child_load_survive_central_and_host_restart() 
     let mut options = LaunchOptions {
         mode: LaunchMode::Fresh,
         admit_directory: None,
-        provider: ProviderCommand {
+        claude: None,
+        antigravity: None,
+        codex_executable: None,
+        cursor: Some(ProviderCommand {
             executable: node_test_fixture::node_executable()?,
             arguments: vec![
                 node_test_fixture::fixture_program("permission-mode-agent.ts")
@@ -195,7 +200,7 @@ async fn authenticated_create_and_child_load_survive_central_and_host_restart() 
                 "no-directories".into(),
                 "advertise-restore".into(),
             ],
-        },
+        }),
         run,
         proxy: None,
     };

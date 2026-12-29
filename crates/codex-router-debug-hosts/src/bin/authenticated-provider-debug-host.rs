@@ -34,21 +34,42 @@ fn main() -> HostResult<()> {
 }
 fn launch_provider(
     options: &LaunchOptions,
-) -> HostResult<(ExternalProviderLaunchBinding, Option<Child>)> {
-    let command = &options.provider;
-    let Some(proxy) = &options.proxy else {
-        return Ok((
+) -> HostResult<(Vec<ExternalProviderStartup>, Option<Child>)> {
+    let mut providers = Vec::new();
+    let mut child = None;
+    if let Some(command) = &options.claude {
+        let mut binding = ExternalProviderLaunchBinding::claude(
+            command.executable.clone(),
+            command.arguments.clone(),
+        )?;
+        if let Some(proxy) = &options.proxy {
+            child = Some(launch_proxy(options, proxy, &mut binding)?);
+        }
+        providers.push(ExternalProviderStartup::Launch(binding));
+    }
+    if let Some(command) = &options.antigravity {
+        providers.push(ExternalProviderStartup::Launch(
+            ExternalProviderLaunchBinding::antigravity(
+                command.executable.clone(),
+                command.arguments.clone(),
+            )?,
+        ));
+    }
+    if let Some(command) = &options.cursor {
+        providers.push(ExternalProviderStartup::Launch(
             ExternalProviderLaunchBinding::cursor(
                 command.executable.clone(),
                 command.arguments.clone(),
             )?,
-            None,
         ));
-    };
-    let mut binding = ExternalProviderLaunchBinding::claude(
-        command.executable.clone(),
-        command.arguments.clone(),
-    )?;
+    }
+    Ok((providers, child))
+}
+fn launch_proxy(
+    options: &LaunchOptions,
+    proxy: &launch_options::ClaudeProxy,
+    binding: &mut ExternalProviderLaunchBinding,
+) -> HostResult<Child> {
     let secrets = proxy.root.join("secrets");
     let token = FileSecretStore::open_read_only(secrets.clone())?
         .read_secret(&SecretKey::new("local_router_token")?)?;
@@ -86,13 +107,70 @@ fn launch_provider(
         .stdout(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
-    Ok((binding, Some(child)))
+    Ok(child)
 }
+async fn start_codex(
+    options: &LaunchOptions,
+    clock: &dyn RuntimeClock,
+    child: &mut Option<Child>,
+) -> HostResult<Option<Arc<codex_native_integration::NativeSchemaExport>>> {
+    use std::os::unix::fs::FileTypeExt;
+    let Some(executable) = &options.codex_executable else {
+        return Ok(None);
+    };
+    let socket = options.run.join("codex-native.sock");
+    if options.mode == LaunchMode::Resume && socket.try_exists()? {
+        if !socket.symlink_metadata()?.file_type().is_socket()
+            || tokio::net::UnixStream::connect(&socket).await.is_ok()
+        {
+            return Err("expected a stale Codex socket".into());
+        }
+        std::fs::remove_file(&socket)?;
+    }
+    let identity = codex_native_integration::executable_identity(executable).await?;
+    let output = options
+        .run
+        .join("codex-schema")
+        .join(String::from(collaboration_runtime::new_service_uuid()?));
+    let export = codex_native_integration::NativeSchemaExport::generate(&identity, &output).await?;
+    let process = child.insert(
+        Command::new(identity.canonical_path())
+            .args(["app-server", "--listen"])
+            .arg(format!("unix://{}", socket.display()))
+            .env("CODEX_HOME", options.run.join("codex-home"))
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?,
+    );
+    let ready = async {
+        loop {
+            if process.try_wait()?.is_some() {
+                return Err(std::io::Error::other("Codex exited during startup"));
+            }
+            match tokio::net::UnixStream::connect(&socket).await {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    clock.sleep_for(Duration::from_millis(50)).await
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    router_clock::timeout(clock, Duration::from_secs(15), ready).await??;
+    Ok(Some(Arc::new(export)))
+}
+
 async fn start_runtime(
     options: &LaunchOptions,
     central: &LocalCentral,
     clock: Arc<dyn RuntimeClock>,
-    provider: ExternalProviderLaunchBinding,
+    providers: Vec<ExternalProviderStartup>,
+    export: Option<Arc<codex_native_integration::NativeSchemaExport>>,
     previous: Option<host_context::Enrollment>,
 ) -> HostResult<(CollaborationRuntime, host_context::HostContext)> {
     let custody = fixture_keychain::session_custody(&options.run, options.mode)?;
@@ -109,25 +187,44 @@ async fn start_runtime(
     };
     let inputs = CollaborationRuntimeInputs {
         directory: options.run.join("agent-communication"),
-        codex_home: options.run.join("empty-codex-catalog"),
+        codex_home: options.run.join(if export.is_some() {
+            "codex-home"
+        } else {
+            "empty-codex-catalog"
+        }),
         peer_registry_directory: Some(options.run.join("peer-registry")),
-        backend_socket: options.run.join("unused-native.sock"),
+        backend_socket: options.run.join(if export.is_some() {
+            "codex-native.sock"
+        } else {
+            "unused-native.sock"
+        }),
         mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         mcp_stdio_bridge: None,
         owner_human_id: None,
-        native_schema: None,
+        native_schema: export.clone(),
         remote_control_server_name: None,
     };
     let mut runtime = Box::pin(
         CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
             inputs,
-            vec![ExternalProviderStartup::Launch(provider)],
+            providers,
             start,
             clock.clone(),
         ),
     )
     .await?;
     let admission = async {
+        if let Some(export) = export {
+            runtime
+                .backend_ready(
+                    clock.utc_now().to_rfc3339().try_into()?,
+                    Some(codex_router_host::BackendSchemaEvidence {
+                        running_executable: export.executable(),
+                        export: &export,
+                    }),
+                )
+                .await?;
+        }
         runtime.configure_provider_operation_retention(None).await?;
         central.admit_parent(options, &runtime, &record).await
     };
@@ -172,17 +269,20 @@ async fn serve(options: LaunchOptions) -> HostResult<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let central = LocalCentral::start(&options.run, clock.clone()).await?;
     let mut proxy = None;
+    let mut codex = None;
     let result: HostResult<()> = async {
-        let (binding, child) = launch_provider(&options)?;
+        let export=start_codex(&options,clock.as_ref(),&mut codex).await?;
+let (binding, child) = launch_provider(&options)?;
         proxy = child;
         let (mut runtime, context) =
-            Box::pin(start_runtime(&options, &central, clock, binding, previous)).await?;
+            Box::pin(start_runtime(&options, &central, clock, binding, export, previous)).await?;
         let stopped: HostResult<()> = async {
             context.publish()?;
             tokio::select! {
                 result = tokio::signal::ctrl_c() => result?,
                 _signal = terminate.recv() => {},
                 _failure = runtime.listener_failure() => {},
+status=async {match &mut codex{Some(child)=>child.wait().await,None=>std::future::pending().await}}=>return Err(format!("Codex exited: {:?}",status?).into()),
                 status = async {
                     match &mut proxy {
                         Some(child) => child.wait().await,
@@ -197,7 +297,15 @@ async fn serve(options: LaunchOptions) -> HostResult<()> {
         stopped
     }
     .await;
-    let reaped = if let Some(mut child) = proxy {
+    let codex_reaped = reap_child(codex).await;
+    let reaped = reap_child(proxy).await;
+    central.close().await?;
+    codex_reaped?;
+    reaped?;
+    result
+}
+async fn reap_child(child: Option<Child>) -> std::io::Result<()> {
+    if let Some(mut child) = child {
         if child.try_wait()?.is_none() {
             child.kill().await
         } else {
@@ -205,8 +313,5 @@ async fn serve(options: LaunchOptions) -> HostResult<()> {
         }
     } else {
         Ok(())
-    };
-    central.close().await?;
-    reaped?;
-    result
+    }
 }

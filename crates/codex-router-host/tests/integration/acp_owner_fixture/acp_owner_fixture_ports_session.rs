@@ -25,7 +25,8 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
         _caller_wakes: &mut switchboard_harness_controller::session_owner_task::OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         match effect {
-            OwnerEffect::RecordDeliveryEvidence(_) => Err(OwnerTaskError::ExecutorStopped),
+            OwnerEffect::RecordProviderSessionReset { .. }
+            | OwnerEffect::RecordDeliveryEvidence(_) => Err(OwnerTaskError::ExecutorStopped),
             OwnerEffect::Wire(SessionWireRequest::Create { operation }) => {
                 Ok(Some(OwnerEvent::Create(CreateProgress::ProviderId {
                     operation,

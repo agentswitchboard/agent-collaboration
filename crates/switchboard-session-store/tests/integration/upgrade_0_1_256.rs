@@ -33,6 +33,9 @@ const ENDED_REVOKED: &str =
     r#"{"state":"ended","cause":{"kind":"revoked"},"time":"2026-12-23T12:00:00.000Z"}"#;
 
 async fn write_released_rows(path: &Path) -> TestResult<Vec<i64>> {
+    write_rows_at(path, 202612230001).await
+}
+async fn write_rows_at(path: &Path, version: i64) -> TestResult<Vec<i64>> {
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(path)
@@ -45,7 +48,7 @@ async fn write_released_rows(path: &Path) -> TestResult<Vec<i64>> {
         migrations: Cow::Owned(
             sqlx::migrate!("./migrations")
                 .iter()
-                .filter(|m| m.version <= 202612230001)
+                .filter(|m| m.version <= version)
                 .cloned()
                 .collect(),
         ),
@@ -330,4 +333,50 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
     assert_eq!((history.target, history.generation), (parent, generation));
     reopened.close().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn filled_store_preserves_outer_session_and_round_trips_latest_inner_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    let versions = write_rows_at(&path, 20261228000002).await.unwrap();
+    assert_eq!(versions.last(), Some(&20261228000002));
+    let outer = target("legacy").unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let record = store.session_record(&outer).await.unwrap().unwrap();
+    assert_eq!(record.resume.requested_mode.as_deref(), Some("default"));
+    assert!(record.resume.provider_resume_session_id.is_none());
+    for id in ["one", "two"] {
+        store
+            .record_provider_resume_session_id(&outer, &id.to_owned().try_into().unwrap(), 1)
+            .await
+            .unwrap();
+    }
+    store.record_session(&record).await.unwrap();
+    drop(store);
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let saved = store.session_record(&outer).await.unwrap().unwrap();
+    assert_eq!(saved.target, outer);
+    assert_eq!(
+        saved
+            .resume
+            .provider_resume_session_id
+            .map(String::from)
+            .as_deref(),
+        Some("two")
+    );
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    for bad in ["", "a\0b"] {
+        sqlx::query("UPDATE provider_session_records SET provider_resume_session_id=? WHERE target_session_id='legacy'").bind(bad).execute(&mut db).await.unwrap();
+        assert!(matches!(
+            store.session_record(&outer).await,
+            Err(ProviderOperationStoreError::InvalidRecord)
+        ));
+        let rows = store.list_sessions(&outer.endpoint).await.unwrap();
+        assert!(!rows.iter().any(|r| r.target == outer));
+        let good = target("registered").unwrap();
+        assert!(rows.iter().any(|r| r.target == good));
+    }
 }

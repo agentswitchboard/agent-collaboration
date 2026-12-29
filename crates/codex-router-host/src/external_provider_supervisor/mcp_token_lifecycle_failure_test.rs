@@ -54,7 +54,7 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
         },
     ])
     .expect("capabilities");
-    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+    let http_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
         .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
             executable: "/usr/local/bin/codex-router".into(),
             arguments: vec!["mcp-stdio-bridge".to_owned()],
@@ -63,9 +63,9 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     // Part A: Create fails with a retained session (invalid requested mode) -> pending token MUST be revoked immediately.
     let create_capture = root.path().join("fail-create.jsonl");
     let runtime_create = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&create_capture, false, "fail-create"),
+        peer_launch_with_behavior(&create_capture, true, "fail-create"),
         ProviderModelPicker::Standard,
-        vec![stdio_server.clone()],
+        vec![http_server.clone()],
         hub.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -115,20 +115,16 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     )
     .expect("json");
     let create_token = create_entry["token"].as_str().expect("captured token");
-    let create_file = std::path::PathBuf::from(create_entry["tokenFile"].as_str().expect("file"));
     assert_eq!(
         tokens_create.authenticate(create_token),
         McpTokenAuthOutcome::Rejected,
         "failed create with retained session must NOT bind its Hop 1 token"
     );
-    assert!(
-        !create_file.exists(),
-        "failed create must unlink its 0600 stdio token file immediately"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
     sup_create.shutdown().await.expect("shutdown create sup");
 
     // Part B: Seed a persisted session, restart supervisor, then fail `session/load` on the peer ->
-    // freshly minted restore token MUST be revoked and its 0600 file unlinked immediately.
+    // freshly minted restore token MUST be revoked immediately.
     let store_load = Arc::new(Mutex::new(
         ProviderOperationStore::open(&root.path().join("ops-load.sqlite"))
             .await
@@ -140,9 +136,9 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     ));
     let seed_capture = root.path().join("seed-load.jsonl");
     let runtime_seed = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&seed_capture, false, "fail-load"),
+        peer_launch_with_behavior(&seed_capture, true, "fail-load"),
         ProviderModelPicker::Standard,
-        vec![stdio_server.clone()],
+        vec![http_server.clone()],
         hub_load.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -191,9 +187,9 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     ));
     let load_capture = root.path().join("fail-load.jsonl");
     let runtime_load = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&load_capture, false, "fail-load"),
+        peer_launch_with_behavior(&load_capture, true, "fail-load"),
         ProviderModelPicker::Standard,
-        vec![stdio_server],
+        vec![http_server],
         hub_after_restart.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -203,8 +199,9 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     )
     .await
     .expect("initialize fail-load runtime");
-    let tokens_load =
-        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let tokens_load = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("token registry"),
+    );
     let sup_load = ExternalProviderSupervisor::new_with_mcp_tokens(
         vec![runtime_load.into_binding(identity.clone())],
         store_load,
@@ -256,16 +253,12 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     let load_token = load_entry["token"]
         .as_str()
         .expect("captured restore token");
-    let load_file = std::path::PathBuf::from(load_entry["tokenFile"].as_str().expect("file"));
     assert_eq!(
         tokens_load.authenticate(load_token),
         McpTokenAuthOutcome::Rejected,
         "restore failure must immediately revoke its freshly minted Hop 1 token"
     );
-    assert!(
-        !load_file.exists(),
-        "restore failure must immediately unlink its 0600 stdio token file"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
     sup_load.shutdown().await.expect("shutdown load sup");
 }
 
@@ -291,7 +284,7 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
         },
     ])
     .expect("capabilities");
-    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+    let http_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
         .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
             executable: "/usr/local/bin/codex-router".into(),
             arguments: vec!["mcp-stdio-bridge".to_owned()],
@@ -308,9 +301,9 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
     ));
     let seed_capture = root.path().join("seed-activation.jsonl");
     let runtime_seed = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&seed_capture, false, "fail-restore-activation"),
+        peer_launch_with_behavior(&seed_capture, true, "fail-restore-activation"),
         ProviderModelPicker::Standard,
-        vec![stdio_server.clone()],
+        vec![http_server.clone()],
         hub_seed.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -352,16 +345,16 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
     sup_seed.shutdown().await.expect("shutdown seed sup");
 
     // Restart supervisor: wire `session/load` SUCCEEDS, then Router's post-load activation
-    // fails because `acceptEdits` is no longer advertised -> Hop 1 token & 0600 file MUST be revoked!
+    // fails because `acceptEdits` is no longer advertised -> Hop 1 token MUST be revoked!
     let hub_load = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
         clock.clone(),
         crate::provider_test_support::registration_scope(store.clone()),
     ));
     let load_capture = root.path().join("load-activation.jsonl");
     let runtime_load = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&load_capture, false, "fail-restore-activation"),
+        peer_launch_with_behavior(&load_capture, true, "fail-restore-activation"),
         ProviderModelPicker::Standard,
-        vec![stdio_server],
+        vec![http_server],
         hub_load.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -372,8 +365,9 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
     .await
     .expect("initialize load runtime");
     runtime_load.preparation_fixture.fault_restore();
-    let tokens_load =
-        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let tokens_load = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("token registry"),
+    );
     let sup_load = ExternalProviderSupervisor::new_with_mcp_tokens(
         vec![runtime_load.into_binding(identity.clone())],
         store,
@@ -425,16 +419,12 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
     let load_token = load_entry["token"]
         .as_str()
         .expect("captured restore token");
-    let load_file = std::path::PathBuf::from(load_entry["tokenFile"].as_str().expect("file"));
     assert_eq!(
         tokens_load.authenticate(load_token),
         McpTokenAuthOutcome::Rejected,
         "post-wire restore activation failure must immediately revoke Hop 1 token"
     );
-    assert!(
-        !load_file.exists(),
-        "post-wire restore activation failure must immediately unlink 0600 stdio token file"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
     sup_load.shutdown().await.expect("shutdown load sup");
 }
 
@@ -469,16 +459,16 @@ async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_wit
         },
     ])
     .expect("capabilities");
-    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+    let http_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
         .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
             executable: "/usr/local/bin/codex-router".into(),
             arguments: vec!["mcp-stdio-bridge".to_owned()],
         });
     let capture = root.path().join("crash-initial.jsonl");
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&capture, false, "crash-on-prompt"),
+        peer_launch_with_behavior(&capture, true, "crash-on-prompt"),
         ProviderModelPicker::Standard,
-        vec![stdio_server],
+        vec![http_server],
         hub.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -488,8 +478,9 @@ async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_wit
     )
     .await
     .expect("initialize runtime");
-    let tokens =
-        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let tokens = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("token registry"),
+    );
     let sup = ExternalProviderSupervisor::new_with_mcp_tokens(
         vec![runtime.into_binding(identity.clone())],
         store,
@@ -528,12 +519,11 @@ async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_wit
     )
     .expect("json");
     let initial_token = entry["token"].as_str().expect("captured token");
-    let initial_file = std::path::PathBuf::from(entry["tokenFile"].as_str().expect("file"));
     assert_eq!(
         tokens.authenticate(initial_token),
         McpTokenAuthOutcome::Authenticated(target.clone())
     );
-    assert!(initial_file.exists());
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
     // Crash the ACP subprocess on prompt -> initial created generation retires WITHOUT close()!
     let op_prompt =
@@ -567,9 +557,6 @@ async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_wit
         McpTokenAuthOutcome::Rejected,
         "retiring initial created run must immediately revoke initial Hop 1 token"
     );
-    assert!(
-        !initial_file.exists(),
-        "retiring initial created run must immediately unlink initial 0600 stdio token file"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
     sup.shutdown().await.expect("shutdown sup");
 }

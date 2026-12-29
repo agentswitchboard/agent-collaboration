@@ -193,7 +193,7 @@ pub struct CollaborationRuntime {
     #[cfg(any(test, feature = "runtime-test-support"))]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
-    mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
+    codex_bearers: std::sync::Arc<collaboration_service::CodexSessionBearerCustody>,
     /// Admits directly opened interactive chats (`codex-router session admit`).
     interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,

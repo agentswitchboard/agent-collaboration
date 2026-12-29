@@ -27,26 +27,19 @@ pub enum OpenAttempt {
 #[derive(Clone, Eq, PartialEq)]
 pub struct McpSessionAuth {
     bearer_token: String,
-    stdio_token_file: Option<PathBuf>,
 }
 
 impl McpSessionAuth {
     #[must_use]
-    pub fn new(bearer_token: impl Into<String>, stdio_token_file: Option<PathBuf>) -> Self {
+    pub fn new(bearer_token: impl Into<String>) -> Self {
         Self {
             bearer_token: bearer_token.into(),
-            stdio_token_file,
         }
     }
 
     #[must_use]
     pub fn bearer_token(&self) -> &str {
         self.bearer_token.as_str()
-    }
-
-    #[must_use]
-    pub fn stdio_token_file(&self) -> Option<&std::path::Path> {
-        self.stdio_token_file.as_deref()
     }
 }
 
@@ -62,7 +55,6 @@ impl std::fmt::Debug for McpSessionAuth {
         formatter
             .debug_struct("McpSessionAuth")
             .field("bearer_token", &"[REDACTED]")
-            .field("stdio_token_file", &self.stdio_token_file)
             .finish()
     }
 }

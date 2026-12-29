@@ -98,6 +98,7 @@ class AntigravityAgent {
     await this.agent.initialize("Antigravity ACP Server", {
       agentInfo: { name: "Antigravity ACP Server", version: "1.5.20" },
       agentCapabilities: {
+        ...(process.argv.includes("http-mcp") ? { mcpCapabilities: { http: true } } : {}),
         loadSession: true,
         promptCapabilities: { image: true, audio: false, embeddedContext: true },
         sessionCapabilities: {

@@ -34,7 +34,10 @@ async fn admit_directory_approves_leaves_pending_and_records_errors() -> crate::
     let options = LaunchOptions {
         mode: LaunchMode::Fresh,
         admit_directory: None,
-        provider: ProviderCommand {
+        claude: None,
+        antigravity: None,
+        codex_executable: None,
+        cursor: Some(ProviderCommand {
             executable: node_test_fixture::node_executable()?,
             arguments: vec![
                 node_test_fixture::fixture_program("permission-mode-agent.ts")
@@ -45,7 +48,7 @@ async fn admit_directory_approves_leaves_pending_and_records_errors() -> crate::
                 "no-directories".into(),
                 "advertise-restore".into(),
             ],
-        },
+        }),
         run: run.clone(),
         proxy: None,
     };
@@ -61,6 +64,7 @@ async fn admit_directory_approves_leaves_pending_and_records_errors() -> crate::
         &central,
         Arc::clone(&clock),
         binding,
+        None,
         None,
     ))
     .await?;

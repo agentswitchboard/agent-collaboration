@@ -39,7 +39,7 @@ fn duplicate_names_and_unsupported_transports_fail_without_dropping_requested_se
     assert!(
         McpConfiguration::parse(
             &mut schema,
-            &[json!({"type":"http","name":"remote","url":"https://example.invalid","headers":[]})]
+            &[json!({"type":"sse","name":"remote","url":"https://example.invalid","headers":[]})]
         )
         .is_err()
     );
@@ -73,4 +73,34 @@ fn settings_add_to_a_threads_server_and_name_one_that_it_has_from_elsewhere() {
             "own": {"command": "/usr/bin/example", "args": ["a"], "env": {}}
         }}))
     );
+}
+
+#[test]
+fn http_configuration_keeps_headers_and_thread_settings_and_rejects_ambiguous_inputs() {
+    let mut schema = AcpSchemaCatalog::load().unwrap();
+    let server = json!({"name":"remote","type":"http","url":"https://example.invalid","headers":[{"name":"Authorization","value":"Bearer fixture"}]});
+    let config = McpConfiguration::parse(&mut schema, std::slice::from_ref(&server)).unwrap();
+    let settings = json!({"remote":{"required":true}});
+    assert_eq!(
+        config.native_overrides(settings.as_object().unwrap()),
+        Some(
+            json!({"mcp_servers":{"remote":{"url":"https://example.invalid","http_headers":{"Authorization":"Bearer fixture"},"required":true}}})
+        )
+    );
+    for (field, value) in [
+        ("url", json!("file:///tmp")),
+        ("url", json!("bad")),
+        ("name", json!("a\u{0}b")),
+        (
+            "headers",
+            json!([{"name":"A","value":"x"},{"name":"a","value":"y"}]),
+        ),
+        ("headers", json!([{"name":"A","value":"\r\n"}])),
+    ] {
+        let mut bad = server.clone();
+        bad[field] = value;
+        assert!(McpConfiguration::parse(&mut schema, &[bad]).is_err());
+    }
+    let stdio = json!({"name":"remote","command":"/bin/example","args":[],"env":[]});
+    assert!(McpConfiguration::parse(&mut schema, &[server, stdio]).is_err());
 }

@@ -32,7 +32,20 @@ const controlRequest = z.object({
   }),
 });
 for await (const line of createInterface({ input: process.stdin })) {
-  const parsed = controlRequest.safeParse(JSON.parse(line));
+  const message: unknown = JSON.parse(line);
+  if (z.object({ type: z.literal("user") }).safeParse(message).success) {
+    process.stdout.write(
+      JSON.stringify({
+        type: "conversation_reset",
+        new_conversation_id: "019abcde-f001-7a23-8b45-6789abcdef21",
+        session_id: "019abcde-f001-7a23-8b45-6789abcdef20",
+        uuid: "019abcde-f001-7a23-8b45-6789abcdef22",
+        trigger: "clear",
+      }) + "\n",
+    );
+    continue;
+  }
+  const parsed = controlRequest.safeParse(message);
   if (!parsed.success) continue;
   const { request, request_id } = parsed.data;
   const response = answerControlRequest(request);

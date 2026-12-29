@@ -47,6 +47,10 @@ pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
         turn: StreamTurn,
         observations: Vec<SessionObservation<Event, ItemFact>>,
     },
+    ConversationReset {
+        run: SessionGeneration,
+        new_provider_session_id: crate::HarnessSessionId,
+    },
     CatalogueObserved {
         run: SessionGeneration,
         update: ProviderSettingsUpdate,

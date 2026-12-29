@@ -214,6 +214,13 @@ pub trait OwnerHarnessBinding<Payloads: HarnessLifecyclePayloads>:
     /// Clear the closing marker only if it belongs to this exact refused close attempt.
     fn admit_again(&self, refused: RunAttempt<CloseAttempt>);
 
+    /// Record the inner conversation for the next opening without moving live calls.
+    fn note_provider_session_reset(
+        &self,
+        _generation: SessionGeneration,
+        _new_session: HarnessSessionId,
+    ) {
+    }
     /// Let go of a generation and its held state without reporting a remote close.
     fn retire(&self, generation: SessionGeneration);
 

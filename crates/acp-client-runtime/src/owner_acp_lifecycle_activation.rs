@@ -18,7 +18,7 @@ impl OwnerOpenings {
     ) -> Result<(), ActivationRefusal> {
         self.observe_health().map_err(activation_refusal)?;
         let (instance, generation, handoff) = lock(&self.attempts).begin_reader(
-            self.session.get().is_some(),
+            self.current_session().is_some(),
             self.owner,
             setup,
             &self.stopped,
@@ -38,11 +38,10 @@ impl OwnerOpenings {
         let handoff = (|| {
             if install_route {
                 let session_id = self
-                    .session
-                    .get()
+                    .current_session()
                     .ok_or(ActivationRefusal::AttemptMismatch)?;
                 self.wire
-                    .install_opening_route(route, session_id.clone())
+                    .install_opening_route(route, session_id)
                     .map_err(|_| ActivationRefusal::RouteUnavailable)?;
             }
             self.observe_health().map_err(activation_refusal)?;

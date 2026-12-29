@@ -150,7 +150,7 @@ async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() 
             ManagedSessionTokenFiles::new(&stack.service)
                 .read(FIRST_MANAGED_CHAT)
                 .expect("managed token")
-                .is_some()
+                .is_none()
         );
     }
     let before_restart = another_turn(

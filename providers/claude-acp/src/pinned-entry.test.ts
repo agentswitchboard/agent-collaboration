@@ -209,3 +209,48 @@ await test("pinned adapter and SDK deliver settings and MCP headers on stdin and
     assert.deepEqual(await exit, [0, null]);
   }
 });
+
+await test("shipped adapter forwards a reset from the pinned SDK query before returning the chunk", async (): Promise<void> => {
+  await using root = await mkdtempDisposable(join(tmpdir(), "claude-reset-"));
+  const child = startWrapper(root.path);
+  const exit = once(child, "exit");
+  child.stderr.resume();
+  const send = (id: number, method: string, params: unknown): void => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  };
+  try {
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {} });
+    let outer: string | undefined;
+    let observed = false;
+    for await (const line of createInterface({ input: child.stdout })) {
+      const frame = z.looseObject({ id: z.optional(z.number()) }).parse(JSON.parse(line));
+      if (frame.id === 1) send(2, "session/new", { cwd: root.path, mcpServers: [] });
+      if (frame.id === 2) {
+        outer = z.object({ sessionId: z.string() }).parse(frame.result).sessionId;
+        send(3, "session/prompt", { sessionId: outer, prompt: [{ type: "text", text: "reset" }] });
+      }
+      if (frame.id === 3) assert.fail("turn settled before reset");
+      if (frame.method === "session/update") {
+        const reset = z
+          .object({
+            sessionId: z.string(),
+            update: z.object({
+              sessionUpdate: z.literal("router_conversation_reset"),
+              newSessionId: z.string(),
+            }),
+          })
+          .safeParse(frame.params);
+        if (reset.success) {
+          assert.equal(reset.data.sessionId, outer);
+          assert.equal(reset.data.update.newSessionId, "019abcde-f001-7a23-8b45-6789abcdef21");
+          observed = true;
+          break;
+        }
+      }
+    }
+    assert.ok(observed);
+  } finally {
+    child.stdin.end();
+    await exit;
+  }
+});
