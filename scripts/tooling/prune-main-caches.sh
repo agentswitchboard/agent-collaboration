@@ -22,9 +22,7 @@ if [[ "$prune_mode" == --apply ]]; then
     --attempt "$GITHUB_RUN_ATTEMPT" --json jobs)"
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
     [.jobs[] | select(.name == "Checks: Clippy, Lint and TS"
-      or .name == "Checks: SQLx"
       or .name == "Build workspace tests" or .name == "Build Central Worker test bundles"
-      or .name == "Wire contracts and command authority doctests"
       or .name == "Build production Central Worker WASM" or .name == "Static validation"
       or .name == "Rust local end-to-end"
       or (.name | startswith("Central Worker build and local workerd conformance (")))
@@ -49,14 +47,14 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
     | .whole + "." + (((.fraction // "") + "000000000")[0:9]) + "Z";
   def family($key):
     if $key | test("^(linux-x64-mbx-|mbx-)") then
-      ($key | capture("^linux-x64-mbx-v1-(?<ci_family>static|test|wasm-release|wasm|wire-contracts)-target-rust-[0-9a-f]{12}-(?:deps-[0-9a-f]{16}|[0-9a-f]{40})(?:-(?<payload>source-times|incremental(?:-[0-9a-f]{40})?))?$")
-       | "mbx-v1-" + .ci_family + "-" + ((.payload // "target") | sub("-[0-9a-f]{40}$"; "")))
+      ($key | capture("^linux-x64-mbx-v[1-9][0-9]*-(?<ci_family>static|test|wasm-release|wasm|wire-contracts)-target-rust-[0-9a-f]{12}-(?:deps-[0-9a-f]{16}|[0-9a-f]{40})(?:-(?<payload>source-times|incremental(?:-[0-9a-f]{40})?))?$")
+       | "mbx-" + .ci_family + "-" + ((.payload // "target") | sub("-[0-9a-f]{40}$"; "")))
       // error("Unexpected mbx cache key: " + $key)
     elif $key | test("^v[0-9]+-rust-") then
       if $key | test("^v[01]-rust-release-[A-Za-z0-9-]+-Darwin-arm64-[0-9a-f]{8}-[0-9a-f]{8}$") then null
       else
         ($key | capture("^v[01]-rust-(?<ci_family>static|test|e2e|wasm-release|wasm|wire-contracts)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$")
-         | "mbx-v1-" + (if .ci_family == "e2e" then "static" else .ci_family end) + "-target")
+         | "mbx-" + (if .ci_family == "e2e" then "static" else .ci_family end) + "-target")
         // error("Unexpected rust-cache key: " + $key)
       end
     else

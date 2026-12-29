@@ -25,7 +25,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
-| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. On pushes to `main`, warm the pinned SQLite scan-status shell cache. |
+| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
 | Variants: Binaries, Native SQL and Quota | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
@@ -52,9 +52,9 @@ release targets or architecture checks. Full plans always run both Variants jobs
 
 In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both
 Worker builds run. When `TEST_BUILDER_RUNNER` selects an allowlisted x64
-Ubicloud runner, `wire-contracts-doctests` also runs for every wire package
-to warm its separate GitHub cache. These plans skip shard selection,
-artifact uploads and archive consumers.
+Ubicloud runner, `wire-contracts-doctests` also checks every wire package
+with read-only cache access. These plans skip shard selection, artifact
+uploads and archive consumers.
 
 Only a 🦁 Lead may approve an entry in
 [`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
@@ -167,37 +167,40 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 
 PRs and merge groups only restore caches. Linux CI uses
 `jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.
-Each `cache-generation: v1-<family>` isolates the `target` payload and
-source timestamps. CI disables incremental archives (`incremental: false`)
-and compiler warming. Readers set `ACTIONS_CACHE_MODE: read` on the mbx
-step alone so each family has one writer on pushes to `main`.
+Each family has one writer on pushes to `main`. Writers use the default
+cache mode. The five readers set `cache-mode: read` at job level because
+the runner controls cache access for the whole job. Each generation
+isolates target files and source timestamps. CI disables incremental
+archives (`incremental: false`) and compiler warming.
 
 CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
 `MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
 writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
 
-- **Checks: Clippy, Lint and TS** writes `v1-static`, pinned Rust tools and
-  the pnpm store keyed by all four lockfiles. SQLx, Local E2E and both
-  Variants jobs read `v1-static`.
-- **Checks: SQLx** saves SQLx tools and the pinned SQLite scan-status shell
-  on `ubuntu-latest`. Workspace shards restore the shell or build it locally
-  on a miss. They never save it.
-- **Build workspace tests** writes `v1-test`. With the default GitHub builder,
-  `wire-contracts-doctests` reads that family. With an allowlisted x64
-  Ubicloud builder, the builder cache stays on Ubicloud and
-  `wire-contracts-doctests` writes `v1-wire-contracts` on GitHub.
+- **Checks: Clippy, Lint and TS** (`checks-clippy-ts`) writes `v2-static`,
+  pinned Rust tools and the pnpm store keyed by all four lockfiles. SQLx,
+  Local E2E and both Variants jobs read `v2-static`.
+- On Rust pushes to `main`, `checks-clippy-ts` also checks the SQLx tools
+  (`rust-tools-sqlx`) and SQLite scan-status shell (`sqlite-scan`) caches
+  with `lookup-only: true`. It builds and saves each tool only on a miss.
+  **Checks: SQLx** restores and verifies the SQLx tools. Workspace shards
+  restore the shell or build it locally on a miss.
+- **Build workspace tests** writes `v2-test`. `wire-contracts-doctests`
+  reads `v2-test` regardless of the builder runner. With Ubicloud, the
+  builder cache stays on Ubicloud and the GitHub reader can run cold.
 - **Build Central Worker test bundles** writes `v1-wasm`, worker-build and the
   pinned workerd/Miniflare directory. **Build production Central Worker WASM**
   writes `v1-wasm-release` and its own tools.
 
-`prune-main-caches.sh` waits for the writers and CI Gate. It prunes targets
-and sidecars independently across toolchain changes. A new target retires
-the family's legacy Linux `v[01]-rust-*` entries, including `e2e` under
-`v1-static`. A sole existing target can finish an interrupted migration.
-Without a stable replacement, legacy entries remain. Only
+The pruning job waits for all four writers and CI Gate.
+[`prune-main-caches.sh`](scripts/tooling/prune-main-caches.sh) groups
+Linux mbx keys by family and payload across generations and toolchains.
+A new target or sidecar retires only its own predecessors. A replacement
+target also retires legacy Linux `v[01]-rust-*` entries, including `e2e`
+under `static`. A sole existing target can finish an interrupted legacy
+migration. Without a stable replacement, legacy entries remain. Only
 `prune-release-caches.sh` manages Darwin arm64 release caches.
-Actions write access
-also lets the runner guard recover stuck runs.
+Actions write access also lets the runner guard recover stuck runs.
 
 For CI failures use the review checks and investigation skills below. For
 process journeys, Worker tests and release evidence use the verification skill.
