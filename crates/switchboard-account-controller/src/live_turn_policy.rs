@@ -52,14 +52,14 @@ impl<
             .filter(|p| p.profile_id == pin && request.allows(p))
             .ok_or(ControllerError::OutsideScope)?;
         let at = self.now();
-        let quota = self.quota_health(pin)?;
+        let known = self.known_usage(pin)?;
         let cached = self
             .runtime
             .lock()
             .map_err(|_| switchboard_account_contracts::AdapterPortError::Unavailable)?
             .get(&pin)
             .filter(|cached| (0..=300_000).contains(&at.saturating_sub(cached.observed_at_ms)))
-            .map(|cached| cached.candidate(profile.clone(), quota));
+            .map(|cached| cached.candidate(profile.clone(), known));
         let mut candidate = match cached {
             Some(candidate)
                 if candidate.principal
@@ -74,7 +74,7 @@ impl<
                     profile,
                     at,
                     std::sync::Arc::new(tokio::sync::Notify::new()),
-                    switchboard_account_contracts::WaitEnd::OneMinute,
+                    super::ProbePurpose::Pinned(pin),
                 )
                 .await?
             }
@@ -104,14 +104,14 @@ impl<
             .into_iter()
             .filter(|p| p.profile_id != pin && request.allows(p))
         {
-            let quota = self.quota_health(sibling.profile_id)?;
+            let known = self.known_usage(sibling.profile_id)?;
             let cached = self
                 .runtime
                 .lock()
                 .map_err(|_| switchboard_account_contracts::AdapterPortError::Unavailable)?
                 .get(&sibling.profile_id)
                 .filter(|entry| (0..=300_000).contains(&now.saturating_sub(entry.observed_at_ms)))
-                .map(|entry| entry.candidate(sibling.clone(), quota));
+                .map(|entry| entry.candidate(sibling.clone(), known));
             pool.push(match cached {
                 Some(value) => value,
                 None => {
@@ -120,7 +120,7 @@ impl<
                         sibling,
                         now,
                         waiting.clone(),
-                        switchboard_account_contracts::WaitEnd::UntilFree,
+                        super::ProbePurpose::Observation,
                     );
                     tokio::select! {
                         result = probe => result?,

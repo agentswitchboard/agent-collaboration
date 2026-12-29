@@ -1,4 +1,6 @@
-use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
+use crate::{
+    BurnDown, CapacityTier, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down,
+};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, CreditUsagePolicy, HarnessAuthMethod, ProfileAdminStatus,
@@ -32,7 +34,8 @@ pub struct SelectionCandidate {
     pub principal: PrincipalHealth,
     pub runtime_alive: bool,
     pub cooldown_until_ms: Option<i64>,
-    /// The first read failed. A provider with no telemetry leaves this false.
+    /// The last read failed, so `quota` only counts where it says that nothing is left.
+    /// A provider with no telemetry leaves this false.
     pub quota_unavailable: bool,
     pub quota: Option<ProfileQuotaHealth>,
 }
@@ -193,15 +196,22 @@ pub fn quota_capacity(
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
-    assess_burn_down(
+    let mut capacity = assess_burn_down(
         candidate.quota.as_ref(),
-        candidate.weekly_quota_floor_bps,
+        candidate.weekly_floor(),
         candidate.credit_usage_policy,
         candidate.load_snapshot,
         &candidate.run_rate,
         limit_id,
         now_ms,
-    )
+    )?;
+    if candidate.quota_unavailable && capacity.tier != CapacityTier::CreditReserve {
+        capacity = BurnDown {
+            tier: CapacityTier::Unknown,
+            weight: 1,
+        };
+    }
+    Ok(capacity)
 }
 
 /// A weekly floor may block new sessions, but cannot authorize paid usage on a pin.
@@ -256,7 +266,11 @@ pub fn evaluate_candidate(
         return Err(Reason::HarnessMismatch);
     }
     check_owner(candidate, requester)?;
-    check_runtime_and_capacity(candidate, now_ms, limit_id)
+    let capacity = check_runtime_and_capacity(candidate, now_ms, limit_id)?;
+    if candidate.floor_cannot_be_kept() {
+        return Err(Reason::QuotaUnavailable);
+    }
+    Ok(capacity)
 }
 
 /// A warm turn uses an existing session's durable pin, never a new caller's authority.
@@ -283,9 +297,6 @@ fn check_runtime_and_capacity(
     {
         return Err(Reason::CooldownActive);
     }
-    if candidate.quota_unavailable {
-        return Err(Reason::QuotaUnavailable);
-    }
     quota_capacity(candidate, now_ms, limit_id)
 }
 
@@ -293,7 +304,35 @@ pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
     reset.map(|at| at.saturating_sub(now_ms).max(0))
 }
 
+/// The weekly floor that holds. Only a subscription has a weekly limit.
+pub fn weekly_floor_of(
+    auth_method: HarnessAuthMethod,
+    floor: Option<WeeklyQuotaFloorBps>,
+) -> Option<WeeklyQuotaFloorBps> {
+    match auth_method {
+        HarnessAuthMethod::OAuth => floor.filter(|floor| floor.as_bps() > 0),
+        HarnessAuthMethod::SetupToken | HarnessAuthMethod::ApiKey => None,
+    }
+}
+
 impl SelectionCandidate {
+    /// The weekly floor that holds for this account.
+    pub fn weekly_floor(&self) -> Option<WeeklyQuotaFloorBps> {
+        weekly_floor_of(self.auth_method, self.weekly_quota_floor_bps)
+    }
+
+    /// Whether the account has a floor and its weekly usage is not known.
+    fn floor_cannot_be_kept(&self) -> bool {
+        self.weekly_floor().is_some()
+            && (self.quota_unavailable
+                || !self.quota.as_ref().is_some_and(|quota| {
+                    quota
+                        .windows
+                        .iter()
+                        .any(|window| window.kind == QuotaWindowKind::Weekly)
+                }))
+    }
+
     pub fn earliest_blocking_reset(&self, limit_id: Option<&str>, now_ms: i64) -> Option<i64> {
         use crate::account_block::{AccountBlock, account_block};
         use crate::burn_down::uses_credit_reserve;
@@ -301,7 +340,8 @@ impl SelectionCandidate {
         if self.admin_status != ProfileAdminStatus::Enabled
             || self.principal != PrincipalHealth::Authenticated
             || !self.runtime_alive
-            || self.quota_unavailable
+            // No reset makes the usage known.
+            || self.floor_cannot_be_kept()
         {
             return None;
         }
@@ -314,7 +354,7 @@ impl SelectionCandidate {
         {
             ready = ready.max(bucket.resets_at_ms?);
         }
-        let floor = self.weekly_quota_floor_bps.filter(|f| f.as_bps() > 0);
+        let floor = self.weekly_floor();
         if let Some(minimum) = floor {
             let mut active_week = false;
             for week in quota.windows.iter().filter(|w| {

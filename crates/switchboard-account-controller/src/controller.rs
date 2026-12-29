@@ -1,3 +1,5 @@
+#[path = "account_check.rs"]
+mod account_check;
 #[path = "live_turn_policy.rs"]
 mod live_turn_policy;
 #[path = "login_state.rs"]
@@ -12,6 +14,7 @@ use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
     session_reservation::{Balancer, PendingSessionReservation, ReservationGuard, SharedBalancer},
+    usage_reads::UsageReads,
 };
 use pool_status::CachedRuntime;
 use router_clock::RuntimeClock;
@@ -76,7 +79,8 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     balancer: SharedBalancer,
     health: Mutex<quota_refresh::QuotaObservations>,
     logins: Mutex<BTreeMap<AccountProfileId, login_state::LoginState>>,
-    refreshing: Mutex<BTreeSet<AccountProfileId>>,
+    reads: Mutex<UsageReads>,
+    reads_changed: tokio::sync::Notify,
     runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
     snapshot_revision: tokio::sync::Mutex<u64>,
     quota_changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -110,7 +114,8 @@ impl<
             balancer: SharedBalancer::default(),
             health: Mutex::default(),
             logins: Mutex::default(),
-            refreshing: Mutex::default(),
+            reads: Mutex::default(),
+            reads_changed: tokio::sync::Notify::new(),
             runtime: Mutex::default(),
             quota_changed: std::sync::OnceLock::new(),
             snapshot_revision: tokio::sync::Mutex::default(),
@@ -206,119 +211,11 @@ impl<
             profile,
             now,
             Arc::new(tokio::sync::Notify::new()),
-            WaitEnd::UntilFree,
+            ProbePurpose::Observation,
         )
         .await
     }
 
-    async fn probe_candidate(
-        &self,
-        profile: switchboard_account_contracts::AccountProfile,
-        now: i64,
-        waiting: Arc<tokio::sync::Notify>,
-        end: WaitEnd,
-    ) -> Result<SelectionCandidate, ControllerError> {
-        let id = profile.profile_id;
-        // An administratively closed profile may already have no runtime.
-        // Its absence must not prevent a healthy sibling from serving.
-        let runtime = if matches!(
-            profile.admin_status,
-            ProfileAdminStatus::Disabled | ProfileAdminStatus::Retired
-        ) {
-            None
-        } else {
-            match self
-                .adapters
-                .observe_profile_wait(
-                    id,
-                    waiting.clone(),
-                    end,
-                    self.adapters.runtime_status(&profile),
-                )
-                .await
-            {
-                Err(AdapterPortError::Busy(labels)) => {
-                    return Err(SelectionError::Busy(labels).into());
-                }
-                result => result.ok(),
-            }
-        };
-        let mut runtime = runtime.unwrap_or(RuntimeStatus {
-            principal: PrincipalHealth::Unavailable,
-            runtime_alive: false,
-            cooldown_until_ms: None,
-        });
-        runtime.principal = self.observe_login(&profile, runtime.principal).await?;
-        let observed_at_ms = self.now();
-        let previous = self
-            .health
-            .lock()
-            .map_err(|_| AdapterPortError::Unavailable)?
-            .get(&id)
-            .and_then(|h| h.quota.clone());
-        let (quota, quota_unavailable) = match previous {
-            Some(health) => (Some(health), false),
-            None if runtime.principal != PrincipalHealth::Authenticated
-                || !runtime.runtime_alive =>
-            {
-                (None, false)
-            }
-            None => match self
-                .adapters
-                .observe_profile_wait(id, waiting, end, self.adapters.initial_quota(&profile))
-                .await
-            {
-                Err(AdapterPortError::Busy(labels)) => {
-                    return Err(SelectionError::Busy(labels).into());
-                }
-                Err(AdapterPortError::NotSupported) => (None, false),
-                Err(AdapterPortError::Unavailable) => (None, true),
-                Ok(quota) => {
-                    let (initial, _) = AccountHealthAndSelectionMachine::observe(
-                        &AccountHealth::default(),
-                        HealthEvent::Observe {
-                            quota,
-                            kind: QuotaUpdateKind::AuthoritativeFull,
-                        },
-                    )
-                    .ok_or(ControllerError::Stale)?;
-                    let cached = self
-                        .health
-                        .lock()
-                        .map_err(|_| AdapterPortError::Unavailable)?
-                        .seed(id, initial)
-                        .quota
-                        .clone();
-                    (cached, false)
-                }
-            },
-        };
-        let mut run_rate = BTreeMap::new();
-        if let Some(quota) = &quota {
-            for w in &quota.windows {
-                if let Some(reset) = w.resets_at_ms {
-                    let span = self
-                        .store
-                        .load_run_rate_span(id, w.window_minutes, reset, now)
-                        .await?;
-                    run_rate.insert(w.window_minutes, self.estimator.estimate(now, span));
-                }
-            }
-        }
-        let cached = CachedRuntime {
-            observed_at_ms,
-            status: runtime,
-            quota_unavailable,
-            run_rate,
-        };
-        let mut candidate = cached.candidate(profile, quota);
-        self.apply_login_refusal(&mut candidate)?;
-        self.runtime
-            .lock()
-            .map_err(|_| AdapterPortError::Unavailable)?
-            .insert(id, cached);
-        Ok(candidate)
-    }
     fn sample_load(balancer: &Balancer, pool: &mut [SelectionCandidate], now: i64) {
         for candidate in pool {
             let mut load = balancer.book.snapshot(candidate.profile_id, now);
@@ -546,10 +443,14 @@ impl<
             return Ok(false);
         };
         let now = self.now();
+        let checked = self.candidate(profile, now).await?;
+        // Usage that is not known yet is read once the program runs.
+        let floor = checked.quota.as_ref().and(checked.weekly_quota_floor_bps);
         let candidate = SelectionCandidate {
             runtime_alive: true,
             cooldown_until_ms: None,
-            ..self.candidate(profile, now).await?
+            weekly_quota_floor_bps: floor,
+            ..checked
         };
         Ok(request.health(&candidate, now).is_ok())
     }

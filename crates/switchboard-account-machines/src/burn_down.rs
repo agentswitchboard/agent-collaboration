@@ -18,6 +18,8 @@ pub enum CapacityTier {
     Drain,
     Normal,
     Conserve,
+    /// Nothing says how much is left. It serves before an account that needs credits.
+    Unknown,
     CreditReserve,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,8 +172,13 @@ pub fn assess_burn_down(
             }
         }
     }
+    let unknown = quota.is_none_or(|q| {
+        q.windows.is_empty() && limit_id.is_none_or(|id| !q.buckets.contains_key(id))
+    });
     let tier = if reserve {
         CapacityTier::CreditReserve
+    } else if unknown {
+        CapacityTier::Unknown
     } else if conserve {
         CapacityTier::Conserve
     } else if drain {
@@ -179,9 +186,7 @@ pub fn assess_burn_down(
     } else {
         CapacityTier::Normal
     };
-    if quota.is_none_or(|q| {
-        q.windows.is_empty() && limit_id.is_none_or(|id| !q.buckets.contains_key(id))
-    }) {
+    if unknown {
         headroom = 1;
     }
     let pressure = 1_u64

@@ -17,7 +17,7 @@ use collaboration_protocol::{
 };
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
+use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId, DoorEpoch};
 use switchboard_account_controller::{StartAttemptError, WorkerPoolError};
 use switchboard_session_events::ProviderSessionEventHub;
 use tokio_util::sync::CancellationToken;
@@ -109,6 +109,7 @@ pub(crate) type PreparedProgram = (ExternalProviderLaunch, Arc<dyn ProviderBehav
 
 /// How one harness launches its program under an account.
 pub(crate) trait AccountProgram: Send + Sync {
+    const HARNESS: AccountHarnessKind;
     /// The launch of one account on one epoch. Its door waits in Starting.
     type Spec: Send + Sync;
     fn prepare(
@@ -189,7 +190,7 @@ impl<P: AccountProgram> ManagedWorkers<P> {
         door.confirmed = true;
         let epoch = P::epoch(&door.spec);
         let mut binding = runtime.into_binding(identity);
-        binding.bind_account_login(&self.accounts, profile, epoch);
+        binding.bind_account(&self.accounts, P::HARNESS, profile, epoch);
         Ok((binding, epoch))
     }
 }

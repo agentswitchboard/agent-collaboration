@@ -103,7 +103,9 @@ pub fn account_refusal(
             "{account} has only paid credits left and the owner has not allowed them. Ask the owner to allow credits for it, or wait {until}."
         ),
         R::CooldownActive => format!("{account} is restarting its program. {retry}"),
-        R::QuotaUnavailable => format!("{account} has no current usage information. {retry}"),
+        R::QuotaUnavailable => format!(
+            "{account} has a weekly quota floor, and its weekly usage is not known just now. Try again in a minute, or choose another account."
+        ),
         R::RuntimeUnhealthy => format!("{account} has no running program. {retry}"),
         R::OwnerMismatch => format!("{account} belongs to someone else. Choose another account."),
         R::HarnessMismatch => {

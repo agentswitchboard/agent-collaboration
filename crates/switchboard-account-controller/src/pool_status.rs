@@ -1,5 +1,5 @@
 //! Switchboard status reads use the last runtime observation and current stored policy.
-use super::{AccountController, ControllerError};
+use super::{AccountController, ControllerError, quota_refresh::KnownUsage};
 use crate::{AccountAdapterRegistry, PoolRequest, RuntimeStatus};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
@@ -15,7 +15,6 @@ use switchboard_account_machines::{
 pub(super) struct CachedRuntime {
     pub(super) observed_at_ms: i64,
     pub(super) status: RuntimeStatus,
-    pub(super) quota_unavailable: bool,
     pub(super) run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
 }
 
@@ -23,7 +22,7 @@ impl CachedRuntime {
     pub(super) fn candidate(
         &self,
         profile: AccountProfile,
-        quota: Option<ProfileQuotaHealth>,
+        usage: KnownUsage,
     ) -> SelectionCandidate {
         SelectionCandidate {
             profile_id: profile.profile_id,
@@ -37,8 +36,8 @@ impl CachedRuntime {
             principal: self.status.principal,
             runtime_alive: self.status.runtime_alive,
             cooldown_until_ms: self.status.cooldown_until_ms,
-            quota_unavailable: quota.is_none() && self.quota_unavailable,
-            quota,
+            quota_unavailable: usage.read_failed,
+            quota: usage.quota,
             load_snapshot: Default::default(),
             run_rate: self.run_rate.clone(),
         }
@@ -79,7 +78,6 @@ impl<
                 runtime_alive,
                 cooldown_until_ms: None,
             },
-            quota_unavailable: runtime_alive,
             run_rate: BTreeMap::new(),
         };
         let cold = unchecked(PrincipalHealth::Unavailable, false);
@@ -108,7 +106,7 @@ impl<
             } else {
                 &cold
             });
-            let mut candidate = known.candidate(profile, observed.and_then(|h| h.quota.clone()));
+            let mut candidate = known.candidate(profile, health.known(id));
             self.apply_login_refusal(&mut candidate)?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
             // An account without a check is never shown as usable, even with a known quota.

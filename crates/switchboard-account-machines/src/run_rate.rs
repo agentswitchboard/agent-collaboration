@@ -24,6 +24,10 @@ impl QuotaRunRateEstimator {
             freshness_window_ms,
         }
     }
+    /// Whether something observed then still counts now.
+    pub fn is_fresh(self, now_ms: i64, observed_at_ms: i64) -> bool {
+        now_ms.saturating_sub(observed_at_ms) <= self.freshness_window_ms
+    }
     pub fn estimate(self, now_ms: i64, observations: Option<RunRateSpan>) -> QuotaRunRateEstimate {
         let Some(RunRateSpan {
             first,
@@ -33,9 +37,7 @@ impl QuotaRunRateEstimator {
         else {
             return QuotaRunRateEstimate::default();
         };
-        if now_ms >= last.reset_at_ms
-            || now_ms.saturating_sub(last.observed_at_ms) > self.freshness_window_ms
-        {
+        if now_ms >= last.reset_at_ms || !self.is_fresh(now_ms, last.observed_at_ms) {
             return QuotaRunRateEstimate {
                 freshness: QuotaFreshness::Stale,
                 confidence: Confidence::Stale,

@@ -23,15 +23,24 @@ pub(super) type ApprovalInstaller = Arc<
     >,
 >;
 impl ExternalProviderBinding {
-    pub(crate) fn bind_account_login(
+    /// What happens on this worker is told to its account.
+    pub(crate) fn bind_account(
         &mut self,
         accounts: &Arc<crate::HarnessAccountsRuntime>,
+        harness: switchboard_account_contracts::AccountHarnessKind,
         id: switchboard_account_contracts::AccountProfileId,
         epoch: switchboard_account_contracts::DoorEpoch,
     ) {
         let weak = Arc::downgrade(accounts);
         let at_start = weak.clone();
-        self.login_refusal = Some(core::account_doors::LoginRefusal {
+        let at_turn_end = weak.clone();
+        self.account_reports = Some(core::account_doors::AccountReports {
+            turn_ended: Arc::new(move || {
+                if let Some(accounts) = at_turn_end.upgrade() {
+                    let reason = switchboard_account_controller::UsageReadReason::Work;
+                    accounts.controller().want_usage_read(id, harness, reason);
+                }
+            }),
             begin: Box::new(move || Some(at_start.upgrade()?.controller().sign_in_count(id))),
             refused: Box::new(move |count| {
                 let weak = weak.clone();
@@ -67,7 +76,7 @@ impl ExternalProviderBinding {
                 }
             }),
         )
-        .with_login_refusal(self.login_refusal);
+        .with_account_reports(self.account_reports);
         #[cfg(any(test, feature = "test-support"))]
         let binding = binding.with_test_support(self.test_support);
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
@@ -76,7 +85,7 @@ impl ExternalProviderBinding {
     }
 }
 pub struct ExternalProviderBinding {
-    login_refusal: Option<core::account_doors::LoginRefusal>,
+    account_reports: Option<core::account_doors::AccountReports>,
     pub(crate) profile: Option<ProfileLaunch>,
     pub(super) identity: ProviderBindingIdentity,
     pub(super) connection: Arc<dyn HostConnection>,
@@ -100,7 +109,7 @@ impl ExternalProviderBinding {
     ) -> Self {
         Self {
             profile: None,
-            login_refusal: None,
+            account_reports: None,
             identity,
             connection,
             retirement,

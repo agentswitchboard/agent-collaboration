@@ -7,6 +7,7 @@ use crate::{
     codex_server_process::CodexServerProcess,
     codex_server_schemas::CodexServerSchemas,
     codex_thread_loading::{RouterToolsOfThread, load_thread},
+    codex_work_watch::CodexWorkWatch,
     harness_accounts_managed::ManagedHarnessAccounts,
     managed_login_change::ChangeLogin,
 };
@@ -400,6 +401,7 @@ impl ManagedCodexServers {
             prepared = self.prepare_start(profile) => prepared?,
         };
         let home = locked.home.clone();
+        let (socket, watched) = (home.socket_path.clone(), schemas.clone());
         let launch = accounts.begin_codex_start(&home).map_err(failed)?;
         let epoch = launch.door_epoch;
         let _unless_confirmed = StartingDoor {
@@ -418,7 +420,7 @@ impl ManagedCodexServers {
         match self.serve(&process, home, &launch, schemas).await {
             Ok(door) => {
                 drop(locked);
-                self.watch(&door, profile, epoch);
+                self.watch(&door, (profile, epoch), socket, watched);
                 Ok(StartedWorker { door, epoch })
             }
             Err(error) => {
@@ -480,12 +482,27 @@ impl ManagedCodexServers {
         }
     }
 
-    /// The end of a server, planned or not: its connections end, and the pool hears of it.
-    fn watch(&self, door: &CodexWorker, profile: AccountProfileId, epoch: DoorEpoch) {
+    /// The work on a server is heard until its end. Planned or not, its connections end
+    /// then, and the pool hears of it.
+    fn watch(
+        &self,
+        door: &CodexWorker,
+        (profile, epoch): (AccountProfileId, DoorEpoch),
+        socket: PathBuf,
+        schemas: Arc<NativePayloadSchemas>,
+    ) {
         let (process, gate) = (door.process.clone(), door.backend.gate.clone());
         let servers = self.me.clone();
+        let work = CodexWorkWatch {
+            accounts: self.inputs.accounts.clone(),
+            profile,
+            epoch,
+            socket,
+            schemas,
+            clock: self.inputs.clock.clone(),
+        };
         self.tasks.spawn(async move {
-            process.gone().await;
+            work.run(&process).await;
             if let Err(error) = gate.retire() {
                 tracing::warn!(%error, "an ended Codex server is still offered");
             }

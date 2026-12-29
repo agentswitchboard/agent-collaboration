@@ -92,6 +92,11 @@ impl<
             state.sign_ins += 1;
             std::mem::replace(&mut state.login, Login::Clear)
         };
+        // How the reads with the login before went says nothing about this one.
+        self.health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .login_changed(profile.profile_id);
         // A verified save is evidence for the principal, not for liveness
         // or quota. Preserve the last observations of those independent facts.
         // An account without an observation is shown as signed in through `sign_ins`;

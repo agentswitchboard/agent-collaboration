@@ -219,6 +219,8 @@ pub struct CollaborationRuntime {
     scratch_sweep: Option<tokio::task::JoinHandle<()>>,
     /// Ends with the runtime, wherever it is: each file is changed whole or not at all.
     harness_setup: Option<tokio_util::task::AbortOnDropHandle<()>>,
+    /// Reads the usage of the managed accounts. It ends before their programs do.
+    usage_reads: Option<tokio_util::task::AbortOnDropHandle<()>>,
     directory: PathBuf,
     /// The native schema bundle the Host started with, published as the manifest's
     /// `nativeSchemaDigest`.

@@ -9,7 +9,7 @@ use acp_client_runtime::ProviderBehavior;
 use antigravity_account_adapter::{AntigravityAdapterError, AntigravityLaunchSpec};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
+use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId, DoorEpoch};
 use switchboard_account_controller::StartAttemptError;
 use workspace_ids::PersonId;
 
@@ -54,6 +54,7 @@ fn refused_or_failed(error: &HarnessAccountsError) -> StartAttemptError<String> 
 }
 
 impl AccountProgram for AntigravityProgram {
+    const HARNESS: AccountHarnessKind = AccountHarnessKind::Antigravity;
     type Spec = AntigravityLaunchSpec;
     fn prepare(
         &self,

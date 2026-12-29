@@ -32,6 +32,7 @@ mod codex_server_schemas;
 #[cfg(test)]
 mod codex_stand_in_test_support;
 mod codex_thread_loading;
+mod codex_work_watch;
 mod composite_approval_notice_delivery;
 mod composite_notice_delivery;
 mod composite_wake_delivery;

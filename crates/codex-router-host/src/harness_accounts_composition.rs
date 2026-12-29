@@ -4,6 +4,7 @@ use crate::harness_accounts_antigravity_compose::{AntigravityCoordinator, compos
 use crate::{AccountExhaustionNoticeBridge, ProviderSessionAccountPinStore};
 use crate::{
     HarnessAccountsError, HarnessDefaultHomes,
+    harness_accounts_managed::ManagedHarness,
     harness_accounts_startup::{
         CLAUDE_EXECUTABLE, HARNESS_TOKEN_CUSTODY, compose_claude, harness_launch_ambient,
         open_harness_token_custody,
@@ -472,21 +473,23 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         }
         Ok(())
     }
-    pub async fn observe_codex_turn_error(
-        &self,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-        sign_ins: u64,
-        error: &mut codex_account_adapter::wire::TurnError,
-    ) -> Result<(), HarnessAccountsError> {
-        if codex_account_adapter::wire::login_refused(error) {
-            self.validate_prompt_dispatch(session, id, epoch)?;
-            if let Some(message) = self.controller.login_refused(id, epoch, sign_ins).await? {
-                error.message = message;
-            }
-        }
-        Ok(())
+    /// Reads the usage of the accounts whenever something says that it changed, until the
+    /// task is stopped.
+    pub(crate) async fn run_usage_reads(&self) {
+        let sessions_on = |harness| {
+            let sessions = match harness {
+                AccountHarnessKind::Codex => ManagedHarness::active_sessions(&*self.codex_doors),
+                AccountHarnessKind::Claude => ManagedHarness::active_sessions(&*self.claude),
+                AccountHarnessKind::Antigravity => {
+                    ManagedHarness::active_sessions(&*self.antigravity)
+                }
+                AccountHarnessKind::GrokBuild | AccountHarnessKind::Cursor => Ok(Vec::new()),
+            };
+            sessions.unwrap_or_default()
+        };
+        self.controller
+            .run_usage_reads(&self.pins.machine, sessions_on)
+            .await;
     }
     pub fn validate_prompt_dispatch(
         &self,

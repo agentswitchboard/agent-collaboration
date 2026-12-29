@@ -103,7 +103,7 @@ pub struct HarnessConnectionTestSupport {
 }
 
 pub struct ExternalProviderBinding {
-    pub(super) login_refusal: Option<super::account_doors::LoginRefusal>,
+    pub(super) account_reports: Option<super::account_doors::AccountReports>,
     pub(super) profile: Option<Arc<dyn super::account_doors::DoorProfile>>,
     pub(super) boot: Option<super::account_doors::PoolBoot>,
     pub(super) install_approval: InstallApproval,
@@ -120,11 +120,11 @@ pub struct ExternalProviderBinding {
 }
 
 impl ExternalProviderBinding {
-    pub fn with_login_refusal(
+    pub fn with_account_reports(
         mut self,
-        report: Option<super::account_doors::LoginRefusal>,
+        report: Option<super::account_doors::AccountReports>,
     ) -> Self {
-        self.login_refusal = report;
+        self.account_reports = report;
         self
     }
 
@@ -146,7 +146,7 @@ impl ExternalProviderBinding {
             profile,
             boot,
             install_approval,
-            login_refusal: None,
+            account_reports: None,
             #[cfg(any(test, feature = "test-support"))]
             test_support: HarnessConnectionTestSupport::default(),
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]

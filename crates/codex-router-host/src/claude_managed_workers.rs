@@ -9,7 +9,7 @@ use acp_client_runtime::{INITIALIZE_TIMEOUT, ProviderBehavior, StartWait};
 use claude_account_adapter::{ClaudeAdapterError, ClaudeLaunchSpec};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
+use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId, DoorEpoch};
 use switchboard_account_controller::StartAttemptError;
 use workspace_ids::PersonId;
 
@@ -62,6 +62,7 @@ fn refused_or_failed(error: &HarnessAccountsError) -> StartAttemptError<String> 
 }
 
 impl AccountProgram for ClaudeProgram {
+    const HARNESS: AccountHarnessKind = AccountHarnessKind::Claude;
     type Spec = ClaudeLaunchSpec;
     fn prepare(
         &self,

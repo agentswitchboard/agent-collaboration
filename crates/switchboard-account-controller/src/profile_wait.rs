@@ -2,7 +2,7 @@
 use super::{
     AccountAdapterRegistry, AccountController, AccountProfileStorePort, AccountRouterHookPort,
     ControllerError, PoolRequest, ProbePurpose, ProfileAdminStatus, SelectionCandidate,
-    SelectionError, SessionPinStorePort, WaitEnd,
+    SelectionError, SessionPinStorePort,
 };
 use futures_util::{StreamExt, future::join_all, stream::FuturesUnordered};
 use std::sync::Arc;
@@ -35,16 +35,12 @@ impl<
                     && (purpose != ProbePurpose::Create
                         || profile.admin_status != ProfileAdminStatus::Draining)
             });
-            let end = match purpose {
-                ProbePurpose::Observation => WaitEnd::UntilFree,
-                ProbePurpose::Create | ProbePurpose::Pinned(_) => WaitEnd::OneMinute,
-            };
             let probes = profiles.map(|profile| async move {
                 let waiting = Arc::new(tokio::sync::Notify::new());
                 let label = profile.label.clone();
                 let required = purpose == ProbePurpose::Pinned(profile.profile_id);
                 let mut probe =
-                    Box::pin(self.probe_candidate(profile, self.now(), waiting.clone(), end));
+                    Box::pin(self.probe_candidate(profile, self.now(), waiting.clone(), purpose));
                 tokio::select! {
                     biased;
                     result = &mut probe => Ok(result),

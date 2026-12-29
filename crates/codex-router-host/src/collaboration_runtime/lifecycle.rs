@@ -50,6 +50,11 @@ impl CollaborationRuntime {
             admission.retire().await;
         }
         self.mcp_tokens.revoke_all();
+        // A read can hold an account's server, and the accounts themselves.
+        if let Some(reads) = self.usage_reads.take() {
+            reads.abort();
+            let _stopped = reads.await;
+        }
         if let Some(servers) = self.managed_codex.servers() {
             servers.close();
         }

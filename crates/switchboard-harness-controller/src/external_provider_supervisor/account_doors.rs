@@ -10,6 +10,7 @@ use crate::{
 };
 use collaboration_protocol::{EndpointRef, ProviderBindingIdentity, ProviderOperationKind};
 use futures_util::future::BoxFuture;
+use provider_session_machines::session_owner::SessionSnapshot;
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicU64, Ordering},
@@ -17,15 +18,32 @@ use std::sync::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub type Door = Arc<RuntimeBinding>;
-/// Installed only on managed workers. The callback is bound to that exact door epoch.
-pub struct LoginRefusal {
+/// What a managed worker tells its account. Every callback is bound to that exact door epoch.
+pub struct AccountReports {
+    /// A turn of one of its sessions ended, whoever had started it.
+    pub turn_ended: Arc<dyn Fn() + Send + Sync>,
     pub begin: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     pub refused: Box<dyn Fn(u64) -> BoxFuture<'static, Option<String>> + Send + Sync>,
 }
 
+/// Hears the end of every turn on one worker.
+struct TurnEnds(Arc<dyn Fn() + Send + Sync>);
+
+impl SessionOwnerSnapshotObserver for TurnEnds {
+    fn observe(&self, _: &str, _: u64, previous: &SessionSnapshot, current: &SessionSnapshot) {
+        use provider_session_machines::ProviderSessionActivity::Running;
+        // Two turns can follow each other without a pause between them, and a turn that the
+        // program began by itself has no record of its end.
+        let next_turn = previous.last_live_turn != current.last_live_turn;
+        if next_turn || (previous.activity() == Running && current.activity() != Running) {
+            (self.0)();
+        }
+    }
+}
+
 impl RuntimeBinding {
     pub(super) fn begin_login_use(&self) -> Option<u64> {
-        (self.login_refusal.as_ref()?.begin)()
+        (self.account_reports.as_ref()?.begin)()
     }
 
     pub(super) async fn explain_login_refusal(
@@ -35,7 +53,7 @@ impl RuntimeBinding {
     ) {
         if failure.kind
             == collaboration_protocol::ConversationOperationFailureKind::AuthenticationRequired
-            && let Some(report) = &self.login_refusal
+            && let Some(report) = &self.account_reports
             && let Some(count) = sign_ins
             && let Some(message) = (report.refused)(count).await
             && let Ok(text) = message.try_into()
@@ -570,6 +588,9 @@ pub(super) fn compose_door(
             None => owners,
         };
         let owners = Arc::new(owners);
+        if let Some(reports) = &binding.account_reports {
+            owners.install_snapshot_observer(Arc::new(TurnEnds(reports.turn_ended.clone())));
+        }
         binding.ingress.attach(&owners);
         owners
     };
@@ -583,7 +604,7 @@ pub(super) fn compose_door(
     };
 
     Arc::new(RuntimeBinding {
-        login_refusal: binding.login_refusal,
+        account_reports: binding.account_reports,
         identity: binding.identity,
         profile: binding.profile,
         install_approval: binding.install_approval,

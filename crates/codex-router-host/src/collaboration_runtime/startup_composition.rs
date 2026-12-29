@@ -802,8 +802,13 @@ impl CollaborationRuntime {
                 ),
             );
         }
+        let usage_reads = harness_accounts.clone().map(|accounts| {
+            let reads = tokio::spawn(async move { accounts.run_usage_reads().await });
+            tokio_util::task::AbortOnDropHandle::new(reads)
+        });
         let mut runtime = Self {
             managed_codex,
+            usage_reads,
             harness_accounts,
             clock: worker_clock,
             message_system,
