@@ -429,6 +429,13 @@ async function listCiRuns(
   return summaries;
 }
 
+class PartialBackfillError extends Error {
+  readonly ledger: GuardLedger;
+  constructor(ledger: GuardLedger, cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Historical jobs unavailable", { cause });
+    this.ledger = ledger;
+  }
+}
 async function listMonthlyUsage(
   get: GetJson,
   nowMs: number,
@@ -472,27 +479,32 @@ async function listMonthlyUsage(
   }
   let partialBackfill = false;
   pending.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id);
-  for (const run of pending) {
-    if (clock() >= deadlineMs) {
-      partialBackfill = true;
-      break;
+  try {
+    for (const run of pending) {
+      if (clock() >= deadlineMs) {
+        partialBackfill = true;
+        break;
+      }
+      const rows = await listPages(
+        get,
+        `/actions/runs/${run.id}/jobs?filter=all`,
+        "jobs",
+        allowBackfillPage,
+      );
+      if (!rows) {
+        partialBackfill = true;
+        break;
+      }
+      const { microUsd, warnings } = measureJobs(
+        rows.map((row) => readJob(row, run.id)),
+        nowMs,
+        settings,
+      );
+      ledger.settledRuns[run.id] = { updatedAt: run.updatedAt, microUsd, warnings };
     }
-    const rows = await listPages(
-      get,
-      `/actions/runs/${run.id}/jobs?filter=all`,
-      "jobs",
-      allowBackfillPage,
-    );
-    if (!rows) {
-      partialBackfill = true;
-      break;
-    }
-    const { microUsd, warnings } = measureJobs(
-      rows.map((row) => readJob(row, run.id)),
-      nowMs,
-      settings,
-    );
-    ledger.settledRuns[run.id] = { updatedAt: run.updatedAt, microUsd, warnings };
+  } catch (error) {
+    if (Object.keys(ledger.settledRuns).length > 0) throw new PartialBackfillError(ledger, error);
+    throw error;
   }
   const usage = measureJobs(activeJobs, nowMs, settings);
   for (const entry of Object.values(ledger.settledRuns)) {
@@ -504,9 +516,9 @@ async function listMonthlyUsage(
 
 export function githubClient(
   env: NodeJS.ProcessEnv,
+  clock: () => number,
   request: typeof fetch = fetch,
   pause: () => Promise<void> = () => delay(2000),
-  clock: () => number = Date.now,
 ): GitHubGuardClient {
   const repository = env.GITHUB_REPOSITORY;
   const actionsToken = env.GITHUB_TOKEN;
@@ -592,35 +604,49 @@ export function githubClient(
 
 export async function main(
   env: NodeJS.ProcessEnv,
-  nowMs: number,
+  clock: () => number,
   request: typeof fetch = fetch,
-  clock: () => number = Date.now,
+  pause?: () => Promise<void>,
 ): Promise<number> {
+  const nowMs = clock();
   let summary: string;
   let exitCode: number;
+  let ledger: GuardLedger | undefined;
+  let partial = false;
   try {
     const settings = guardSettings(env);
     const previous = loadLedger(env.UBICLOUD_GUARD_LEDGER_IN, nowMs);
     const outcome = await runGuard(
-      githubClient(env, request, undefined, clock),
+      githubClient(env, clock, request, pause),
       nowMs,
       settings,
       previous,
     );
     summary = outcome.summary;
-    const output = env.UBICLOUD_GUARD_LEDGER_OUT;
-    if (output) {
-      mkdirSync(dirname(output), { recursive: true });
-      const tempPath = `${output}.tmp.${process.pid}`;
-      writeFileSync(tempPath, JSON.stringify(outcome.ledger));
-      renameSync(tempPath, output);
-      if (outcome.partialBackfill) summary += "\nSaved partial ledger for next tick.\n";
-    }
+    ledger = outcome.ledger;
+    partial = outcome.partialBackfill;
     exitCode = outcome.exitCode;
   } catch (error) {
+    if (error instanceof PartialBackfillError) {
+      ledger = error.ledger;
+      partial = true;
+    }
     const diagnostic = error instanceof Error ? error.message : "Unknown guard failure";
     summary = `## Ubicloud guard failed\n\n${diagnostic}\n\nCheck the runner setting. Manual fallback: \`${manualFix}\`.\n`;
     exitCode = 1;
+  }
+  const output = env.UBICLOUD_GUARD_LEDGER_OUT;
+  if (output && ledger) {
+    try {
+      mkdirSync(dirname(output), { recursive: true });
+      const tempPath = `${output}.tmp.${process.pid}`;
+      writeFileSync(tempPath, JSON.stringify(ledger));
+      renameSync(tempPath, output);
+      if (partial) summary += "\nSaved partial ledger for next tick.\n";
+    } catch (error) {
+      summary += "\nFailed to save guard ledger: " + String(error) + "\n";
+      exitCode = 1;
+    }
   }
   for (const token of [env.GITHUB_TOKEN, env.CAP_GUARD_GH_TOKEN]) {
     if (token) summary = summary.replaceAll(token, "[redacted]");
@@ -630,4 +656,4 @@ export async function main(
   return exitCode;
 }
 
-if (import.meta.main) process.exitCode = await main(process.env, Date.now());
+if (import.meta.main) process.exitCode = await main(process.env, Date.now);

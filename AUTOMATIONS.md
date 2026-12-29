@@ -4,9 +4,9 @@ The index of automated workflows in this repository: what each job proves, what
 it leaves to local proof, how a failure shows, and which skill owns diagnosis
 and repair. Procedures live in the skills, not here.
 
-Every pull request and push to `main` starts **Validate changes**. Pushes to
-`main` run the full plan. **CI Gate** checks the selected jobs inside the
-workflow. Requiring it in the branch ruleset is a separate configuration step.
+**Validate changes** runs on PRs, merge groups and pushes to `main`.
+Merge groups always run in full. Pushes run in full until queue activation.
+**CI Gate** checks the plan. Require it separately in the branch ruleset.
 Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
 live providers or hosted Cloudflare behavior.
 
@@ -23,7 +23,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
-| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped or full. Inspect the selected packages and flags first. |
+| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
 | Checks: SQLx | Rust | Check query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
@@ -38,6 +38,39 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Test TypeScript workerd targets | Both Worker builds succeed | Verify the bundle digest and run `test:workerd` alongside the three partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
+
+**Checks: SQLx** requires new migration filenames to use UTC timestamps
+in `YYYYMMDDHHMMSS_<snake_case_slug>.sql` format. Each version must exceed
+the previous maximum in its directory. Existing filenames stay valid.
+
+After enabling the merge queue, set `CI_MERGE_QUEUE_ACTIVE=true` to warm
+caches on main pushes and scope both Variants jobs on PRs. Until then,
+both jobs run for every Rust PR. With the flag enabled, scoped Rust PRs
+set `run_variants` for quota, CLI,
+native Central production inputs, CI guards, release targets or architecture
+checks. Full plans always run both Variants jobs. In `cache_warm`, only
+Clippy and TS, SQLx, the workspace test builder and both Worker builds run
+from the two waves. They skip shard selection, artifact uploads and consumers.
+
+Only a 🦁 Lead may approve an entry in
+[`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
+Record the exact crate and test, reason, issue, approver and UTC window
+of at most 14 days. In `cause`, describe the suspected root cause in 10–300
+characters or write `cause unknown, being looked at`. Future start dates,
+expired entries and invalid records fail every non-docs plan.
+
+Only tests in `agent-session-tui`, `agent-router-quota-tui` and
+`agent-collaboration-tui` are eligible for quarantine. All other crates,
+including newly added crates, are protected by default. Even in eligible crates,
+the [validator](verification/tooling/validate-flake-quarantine.ts) blocks
+safety and invariant terms in test names, including inflections such as
+`authenticated`, `cancels`, `receipts` and `persisted`. It matches whole
+segments and adjacent pairs regardless of case.
+
+Shard selection and blocking partitions exclude quarantined tests. Shard 1 runs
+the watch step when present and reports failures as warnings.
+[CODEOWNERS](.github/CODEOWNERS) requests review for CI controls. Required
+code owner approval is a separate ruleset setting.
 
 ## Nightly SQLite query cost
 

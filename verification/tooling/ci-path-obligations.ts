@@ -2,6 +2,7 @@ import { isQuotaInputPath } from "./select-quota-stage.ts";
 import type { VerificationInputIndex } from "./verification-input-index.ts";
 
 export interface CiPrecheck {
+  readonly cacheWarm: boolean;
   readonly needsCargo: boolean;
   readonly docsOnly: boolean;
   readonly tsOnly: boolean;
@@ -54,6 +55,10 @@ const globalFullDirectories = [
 ] as const;
 const globalFullFiles = new Set([
   ".github/workflows/ci.yml",
+  ".github/CODEOWNERS",
+  "verification/tooling/flake-quarantine.json",
+  "verification/tooling/validate-flake-quarantine.ts",
+  "verification/tooling/check-sqlx-migration-names.ts",
   ".config/nextest.toml",
   "rust-toolchain",
   "rust-toolchain.toml",
@@ -171,16 +176,19 @@ export function evaluatePrecheck(
   eventName: string,
   changedPaths: readonly string[],
   index: VerificationInputIndex,
+  mergeQueueActive = false,
 ): CiPrecheck {
+  if (eventName === "push" && mergeQueueActive)
+    return { cacheWarm: true, needsCargo: false, docsOnly: false, tsOnly: false };
   if (eventName !== "pull_request" || changedPaths.length === 0) {
-    return { needsCargo: true, docsOnly: false, tsOnly: false };
+    return { cacheWarm: false, needsCargo: true, docsOnly: false, tsOnly: false };
   }
   const classified = changedPaths.map((path) => classifyChangedPath(path, index));
   if (classified.every((entry) => entry.kind === "documentation")) {
-    return { needsCargo: false, docsOnly: true, tsOnly: false };
+    return { cacheWarm: false, needsCargo: false, docsOnly: true, tsOnly: false };
   }
   const tsOnly = classified.every(
     (entry) => entry.kind === "documentation" || isTsOnlyObligation(entry),
   );
-  return { needsCargo: !tsOnly, docsOnly: false, tsOnly };
+  return { cacheWarm: false, needsCargo: !tsOnly, docsOnly: false, tsOnly };
 }

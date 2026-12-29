@@ -378,6 +378,7 @@ test("transient GitHub reads can recover on either retry and stop after three at
     let pauses = 0;
     const client = githubClient(
       apiEnv,
+      () => nowMs,
       async (_, init): Promise<Response> => {
         assert.equal(init?.method, "GET");
         const status = statuses[attempts++];
@@ -400,6 +401,7 @@ test("a gateway failure never replays a GitHub mutation", async (): Promise<void
   const methods: string[] = [];
   const client = githubClient(
     apiEnv,
+    () => nowMs,
     async (_, init): Promise<Response> => {
       methods.push(String(init?.method));
       return new Response(null, { status: 502 });
@@ -414,29 +416,33 @@ test("a gateway failure never replays a GitHub mutation", async (): Promise<void
 
 test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelated workflows", async () => {
   const pages: string[] = [];
-  const client = githubClient(apiEnv, async (input, init) => {
-    const url = new URL(String(input));
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer actions-fixture");
-    assert.equal(url.searchParams.get("per_page"), "100");
-    const page = url.searchParams.get("page");
-    pages.push(`${url.pathname}:${page}`);
-    if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
-      assert.equal(url.searchParams.get("created"), ">=2026-12-01T00:00:00Z");
-      const workflow_runs =
-        page === "1"
-          ? Array.from({ length: 100 }, (_, i) => ({
-              ...ciRun(i + 100),
-              path: ".github/workflows/other.yml",
-            }))
-          : [ciRun(17, "in_progress")];
-      return Response.json({ total_count: 101, workflow_runs });
-    }
-    assert.equal(url.searchParams.get("filter"), "all");
-    return Response.json({
-      total_count: 101,
-      jobs: page === "1" ? Array(100).fill(job(1)) : [queued(300)],
-    });
-  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer actions-fixture");
+      assert.equal(url.searchParams.get("per_page"), "100");
+      const page = url.searchParams.get("page");
+      pages.push(`${url.pathname}:${page}`);
+      if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
+        assert.equal(url.searchParams.get("created"), ">=2026-12-01T00:00:00Z");
+        const workflow_runs =
+          page === "1"
+            ? Array.from({ length: 100 }, (_, i) => ({
+                ...ciRun(i + 100),
+                path: ".github/workflows/other.yml",
+              }))
+            : [ciRun(17, "in_progress")];
+        return Response.json({ total_count: 101, workflow_runs });
+      }
+      assert.equal(url.searchParams.get("filter"), "all");
+      return Response.json({
+        total_count: 101,
+        jobs: page === "1" ? Array(100).fill(job(1)) : [queued(300)],
+      });
+    },
+  );
   const result = await runGuard(client, nowMs, guardSettings({}));
   assert.deepEqual(
     pages,
@@ -450,15 +456,19 @@ test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelat
 
 test("large months are split into disjoint search windows instead of losing older runs", async () => {
   const windows: (string | null)[] = [];
-  const client = githubClient(apiEnv, async (input) => {
-    const url = new URL(String(input));
-    if (url.pathname.endsWith("/jobs")) return Response.json({ total_count: 1, jobs: [atCap] });
-    assert.equal(url.pathname, "/repos/example/repo/actions/workflows/ci.yml/runs");
-    windows.push(url.searchParams.get("created"));
-    if (windows.length === 1) return Response.json({ total_count: 1001, workflow_runs: [] });
-    const workflow_runs = windows.length === 2 ? [ciRun(17)] : [];
-    return Response.json({ total_count: workflow_runs.length, workflow_runs });
-  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/jobs")) return Response.json({ total_count: 1, jobs: [atCap] });
+      assert.equal(url.pathname, "/repos/example/repo/actions/workflows/ci.yml/runs");
+      windows.push(url.searchParams.get("created"));
+      if (windows.length === 1) return Response.json({ total_count: 1001, workflow_runs: [] });
+      const workflow_runs = windows.length === 2 ? [ciRun(17)] : [];
+      return Response.json({ total_count: workflow_runs.length, workflow_runs });
+    },
+  );
   assert.equal((await runGuard(client, nowMs, guardSettings({}))).estimatedMtdUsd, 27.2);
   assert.deepEqual(windows, [
     ">=2026-12-01T00:00:00Z",
@@ -472,6 +482,7 @@ test("variable upsert uses the write credential, cancellation completes before f
   let polls = 0;
   const client = githubClient(
     apiEnv,
+    () => nowMs,
     async (input, init) => {
       const path = new URL(String(input)).pathname.replace("/repos/example/repo/actions/", "");
       calls.push(`${init?.method} ${path}`);
@@ -511,18 +522,22 @@ test("variable upsert uses the write credential, cancellation completes before f
 
 test("deleting the budget marker accepts 204 and 404 and surfaces permission failures", async () => {
   const statuses = [204, 404, 403];
-  const client = githubClient(apiEnv, async (input, init) => {
-    assert.equal(
-      new URL(String(input)).pathname,
-      "/repos/example/repo/actions/variables/UBICLOUD_CAP_TRIPPED_MONTH",
-    );
-    assert.equal(init?.method, "DELETE");
-    assert.equal(init.body, undefined);
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer variable-fixture");
-    const status = statuses.shift();
-    assert.ok(status);
-    return new Response(null, { status });
-  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    async (input, init) => {
+      assert.equal(
+        new URL(String(input)).pathname,
+        "/repos/example/repo/actions/variables/UBICLOUD_CAP_TRIPPED_MONTH",
+      );
+      assert.equal(init?.method, "DELETE");
+      assert.equal(init.body, undefined);
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer variable-fixture");
+      const status = statuses.shift();
+      assert.ok(status);
+      return new Response(null, { status });
+    },
+  );
   const removeMarker = () => client.deleteVariable("UBICLOUD_CAP_TRIPPED_MONTH");
   await removeMarker();
   await removeMarker();
@@ -532,10 +547,14 @@ test("deleting the budget marker accepts 204 and 404 and surfaces permission fai
 
 test("failed reads or writes cannot trigger a blind cancellation or disclose credentials", async () => {
   const methods: string[] = [];
-  const client = githubClient(apiEnv, async (_, init) => {
-    methods.push(String(init?.method));
-    return new Response("variable-fixture actions-fixture", { status: 403 });
-  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    async (_, init) => {
+      methods.push(String(init?.method));
+      return new Response("variable-fixture actions-fixture", { status: 403 });
+    },
+  );
   await assert.rejects(runGuard(client, nowMs, settings), {
     message: /^GitHub GET [^ ]+ returned HTTP 403$/,
   });
@@ -544,8 +563,10 @@ test("failed reads or writes cannot trigger a blind cancellation or disclose cre
     { message: /^GitHub PATCH [^ ]+ returned HTTP 403$/ },
   );
   assert.deepEqual(methods, ["GET", "PATCH"]);
-  const invalid = githubClient(apiEnv, async () =>
-    Response.json({ total_count: 1, workflow_runs: [] }),
+  const invalid = githubClient(
+    apiEnv,
+    () => nowMs,
+    async () => Response.json({ total_count: 1, workflow_runs: [] }),
   );
   await assert.rejects(runGuard(invalid, nowMs, settings), /Incomplete/);
   assert.throws(
@@ -585,6 +606,7 @@ test("the API never reruns a completed success or a still-pending cancellation",
     const posts: string[] = [];
     const client = githubClient(
       apiEnv,
+      () => nowMs,
       async (input, init) => {
         if (init?.method === "POST") posts.push(new URL(String(input)).pathname);
         return Response.json(run);
@@ -698,7 +720,7 @@ test("1,000 settled CI runs need only two job reads for two new runs and one for
   const { request, fetched } = inventory(runs, (id) =>
     jobPage(Array.from({ length: id === 1 ? 2 : 1 }, () => job(60, { run_id: id }))),
   );
-  const client = githubClient(apiEnv, request);
+  const client = githubClient(apiEnv, () => nowMs, request);
   const first = await runGuard(client, nowMs, settings, ledger);
   assert.deepEqual(fetched, [1002, 1001]);
   assert.equal(first.microUsd, 1_260_000);
@@ -748,13 +770,18 @@ test("active runs precede newest backfill, the floor stops reads, and an alert s
     UBICLOUD_GUARD_LEDGER_OUT: path,
     GITHUB_STEP_SUMMARY: summary,
   };
-  assert.equal(await main(env, nowMs, request), 1);
+  assert.equal(await main(env, () => nowMs, request), 1);
   assert.deepEqual(fetched, [6, 7, 5]);
   assert.match(readFileSync(summary, "utf8"), /stuck-queue.*0\.01500.*Partial backfill.*runs: 6/s);
   const saved = loadLedger(path, nowMs);
   assert.deepEqual(saved.settledRuns, { 5: { updatedAt, microUsd: 5000, warnings: [] } });
   const next = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
-  const resumed = await runGuard(githubClient(env, next.request), nowMs, guardSettings(env), saved);
+  const resumed = await runGuard(
+    githubClient(env, () => nowMs, next.request),
+    nowMs,
+    guardSettings(env),
+    saved,
+  );
   assert.deepEqual(next.fetched, [6, 7, 21]);
   assert.equal(resumed.partialBackfill, false);
   assert.deepEqual(Object.keys(resumed.ledger.settledRuns), ["5", "21"]);
@@ -784,7 +811,7 @@ test("the soft deadline atomically saves settled runs and the next tick finishes
     elapsed += 1000;
     return jobPage([job(60, { run_id: id })]);
   });
-  assert.equal(await main(env, nowMs, first.request, () => elapsed), 0);
+  assert.equal(await main(env, () => nowMs + elapsed, first.request), 0);
   assert.deepEqual(first.fetched, [2]);
   assert.equal(readFileSync(original, "utf8"), initial);
   assert.match(
@@ -795,7 +822,12 @@ test("the soft deadline atomically saves settled runs and the next tick finishes
   assert.deepEqual(saved.settledRuns, { 2: { updatedAt, microUsd: 5000, warnings: [] } });
 
   const next = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
-  const resumed = await runGuard(githubClient(apiEnv, next.request), nowMs, settings, saved);
+  const resumed = await runGuard(
+    githubClient(apiEnv, () => nowMs, next.request),
+    nowMs,
+    settings,
+    saved,
+  );
   assert.deepEqual(next.fetched, [1]);
   assert.equal(resumed.partialBackfill, false);
   assert.equal(resumed.microUsd, 10000);
@@ -808,7 +840,7 @@ test("a deadline between job pages leaves the run unsettled and blocks restorati
     elapsed = 180000;
     return jobPage([job(60, { run_id: id })], 1000, 2);
   });
-  const client = githubClient(apiEnv, request, undefined, () => elapsed);
+  const client = githubClient(apiEnv, () => nowMs + elapsed, request);
   const result = await runGuard(client, nowMs, guardSettings(priorTrip));
   assert.deepEqual(fetched, [9]);
   assert.equal(result.partialBackfill, true);
@@ -826,7 +858,12 @@ test("low quota on the summary still checks active reruns and reuses unchanged c
     (id) => Response.json({ total_count: 1, jobs: [queued(300, id)] }),
     199,
   );
-  const result = await runGuard(githubClient(apiEnv, request), nowMs, guardSettings({}), previous);
+  const result = await runGuard(
+    githubClient(apiEnv, () => nowMs, request),
+    nowMs,
+    guardSettings({}),
+    previous,
+  );
   assert.deepEqual(fetched, [2]);
   assert.deepEqual(result.stuckRunIds, [2]);
   assert.equal(result.microUsd, 1250);
@@ -843,7 +880,7 @@ test("the 200-request backfill cap pauses restoration and resumes on the next ti
     preferredRunner: standard,
     trippedMonth: "2026-11",
   };
-  const client = githubClient(apiEnv, request);
+  const client = githubClient(apiEnv, () => nowMs, request);
   const result = await runGuard(client, nowMs, prior);
   assert.equal(fetched.length, 200);
   assert.equal(result.exitCode, 0);
@@ -871,11 +908,11 @@ test("backfill retries respect the deadline, quota floor and 200-request cap", a
     });
     const client = githubClient(
       apiEnv,
+      () => nowMs + elapsed,
       request,
       async (): Promise<void> => {
         if (limit === "deadline") elapsed += 180000;
       },
-      () => elapsed,
     );
     const result = await runGuard(client, nowMs, settings);
     assert.equal(fetched.length, count, limit);
@@ -890,7 +927,11 @@ test("configured floor prevents another page without settling a partial job inve
     jobPage([job(60, { run_id: id })], 249, 2),
   );
   const config = guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "250" });
-  const result = await runGuard(githubClient(apiEnv, request), nowMs, config);
+  const result = await runGuard(
+    githubClient(apiEnv, () => nowMs, request),
+    nowMs,
+    config,
+  );
   assert.deepEqual(fetched, [9]);
   assert.equal(result.partialBackfill, true);
   assert.deepEqual(result.ledger.settledRuns, {});
@@ -924,4 +965,29 @@ test("invalid, corrupt or prior-month ledgers reset as a whole", (t) => {
     writeFileSync(path, raw);
     assert.deepEqual(loadLedger(path, nowMs), empty);
   }
+});
+
+test("three historical 503 responses fail the guard but atomically retain the first settled run", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "guard-retry-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const output = join(root, "ledger.json"),
+    original = join(root, "original"),
+    summary = join(root, "summary");
+  writeFileSync(output, "prior");
+  linkSync(output, original);
+  const { request, fetched } = inventory(
+    [ciRun(1, "completed", "2026-12-19T00:00:00Z"), ciRun(2)],
+    (id) => (id === 1 ? jobPage([job(60, { run_id: id })]) : new Response(null, { status: 503 })),
+  );
+  const code = await main(
+    { ...apiEnv, UBICLOUD_GUARD_LEDGER_OUT: output, GITHUB_STEP_SUMMARY: summary },
+    () => nowMs,
+    request,
+    async () => {},
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(fetched, [1, 2, 2, 2]);
+  assert.equal(readFileSync(original, "utf8"), "prior");
+  assert.deepEqual(Object.keys(loadLedger(output, nowMs).settledRuns), ["1"]);
+  assert.match(readFileSync(summary, "utf8"), /guard failed.*HTTP 503.*Saved partial ledger/s);
 });

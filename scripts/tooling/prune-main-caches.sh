@@ -21,7 +21,7 @@ if [[ "$prune_mode" == --apply ]]; then
   cache_jobs="$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
     --attempt "$GITHUB_RUN_ATTEMPT" --json jobs)"
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
-    [.jobs[] | select(.name == "Checks: Clippy, Lint and TS" or .name == "Checks: SQLx and Local E2E"
+    [.jobs[] | select(.name == "Checks: Clippy, Lint and TS"
       or .name == "Checks: SQLx"
       or .name == "Build workspace tests" or .name == "Build Central Worker test bundles"
       or .name == "Wire contracts and command authority doctests"
