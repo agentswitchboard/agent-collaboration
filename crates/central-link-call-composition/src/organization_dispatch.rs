@@ -55,6 +55,9 @@ mod organization_session_apply;
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
 
+#[path = "person_session_control.rs"]
+mod person_session_control;
+
 #[path = "saved_session_dispatch.rs"]
 mod saved_session_dispatch;
 #[path = "session_create_dispatch.rs"]
@@ -224,25 +227,7 @@ where
         &self,
         machine: ValidatedMachineConnection,
     ) -> collaboration_central_core::LinkCallCompletion {
-        use central_link_protocol::{
-            MacCall,
-            session_create_rpc::CreateSessionTarget,
-            session_remote_ops_rpc::{ControlSession, ControlSessionScope},
-        };
-        let transport = self.remote_create_transport.clone();
-        let target = CreateSessionTarget {
-            organization_id: machine.organization_id().clone(),
-            machine_id: machine.machine_id().clone(),
-            enrollment_id: machine.enrollment_id().clone(),
-        };
-        Box::pin(async move {
-            let body = ControlSession {
-                scope: ControlSessionScope::FullSync {},
-            };
-            let _ = transport
-                .execute_session_call(MacCall::ControlSession(Envelope { target, body }))
-                .await;
-        })
+        person_session_control::recover_controls(self.remote_create_transport.clone(), machine)
     }
 
     fn recover_approval_endings(
@@ -372,6 +357,8 @@ where
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::PersonSessionApproval(_)
+                | CentralCall::PersonCloseSession(_)
+                | CentralCall::PersonReopenSession(_)
                 // Board and nudge calls belong to a signed-in person only.
                 | CentralCall::ListWorkspaceThreads(_)
                 | CentralCall::ListThreadPosts(_)
@@ -557,6 +544,14 @@ where
                 }
             }
         })
+    }
+
+    fn dispatch_person_session_control(
+        &self,
+        call: collaboration_central_core::AdmittedPersonSessionControl,
+    ) -> Pin<Box<dyn Future<Output = collaboration_central_core::CentralCallDispatch> + Send + '_>>
+    {
+        Box::pin(self.apply_person_session_control(call))
     }
 
     fn dispatch_person_create_session<'call>(

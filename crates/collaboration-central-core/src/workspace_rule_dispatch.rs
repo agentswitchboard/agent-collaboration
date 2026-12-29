@@ -6,6 +6,9 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use workspace_model as m;
 
 pub(crate) struct ResolvedOperation {
+    pub initiative_project_ids: Vec<m::InitiativeProjectId>,
+    pub creator_missing: bool,
+    pub can_manage_workspace: bool,
     pub command: m::WorkspaceCommand,
     pub post_addressee_ids: Vec<m::PostAddresseeId>,
     pub tag_ids: Vec<m::WorkLogTagId>,
@@ -130,6 +133,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 initiative_id: initiative_id.clone(),
                 name: name.clone(),
                 description: description.clone(),
+            }),
+            Op::SetInitiativeProjects {
+                initiative_id,
+                project_ids,
+            } => m::WorkspaceCommand::Organization(m::OrganizationCommand::SetInitiativeProjects {
+                initiative_id: initiative_id.clone(),
+                project_ids: project_ids.clone(),
+            }),
+            Op::UpdateDeliverable {
+                deliverable_id,
+                title,
+            } => m::WorkspaceCommand::Organization(m::OrganizationCommand::UpdateDeliverable {
+                deliverable_id: deliverable_id.clone(),
+                title: title.clone(),
             }),
             Op::CreateDeliverable { project_id, title } => {
                 m::WorkspaceCommand::Organization(m::OrganizationCommand::CreateDeliverable {
@@ -263,6 +280,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     addressees: addressees.clone(),
                 })
             }
+            Op::ReopenThread { thread_id } => {
+                m::WorkspaceCommand::Thread(m::ThreadCommand::ReopenThread {
+                    thread_id: thread_id.clone(),
+                })
+            }
             Op::ResolveThread {
                 thread_id,
                 closing_post,
@@ -293,6 +315,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     dependency_id: dependency_id.clone(),
                 })
             }
+            Op::SetDeliverableStatus {
+                deliverable_id,
+                status,
+            } => m::WorkspaceCommand::Status(m::StatusCommand::SetDeliverable {
+                deliverable_id: deliverable_id.clone(),
+                status: *status,
+            }),
             Op::SetIssueStatus { issue_id, status } => {
                 m::WorkspaceCommand::Status(m::StatusCommand::SetIssue {
                     issue_id: issue_id.clone(),
@@ -447,7 +476,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .collect::<Result<_, _>>()?,
             _ => Vec::new(),
         };
+        let initiative_project_ids = match op {
+            Op::SetInitiativeProjects { project_ids, .. } => project_ids
+                .iter()
+                .map(|_| self.execution.mint())
+                .collect::<Result<_, _>>()?,
+            _ => Vec::new(),
+        };
         Ok(Ok(ResolvedOperation {
+            initiative_project_ids,
+            creator_missing: false,
+            can_manage_workspace: false,
             post_addressee_ids,
             command,
             tag_ids: tags,

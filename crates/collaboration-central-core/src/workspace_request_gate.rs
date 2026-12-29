@@ -205,6 +205,18 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
                 Some(fleet_contracts::StoredList::Posts)
             }
             m::ListQuery::WorkLog { .. } => Some(fleet_contracts::StoredList::WorkLog),
+            m::ListQuery::Initiatives
+            | m::ListQuery::Deliverables { .. }
+            | m::ListQuery::Issues { .. }
+            | m::ListQuery::ProjectIssues { .. }
+            | m::ListQuery::ProjectRoles { .. }
+            | m::ListQuery::DeliverableRoles { .. }
+            | m::ListQuery::ThreadMembers { .. }
+            | m::ListQuery::Backlog { .. }
+            | m::ListQuery::ReferencesTo { .. }
+            | m::ListQuery::ReferencesFrom { .. }
+            | m::ListQuery::Links { .. }
+            | m::ListQuery::SearchItems { .. } => Some(fleet_contracts::StoredList::BoardItems),
             _ => None,
         },
         m::WorkspaceOperation::Inbox { .. } => Some(fleet_contracts::StoredList::Inbox),
@@ -213,7 +225,17 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     let rows =
         if let Some(list) = display {
             let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
-            let mut rows = WorkspaceRows::decode_display(outcome, &mut skipped)?;
+            let mut rows = if matches!(
+                &request.operation,
+                m::WorkspaceOperation::List {
+                    query: m::ListQuery::ThreadMembers { .. },
+                    ..
+                }
+            ) {
+                WorkspaceRows::decode_member_list(outcome, &mut skipped)?
+            } else {
+                WorkspaceRows::decode_display(outcome, &mut skipped)?
+            };
             let available = crate::workspace_item_reads::current_items(&rows, &context.actor)
                 .into_iter()
                 .map(|item| item.item_ref())
@@ -251,7 +273,42 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         .pause_points()
         .reached(workspace, fleet_runtime::PausePoint::AfterReads)
         .await;
-    let resolved = runtime.resolve_command(&request.operation, &actor).await?;
+    let mut resolved = runtime.resolve_command(&request.operation, &actor).await?;
+    // A detached creator could reattach while a participant takes over.
+    // Keep the standing check and the write in the same organization turn.
+    let creator_turn = if let Ok(command) = &mut resolved
+        && matches!(
+            request.operation,
+            m::WorkspaceOperation::ResolveThread { .. }
+                | m::WorkspaceOperation::ReopenThread { .. }
+                | m::WorkspaceOperation::AddThreadMember { .. }
+        )
+        && let Some(thread) = rows.threads.first()
+        && thread.creator != actor
+    {
+        let turn = runtime
+            .execution
+            .take_central_turn()
+            .await
+            .before_reply(turns);
+        command.creator_missing = runtime.thread_creator_missing_held(&thread.creator).await?;
+        if command.creator_missing
+            && let m::Caller::Person { person_id, .. } = caller.caller()
+        {
+            command.can_manage_workspace =
+                crate::workspace_governance_store::workspace_access::holds_workspace_permission(
+                    runtime.execution.statement_host(),
+                    caller.organization_id().as_str(),
+                    workspace,
+                    person_id,
+                    m::workspace_membership::WorkspacePermission::ManageWorkspace,
+                )
+                .await?;
+        }
+        Some(turn)
+    } else {
+        None
+    };
     let (decision, changes) = match &resolved {
         Ok(command) => {
             match ThreadPostJoin::needed_by(&runtime.execution, &context, command, &rows)? {
@@ -317,11 +374,14 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     {
         // The workspace turn precedes central, matching the drain's lock order.
         // Revocation and the admitted batch cannot pass each other inside this turn.
-        let _central = runtime
-            .execution
-            .take_central_turn()
-            .await
-            .before_reply(turns);
+        let _central = match creator_turn {
+            Some(turn) => turn,
+            None => runtime
+                .execution
+                .take_central_turn()
+                .await
+                .before_reply(turns),
+        };
         let confirmation = match runtime.authenticate_request_session(caller).await? {
             Ok(checked) => checked.and_then(|session| session.confirmation),
             Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
@@ -404,15 +464,19 @@ fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, Store
         Op::GrantProjectRole { project_id, .. }
         | Op::ReleaseProjectRole { project_id, .. }
         | Op::SetProjectStatus { project_id, .. } => Ok(m::ItemRef::Project(project_id.clone())),
-        Op::GrantDeliverableRole { deliverable_id, .. }
+        Op::UpdateDeliverable { deliverable_id, .. }
+        | Op::SetDeliverableStatus { deliverable_id, .. }
+        | Op::GrantDeliverableRole { deliverable_id, .. }
         | Op::ReleaseDeliverableRole { deliverable_id, .. } => {
             Ok(m::ItemRef::Deliverable(deliverable_id.clone()))
         }
         Op::SetIssueStatus { issue_id, .. } => Ok(m::ItemRef::Issue(issue_id.clone())),
-        Op::SetInitiativeStatus { initiative_id, .. } => {
+        Op::SetInitiativeProjects { initiative_id, .. }
+        | Op::SetInitiativeStatus { initiative_id, .. } => {
             Ok(m::ItemRef::Initiative(initiative_id.clone()))
         }
-        Op::JoinThread { thread_id, .. }
+        Op::ReopenThread { thread_id }
+        | Op::JoinThread { thread_id, .. }
         | Op::SetNotifications { thread_id, .. }
         | Op::AddThreadMember { thread_id, .. } => Ok(m::ItemRef::Thread(thread_id.clone())),
         _ => Err(corrupt("unchanged item")),

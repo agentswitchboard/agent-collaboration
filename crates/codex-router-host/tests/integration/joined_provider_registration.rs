@@ -159,6 +159,8 @@ fn ordinary(agent_session_id: &str, workspace_id: Option<WorkspaceId>) -> Regist
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     }
 }
 
@@ -241,6 +243,8 @@ async fn person_link_withdrawal_refuses_new_registration_and_delegate_on_the_liv
         },
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     };
     assert!(matches!(
         stack.register(delegate("before-withdrawal")).await,
@@ -310,6 +314,8 @@ async fn antigravity_session_registers_with_central_and_stores_secret_only_in_06
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     };
     let RegisterFleetSessionReply::Registered {
         central_session_id,

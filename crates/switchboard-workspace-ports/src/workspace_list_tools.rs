@@ -6,8 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use workspace_model::{
-    AreaId, ChangePosition, ListCursor, ListOrder, PageLimit, PostScope, ProjectId, SearchQuery,
-    TrailTag,
+    AreaId, ChangePosition, DeliverableId, InitiativeId, ItemRef, ListCursor, ListOrder, PageLimit,
+    PostScope, ProjectId, SearchQuery, SearchableKind, ThreadId, TrailTag,
 };
 
 use crate::link_tool_result::{LinkToolArguments, removed_input_by_name};
@@ -145,4 +145,190 @@ pub struct WorkspaceListArguments {
 
 impl LinkToolArguments for WorkspaceListArguments {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum WorkItemScope {
+    Project { project_id: ProjectId },
+    Deliverable { deliverable_id: DeliverableId },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReferenceDirection {
+    To,
+    From,
+    Links,
+}
+
+pub const PROJECT_LIST_DESCRIPTION: &str = "List projects in an area by areaId. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub area_id: AreaId,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for ProjectListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const DELIVERABLE_LIST_DESCRIPTION: &str = "List deliverables in a project by projectId. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: ProjectId,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for DeliverableListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const ISSUE_LIST_DESCRIPTION: &str = "List issues in a project or one deliverable. Set scope to a project with projectId or a deliverable with deliverableId. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub scope: WorkItemScope,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for IssueListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const ROLE_LIST_DESCRIPTION: &str = "List project or deliverable role holders. Set scope to a project with projectId or a deliverable with deliverableId. includeEnded adds former holders. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub scope: WorkItemScope,
+    #[serde(default)]
+    pub include_ended: bool,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for RoleListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const BACKLOG_LIST_DESCRIPTION: &str = "List backlog items in an area by areaId. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BacklogListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub area_id: AreaId,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for BacklogListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const THREAD_MEMBERS_LIST_DESCRIPTION: &str = "List thread members by threadId. includeLeft adds former members. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMembersListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub include_left: bool,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for ThreadMembersListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const REFERENCE_LIST_DESCRIPTION: &str = "List references to or from an item, or its external links. Use direction \"to\", \"from\" or \"links\". Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReferenceListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub item: ItemRef,
+    pub direction: ReferenceDirection,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for ReferenceListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const BOARD_SEARCH_DESCRIPTION: &str = "Search areas, initiatives and projects by text. Choose itemKind all, area, initiative or project. includeArchived adds archived areas. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardSearchArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub text: SearchQuery,
+    pub item_kind: SearchableKind,
+    #[serde(default)]
+    pub include_archived: bool,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for BoardSearchArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const INITIATIVE_LIST_DESCRIPTION: &str = "List initiatives in this workspace. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start and the next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitiativeListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for InitiativeListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
+pub const INITIATIVE_SHOW_DESCRIPTION: &str = "Read one initiative and its projects in their assigned order by initiativeId. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitiativeShowArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub initiative_id: InitiativeId,
+}
+
+impl LinkToolArguments for InitiativeShowArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] =
+        &[("protocolVersion", RemovedField::ProtocolVersion)];
 }

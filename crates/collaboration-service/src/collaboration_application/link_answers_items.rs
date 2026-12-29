@@ -1,13 +1,12 @@
 //! The text of each item Central shows: one fact per line, so an agent reads it at a glance.
 use central_tool_port::{
-    Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole, InboxEntry, ItemView,
-    ListCursor, MemberRole, NotificationSetting, Post, Project, ProjectRole, ReadScope, Thread,
-    ThreadReaderView, ThreadState, WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus,
-    Workspace, WorkspaceState,
+    ActorView, Addressee, Area, AreaState, AssignmentState, BacklogStatus, ChangeEvent,
+    ChangePosition, DeliverableRole, DeliverableStatus, ExternalLink, Identity, InboxEntry,
+    ItemRef, ItemView, ListCursor, MemberRole, MembershipState, NotificationSetting, Post, Project,
+    ProjectRole, ReadScope, Reference, Thread, ThreadReaderView, ThreadState, WorkLogCategory,
+    WorkLogEntry, WorkLogStanding, WorkStatus, Workspace, WorkspaceState,
 };
 
-use super::done;
-use central_tool_port::{ActorView, Identity};
 use workspace_ids::ActorIdentityId;
 
 fn actor_display_text(actors: &[ActorView], id: &ActorIdentityId) -> String {
@@ -24,8 +23,7 @@ fn actor_display_text(actors: &[ActorView], id: &ActorIdentityId) -> String {
     }
 }
 
-/// Every variant is listed, so a new one fails to compile until it is worded; items whose
-/// tools have not landed keep the generic line.
+/// Keep read, list and inbox rendering exhaustive over Central items.
 pub(super) fn item_view_text(item: &ItemView, actors: &[ActorView]) -> String {
     match item {
         ItemView::Thread { thread, me, .. } => thread_text(thread, me.as_ref(), actors),
@@ -34,16 +32,92 @@ pub(super) fn item_view_text(item: &ItemView, actors: &[ActorView]) -> String {
         ItemView::WorkLogEntry(entry) => work_log_entry_text(entry, actors),
         ItemView::Workspace(workspace) => workspace_text(workspace),
         ItemView::Area(area) => area_text(area),
-        ItemView::Initiative(_)
-        | ItemView::Deliverable { .. }
-        | ItemView::Issue(_)
-        | ItemView::ThreadMember(_)
-        | ItemView::ProjectRole(_)
-        | ItemView::DeliverableRole(_)
-        | ItemView::BacklogItem(_)
-        | ItemView::Reference(_)
-        | ItemView::Link(_)
-        | ItemView::Removed { .. } => done(),
+        ItemView::Initiative(row) => format!(
+            "Initiative: {}\nStatus: {}\nInitiative ID: {}\nProjects in order: {}\nDescription: {}",
+            row.name.as_str(),
+            work_status(row.status),
+            row.initiative_id,
+            ids_text(&row.project_ids),
+            row.description.as_str()
+        ),
+        ItemView::Deliverable { view, blocked_by } => {
+            let row = &view.deliverable;
+            let closure = match view.status {
+                DeliverableStatus::Open => "open",
+                DeliverableStatus::Closed => "closed",
+            };
+            format!(
+                "Deliverable: {}\nStatus: {}\nClosure state: {closure}\nDeliverable ID: {}\nProject ID: {}\nBlocked by: {}",
+                row.title.as_str(),
+                work_status(row.status),
+                row.deliverable_id,
+                row.project_id,
+                ids_text(blocked_by)
+            )
+        }
+        ItemView::Issue(row) => format!(
+            "Issue: {}\nStatus: {}\nIssue ID: {}\nDeliverable ID: {}",
+            row.title.as_str(),
+            work_status(row.status),
+            row.issue_id,
+            row.deliverable_id
+        ),
+        ItemView::ThreadMember(row) => {
+            let state = match &row.state {
+                MembershipState::Joined => "joined".to_owned(),
+                MembershipState::Left { at } => format!("left at {at}"),
+            };
+            format!(
+                "Member: {}\nRole: {}\nState: {state}\nNotifications: {}\nThread member ID: {}\nThread ID: {}",
+                actor_display_text(actors, &row.actor_identity_id),
+                member_role(row.role),
+                notifications(row.notifications),
+                row.thread_member_id,
+                row.thread_id
+            )
+        }
+        ItemView::ProjectRole(row) => format!(
+            "Project role: {}\nHolder: {}\nState: {}\nGranted at: {}\nProject role ID: {}\nProject ID: {}",
+            project_role(row.role),
+            actor_display_text(actors, &row.holder),
+            assignment_state(&row.state),
+            row.granted_at,
+            row.project_role_id,
+            row.project_id
+        ),
+        ItemView::DeliverableRole(row) => format!(
+            "Deliverable role: {}\nHolder: {}\nState: {}\nGranted at: {}\nDeliverable role ID: {}\nDeliverable ID: {}",
+            deliverable_role(row.role),
+            actor_display_text(actors, &row.holder),
+            assignment_state(&row.state),
+            row.granted_at,
+            row.deliverable_role_id,
+            row.deliverable_id
+        ),
+        ItemView::BacklogItem(row) => {
+            let status = match row.status {
+                BacklogStatus::Open => "open",
+                BacklogStatus::Closed => "closed",
+            };
+            let mut lines = vec![
+                format!("Backlog item: {}", row.title.as_str()),
+                format!("Status: {status}"),
+                format!("Backlog item ID: {}", row.item_id),
+                format!("Area ID: {}", row.area_id),
+                format!("Created by: {}", actor_display_text(actors, &row.creator)),
+                format!("Description: {}", row.description.as_str()),
+            ];
+            if let Some(note) = &row.closing_note {
+                lines.push(format!("Closing note: {note}"));
+            }
+            lines.join("\n")
+        }
+        ItemView::Reference(row) => reference_text(row),
+        ItemView::Link(row) => link_text(row),
+        ItemView::Removed { item } => {
+            let (kind, id) = item.kind_and_id();
+            format!("Removed: {kind} {id}")
+        }
     }
 }
 
@@ -64,14 +138,8 @@ fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>, actors: &[ActorVi
         ),
     ];
     if let Some(me) = me {
-        let role = match me.role {
-            MemberRole::Participant => "participant",
-            MemberRole::Observer => "observer",
-        };
-        let notifications = match me.notifications {
-            NotificationSetting::On => "on",
-            NotificationSetting::Off => "off",
-        };
+        let role = member_role(me.role);
+        let notifications = notifications(me.notifications);
         lines.push(format!("Your role: {role}"));
         lines.push(format!("Your notifications: {notifications}"));
         lines.push(me.read_through.map_or_else(
@@ -217,13 +285,13 @@ const fn work_status(status: WorkStatus) -> &'static str {
 }
 
 /// One page of a list: how many items it holds, each item's text, then how to continue.
-pub(super) fn page_text(
-    items: &[ItemView],
+pub(super) fn page_text<T>(
+    items: &[T],
     next_cursor: Option<&ListCursor>,
-    actors: &[ActorView],
+    format_item: impl Fn(&T) -> String,
 ) -> String {
     let mut blocks = vec![format!("Items on this page: {}", items.len())];
-    blocks.extend(items.iter().map(|item| item_view_text(item, actors)));
+    blocks.extend(items.iter().map(format_item));
     blocks.push(next_cursor.map_or_else(
         || "No more items".to_owned(),
         |cursor| {
@@ -343,3 +411,66 @@ const fn deliverable_role(role: DeliverableRole) -> &'static str {
         DeliverableRole::Reviewer => "reviewer",
     }
 }
+
+fn ids_text(ids: &[impl ToString]) -> String {
+    if ids.is_empty() {
+        "none".to_owned()
+    } else {
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+const fn member_role(role: MemberRole) -> &'static str {
+    match role {
+        MemberRole::Participant => "participant",
+        MemberRole::Observer => "observer",
+    }
+}
+
+const fn notifications(setting: NotificationSetting) -> &'static str {
+    match setting {
+        NotificationSetting::On => "on",
+        NotificationSetting::Off => "off",
+    }
+}
+
+fn assignment_state(state: &AssignmentState) -> String {
+    match state {
+        AssignmentState::Active => "active".to_owned(),
+        AssignmentState::Ended { at } => format!("ended at {at}"),
+    }
+}
+
+pub(super) fn reference_text(row: &Reference) -> String {
+    let source = ItemRef::from(row.source.clone());
+    let (source_kind, source_id) = source.kind_and_id();
+    let (target_kind, target_id) = row.target.kind_and_id();
+    let mut text = format!(
+        "Reference ID: {}\nFrom: {source_kind} {source_id}\nTo: {target_kind} {target_id}",
+        row.reference_id
+    );
+    if let Some(details) = &row.details {
+        text.push_str(&format!("\nDetails: {details}"));
+    }
+    text
+}
+
+pub(super) fn link_text(row: &ExternalLink) -> String {
+    let source = ItemRef::from(row.source.clone());
+    let (kind, id) = source.kind_and_id();
+    let mut text = format!(
+        "Link: {}\nLink ID: {}\nFrom: {kind} {id}\nURL: {}",
+        row.title, row.link_id, row.url
+    );
+    if let Some(details) = &row.details {
+        text.push_str(&format!("\nDetails: {details}"));
+    }
+    text
+}
+
+#[cfg(test)]
+#[path = "link_answers_items_test.rs"]
+mod tests;

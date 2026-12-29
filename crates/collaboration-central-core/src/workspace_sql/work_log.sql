@@ -3,6 +3,6 @@ SELECT 'project' AS row_kind,json_object('projectId',p.project_id,'areaId',p.are
 UNION ALL
 SELECT 'entry' AS row_kind,json_object('entryId',e.entry_id,'projectId',e.project_id,'author',e.author,'body',e.body,'tags',json((SELECT json_group_array(g.tag ORDER BY g.work_log_tag_id) FROM workspace_work_log_tags g WHERE g.entry_id=e.entry_id)),'category',e.category,'standing',json(CASE WHEN e.status='current' AND e.superseded_by_entry_id IS NULL THEN '{"state":"current"}' WHEN e.status='superseded' AND e.superseded_by_entry_id IS NOT NULL THEN json_object('state','superseded','by',e.superseded_by_entry_id) ELSE NULL END),'deliverableId',e.deliverable_id) AS payload FROM workspace_work_log_entries e WHERE e.entry_id IN (json_extract(?3,'$.supersedes'),json_extract(?3,'$.entryId'))
 UNION ALL
-SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title) AS payload FROM workspace_deliverables d WHERE d.deliverable_id=json_extract(?3,'$.deliverable')
+SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title,'status',d.status) AS payload FROM workspace_deliverables d WHERE d.deliverable_id=json_extract(?3,'$.deliverable')
 UNION ALL
 SELECT 'highWater' AS row_kind,CAST(COALESCE(MAX(position),0) AS TEXT) AS payload FROM workspace_changes;

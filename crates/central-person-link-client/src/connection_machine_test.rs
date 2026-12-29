@@ -48,7 +48,16 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 14] {
+fn person_calls() -> [PersonCall; 16] {
+    let target = super::PersonSessionTarget {
+        workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
+        address: workspace_ids::SessionRef {
+            machine_id: "019f0000-0000-7000-8000-00000000c818".parse().unwrap(),
+            session_id: "session".parse().unwrap(),
+        },
+        central_session_id: "019f0000-0000-7000-8000-00000000c81c".parse().unwrap(),
+        attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+    };
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -101,6 +110,8 @@ fn person_calls() -> [PersonCall; 14] {
             workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
             state: MachineAllowanceState::Active,
         }),
+        PersonCall::CloseSession(target.clone()),
+        PersonCall::ReopenSession(target),
         PersonCall::ListSessions(ListPersonSessions {
             title_contains: None,
             after: None,
@@ -190,6 +201,18 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
                 },
             })
         }
+        PersonCall::CloseSession(_) => super::PersonCloseSessionRpc::reply(Envelope {
+            target,
+            body: super::PersonSessionControlReply::Saved {
+                target_notified: true,
+            },
+        }),
+        PersonCall::ReopenSession(_) => super::PersonReopenSessionRpc::reply(Envelope {
+            target,
+            body: super::PersonSessionControlReply::Saved {
+                target_notified: true,
+            },
+        }),
         PersonCall::ListSessions(_) => ListPersonSessionsRpc::reply(Envelope {
             target,
             body: PersonSessionPage {
@@ -379,6 +402,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_revocation,
         machine_list,
         machine_allowance,
+        session_close,
+        session_reopen,
         session_list,
         workspace_collaboration,
         owner_decision,
@@ -399,6 +424,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_revocation,
         machine_list,
         machine_allowance,
+        session_close,
+        session_reopen,
         session_list,
         workspace_collaboration,
         owner_decision,

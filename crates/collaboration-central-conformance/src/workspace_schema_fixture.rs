@@ -336,6 +336,7 @@ pub const WORKSPACE_TABLES: &[&str] = &[
     "workspace_deliverable_dependencies",
     "workspace_deliverable_roles",
     "workspace_deliverables",
+    "workspace_initiative_projects",
     "workspace_initiatives",
     "workspace_issues",
     "workspace_item_references",

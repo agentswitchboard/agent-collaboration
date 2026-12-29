@@ -300,7 +300,9 @@ fn expected_delivery(
         }
         DeliveryEvent::AdminRetry(approval) => {
             if let DeliveryState::Retired { attempt, .. } = current.state {
-                if !matches!(approval.by, WakeCaller::Owner { .. }) {
+                if !matches!(approval.by, WakeCaller::Owner { .. })
+                    && approval.by != as_session("creator")
+                {
                     return Err(unauthorized);
                 }
                 if approval.delivery_id != current.delivery_id {
@@ -316,7 +318,7 @@ fn expected_delivery(
         }
         DeliveryEvent::AdminDiscard(by) => {
             if matches!(current.state, DeliveryState::Retired { .. }) {
-                if !matches!(by, WakeCaller::Owner { .. }) {
+                if !matches!(by, WakeCaller::Owner { .. }) && *by != as_session("creator") {
                     return Err(unauthorized);
                 }
                 return Ok((discarded(false), "admin discard"));

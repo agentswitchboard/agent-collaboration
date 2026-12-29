@@ -130,3 +130,19 @@ impl LinkToolArguments for ThreadLeaveArguments {
         ("resolve", RemovedField::AfterLeave),
     ];
 }
+
+pub const THREAD_REOPEN_DESCRIPTION: &str = "Reopen a resolved thread in Central by workspaceId and threadId. Pass your own requestId to resend safely. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadReopenArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub request_id: Option<RequestId>,
+}
+
+impl LinkToolArguments for ThreadReopenArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = THREAD_WRITE_REMOVED_INPUTS;
+}

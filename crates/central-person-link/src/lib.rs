@@ -259,6 +259,26 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::PersonCloseSession(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::SessionControl {
+                    correlation: correlation_id,
+                    request,
+                    action:
+                        central_link_protocol::session_remote_ops_rpc::RemoteSessionAction::Close,
+                }
+            }
+            CentralCall::PersonReopenSession(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::SessionControl {
+                    correlation: correlation_id,
+                    request,
+                    action:
+                        central_link_protocol::session_remote_ops_rpc::RemoteSessionAction::Reopen,
+                }
+            }
             // Which sessions the person may read is decided from their live
             // workspace memberships and machine allowances, so another
             // organization is the only refusal before the read.
@@ -394,6 +414,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonCloseSession(_)
+            | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::SessionActionApproval(_)
             | CentralCall::AuthorizeSessionReattachment(_)

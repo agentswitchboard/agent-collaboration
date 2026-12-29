@@ -37,6 +37,8 @@ use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 
 mod application_tool_results;
+mod board_read_tools;
+mod board_write_tools;
 pub(crate) mod caller_auth;
 mod carrier_tools;
 mod catalog_descriptions;
@@ -170,7 +172,11 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
                 + CollaborationMcpServer::keep_warm_tool_router()
                 + CollaborationMcpServer::approval_tool_router()
         }
-        McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
+        McpEndpoint::Workspace => {
+            CollaborationMcpServer::link_tool_router()
+                + CollaborationMcpServer::board_read_tool_router()
+                + CollaborationMcpServer::board_write_tool_router()
+        }
     }
 }
 

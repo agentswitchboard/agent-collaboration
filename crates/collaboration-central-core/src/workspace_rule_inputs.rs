@@ -22,6 +22,8 @@ pub(crate) fn thread_reads<'rows>(
             .find(|row| row.actor_identity_id == *actor && row.state == m::MembershipState::Joined)
     };
     rules::ThreadReads {
+        creator_missing: resolved.creator_missing,
+        can_manage_workspace: resolved.can_manage_workspace,
         post_addressee_ids: &resolved.post_addressee_ids,
         area: rows.areas.first(),
         thread: rows.threads.first(),
@@ -46,6 +48,8 @@ pub(crate) fn run_rule(
                 _ => None,
             };
             rules::OrganizationReads {
+                projects: &rows.projects,
+                initiative_project_ids: &resolved.initiative_project_ids,
                 area: rows.areas.first(),
                 project: match command {
                     m::OrganizationCommand::UpdateProject { project_id, .. } => rows
@@ -55,7 +59,11 @@ pub(crate) fn run_rule(
                     _ => rows.projects.first(),
                 },
                 deliverable: match (command, issue) {
-                    (m::OrganizationCommand::CreateIssue { deliverable_id, .. }, _) => rows
+                    (
+                        m::OrganizationCommand::CreateIssue { deliverable_id, .. }
+                        | m::OrganizationCommand::UpdateDeliverable { deliverable_id, .. },
+                        _,
+                    ) => rows
                         .deliverables
                         .iter()
                         .find(|row| row.deliverable_id == *deliverable_id),

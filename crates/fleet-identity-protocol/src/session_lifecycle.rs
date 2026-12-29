@@ -62,6 +62,10 @@ pub struct RegisterFleetSession {
     /// none; a crash-recovery register leaves the stored title as it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<SessionTitle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_folder: Option<crate::SessionWorkingFolder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::SessionSummaryText>,
 }
 
 impl<'de> Deserialize<'de> for RegisterFleetSession {
@@ -83,6 +87,10 @@ impl<'de> Deserialize<'de> for RegisterFleetSession {
             mode: RegisterMode,
             #[serde(default)]
             title: Option<SessionTitle>,
+            #[serde(default)]
+            working_folder: Option<crate::SessionWorkingFolder>,
+            #[serde(default)]
+            summary: Option<crate::SessionSummaryText>,
         }
         RegisterFields::deserialize(crate::named_wire_record::NamedMap(decoder))
     }

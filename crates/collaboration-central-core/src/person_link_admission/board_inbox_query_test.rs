@@ -150,7 +150,7 @@ async fn inbox_only_includes_roles_held_now_and_resumes_below_the_cursor() {
     let deliverable = "019a0000-0000-7000-8000-000000000031";
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"
         INSERT INTO workspace_projects VALUES ('{project}','019a0000-0000-7000-8000-000000000002','P','D','open','t','t',1);
-        INSERT INTO workspace_deliverables VALUES ('{deliverable}','{project}','D','t','t',1);
+        INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES ('{deliverable}','{project}','D','t','t',1);
         INSERT INTO workspace_project_roles VALUES ('019a0000-0000-7000-8000-000000000032','{project}','advisor','{READER}','t',NULL,'t','t',1);
         INSERT INTO workspace_deliverable_roles VALUES ('019a0000-0000-7000-8000-000000000033','{deliverable}','reviewer','{READER}','t',NULL,'t','t',1);
         DELETE FROM workspace_post_addressees WHERE post_id IN (SELECT post_id FROM workspace_posts WHERE created_position IN (2,3));
@@ -350,7 +350,7 @@ async fn held_role_history(size: usize) -> SqliteConnection {
         r#"
         INSERT INTO workspace_projects VALUES
           ('{HISTORY_PROJECT}','019a0000-0000-7000-8000-000000000002','P','D','open','t','t',1);
-        INSERT INTO workspace_deliverables VALUES
+        INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES
           ('{HISTORY_DELIVERABLE}','{HISTORY_PROJECT}','D','t','t',1);
         INSERT INTO workspace_project_roles VALUES
           ('019a0000-0000-7000-8000-000000000032','{HISTORY_PROJECT}','advisor',

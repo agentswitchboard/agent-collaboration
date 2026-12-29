@@ -337,6 +337,8 @@ register_calls! {
     "workspaceJoinRequest" => WorkspaceJoinRequest(WorkspaceJoinRequestRpc),
     "updateOrgWorkspaceSettings" => UpdateOrgWorkspaceSettings(UpdateOrgWorkspaceSettingsRpc),
     "personSessionApproval" => PersonSessionApproval(PersonSessionApprovalRpc),
+    "personCloseSession" => PersonCloseSession(crate::person_link_rpc::PersonCloseSessionRpc),
+    "personReopenSession" => PersonReopenSession(crate::person_link_rpc::PersonReopenSessionRpc),
     "listPersonSessions" => ListPersonSessions(ListPersonSessionsRpc),
     "issueMachineCapabilityTicket" => IssueMachineCapabilityTicket(IssueMachineCapabilityTicketRpc),
     "listWorkspaceThreads" => ListWorkspaceThreads(ListWorkspaceThreadsRpc),
@@ -402,6 +404,8 @@ impl CentralCall {
     pub const fn runs_off_socket_loop(&self) -> bool {
         match self {
             Self::CreateSession(_)
+            | Self::PersonCloseSession(_)
+            | Self::PersonReopenSession(_)
             | Self::ControlRemoteSession(_)
             | Self::StageRemotePromptPart(_)
             | Self::PromptRemoteSession(_)

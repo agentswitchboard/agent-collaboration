@@ -132,7 +132,9 @@ fn workspace_answer_text(
         }
         WorkspaceAnswer::Item { item } => item_view_text(item, actors),
         WorkspaceAnswer::Page { items, next_cursor } => {
-            page_text(items, next_cursor.as_ref(), actors)
+            page_text(items, next_cursor.as_ref(), |item| {
+                item_view_text(item, actors)
+            })
         }
         WorkspaceAnswer::Created { item, position } => changed_text("Created", item, *position),
         WorkspaceAnswer::Updated { item, position } => changed_text("Updated", item, *position),
@@ -149,9 +151,13 @@ fn workspace_answer_text(
         WorkspaceAnswer::Marked { scope, through } => marked_text(scope, *through),
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
-        | WorkspaceAnswer::WorkspaceUpdated { .. }
-        | WorkspaceAnswer::References { .. }
-        | WorkspaceAnswer::Links { .. } => done(),
+        | WorkspaceAnswer::WorkspaceUpdated { .. } => done(),
+        WorkspaceAnswer::References { items, next_cursor } => {
+            page_text(items, next_cursor.as_ref(), item_wording::reference_text)
+        }
+        WorkspaceAnswer::Links { items, next_cursor } => {
+            page_text(items, next_cursor.as_ref(), item_wording::link_text)
+        }
     }
 }
 

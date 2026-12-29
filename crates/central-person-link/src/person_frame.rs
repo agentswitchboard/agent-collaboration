@@ -83,6 +83,12 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, PersonSessionApprovalOp>,
     },
+    SessionControl {
+        correlation: CorrelationId,
+        request:
+            Envelope<OrganizationId, central_link_protocol::person_link_rpc::PersonSessionTarget>,
+        action: central_link_protocol::session_remote_ops_rpc::RemoteSessionAction,
+    },
     ListSessions {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, ListPersonSessions>,

@@ -7,8 +7,8 @@ use workspace_model::{ActorIdentityId, ChangePosition, WorkspaceId, WorkspaceOpe
 macro_rules! project_rows {
     (area) => { r#"SELECT 'area' AS row_kind,json_object('areaId',a.area_id,'workspaceId',?1,'name',a.name,'description',a.description,'state',a.state) AS payload FROM workspace_areas a"# };
     (project) => { r#"SELECT 'project' AS row_kind,json_object('projectId',p.project_id,'areaId',p.area_id,'title',p.title,'description',p.description,'status',p.status,'lead',(SELECT holder FROM workspace_project_roles r WHERE r.project_id=p.project_id AND r.role='lead' AND r.ended_at IS NULL)) AS payload FROM workspace_projects p"# };
-    (initiative) => { r#"SELECT 'initiative' AS row_kind,json_object('initiativeId',n.initiative_id,'name',n.name,'description',n.description,'status',n.status) AS payload FROM workspace_initiatives n"# };
-    (deliverable) => { r#"SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title) AS payload FROM workspace_deliverables d"# };
+    (initiative) => { r#"SELECT 'initiative' AS row_kind,json_object('initiativeId',n.initiative_id,'name',n.name,'description',n.description,'status',n.status,'projectIds',json((SELECT json_group_array(project_id) FROM (SELECT project_id FROM workspace_initiative_projects WHERE initiative_id=n.initiative_id ORDER BY ordinal)))) AS payload FROM workspace_initiatives n"# };
+    (deliverable) => { r#"SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title,'status',d.status) AS payload FROM workspace_deliverables d"# };
     (dependency) => { r#"SELECT 'dependency' AS row_kind,json_object('dependencyId',e.dependency_id,'blocking',e.blocking_deliverable_id,'blocked',e.blocked_deliverable_id) AS payload FROM workspace_deliverable_dependencies e"# };
     (issue) => { r#"SELECT 'issue' AS row_kind,json_object('issueId',i.issue_id,'deliverableId',i.deliverable_id,'title',i.title,'status',i.status) AS payload FROM workspace_issues i"# };
     (thread) => { r#"SELECT 'thread' AS row_kind,json_object('threadId',t.thread_id,'areaId',t.area_id,'title',t.title,'creator',t.creator,'state',t.state) AS payload FROM workspace_threads t"# };
@@ -156,3 +156,7 @@ mod histories;
 #[cfg(test)]
 #[path = "search_queries_test.rs"]
 mod equivalence;
+
+#[cfg(test)]
+#[path = "initiative_projects_test.rs"]
+mod initiative_projects_test;

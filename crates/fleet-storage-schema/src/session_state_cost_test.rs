@@ -536,6 +536,9 @@ impl Workload {
     }
 }
 
+#[path = "session_metadata_cost_test.rs"]
+mod session_metadata;
+
 async fn measure_work(rows: i64, history_machine: &str) -> Counts {
     eprintln!("history_machine={history_machine} rows_per_state={rows}");
     let mut work = Workload {
@@ -543,6 +546,7 @@ async fn measure_work(rows: i64, history_machine: &str) -> Counts {
         counts: Counts::new(),
     };
     work.read_sessions().await;
+    session_metadata::measure(&mut work).await;
     work.close_and_reopen(history_machine == MACHINE).await;
     work.detach_move_and_settle().await;
     work.counts
@@ -553,11 +557,11 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
     for history_machine in [OTHER_MAC, MACHINE] {
         let small = measure_work(100, history_machine).await;
         let large = measure_work(5_000, history_machine).await;
-        // 37 individual cases, the two-statement detach, and, when only
+        // 39 individual cases, the two-statement detach, and, when only
         // unrelated history grows, the continuation and whole walk.
         assert_eq!(
             small.len(),
-            if history_machine == MACHINE { 38 } else { 40 }
+            if history_machine == MACHINE { 40 } else { 42 }
         );
         assert_eq!(small.len(), large.len());
         for (label, before) in small {

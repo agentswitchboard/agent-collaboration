@@ -161,17 +161,22 @@ impl WorkspaceSuccess {
             Op::UpdateInitiative { initiative_id, .. } => {
                 Self::ItemUpdated(ItemRef::Initiative(initiative_id.clone()))
             }
+            Op::UpdateDeliverable { deliverable_id, .. } => {
+                Self::ItemUpdated(ItemRef::Deliverable(deliverable_id.clone()))
+            }
             Op::UpdateIssue { issue_id, .. } => Self::ItemUpdated(ItemRef::Issue(issue_id.clone())),
             Op::GrantProjectRole { project_id, .. }
             | Op::ReleaseProjectRole { project_id, .. }
             | Op::SetProjectStatus { project_id, .. } => {
                 Self::IdempotentUpdate(ItemRef::Project(project_id.clone()))
             }
-            Op::GrantDeliverableRole { deliverable_id, .. }
+            Op::SetDeliverableStatus { deliverable_id, .. }
+            | Op::GrantDeliverableRole { deliverable_id, .. }
             | Op::ReleaseDeliverableRole { deliverable_id, .. } => {
                 Self::IdempotentUpdate(ItemRef::Deliverable(deliverable_id.clone()))
             }
-            Op::JoinThread { thread_id, .. }
+            Op::ReopenThread { thread_id }
+            | Op::JoinThread { thread_id, .. }
             | Op::AddThreadMember { thread_id, .. }
             | Op::SetNotifications { thread_id, .. } => {
                 Self::IdempotentUpdate(ItemRef::Thread(thread_id.clone()))
@@ -186,7 +191,8 @@ impl WorkspaceSuccess {
             Op::SetIssueStatus { issue_id, .. } => {
                 Self::IdempotentUpdate(ItemRef::Issue(issue_id.clone()))
             }
-            Op::SetInitiativeStatus { initiative_id, .. } => {
+            Op::SetInitiativeProjects { initiative_id, .. }
+            | Op::SetInitiativeStatus { initiative_id, .. } => {
                 Self::IdempotentUpdate(ItemRef::Initiative(initiative_id.clone()))
             }
             Op::UpdateBacklogItem { item_id, .. } | Op::CloseBacklogItem { item_id, .. } => {
@@ -234,3 +240,7 @@ impl WorkspaceSuccess {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "reply_matcher_test.rs"]
+mod tests;

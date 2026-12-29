@@ -14,6 +14,10 @@ mod person_approvals_typescript_tests;
 #[cfg(test)]
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
 mod person_link_wire_export_test;
+mod person_session_control;
+pub use person_session_control::{
+    PersonCloseSessionRpc, PersonReopenSessionRpc, PersonSessionControlReply, PersonSessionTarget,
+};
 mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;

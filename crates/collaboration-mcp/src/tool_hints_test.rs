@@ -50,6 +50,16 @@ const READ_ONLY: &[&str] = &[
     "workspace_list",
     "workspace_sessions_list",
     "area_list",
+    "project_list",
+    "deliverable_list",
+    "issue_list",
+    "role_list",
+    "backlog_list",
+    "thread_members_list",
+    "reference_list",
+    "board_search",
+    "initiative_list",
+    "initiative_show",
     "project_show",
     "thread_list",
     "thread_show",
@@ -65,6 +75,7 @@ const ONLY_ADDS_INSIDE: &[&str] = &[
     "area_create",
     "project_create",
     "deliverable_create",
+    "initiative_create",
     "issue_create",
     "thread_create",
     "thread_post",
@@ -109,6 +120,12 @@ const DESTRUCTIVE_INSIDE: &[&str] = &[
     "area_archive",
     "project_update",
     "project_set_status",
+    "deliverable_update",
+    "deliverable_set_status",
+    "thread_reopen",
+    "initiative_update",
+    "initiative_set_status",
+    "initiative_set_projects",
     "issue_update",
     "issue_set_status",
     "thread_resolve",
@@ -214,7 +231,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 122);
+    assert_eq!(served.len(), 139);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

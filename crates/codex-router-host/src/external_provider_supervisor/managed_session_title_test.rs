@@ -149,6 +149,18 @@ async fn harness_titles_reach_central_and_no_title_task_outlives_its_title_or_a_
     // Assert 1: Central stores the harness title at the first number, the
     // person reads it, and the settled lane leaves: no task, no entry.
     until_listed(&mut person, &central_session_id, FIRST_TITLE).await;
+    let listed = person.list_sessions(None).await.unwrap();
+    let registered = listed
+        .iter()
+        .find(|row| row.central_session_id == central_session_id)
+        .unwrap();
+    assert_eq!(
+        registered
+            .working_folder
+            .as_ref()
+            .map(|folder| folder.as_str()),
+        host_root.path().to_str()
+    );
     assert_eq!(
         stored_title(&central, &central_session_id).await,
         stored(FIRST_TITLE, 1)

@@ -3,7 +3,11 @@
 //! argument validation lives in `conversation_argument_errors`.
 
 /// Groups with active Central-backed tools and retired legacy subcommands.
-const LINK_GROUPS: [&str; 12] = [
+const LINK_GROUPS: [&str; 16] = [
+    "board",
+    "initiative",
+    "deliverable",
+    "issue",
     "thread",
     "project",
     "post",
@@ -30,7 +34,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 33] = [
     ["board", "workspace"],
     ["request-effects", "show"],
     ["workspace", "create"],
-    ["project", "list"],
+    ["project", "close"],
     ["repository", "list"],
     ["post", "post"],
     ["thread", "watch"],
@@ -43,7 +47,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 33] = [
     ["adr", "list"],
     ["fact", "list"],
     ["feed", "read"],
-    ["role", "list"],
+    ["role", "show"],
     ["view", "work"],
     ["process", "show"],
     ["move", "show"],
@@ -282,12 +286,39 @@ fn approval_is_served_again_and_is_never_refused_as_retired() {
 }
 
 /// Each link group's carried commands, as its help must list them.
-const LINK_GROUP_COMMANDS: [(&str, &[&str]); 12] = [
+const LINK_GROUP_COMMANDS: [(&str, &[&str]); 16] = [
+    ("board", &["search"]),
+    (
+        "initiative",
+        &[
+            "list",
+            "show",
+            "create",
+            "update",
+            "set-status",
+            "set-projects",
+        ],
+    ),
+    ("deliverable", &["list", "create", "update", "set-status"]),
+    ("issue", &["list", "create", "update", "set-status"]),
     (
         "thread",
-        &["show", "list", "resolve", "leave", "post", "create", "join"],
+        &[
+            "show",
+            "list",
+            "members-list",
+            "resolve",
+            "reopen",
+            "leave",
+            "post",
+            "create",
+            "join",
+        ],
     ),
-    ("project", &["show", "create", "update", "set-status"]),
+    (
+        "project",
+        &["list", "show", "create", "update", "set-status"],
+    ),
     ("post", &["show", "list", "search"]),
     ("work-trail", &["show", "add"]),
     ("workspace", &["list"]),
@@ -297,6 +328,7 @@ const LINK_GROUP_COMMANDS: [(&str, &[&str]); 12] = [
     (
         "role",
         &[
+            "list",
             "project-grant",
             "project-release",
             "deliverable-grant",
@@ -304,8 +336,11 @@ const LINK_GROUP_COMMANDS: [(&str, &[&str]); 12] = [
         ],
     ),
     ("dependency", &["add", "remove"]),
-    ("backlog", &["add", "update", "remove", "close"]),
-    ("reference", &["add", "remove", "link-add", "link-remove"]),
+    ("backlog", &["list", "add", "update", "remove", "close"]),
+    (
+        "reference",
+        &["list", "add", "remove", "link-add", "link-remove"],
+    ),
 ];
 
 #[test]

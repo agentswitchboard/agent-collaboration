@@ -1,5 +1,5 @@
 #![deny(clippy::wildcard_enum_match_arm)]
-//! The owner's re-arm of a retired wake delivery, decided against its wake: the wake never
+//! Re-arming a retired wake delivery is decided against its wake. The wake never
 //! has two open deliveries (R6) and nothing is delivered at or after its end (CO2).
 //!
 //! Retiring a delivery frees its wake to create a newer one, so the delivery alone cannot
@@ -14,7 +14,7 @@ use workspace_model::automation_timing::{FinishReason, WakeState};
 
 /// Re-arms `delivery` as `Pending` and shows its wake the delivery waiting again, or refuses.
 ///
-/// Only the owner may re-arm, and only before the wake's `expires_at`. The wake must still be
+/// Only the owner or creator may re-arm before the wake's `expires_at`. The wake must still be
 /// one that may deliver: active, or finished as completed — a one-shot that completed by
 /// firing this delivery, or a repeating wake whose final tick this delivery was. The delivery
 /// must be the wake's latest, and the wake must have no other open delivery.
@@ -25,7 +25,7 @@ pub fn rearm_retired_delivery(
     context: &mut Context<'_>,
 ) -> Result<(TrackedWake, WakeDelivery), TransitionError<WakeRefusal>> {
     let refuse = |refusal| Err(TransitionError::Domain(refusal));
-    if !by.is_owner() {
+    if !by.is_owner_or_creator(&wake.definition.creator) {
         return refuse(WakeRefusal::NotAuthorized);
     }
     match wake.state {

@@ -75,7 +75,7 @@ impl WakeCaller {
         }
     }
 
-    /// Retired deliveries are re-armed or discarded by the owner alone.
+    /// The organization owner can inspect another caller's operation receipts.
     #[must_use]
     pub fn is_owner(&self) -> bool {
         match self {

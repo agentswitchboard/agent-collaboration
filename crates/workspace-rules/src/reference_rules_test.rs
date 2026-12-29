@@ -185,6 +185,7 @@ fn r33_c_closed_initiative_cannot_gain_an_open_project() {
     let mut project = crate::fixtures::project();
     let initiative = workspace_model::Initiative {
         initiative_id: id(20),
+        project_ids: vec![],
         name: crate::fixtures::name("Initiative A"),
         description: crate::fixtures::description("Description"),
         status: workspace_model::WorkStatus::Closed,

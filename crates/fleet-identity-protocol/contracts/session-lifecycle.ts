@@ -178,6 +178,8 @@ export type RegisterFleetSession_Deserialize = {
 	 *  none; a crash-recovery register leaves the stored title as it is.
 	 */
 	title?: SessionTitle | null,
+	workingFolder?: SessionWorkingFolder | null,
+	summary?: SessionSummaryText | null,
 };
 
 export type RegisterFleetSession_Serialize = {
@@ -201,6 +203,8 @@ export type RegisterFleetSession_Serialize = {
 	 *  none; a crash-recovery register leaves the stored title as it is.
 	 */
 	title?: SessionTitle,
+	workingFolder?: SessionWorkingFolder,
+	summary?: SessionSummaryText,
 };
 
 /**
@@ -290,6 +294,8 @@ export type SessionStartExecution = {
 	access: RemoteSessionAccess,
 };
 
+export type SessionSummaryText = string;
+
 /**  A central timestamp in the same fixed-width UTC millisecond form used for stored times. */
 export type SessionTime = string;
 
@@ -299,6 +305,8 @@ export type SessionTime = string;
  *  shortened.
  */
 export type SessionTitle = string;
+
+export type SessionWorkingFolder = string;
 
 export type StartMode = string;
 
@@ -315,12 +323,7 @@ export type TitleSequence = number;
  *  enrollment come from the authenticated link; the session must be
  *  attached to them at `attachment_generation`.
  */
-export type UpdateSessionTitle = {
-	sessionId: CentralSessionId,
-	attachmentGeneration: AttachmentGeneration,
-	titleSeq: TitleSequence,
-	title: SessionTitle,
-};
+export type UpdateSessionTitle = UpdateSessionTitle_Serialize | UpdateSessionTitle_Deserialize;
 
 export type UpdateSessionTitleReply =
 /**  Central stored the title at `title_seq`. */
@@ -344,6 +347,36 @@ export type UpdateSessionTitleReply =
  *  another machine; nothing changed.
  */
 { result: "noSuchSession" };
+
+/**
+ *  A Router's update of one of its sessions' titles. The machine and
+ *  enrollment come from the authenticated link; the session must be
+ *  attached to them at `attachment_generation`.
+ */
+export type UpdateSessionTitle_Deserialize = {
+	sessionId: CentralSessionId,
+	attachmentGeneration: AttachmentGeneration,
+	titleSeq: TitleSequence,
+	title: SessionTitle,
+	/**  Absent metadata leaves the previous value intact. */
+	workingFolder?: SessionWorkingFolder | null,
+	summary?: SessionSummaryText | null,
+};
+
+/**
+ *  A Router's update of one of its sessions' titles. The machine and
+ *  enrollment come from the authenticated link; the session must be
+ *  attached to them at `attachment_generation`.
+ */
+export type UpdateSessionTitle_Serialize = {
+	sessionId: CentralSessionId,
+	attachmentGeneration: AttachmentGeneration,
+	titleSeq: TitleSequence,
+	title: SessionTitle,
+	/**  Absent metadata leaves the previous value intact. */
+	workingFolder?: SessionWorkingFolder,
+	summary?: SessionSummaryText,
+};
 
 /**  One workspace in central's directory. */
 export type WorkspaceId = string;

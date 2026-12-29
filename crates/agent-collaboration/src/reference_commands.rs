@@ -12,9 +12,17 @@ use collaboration_client::switchboard_workspace_ports::workspace_tools::Workspac
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::ListPageArguments;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
+    ItemRef, ReferenceDirection, ReferenceListArguments,
+};
 
 /// The reference commands this build carries.
 pub(crate) const REFERENCE_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "list",
+        removed_inputs: ReferenceListArguments::REMOVED_INPUTS,
+    },
     LinkCommand {
         verb: "add",
         removed_inputs: ReferenceAddArguments::REMOVED_INPUTS,
@@ -48,6 +56,19 @@ struct ReferenceArguments {
 
 #[derive(Subcommand)]
 enum ReferenceCommand {
+    /// List incoming or outgoing references or external links for an item.
+    List {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        /// Board item as JSON, for example {"kind":"deliverable","id":"UUID"}.
+        #[arg(long, value_parser = parse_item)]
+        item: ItemRef,
+        /// Incoming references (to), outgoing references (from), or external links (links).
+        #[arg(long, value_parser = parse_direction)]
+        direction: ReferenceDirection,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Add one typed item reference within a workspace.
     Add(AddArguments),
     /// Remove one item reference.
@@ -126,6 +147,23 @@ pub(crate) fn run_reference_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        ReferenceCommand::List {
+            workspace_id,
+            item,
+            direction,
+            page,
+        } => run_link_call(
+            args.options,
+            |caller_session_id| ReferenceListArguments {
+                caller_session_id,
+                workspace_id,
+                item,
+                direction,
+                cursor: page.cursor(),
+                limit: page.limit(),
+            },
+            |client, input| async move { client.reference_list(input).await },
+        ),
         ReferenceCommand::Add(add) => run_link_call(
             args.options,
             |caller_session_id| ReferenceAddArguments {
@@ -184,4 +222,13 @@ fn parse_reference_target(value: &str) -> Result<ReferenceTarget, String> {
 
 fn parse_json_value(value: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(value).map_err(|error| error.to_string())
+}
+
+fn parse_item(value: &str) -> Result<ItemRef, String> {
+    serde_json::from_str(value).map_err(|error| error.to_string())
+}
+
+fn parse_direction(value: &str) -> Result<ReferenceDirection, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .map_err(|error| error.to_string())
 }

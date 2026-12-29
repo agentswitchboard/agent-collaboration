@@ -3,7 +3,9 @@
 //! update fenced on the session's current attachment.
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{SessionTitle, TitleSequence, UpdateSessionTitle};
+use fleet_identity_protocol::{
+    SessionSummaryText, SessionTitle, SessionWorkingFolder, TitleSequence, UpdateSessionTitle,
+};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -77,18 +79,27 @@ where
             .transpose()
     }
 
-    /// Store the title a registration named with the session it just wrote,
-    /// at sequence 0 on its first attachment.
-    pub(crate) async fn record_registered_title(
+    /// Seed the first attachment's metadata at sequence zero.
+    pub(crate) async fn record_registration_metadata(
         &mut self,
         session: &CentralSessionId,
-        title: &SessionTitle,
+        title: Option<SessionTitle>,
+        working_folder: Option<SessionWorkingFolder>,
+        summary: Option<SessionSummaryText>,
         now: EngineTime,
     ) -> Result<(), StoreFailure> {
+        if title.is_none() && working_folder.is_none() && summary.is_none() {
+            return Ok(());
+        }
+        let title = title.map(String::from);
+        let working_folder = working_folder.map(String::from);
+        let summary = summary.map(String::from);
         change_one!(
             self.tx,
             "src/queries/record_registered_session_title.sql",
-            title.as_str().to_owned(),
+            title,
+            working_folder,
+            summary,
             format_utc_millis(now),
             session.as_str().to_owned()
         )
@@ -109,6 +120,14 @@ where
             "src/queries/update_session_title.sql",
             update.title.as_str().to_owned(),
             update.title_seq.as_i64(),
+            update
+                .working_folder
+                .as_ref()
+                .map(|field| field.as_str().to_owned()),
+            update
+                .summary
+                .as_ref()
+                .map(|field| field.as_str().to_owned()),
             format_utc_millis(now),
             update.session_id.as_str().to_owned(),
             connection.machine_id().as_str().to_owned(),

@@ -12,9 +12,10 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::print_output;
 use crate::{
-    area_commands, backlog_commands, deliverable_commands, dependency_commands, inbox_commands,
-    issue_commands, notice_commands, post_commands, project_commands, reference_commands,
-    request_commands, role_commands, thread_commands, work_trail_commands, workspace_commands,
+    area_commands, backlog_commands, board_commands, deliverable_commands, dependency_commands,
+    inbox_commands, initiative_commands, issue_commands, notice_commands, post_commands,
+    project_commands, reference_commands, request_commands, role_commands, thread_commands,
+    work_trail_commands, workspace_commands,
 };
 
 #[cfg(test)]
@@ -29,6 +30,11 @@ struct LinkCommandGroup {
 }
 
 const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
+    LinkCommandGroup {
+        name: "board",
+        commands: board_commands::BOARD_COMMANDS,
+        run: board_commands::run_board_command,
+    },
     LinkCommandGroup {
         name: "thread",
         commands: thread_commands::THREAD_COMMANDS,
@@ -63,6 +69,11 @@ const LINK_COMMAND_GROUPS: &[LinkCommandGroup] = &[
         name: "deliverable",
         commands: deliverable_commands::DELIVERABLE_COMMANDS,
         run: deliverable_commands::run_deliverable_command,
+    },
+    LinkCommandGroup {
+        name: "initiative",
+        commands: initiative_commands::INITIATIVE_COMMANDS,
+        run: initiative_commands::run_initiative_command,
     },
     LinkCommandGroup {
         name: "issue",

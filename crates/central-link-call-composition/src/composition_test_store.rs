@@ -183,6 +183,8 @@ impl CompositionStore {
             },
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         };
         let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
         let mut engine_ids = TestEngineIds(&ids);
@@ -230,6 +232,8 @@ impl CompositionStore {
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         };
         let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
         let mut engine_ids = TestEngineIds(&ids);

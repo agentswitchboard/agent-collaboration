@@ -52,6 +52,7 @@ pub fn deliverable(value: u32) -> Deliverable {
         deliverable_id: id(value),
         project_id: id(5),
         title: name(&format!("Deliverable {value}")),
+        status: WorkStatus::Open,
     }
 }
 pub fn issue(value: u32, deliverable: u32, status: WorkStatus) -> Issue {

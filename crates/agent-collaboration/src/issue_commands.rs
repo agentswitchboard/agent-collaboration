@@ -12,10 +12,16 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::{ListPageArguments, WorkItemScopeArguments};
 use crate::work_status_argument::parse_work_status;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::IssueListArguments;
 
 /// The issue commands this build carries.
 pub(crate) const ISSUE_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "list",
+        removed_inputs: IssueListArguments::REMOVED_INPUTS,
+    },
     LinkCommand {
         verb: "create",
         removed_inputs: IssueCreateArguments::REMOVED_INPUTS,
@@ -45,6 +51,15 @@ struct IssueArguments {
 
 #[derive(Subcommand)]
 enum IssueCommand {
+    /// List issues for one deliverable or a whole project.
+    List {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        #[command(flatten)]
+        scope: WorkItemScopeArguments,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Create one issue in a deliverable; it starts in backlog.
     Create(CreateArguments),
     /// Retitle one issue.
@@ -101,6 +116,26 @@ pub(crate) fn run_issue_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        IssueCommand::List {
+            workspace_id,
+            scope,
+            page,
+        } => {
+            let Some(scope) = scope.scope() else {
+                return 2;
+            };
+            run_link_call(
+                args.options,
+                |caller_session_id| IssueListArguments {
+                    caller_session_id,
+                    workspace_id,
+                    scope,
+                    cursor: page.cursor(),
+                    limit: page.limit(),
+                },
+                |client, input| async move { client.issue_list(input).await },
+            )
+        }
         IssueCommand::Create(create) => run_link_call(
             args.options,
             |caller_session_id| IssueCreateArguments {

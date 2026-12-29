@@ -523,7 +523,7 @@ impl ProviderLaunchRegistration {
                 &self.attachment,
                 self.launch,
                 self.creator,
-                RegistrationAttempt::Initial(stopped),
+                RegistrationAttempt::Initial(stopped, &record.working_directory),
             )
             .await;
         self.registrar

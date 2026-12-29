@@ -53,6 +53,34 @@ fn title_sequence_is_an_exact_json_integer_from_zero() {
 }
 
 #[test]
+fn session_metadata_accepts_the_utf8_limits_and_rejects_controls_and_oversize() {
+    let mut request = json!({
+        "sessionId": "019f0000-0000-7000-8000-000000000022",
+        "attachmentGeneration": 2,
+        "titleSeq": 3,
+        "title": "Ship",
+        "workingFolder": "界".repeat(1365) + "/",
+        "summary": "é".repeat(512),
+    });
+    let decoded = serde_json::from_value::<UpdateSessionTitle>(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+    for field in ["workingFolder", "summary"] {
+        let valid = request[field].clone();
+        for invalid in [
+            format!("{}x", valid.as_str().unwrap()),
+            "a\0b".into(),
+            "\n".into(),
+            "\u{85}".into(),
+            String::new(),
+        ] {
+            request[field] = json!(invalid);
+            assert!(serde_json::from_value::<UpdateSessionTitle>(request.clone()).is_err());
+        }
+        request[field] = valid;
+    }
+}
+
+#[test]
 fn update_and_reply_round_trip_strictly() {
     let request = json!({
         "sessionId": "019f0000-0000-7000-8000-000000000022",

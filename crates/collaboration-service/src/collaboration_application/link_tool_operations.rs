@@ -45,6 +45,8 @@ use link_tool_requests::{
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
+#[path = "link_tool_board_reads.rs"]
+mod board_reads;
 #[path = "link_tool_board_writes.rs"]
 mod board_writes;
 #[path = "link_tool_requests.rs"]

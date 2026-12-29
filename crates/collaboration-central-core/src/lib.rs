@@ -37,9 +37,9 @@ pub use remote_create_transport::{
 #[cfg(feature = "test-support")]
 pub use typed_link_application::FixtureApprovalDecision;
 pub use typed_link_application::{
-    AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
-    OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession,
+    AdmittedPersonSessionControl, AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork,
+    CentralLinkDispatcher, CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog,
+    OwnerCreateAuthority, OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession,
     SessionStandingsFuture, TypedCallCarrier, approval_holder_call_binds_socket,
     is_approval_holder_call,
 };

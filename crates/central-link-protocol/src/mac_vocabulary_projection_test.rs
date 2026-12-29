@@ -500,6 +500,8 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         | CentralCallReply::WorkspaceJoinRequest(_)
         | CentralCallReply::UpdateOrgWorkspaceSettings(_)
         | CentralCallReply::PersonSessionApproval(_)
+        | CentralCallReply::PersonCloseSession(_)
+        | CentralCallReply::PersonReopenSession(_)
         | CentralCallReply::ListPersonSessions(_)
         | CentralCallReply::IssueMachineCapabilityTicket(_)
         | CentralCallReply::ListWorkspaceThreads(_)

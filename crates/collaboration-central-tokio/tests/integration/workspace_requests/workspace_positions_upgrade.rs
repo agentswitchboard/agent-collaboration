@@ -75,7 +75,14 @@ async fn populated_workspace_survives_reopen_and_continues_positions() {
     check_reads(&f).await;
     assert_eq!(
         inspect(&f, VERSIONS).await,
-        [[number(1)], [number(2)], [number(3)], [number(4)]]
+        [
+            [number(1)],
+            [number(2)],
+            [number(3)],
+            [number(4)],
+            [number(5)],
+            [number(6)]
+        ]
     );
     for table in TABLES {
         let expected = table

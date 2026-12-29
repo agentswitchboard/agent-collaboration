@@ -1,9 +1,17 @@
-//! The board's immediate area, project, deliverable and issue writes: each is one workspace
+//! Each immediate board write sends one workspace
 //! request under the caller's own request ID, or a fresh UUIDv7 from the injected clock (R11).
-use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
-use switchboard_workspace_ports::work_item_write_tools::{
-    DeliverableCreateArguments, IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
+use central_tool_port::{RequestId, WorkspaceOperation, WorkspaceRequest};
+use switchboard_workspace_ports::initiative_write_tools::{
+    InitiativeCreateArguments, InitiativeSetProjectsArguments, InitiativeSetStatusArguments,
+    InitiativeUpdateArguments,
 };
+use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
+use switchboard_workspace_ports::thread_write_tools::ThreadReopenArguments;
+use switchboard_workspace_ports::work_item_write_tools::{
+    DeliverableCreateArguments, DeliverableSetStatusArguments, DeliverableUpdateArguments,
+    IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
+};
+use switchboard_workspace_ports::workspace_tools::{SessionId, WorkspaceId};
 use switchboard_workspace_ports::workspace_write_tools::{
     AreaArchiveArguments, AreaUpdateArguments, ProjectSetStatusArguments, ProjectUpdateArguments,
 };
@@ -92,6 +100,121 @@ impl LinkToolOperations {
         let requested = input.request_id.clone();
         self.write(caller, requested, |request_id| {
             issue_set_status_request(input, request_id)
+        })
+        .await
+    }
+
+    pub async fn update_deliverable(&self, input: DeliverableUpdateArguments) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::UpdateDeliverable {
+                deliverable_id: input.deliverable_id,
+                title: input.title,
+            },
+        )
+        .await
+    }
+
+    pub async fn set_deliverable_status(
+        &self,
+        input: DeliverableSetStatusArguments,
+    ) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::SetDeliverableStatus {
+                deliverable_id: input.deliverable_id,
+                status: input.status,
+            },
+        )
+        .await
+    }
+
+    pub async fn reopen_thread(&self, input: ThreadReopenArguments) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::ReopenThread {
+                thread_id: input.thread_id,
+            },
+        )
+        .await
+    }
+
+    pub async fn create_initiative(&self, input: InitiativeCreateArguments) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::CreateInitiative {
+                name: input.name,
+                description: input.description,
+            },
+        )
+        .await
+    }
+
+    pub async fn update_initiative(&self, input: InitiativeUpdateArguments) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::UpdateInitiative {
+                initiative_id: input.initiative_id,
+                name: input.name,
+                description: input.description,
+            },
+        )
+        .await
+    }
+
+    pub async fn set_initiative_status(
+        &self,
+        input: InitiativeSetStatusArguments,
+    ) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::SetInitiativeStatus {
+                initiative_id: input.initiative_id,
+                status: input.status,
+            },
+        )
+        .await
+    }
+
+    pub async fn set_initiative_projects(
+        &self,
+        input: InitiativeSetProjectsArguments,
+    ) -> LinkToolOutput {
+        self.write_board_operation(
+            input.caller_session_id,
+            input.request_id,
+            input.workspace_id,
+            WorkspaceOperation::SetInitiativeProjects {
+                initiative_id: input.initiative_id,
+                project_ids: input.project_ids,
+            },
+        )
+        .await
+    }
+
+    async fn write_board_operation(
+        &self,
+        caller: SessionId,
+        requested: Option<RequestId>,
+        workspace_id: WorkspaceId,
+        operation: WorkspaceOperation,
+    ) -> LinkToolOutput {
+        self.write(caller, requested, |request_id| WorkspaceRequest {
+            request_id: Some(request_id),
+            workspace_id: Some(workspace_id),
+            operation,
         })
         .await
     }

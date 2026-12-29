@@ -310,17 +310,12 @@ async fn a_discard_follows_who_may_give_up_on_the_delivery() {
     let wake_id = fired_wake(&mut connection, &mut ids).await;
     let creator = as_session("creator");
     let lost = seed_delivery(&mut connection, &wake_id, 1, uncertain(1), false).await;
-    let retired = seed_delivery(
-        &mut connection,
-        &wake_id,
-        2,
-        DeliveryState::Retired {
-            attempt: 2,
-            reason: TemporaryFailure::MachineNotConnected,
-        },
-        true,
-    )
-    .await;
+    let retired_state = DeliveryState::Retired {
+        attempt: 2,
+        reason: TemporaryFailure::MachineNotConnected,
+    };
+    let earlier = seed_delivery(&mut connection, &wake_id, 2, retired_state.clone(), false).await;
+    let retired = seed_delivery(&mut connection, &wake_id, 4, retired_state, true).await;
     let WakeAnswer::DeliveryDiscarded {
         possibly_delivered, ..
     } = answer(
@@ -340,18 +335,59 @@ async fn a_discard_follows_who_may_give_up_on_the_delivery() {
         possibly_delivered,
         "a lost hand-off may already be with the session"
     );
-    let by_session = run(
+    let by_target = run(
         &mut connection,
         &mut ids,
-        &creator,
-        discard(22, &retired),
+        &as_session("target"),
+        discard(22, &earlier),
         at(8),
     )
     .await;
     assert_eq!(
-        refused(&by_session),
+        refused(&by_target),
         WakeErrorCode::NotAuthorized,
-        "a retired delivery is the owner's"
+        "the target alone cannot discard a retired delivery"
+    );
+    let by_creator = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        discard(26, &earlier),
+        at(8),
+    )
+    .await;
+    assert_eq!(
+        by_creator,
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            discard(26, &earlier),
+            at(8)
+        )
+        .await
+    );
+    assert!(matches!(
+        answer(by_creator),
+        WakeAnswer::DeliveryDiscarded {
+            possibly_delivered: false,
+            ..
+        }
+    ));
+    let shown = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        operation(json!({"kind": "deliveryShow", "deliveryId": earlier})),
+        at(8),
+    )
+    .await;
+    let WakeAnswer::DeliveryShown { delivery } = answer(shown) else {
+        panic!("expected the stored delivery");
+    };
+    assert_eq!(
+        delivery.failure_reason,
+        Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::Discarded)
     );
     let WakeAnswer::DeliveryDiscarded {
         possibly_delivered, ..

@@ -16,12 +16,23 @@ fn title(text: &str) -> SessionTitle {
 }
 
 fn update(session: &CentralSessionId, generation: u64, seq: u64, text: &str) -> Operation {
-    Operation::UpdateTitle(UpdateSessionTitle {
+    Operation::UpdateTitle(title_patch(session, generation, seq, text))
+}
+
+fn title_patch(
+    session: &CentralSessionId,
+    generation: u64,
+    seq: u64,
+    text: &str,
+) -> UpdateSessionTitle {
+    UpdateSessionTitle {
         session_id: session.clone(),
         attachment_generation: AttachmentGeneration::try_from(generation).unwrap(),
         title_seq: TitleSequence::try_from(seq).unwrap(),
         title: title(text),
-    })
+        working_folder: None,
+        summary: None,
+    }
 }
 
 fn answered(receipt: Receipt) -> UpdateSessionTitleReply {
@@ -56,6 +67,31 @@ async fn register_titled(store: &mut SessionStoreFixture, text: &str) -> Central
     let mut request = register("agent-titled");
     request.title = Some(title(text));
     registered(store.apply(Operation::Register(request), 0).await.unwrap()).0
+}
+
+#[tokio::test]
+async fn untitled_registration_and_ordered_patches_preserve_unspecified_metadata() {
+    let mut store = SessionStoreFixture::new().await;
+    let mut request = register("agent-with-folder");
+    request.working_folder = Some("/project".parse().unwrap());
+    request.summary = Some("Initial".parse().unwrap());
+    let session = registered(store.apply(Operation::Register(request), 0).await.unwrap()).0;
+    let metadata = "SELECT working_folder || ':' || summary FROM actor_machine_sessions";
+    assert_eq!(store.text(metadata).await, "/project:Initial");
+
+    for (seq, summary, expected) in [
+        (2, Some("Current"), applied(2)),
+        (1, Some("Stale"), stale(2)),
+        (3, None, applied(3)),
+    ] {
+        let mut patch = title_patch(&session, 1, seq, "Task");
+        patch.summary = summary.map(|value| value.parse().unwrap());
+        assert_eq!(
+            answered(store.apply(Operation::UpdateTitle(patch), 1).await.unwrap()),
+            expected
+        );
+        assert_eq!(store.text(metadata).await, "/project:Current");
+    }
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 //! The paging and scope options the list commands share, turned into Central's own values.
 use clap::{Args, ValueEnum};
 use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
-    AreaId, ChangePosition, ListCursor, ListOrder, PageLimit, PostScope,
+    AreaId, ChangePosition, DeliverableId, ListCursor, ListOrder, PageLimit, PostScope, ProjectId,
+    WorkItemScope,
 };
 use collaboration_client::switchboard_workspace_ports::workspace_tools::ThreadId;
 
@@ -76,4 +77,24 @@ fn parse_position(value: &str) -> Result<ChangePosition, String> {
 fn parse_limit(value: &str) -> Result<PageLimit, String> {
     let number = value.parse::<u16>().map_err(|error| error.to_string())?;
     PageLimit::try_from(number).map_err(|error| error.to_string())
+}
+
+/// Exactly one container for an issue or role list.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct WorkItemScopeArguments {
+    #[arg(long)]
+    project_id: Option<ProjectId>,
+    #[arg(long)]
+    deliverable_id: Option<DeliverableId>,
+}
+
+impl WorkItemScopeArguments {
+    pub(crate) fn scope(self) -> Option<WorkItemScope> {
+        match (self.project_id, self.deliverable_id) {
+            (Some(project_id), None) => Some(WorkItemScope::Project { project_id }),
+            (None, Some(deliverable_id)) => Some(WorkItemScope::Deliverable { deliverable_id }),
+            _ => None,
+        }
+    }
 }

@@ -21,7 +21,7 @@ pub(super) fn workspace_refusal(reason: &RefusalReason) -> Wording {
         RefusalReason::NotLead { .. } => "Ask the project's lead to grant the role.",
         RefusalReason::LeadRequired { .. } => "Name a new lead before removing the current one.",
         RefusalReason::NotCreator { .. } => "Ask the thread's creator to make this change.",
-        RefusalReason::ThreadResolved { .. } => "Unresolve the thread first, or start a new one.",
+        RefusalReason::ThreadResolved { .. } => "Use thread_reopen first, or start a new thread.",
         RefusalReason::NotParticipant { .. } => {
             "Call from a session that takes part in the thread."
         }

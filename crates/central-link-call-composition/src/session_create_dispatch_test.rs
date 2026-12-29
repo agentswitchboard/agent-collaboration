@@ -92,6 +92,8 @@ fn registration_call(agent_session_id: &str, execute: &ExecuteCreateSession) -> 
             },
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         },
     })
 }

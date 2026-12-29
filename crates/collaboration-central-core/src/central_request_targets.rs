@@ -9,6 +9,31 @@ use workspace_ids::{CentralSessionId, SessionRef};
 use workspace_model::{ActorIdentityId, central_mail::CentralMailRefusal};
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub(crate) async fn thread_creator_missing_held(
+        &self,
+        creator: &ActorIdentityId,
+    ) -> Result<bool, StoreFailure> {
+        match self.access().read_actor_identity(creator).await? {
+            None => Ok(true),
+            Some(workspace_model::Identity::Person { .. }) => Ok(false),
+            Some(workspace_model::Identity::AgentSession { session }) => {
+                let dispatcher = self
+                    .link_call_dispatcher
+                    .as_deref()
+                    .ok_or(StoreFailure::Unavailable)?;
+                let standing = dispatcher
+                    .session_recipient_standing(self.execution.organization(), &session)
+                    .await?;
+                Ok(matches!(
+                    standing,
+                    SessionRecipientStanding::Ended
+                        | SessionRecipientStanding::Detached { .. }
+                        | SessionRecipientStanding::Missing
+                ))
+            }
+        }
+    }
+
     pub(crate) async fn display_standings<'a>(
         &self,
         actors: impl Iterator<Item = &'a ActorIdentityId>,

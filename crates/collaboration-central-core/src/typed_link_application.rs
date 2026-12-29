@@ -124,6 +124,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::UpdateSessionTitle(_)
+            | CentralCall::PersonCloseSession(_)
+            | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::ListWorkspaceThreads(_)
@@ -172,6 +174,15 @@ pub struct OwnerCreateAuthority {
     pub organization_revision: i64,
     pub person_revision: i64,
     pub valid_until_ms: fleet_identity_protocol::UnixMillis,
+}
+
+/// Admission witnesses travel to the same transaction as the saved-state change.
+pub struct AdmittedPersonSessionControl {
+    pub connection: crate::PersonSocketAttachment,
+    pub floor_guards: Vec<central_storage::GuardedStatement>,
+    pub membership: workspace_model::workspace_membership::MembershipGeneration,
+    pub target: central_link_protocol::person_link_rpc::PersonSessionTarget,
+    pub action: central_link_protocol::session_remote_ops_rpc::RemoteSessionAction,
 }
 
 /// How Central answered a signed-in Owner's `CreateSession`.
@@ -350,6 +361,13 @@ pub trait CentralLinkDispatcher: Send + Sync {
         request: CentralCall,
         carrier: TypedCallCarrier,
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>>;
+
+    fn dispatch_person_session_control(
+        &self,
+        _call: AdmittedPersonSessionControl,
+    ) -> Pin<Box<dyn Future<Output = CentralCallDispatch> + Send + '_>> {
+        Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
 
     fn dispatch_person_create_session<'call>(
         &'call self,

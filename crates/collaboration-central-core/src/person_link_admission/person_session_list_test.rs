@@ -49,6 +49,9 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
         agent_program: HarnessKind::Codex,
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
+        working_folder: None,
+        summary: None,
+        closed_at: None,
         session_state: PersonSessionState::Active,
         registered_at: "2030-03-17T17:00:00.000Z".to_owned().try_into().unwrap(),
         settled_at: None,
@@ -61,6 +64,8 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
 fn largest(n: u64) -> PersonSessionSummary {
     let mut summary = session(n, 1, Some("\u{1}".repeat(1024)));
     summary.read_address.session_id = SessionId::try_from("\"".repeat(4096)).unwrap();
+    summary.working_folder = Some("\"".repeat(4096).try_into().unwrap());
+    summary.summary = Some("\"".repeat(1024).try_into().unwrap());
     summary.attachment_generation =
         AttachmentGeneration::try_from(AttachmentGeneration::MAX).unwrap();
     summary.session_state = PersonSessionState::Ended;
@@ -192,7 +197,8 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
         .unwrap()
         .len()
     };
-    while body(&all) + 20_000 < target {
+    let largest_bytes = serde_json::to_vec(&largest(0)).unwrap().len() + 1;
+    while body(&all) + largest_bytes + 400 < target {
         all.push(largest(n));
         n += 1;
     }

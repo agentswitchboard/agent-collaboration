@@ -1,4 +1,4 @@
-//! Authorize the same-Mac caller and apply a saved-state command in one loan.
+//! Authorize the caller and apply a saved-state command in one loan.
 use super::{SessionCallOutcome, SessionLookupScope, SessionService, SessionServiceError};
 use crate::{SessionCloseAuthority, SessionEvent, SessionReceipt, SessionState};
 use central_engine_model::Context;
@@ -14,7 +14,8 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, PersonId, SessionRef, WorkspaceId};
+use workspace_model::workspace_membership::{MembershipGeneration, WorkspacePermission};
 
 enum ControlTarget {
     Revoked,
@@ -48,7 +49,7 @@ where
         action: crate::RemoteControlAction,
         context: &mut Context<'_>,
     ) -> Result<crate::RemoteControlDecision, SessionServiceError> {
-        use crate::{RemoteControlAction, RemoteControlDecision as Decision};
+        use crate::RemoteControlDecision as Decision;
         let Ok(live) = self
             .checked_session(connection, caller_id, presented, None)
             .await?
@@ -81,6 +82,85 @@ where
         }
         let enrollment_id = session.attachment.enrollment_id.clone();
         self.confirm_secret(live, context).await?;
+        self.save_control(prior, enrollment_end, enrollment_id, action, context)
+            .await
+    }
+
+    /// The signed-in person must still have the same membership that admitted
+    /// the request. A moved attachment or different workspace cannot be substituted.
+    pub async fn control_person_session(
+        &mut self,
+        person: &PersonId,
+        membership: (&WorkspaceId, MembershipGeneration),
+        target: (&SessionRef, &CentralSessionId, AttachmentGeneration),
+        action: crate::RemoteControlAction,
+        context: &mut Context<'_>,
+    ) -> Result<crate::RemoteControlDecision, SessionServiceError> {
+        use crate::RemoteControlDecision as Decision;
+        let (workspace, generation) = membership;
+        let (address, session_id, attachment) = target;
+        let Some(member) = self.repository.active_membership(workspace, person).await? else {
+            return Ok(Decision::NotAuthorized);
+        };
+        let permissions = member.role.permissions();
+        if member.generation != generation
+            || !permissions.contains(WorkspacePermission::ReadSessions)
+            || !permissions.contains(WorkspacePermission::DriveSessions)
+            || fleet_machine_login::read_session_workspace_standing(
+                self.repository.tx,
+                &address.machine_id,
+                workspace,
+            )
+            .await?
+                != fleet_machine_login::SessionWorkspaceStanding::Allowed
+        {
+            return Ok(Decision::NotAuthorized);
+        }
+        let prior = self
+            .repository
+            .by_address(&address.machine_id, &address.session_id)
+            .await?;
+        let enrollment_end = self.enrollment_end_of(&prior).await?;
+        let effective = prior.read_at(enrollment_end);
+        let Some(session) = effective.session() else {
+            return Ok(Decision::NotFound);
+        };
+        let authority = SessionCloseAuthority::Person {
+            person_id: person.clone(),
+        };
+        if !authority.permits(&session.launch.creator) {
+            return Ok(Decision::NotAuthorized);
+        }
+        // A session in another workspace is indistinguishable from a missing target.
+        if &session.launch.workspace_id != workspace
+            || &session.launch.session_id != session_id
+            || session.attachment.generation != attachment
+            || matches!(effective, SessionState::Detached { .. })
+        {
+            return Ok(Decision::NotFound);
+        }
+        if matches!(effective, SessionState::Ended { .. }) {
+            return Ok(Decision::SessionEnded);
+        }
+        self.save_control(
+            prior,
+            enrollment_end,
+            session.attachment.enrollment_id.clone(),
+            action,
+            context,
+        )
+        .await
+    }
+
+    async fn save_control(
+        &mut self,
+        prior: SessionState,
+        enrollment_end: Option<central_engine_model::EngineTime>,
+        enrollment_id: fleet_identity_protocol::EnrollmentId,
+        action: crate::RemoteControlAction,
+        context: &mut Context<'_>,
+    ) -> Result<crate::RemoteControlDecision, SessionServiceError> {
+        use crate::{RemoteControlAction, RemoteControlDecision as Decision};
         let event = match action {
             RemoteControlAction::Close => SessionEvent::Close,
             RemoteControlAction::Reopen => SessionEvent::Reopen,

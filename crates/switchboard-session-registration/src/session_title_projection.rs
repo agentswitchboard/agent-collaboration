@@ -200,6 +200,8 @@ impl SessionTitleProjection {
             attachment_generation: self.attachment_generation,
             title_seq,
             title: newest.title.clone(),
+            working_folder: None,
+            summary: None,
         };
         match title_seq.next() {
             Some(after) => self.next_seq = after,

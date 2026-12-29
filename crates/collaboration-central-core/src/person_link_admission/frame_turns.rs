@@ -42,6 +42,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         // Each is routed to its own handler, which chooses its own turns,
         // before the shared turn is considered.
         PersonFrame::OwnerDecision { .. }
+        | PersonFrame::SessionControl { .. }
         | PersonFrame::CreateSession { .. }
         | PersonFrame::OrganizationTicketSigningKeys { .. }
         | PersonFrame::IssueMachineCapabilityTicket { .. }

@@ -70,7 +70,7 @@ pub enum DeliveryState {
     Failed {
         reason: PermanentFailure,
     },
-    /// A temporary failure on the retry: no further tries unless the owner re-arms it.
+    /// A temporary failure on the retry. Only the owner or creator can re-arm it.
     Retired {
         attempt: u32,
         reason: TemporaryFailure,
@@ -169,7 +169,7 @@ pub enum DeliveryEvent {
     },
     /// The owner or the wake's creator gives up on an uncertain delivery.
     DiscardedBy(WakeCaller),
-    /// The owner re-arms a retired delivery. Only the coordinated decision against the wake
+    /// The owner or creator re-arms a retired delivery. Only the decision against the wake
     /// (`rearm_retired_delivery`) issues the approval, so the wake keeps one open delivery.
     AdminRetry(RearmApproval),
     AdminDiscard(WakeCaller),
@@ -324,7 +324,7 @@ impl Machine for WakeDeliveryMachine {
                 })
             }
             (DeliveryState::Retired { attempt, .. }, DeliveryEvent::AdminRetry(approval)) => {
-                if !approval.by.is_owner() {
+                if !approval.by.is_owner_or_creator(&delivery.creator) {
                     return Err(TransitionError::Domain(WakeRefusal::NotAuthorized));
                 }
                 if approval.delivery_id != delivery.delivery_id {
@@ -335,7 +335,7 @@ impl Machine for WakeDeliveryMachine {
                 })
             }
             (DeliveryState::Retired { .. }, DeliveryEvent::AdminDiscard(caller)) => {
-                if !caller.is_owner() {
+                if !caller.is_owner_or_creator(&delivery.creator) {
                     return Err(TransitionError::Domain(WakeRefusal::NotAuthorized));
                 }
                 moved(DeliveryState::Discarded {

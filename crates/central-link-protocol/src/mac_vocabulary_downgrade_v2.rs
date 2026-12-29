@@ -121,6 +121,8 @@ fn downgrade_central_call_result_below_2(
             | CentralCallReply::WorkspaceJoinRequest(_)
             | CentralCallReply::UpdateOrgWorkspaceSettings(_)
             | CentralCallReply::PersonSessionApproval(_)
+            | CentralCallReply::PersonCloseSession(_)
+            | CentralCallReply::PersonReopenSession(_)
             | CentralCallReply::ListPersonSessions(_)
             | CentralCallReply::IssueMachineCapabilityTicket(_)
             | CentralCallReply::ListWorkspaceThreads(_)

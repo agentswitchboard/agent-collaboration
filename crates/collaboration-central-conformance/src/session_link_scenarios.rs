@@ -437,6 +437,8 @@ pub fn register(agent_session: &str) -> Result<RegisterFleetSession> {
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     })
 }
 

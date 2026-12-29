@@ -85,7 +85,17 @@ impl WorkspaceMisses {
             | Op::SetInitiativeStatus { initiative_id, .. } => {
                 vec![Exact(ItemRef::Initiative(initiative_id.clone()))]
             }
-            Op::CreateIssue { deliverable_id, .. }
+            Op::SetInitiativeProjects {
+                initiative_id,
+                project_ids,
+            } => std::iter::once(Exact(ItemRef::Initiative(initiative_id.clone())))
+                .chain(project_ids.iter().cloned().map(ItemRef::Project).map(Exact))
+                .collect(),
+            Op::UpdateDeliverable { deliverable_id, .. } => {
+                vec![Exact(ItemRef::Deliverable(deliverable_id.clone()))]
+            }
+            Op::SetDeliverableStatus { deliverable_id, .. }
+            | Op::CreateIssue { deliverable_id, .. }
             | Op::GrantDeliverableRole { deliverable_id, .. }
             | Op::ReleaseDeliverableRole { deliverable_id, .. } => vec![
                 Exact(ItemRef::Deliverable(deliverable_id.clone())),
@@ -97,7 +107,8 @@ impl WorkspaceMisses {
                 ResolvedKind(ItemKind::Deliverable),
                 ResolvedKind(ItemKind::Project),
             ],
-            Op::JoinThread { thread_id, .. }
+            Op::ReopenThread { thread_id }
+            | Op::JoinThread { thread_id, .. }
             | Op::AddThreadMember { thread_id, .. }
             | Op::LeaveThread { thread_id }
             | Op::SetNotifications { thread_id, .. }

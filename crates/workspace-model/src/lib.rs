@@ -37,8 +37,8 @@ pub fn encode_json(value: &impl serde::Serialize) -> Result<String, ValueValidat
 }
 pub use workspace_ids::{
     ActorIdentityId, ApprovalRequestId, AreaId, BacklogItemId, BotSessionId, ChangeId,
-    DeliverableId, DeliverableRoleId, DependencyId, InitiativeId, IssueId, LinkId, MachineId,
-    MessageId, PersonId, PostAddresseeId, PostId, ProjectId, ProjectRoleId, ReadMarkId,
-    ReferenceId, RequestId, SessionId, SessionRef, ThreadId, ThreadMemberId, WorkLogEntryId,
-    WorkLogTagId, WorkspaceBotId, WorkspaceCollaborationId, WorkspaceId,
+    DeliverableId, DeliverableRoleId, DependencyId, InitiativeId, InitiativeProjectId, IssueId,
+    LinkId, MachineId, MessageId, PersonId, PostAddresseeId, PostId, ProjectId, ProjectRoleId,
+    ReadMarkId, ReferenceId, RequestId, SessionId, SessionRef, ThreadId, ThreadMemberId,
+    WorkLogEntryId, WorkLogTagId, WorkspaceBotId, WorkspaceCollaborationId, WorkspaceId,
 };

@@ -318,6 +318,8 @@ impl MacReplyExpectation {
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonCloseSession(_)
+            | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::ListWorkspaceThreads(_)

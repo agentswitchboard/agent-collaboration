@@ -417,16 +417,26 @@ fn r15_only_the_owner_or_the_creator_may_give_up_on_an_uncertain_delivery() {
 }
 
 #[test]
-fn a_retired_delivery_is_re_armed_with_an_approval_for_it_or_discarded_by_the_owner_alone() {
-    assert_eq!(
-        lands(retired(2), DeliveryEvent::AdminRetry(approve(owner()))),
-        DeliveryState::Pending { next_attempt: 3 }
-    );
-    assert_eq!(
-        lands(retired(2), DeliveryEvent::AdminDiscard(owner())),
-        discarded(false)
-    );
-    for by in [as_session("creator"), as_session("target")] {
+fn only_owner_or_creator_can_retry_or_discard_a_retired_delivery() {
+    for by in [owner(), as_session("creator")] {
+        assert_eq!(
+            lands(retired(2), DeliveryEvent::AdminRetry(approve(by.clone()))),
+            DeliveryState::Pending { next_attempt: 3 }
+        );
+        assert_eq!(
+            lands(retired(2), DeliveryEvent::AdminDiscard(by)),
+            discarded(false)
+        );
+    }
+    let mut other_machine = session("creator");
+    other_machine.machine_id = "01890f2e-7b4c-7cc0-98c4-0000000000bb".parse().unwrap();
+    for by in [
+        as_session("other"),
+        as_session("target"),
+        WakeCaller::Session {
+            session: other_machine,
+        },
+    ] {
         for event in [
             DeliveryEvent::AdminRetry(approve(by.clone())),
             DeliveryEvent::AdminDiscard(by),

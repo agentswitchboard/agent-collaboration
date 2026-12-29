@@ -343,6 +343,8 @@ impl InFlight<'_> {
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             key + 6,
         )

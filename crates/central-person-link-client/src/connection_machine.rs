@@ -11,13 +11,15 @@ use central_link_protocol::{
         ListOrganizationWorkspaces, ListOrganizationWorkspacesRpc, ListPersonApprovals,
         ListPersonApprovalsRpc, ListPersonSessions, ListPersonSessionsRpc,
         OrganizationEngineRepairReply, OrganizationEngineRepairRequest, OrganizationMachinePage,
-        OrganizationWorkspacePage, PersonSessionPage, ReadPersonApproval, ReadPersonApprovalRpc,
-        RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult,
-        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowance,
-        SetMachineWorkspaceAllowanceResult, SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation,
-        WorkspaceBotResult, WorkspaceBotRpc, WorkspaceCollaborationOperation,
-        WorkspaceCollaborationResult, WorkspaceCollaborationRpc, WorkspaceMembershipReply,
-        WorkspaceMembershipRequest, WorkspaceMembershipRpc,
+        OrganizationWorkspacePage, PersonCloseSessionRpc, PersonReopenSessionRpc,
+        PersonSessionControlReply, PersonSessionPage, PersonSessionTarget, ReadPersonApproval,
+        ReadPersonApprovalRpc, RevokeOrganizationMachineEnrollment,
+        RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
+        SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
+        SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation, WorkspaceBotResult,
+        WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+        WorkspaceCollaborationRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceMembershipRpc,
     },
     session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
@@ -42,6 +44,8 @@ pub(crate) enum PersonCall {
     RevokeMachine(RevokeOrganizationMachineEnrollment),
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
+    CloseSession(PersonSessionTarget),
+    ReopenSession(PersonSessionTarget),
     ListSessions(ListPersonSessions),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
     WorkspaceBot(WorkspaceBotOperation),
@@ -61,6 +65,7 @@ pub(crate) enum PersonReply {
     MachineRevocation(RevokeOrganizationMachineEnrollmentResult),
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
+    SessionControl(PersonSessionControlReply),
     Sessions(PersonSessionPage),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
     WorkspaceBot(Box<WorkspaceBotResult>),
@@ -93,6 +98,8 @@ impl PersonCall {
             Self::SetMachineWorkspaceAllowance(body) => {
                 SetMachineWorkspaceAllowanceRpc::request(Envelope { target, body })
             }
+            Self::CloseSession(body) => PersonCloseSessionRpc::request(Envelope { target, body }),
+            Self::ReopenSession(body) => PersonReopenSessionRpc::request(Envelope { target, body }),
             Self::ListSessions(body) => ListPersonSessionsRpc::request(Envelope { target, body }),
             Self::WorkspaceCollaboration(body) => {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
@@ -163,6 +170,14 @@ impl PersonCall {
             Self::SetMachineWorkspaceAllowance(_) => {
                 take_organization_reply::<SetMachineWorkspaceAllowanceRpc>(target, reply)
                     .map(PersonReply::MachineAllowance)
+            }
+            Self::CloseSession(_) => {
+                take_organization_reply::<PersonCloseSessionRpc>(target, reply)
+                    .map(PersonReply::SessionControl)
+            }
+            Self::ReopenSession(_) => {
+                take_organization_reply::<PersonReopenSessionRpc>(target, reply)
+                    .map(PersonReply::SessionControl)
             }
             Self::ListSessions(_) => {
                 take_organization_reply::<ListPersonSessionsRpc>(target, reply)

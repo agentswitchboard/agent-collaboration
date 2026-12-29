@@ -143,6 +143,8 @@ fn admitted_register(chat: &str, approval: &SessionApprovalId) -> Result<Registe
         },
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     })
 }
 

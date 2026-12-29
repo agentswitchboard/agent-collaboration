@@ -50,6 +50,25 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "updatedAt": ts
     });
     match variant {
+        89 => (
+            "downgrade:board_status_and_order",
+            decode_frame(json!({
+                "kind":"reply","correlationId":id,
+                "result":{"kind":"workspace","reply":{"actors":[],"result":{
+                    "kind":"done","answer":{"kind":"page","nextCursor":null,"items":[
+                        {"kind":"initiative","item":{
+                            "initiativeId":id,"name":"Roadmap","description":"Plan",
+                            "status":"open","projectIds":[other]
+                        }},
+                        {"kind":"deliverable","item":{"blocked_by":[],"view":{
+                            "status":"open","deliverable":{
+                                "deliverableId":id,"projectId":other,"title":"Ship","status":"onHold"
+                            }
+                        }}}
+                    ]}
+                }}}
+            })),
+        ),
         40 => (
             "downgrade:mail_refusal_in_reply",
             decode_frame(json!({

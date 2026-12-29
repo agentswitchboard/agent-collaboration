@@ -159,6 +159,7 @@ workspace_identifiers!(
     AreaId,
     ProjectId,
     InitiativeId,
+    InitiativeProjectId,
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ActorIdentityId,
     ProjectRoleId,

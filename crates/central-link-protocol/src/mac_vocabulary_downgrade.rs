@@ -6,6 +6,8 @@
 
 #[path = "mac_vocabulary_downgrade_v5.rs"]
 mod below_five;
+#[path = "mac_vocabulary_downgrade_v7.rs"]
+mod below_seven;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
 mod below_still_waiting;
 #[path = "mac_vocabulary_downgrade_v2.rs"]
@@ -51,8 +53,13 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
-    if vocabulary < 6 {
-        adapted = below_five::adapt(frame, vocabulary);
+    if vocabulary < 7 {
+        adapted = below_seven::adapt(frame);
+    }
+    if vocabulary < 6
+        && let Some(next) = below_five::adapt(adapted.as_ref().unwrap_or(frame), vocabulary)
+    {
+        adapted = Some(next);
     }
     if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
         let current = adapted.as_ref().unwrap_or(frame);
@@ -369,6 +376,8 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::WorkspaceJoinRequest(_)
             | CentralCallReply::UpdateOrgWorkspaceSettings(_)
             | CentralCallReply::PersonSessionApproval(_)
+            | CentralCallReply::PersonCloseSession(_)
+            | CentralCallReply::PersonReopenSession(_)
             | CentralCallReply::ListPersonSessions(_)
             | CentralCallReply::IssueMachineCapabilityTicket(_)
             | CentralCallReply::ListWorkspaceThreads(_)

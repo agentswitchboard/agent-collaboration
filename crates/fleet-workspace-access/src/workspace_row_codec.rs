@@ -37,18 +37,28 @@ pub struct WorkspaceRows {
 }
 impl WorkspaceRows {
     pub fn decode(outcome: ReadOutcome) -> Result<Self, StoreFailure> {
-        Self::decode_rows(outcome, None)
+        Self::decode_rows(outcome, None, false)
     }
-    /// Only list and inbox projections may omit a damaged item. Membership and read marks remain strict.
+    /// Read marks and membership used to compute thread standing remain strict.
     pub fn decode_display(
         outcome: ReadOutcome,
         skipped: &mut fleet_runtime_ports::SkippedStoredRows,
     ) -> Result<Self, StoreFailure> {
-        Self::decode_rows(outcome, Some(skipped))
+        Self::decode_rows(outcome, Some(skipped), false)
+    }
+
+    /// Only a member listing can skip a damaged seat. A read which relies
+    /// on the caller's seat for standing must still fail closed.
+    pub fn decode_member_list(
+        outcome: ReadOutcome,
+        skipped: &mut fleet_runtime_ports::SkippedStoredRows,
+    ) -> Result<Self, StoreFailure> {
+        Self::decode_rows(outcome, Some(skipped), true)
     }
     fn decode_rows(
         outcome: ReadOutcome,
         mut skipped: Option<&mut fleet_runtime_ports::SkippedStoredRows>,
+        listing_members: bool,
     ) -> Result<Self, StoreFailure> {
         let mut rows = Self::default();
         for row in &outcome.rows {
@@ -145,10 +155,25 @@ impl WorkspaceRows {
                 Ok(())
             })();
             if let Some(report) = skipped.as_deref_mut()
-                && matches!(
-                    kind,
-                    "area" | "project" | "thread" | "post" | "entry" | "listed" | "change"
-                )
+                && ((listing_members && kind == "member")
+                    || matches!(
+                        kind,
+                        "area"
+                            | "project"
+                            | "thread"
+                            | "post"
+                            | "entry"
+                            | "listed"
+                            | "change"
+                            | "initiative"
+                            | "deliverable"
+                            | "issue"
+                            | "backlog"
+                            | "reference"
+                            | "link"
+                            | "projectRole"
+                            | "deliverableRole"
+                    ))
             {
                 report.readable("-", result)?;
             } else {

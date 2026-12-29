@@ -194,6 +194,12 @@ pub enum PersonLinkError {
     EngineRepairAnswerLost {
         operation_id: workspace_ids::RequestId,
     },
+    #[error(
+        "session control outcome unknown for {session_id:?}. Read the session state before changing it again"
+    )]
+    SessionControlAnswerLost {
+        session_id: workspace_ids::CentralSessionId,
+    },
     #[error("the person call reached its deadline")]
     Deadline,
     #[error("could not allocate a workspace request ID")]

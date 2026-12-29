@@ -143,8 +143,8 @@ pub struct PersonSessionPage {
 /// session is attached now and `attachment_generation` is that attachment's
 /// generation, so together they name the session's current stream and tell a
 /// reattached session apart from its earlier attachment at the same address;
-/// `gw/DEL-08` introduces a reader to that machine. Central holds no session
-/// text.
+/// `gw/DEL-08` introduces a reader to that machine. Display metadata is
+/// independent of the transcript, which remains on the Mac.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionSummary {
@@ -155,6 +155,13 @@ pub struct PersonSessionSummary {
     pub agent_program: HarnessKind,
     #[serde(deserialize_with = "Option::deserialize")]
     pub title: Option<SessionTitle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_folder: Option<fleet_identity_protocol::SessionWorkingFolder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<fleet_identity_protocol::SessionSummaryText>,
+    /// A closed session can still be attached (Active) or Detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<SessionTime>,
     pub session_state: PersonSessionState,
     pub registered_at: SessionTime,
     #[serde(deserialize_with = "Option::deserialize")]

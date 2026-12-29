@@ -1,6 +1,4 @@
-//! `area update|archive`, `project update|set-status`, `deliverable create` and
-//! `issue create|update|set-status`: the board's remaining immediate writes, through the real
-//! binary over a served socket.
+//! Immediate board writes through the real binary over a served socket.
 use collaboration_client::central_tool_port::{
     CentralToolPayload, Description, RemovedField, WorkspaceOperation, WorkspaceRequest,
 };
@@ -11,6 +9,9 @@ use collaboration_client::switchboard_workspace_ports::workspace_write_tools::{
 use serde_json::{Value, json};
 
 use super::served_link_commands::{ITEM, WORKSPACE, assert_command_contract};
+
+#[path = "served_initiative_writes.rs"]
+mod initiative_writes;
 
 const REQUEST: &str = "019a0000-0000-7000-8000-0000000000a9";
 
@@ -276,7 +277,41 @@ fn run_unserved(arguments: &[&str]) -> std::process::Output {
 
 #[test]
 fn bad_board_write_arguments_are_usage_errors_before_any_call() {
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 9] = [
+        &[
+            "initiative",
+            "set-projects",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+        ],
+        &[
+            "initiative",
+            "set-projects",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--project-ids",
+            r#"["bad-id"]"#,
+        ],
+        &[
+            "deliverable",
+            "update",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--title",
+            "",
+        ],
+        &[
+            "deliverable",
+            "set-status",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--status",
+            "done",
+        ],
         &[
             "issue",
             "set-status",
@@ -355,7 +390,16 @@ fn the_board_groups_list_their_write_commands_and_refuse_unknown_ones() {
             &["update", "set-status"][..],
             "not available in this build",
         ),
-        ("deliverable", &["create"][..], "unrecognized subcommand"),
+        (
+            "deliverable",
+            &["create", "update", "set-status"][..],
+            "unrecognized subcommand",
+        ),
+        (
+            "initiative",
+            &["create", "update", "set-status", "set-projects"][..],
+            "unrecognized subcommand",
+        ),
         (
             "issue",
             &["create", "update", "set-status"][..],
@@ -398,10 +442,87 @@ fn the_executable_help_lists_every_board_write_command() {
         "project update --workspace-id UUID PROJECT_ID --title TEXT [--description TEXT]",
         "project set-status --workspace-id UUID PROJECT_ID --status backlog|open|on-hold|closed",
         "deliverable create --workspace-id UUID --project-id UUID --title TEXT",
+        "deliverable update --workspace-id UUID DELIVERABLE_ID --title TEXT",
+        "deliverable set-status --workspace-id UUID DELIVERABLE_ID --status backlog|open|on-hold|closed",
+        "thread reopen --workspace-id UUID THREAD_ID",
+        "initiative create --workspace-id UUID --name TEXT --description TEXT",
+        "initiative update --workspace-id UUID INITIATIVE_ID --name TEXT --description TEXT",
+        "initiative set-status --workspace-id UUID INITIATIVE_ID --status backlog|open|on-hold|closed",
+        "initiative set-projects --workspace-id UUID INITIATIVE_ID --project-ids JSON_ARRAY",
         "issue create --workspace-id UUID --deliverable-id UUID --title TEXT",
         "issue update --workspace-id UUID ISSUE_ID --title TEXT",
         "issue set-status --workspace-id UUID ISSUE_ID --status backlog|open|on-hold|closed",
     ] {
         assert!(text.contains(line), "help lists {line}: {text}");
     }
+}
+
+#[tokio::test]
+async fn cli_deliverable_edits_send_the_target_title_or_status() {
+    let (answer, text) = done("updated", "deliverable", 17);
+    for (verb, flag, value, operation) in [
+        (
+            "update",
+            "--title",
+            "Release testing",
+            WorkspaceOperation::UpdateDeliverable {
+                deliverable_id: ITEM.parse().unwrap(),
+                title: ResourceName::try_from("Release testing".to_owned()).unwrap(),
+            },
+        ),
+        (
+            "set-status",
+            "--status",
+            "closed",
+            WorkspaceOperation::SetDeliverableStatus {
+                deliverable_id: ITEM.parse().unwrap(),
+                status: WorkStatus::Closed,
+            },
+        ),
+    ] {
+        assert_command_contract(
+            &[
+                "deliverable",
+                verb,
+                "--workspace-id",
+                WORKSPACE,
+                ITEM,
+                flag,
+                value,
+                "--request-id",
+                REQUEST,
+            ],
+            &answer,
+            &text,
+            write(operation),
+            REMOVED_FLAGS,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn cli_thread_reopen_targets_the_existing_thread() {
+    let (answer, text) = done("updated", "thread", 18);
+    assert_command_contract(
+        &[
+            "thread",
+            "reopen",
+            "--workspace-id",
+            WORKSPACE,
+            ITEM,
+            "--request-id",
+            REQUEST,
+        ],
+        &answer,
+        &text,
+        write(WorkspaceOperation::ReopenThread {
+            thread_id: ITEM.parse().unwrap(),
+        }),
+        &[
+            ("--project-id", RemovedField::ProjectQualifier),
+            ("--acting-for", RemovedField::ActingFor),
+        ],
+    )
+    .await;
 }

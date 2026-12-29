@@ -265,3 +265,53 @@ fn hegel_person_pages_match_the_readable_subsequence() {
 
 #[path = "person_session_reads_cost_test.rs"]
 mod person_session_reads_cost;
+
+#[tokio::test]
+async fn metadata_upgrade_keeps_pre_46_sessions_readable_without_fabricated_values() {
+    let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
+    let before = sqlx::migrate::Migrator::with_migrations(
+        migrations
+            .iter()
+            .take_while(|m| m.version <= 45)
+            .cloned()
+            .collect(),
+    );
+    let mut db = database(&before).await;
+    seed_machine_sessions(&mut db).await;
+    sqlx::query(
+        "UPDATE actor_machine_sessions SET title='Release', title_seq=2 WHERE central_session_id=?",
+    )
+    .bind(key(56))
+    .execute(&mut db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE actor_machine_sessions SET session_state='closed', closed_at=? WHERE central_session_id=?")
+        .bind(LATE).bind(key(57)).execute(&mut db).await.unwrap();
+    migrations.run(&mut db).await.unwrap();
+
+    let store = SqliteCentral::from_connection(db);
+    let (sessions, skipped) = read_person_sessions(
+        &store,
+        PersonSessionQuery {
+            readable_workspaces: &[key(20).parse().unwrap()].into_iter().collect(),
+            person: &key(3).parse().unwrap(),
+            target_machine_id: None,
+            title_contains: None,
+            after: None,
+            read_limit: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(skipped.count(), 0);
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].central_session_id.as_str(), key(57));
+    assert_eq!(sessions[0].closed_at.as_ref().unwrap().as_str(), LATE);
+    assert_eq!(sessions[1].central_session_id.as_str(), key(56));
+    assert_eq!(sessions[1].title.as_ref().unwrap().as_str(), "Release");
+    assert!(
+        sessions
+            .iter()
+            .all(|s| s.working_folder.is_none() && s.summary.is_none())
+    );
+}

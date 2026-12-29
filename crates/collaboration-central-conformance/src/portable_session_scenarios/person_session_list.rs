@@ -9,6 +9,8 @@
 //! The parity walk exercises scoping, projected titles, literal filtering
 //! and byte-limited paging across revocation. The unreadable-row walk
 //! checks both person and machine views of the same stored sessions.
+#[path = "person_session_control.rs"]
+mod person_session_control;
 #[path = "unreadable_session_lists.rs"]
 pub mod unreadable_session_lists;
 
@@ -75,6 +77,11 @@ pub async fn run_person_session_list_parity_and_revocation(
     let mut member_sock = fixture.connect_person(&member, 300, 600).await?;
     let mut sock_a = fixture.connect_machine(&machine_a.bearer, &[]).await?;
     let mut sock_b = fixture.connect_machine(&machine_b.bearer, &[]).await?;
+    crate::approval_link_scenarios::announce_mac_calls(
+        &mut sock_b,
+        vec![central_link_protocol::MacCallKind::ControlSession],
+    )
+    .await?;
     let mut sock_c = fixture.connect_machine(&machine_c.bearer, &[]).await?;
 
     // 2. Titles.
@@ -207,12 +214,26 @@ pub async fn run_person_session_list_parity_and_revocation(
         } else {
             AttachmentGeneration::INITIAL
         };
+        let expected_summary = if listed.central_session_id == alpha.central_session_id {
+            "Summary for Alpha moved 50%_done"
+        } else {
+            "At registration"
+        };
+        if listed.working_folder.as_ref().map(|folder| folder.as_str()) != Some("/fixture/project")
+            || listed.summary.as_ref().map(|summary| summary.as_str()) != Some(expected_summary)
+        {
+            return Err(format!("missing or stale display metadata: {listed:?}").into());
+        }
         if listed.attachment_generation != expected {
             return Err(format!("expected generation {expected:?}, got {listed:?}").into());
         }
     }
+    person_session_control::close_and_reopen(&mut member_sock, &mut sock_b, &org, &ws, &bravo)
+        .await?;
     // Then withdraw B, and the Owner leaves the workspace.
     set_allowance(fixture, &machine_b.machine_id, &ws, "withdrawn").await?;
+    person_session_control::require_close_denied(&mut member_sock, &org, &ws, &bravo, 0xd4107)
+        .await?;
     leave_workspace(&mut owner_sock, &org, ws.clone(), 0xd2230, 0xd2231).await?;
     let page = list(&mut member_sock, &org, None, None, 100, 0xd2232).await?;
     let [listed] = page.sessions.as_slice() else {
@@ -229,6 +250,8 @@ pub async fn run_person_session_list_parity_and_revocation(
     {
         return Err(format!("unexpected member listing: {page:?}").into());
     }
+    person_session_control::require_close_denied(&mut owner_sock, &org, &ws, &alpha_on_c, 0xd4106)
+        .await?;
     let owner_page = list(&mut owner_sock, &org, None, None, 100, 0xd2233).await?;
     if !owner_page.sessions.is_empty() || owner_page.next.is_some() {
         return Err(format!("a non-member Owner listed sessions: {owner_page:?}").into());
@@ -328,6 +351,14 @@ pub async fn run_person_session_list_parity_and_revocation(
     if !second.sessions.is_empty() || second.next.is_some() {
         return Err(format!("page 2 after leaving leaked: {second:?}").into());
     }
+    person_session_control::seal_and_refuse_reopen(
+        &mut owner_sock,
+        &mut sock_c,
+        &org,
+        &ws,
+        &alpha_on_c,
+    )
+    .await?;
     Ok(())
 }
 
@@ -351,6 +382,8 @@ pub(super) async fn register_titled(
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},
             title: title.map(str::parse).transpose()?,
+            working_folder: title.map(|_| "/fixture/project".parse()).transpose()?,
+            summary: title.map(|_| "At registration".parse()).transpose()?,
         },
         key,
     )
@@ -405,6 +438,8 @@ pub(super) async fn expect_title(
             attachment_generation: session.generation,
             title_seq: TitleSequence::try_from(seq)?,
             title: title.parse()?,
+            working_folder: None,
+            summary: Some(format!("Summary for {title}").try_into()?),
         },
         key,
     )
@@ -474,98 +509,9 @@ pub(super) async fn list(
     Ok(envelope.body)
 }
 
-/// Mixes the paged sessions' registration times so the walk order is neither
-/// registration order nor id order: every odd row of a group takes the time
-/// of the mirrored group (first with last), which ties it with rows minted at
-/// another second. Returns the order V21 names for every listed session,
-/// `alpha` included: newest `registered_at` first, ties by id, highest first.
-async fn mix_registration_times(
-    fixture: &impl PortableSessionFixture,
-    paged: &[BoundSession],
-    alpha: &BoundSession,
-) -> Result<Vec<CentralSessionId>> {
-    let per_group = usize::try_from(PAGED_PER_GROUP)?;
-    let mut group_times = Vec::new();
-    for group in paged.chunks(per_group) {
-        let first = group.first().ok_or("an empty registration group")?;
-        group_times.push(registered_at(fixture, &first.central_session_id).await?);
-    }
-    if !group_times
-        .windows(2)
-        .all(|pair| matches!(pair, [earlier, later] if earlier < later))
-    {
-        return Err(format!("registration groups share a time: {group_times:?}").into());
-    }
-    let mut moves = Vec::new();
-    let mut listed = Vec::new();
-    for (group, (sessions, own_time)) in paged.chunks(per_group).zip(&group_times).enumerate() {
-        let mirrored = group_times
-            .iter()
-            .rev()
-            .nth(group)
-            .ok_or("no mirrored registration group")?;
-        for (index, session) in sessions.iter().enumerate() {
-            let time = if index % 2 == 1 { mirrored } else { own_time };
-            moves.push(GuardedStatement {
-                statement: Statement {
-                    sql: "UPDATE actor_machine_sessions SET registered_at = ?1 \
-                          WHERE central_session_id = ?2",
-                    args: vec![text(time), text(session.central_session_id.as_str())],
-                },
-                expect: RowExpectation::Exactly(1),
-            });
-            listed.push((time.clone(), session.central_session_id.clone()));
-        }
-    }
-    fixture
-        .write(StatementBatch {
-            statements: moves,
-            alarm: AlarmUpdate::Unchanged,
-        })
-        .await?;
-    listed.push((
-        registered_at(fixture, &alpha.central_session_id).await?,
-        alpha.central_session_id.clone(),
-    ));
-    listed.sort_by(|left, right| right.cmp(left));
-    let expected: Vec<CentralSessionId> = listed.into_iter().map(|(_, id)| id).collect();
-    // The mix must separate the stored order from id order and from
-    // registration order, or an ORDER BY on either alone would pass.
-    let mut by_id = expected.clone();
-    by_id.sort_by(|left, right| right.cmp(left));
-    let newest_registered_first: Vec<_> = paged
-        .iter()
-        .rev()
-        .map(|s| s.central_session_id.clone())
-        .chain([alpha.central_session_id.clone()])
-        .collect();
-    if expected == by_id || expected == newest_registered_first {
-        return Err(
-            "mixed registration times left the walk order equal to id or registration order".into(),
-        );
-    }
-    Ok(expected)
-}
-
-async fn registered_at(
-    fixture: &impl PortableSessionFixture,
-    session: &CentralSessionId,
-) -> Result<String> {
-    let rows = fixture
-        .read(Statement {
-            sql: "SELECT registered_at FROM actor_machine_sessions WHERE central_session_id = ?1",
-            args: vec![text(session.as_str())],
-        })
-        .await?
-        .rows;
-    match rows.as_slice() {
-        [row] => match row.as_slice() {
-            [SqlValue::Text(at)] => Ok(at.clone()),
-            other => Err(format!("unexpected registered_at row {other:?}").into()),
-        },
-        other => Err(format!("expected one registered_at row, got {other:?}").into()),
-    }
-}
+#[path = "session_list_order.rs"]
+mod session_list_order;
+use session_list_order::mix_registration_times;
 
 /// A person moved `machine`'s allowance into `workspace` to `state`.
 async fn set_allowance(

@@ -35,6 +35,7 @@ mod engine_calls;
 mod machine_calls;
 mod membership_calls;
 mod owner_decision_calls;
+mod session_control_calls;
 mod session_create_calls;
 mod session_list_calls;
 mod socket_opening;
@@ -335,6 +336,11 @@ impl PersonLinkClient {
     /// The reply together with how many times the call was written: a reply
     /// to a replay answers only that replay, not the attempt before it.
     async fn call_with_progress(&self, body: PersonCall) -> Result<Answered, CallFailure> {
+        // Replaying a lost Close could undo another caller's later Reopen.
+        let saved_state_change = matches!(
+            &body,
+            PersonCall::CloseSession(_) | PersonCall::ReopenSession(_)
+        );
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
         let call = Envelope {
             target: self.target.organization().clone(),
@@ -402,6 +408,12 @@ impl PersonLinkClient {
                         .map_err(|error| CallFailure::from_progress(error, write_progress));
                 }
             };
+            if saved_state_change && matches!(&event, ConnectionEvent::LifetimeClosed) {
+                return Err(CallFailure::from_progress(
+                    PersonLinkError::Socket,
+                    write_progress,
+                ));
+            }
             match ConnectionMachine::transition(&state, event) {
                 Ok(transition) => {
                     (state, effect) = take_effect(transition)

@@ -6,7 +6,7 @@ SELECT 'project' AS row_kind,json_object('projectId',p.project_id,'areaId',p.are
 UNION ALL
 SELECT 'initiative' AS row_kind,json_object('initiativeId',n.initiative_id,'name',n.name,'description',n.description,'status',n.status) AS payload FROM workspace_initiatives n WHERE n.initiative_id IN (?2,?3,(SELECT id FROM relation_sources)) OR n.initiative_id IN (SELECT source_id FROM workspace_item_references WHERE source_kind='initiative' AND target_kind='project' AND target_id IN (SELECT project_id FROM selected_projects))
 UNION ALL
-SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title) AS payload FROM workspace_deliverables d WHERE d.project_id IN (SELECT project_id FROM selected_projects) OR d.deliverable_id IN (?2,?3,(SELECT id FROM relation_sources))
+SELECT 'deliverable' AS row_kind,json_object('deliverableId',d.deliverable_id,'projectId',d.project_id,'title',d.title,'status',d.status) AS payload FROM workspace_deliverables d WHERE d.project_id IN (SELECT project_id FROM selected_projects) OR d.deliverable_id IN (?2,?3,(SELECT id FROM relation_sources))
 )
 UNION ALL
 SELECT * FROM (

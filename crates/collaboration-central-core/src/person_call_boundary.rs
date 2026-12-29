@@ -13,6 +13,8 @@ pub(super) fn person_only_refusal(
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::PersonSessionApproval(_)
+                | CentralCall::PersonCloseSession(_)
+                | CentralCall::PersonReopenSession(_)
                 | CentralCall::RecordOwnerDecision(_)
                 | CentralCall::AuthorizeSessionReattachment(_)
                 | CentralCall::ListWorkspaceThreads(_)

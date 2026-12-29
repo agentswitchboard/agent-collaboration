@@ -240,6 +240,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .map(|_| self.execution.mint())
             .collect::<Result<Vec<_>, _>>()?;
         let reads = |caller_member| workspace_rules::ThreadReads {
+            creator_missing: false,
+            can_manage_workspace: false,
             post_addressee_ids: &post_addressee_ids,
             area: None,
             thread,
