@@ -172,6 +172,10 @@ source timestamps. CI disables incremental archives (`incremental: false`)
 and compiler warming. Readers set `ACTIONS_CACHE_MODE: read` on the mbx
 step alone so each family has one writer on pushes to `main`.
 
+CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
+`MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
+writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
+
 - **Checks: Clippy, Lint and TS** writes `v1-static`, pinned Rust tools and
   the pnpm store keyed by all four lockfiles. SQLx, Local E2E and both
   Variants jobs read `v1-static`.

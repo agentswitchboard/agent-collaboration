@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 function job(name: string) {
@@ -248,6 +249,40 @@ test("SQLx owns the main SQLite shell and shards restore or build without saving
   assert.ok(save.includes("key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}"));
   assert.ok(shards.includes("SESSION_SQLITE_SCAN_CLI=$RUNNER_TEMP/session-sqlite-scan/sqlite3"));
   assert.doesNotMatch(shards, /actions\/cache\/save|Save the pinned SQLite/u);
+});
+
+test("mbx leaves writable target outputs for tools that invoke Cargo directly", () => {
+  const workflowEnv = workflow.match(/^env:\n(?:  .*\n)+/mu)?.[0];
+  assert.ok(workflowEnv);
+  assert.match(workflowEnv, /^  MBX_RESTORE_HARDLINK: "0"$/mu);
+  assert.match(workflowEnv, /^  MBX_STORE_HARDLINK: "0"$/mu);
+});
+
+test("TUI checks and shard selection use the same runner as their preceding builds", () => {
+  for (const helper of [
+    step(job("checks-clippy-ts"), "name: Challenge TUI terminal input ownership"),
+    step(job("test-builder"), "name: Select non-empty test shards"),
+  ]) {
+    assert.match(helper, /^        env:\n(?:          .*\n)*          CI_CARGO_RUNNER: mbx$/mu);
+  }
+});
+
+test("TUI preflight validates the Cargo runner even in check mode", () => {
+  const cli = fileURLToPath(new URL("./check-tui-input-ownership.ts", import.meta.url));
+  for (const runner of ["mbx", "cargo", "invalid"]) {
+    const result = spawnSync(process.execPath, [cli, "--check"], {
+      env: { ...process.env, CI_CARGO_RUNNER: runner },
+      encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    if (runner === "invalid") {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /CI_CARGO_RUNNER/u);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /no Cargo command or mutation ran/u);
+    }
+  }
 });
 
 test("nine pinned mbx steps isolate writers and wrap compilation only", () => {

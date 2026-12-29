@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runGatedBuild } from "./assert-tls-provider-graph.ts";
+import { resolveCargoRunner } from "./select-test-shards.ts";
 
 const workspaceRoot = resolve(import.meta.dirname, "../..");
 const outputRoot = resolve(workspaceRoot, "tmp/tui-input-ownership");
@@ -82,7 +83,8 @@ fn main() {
 `;
 }
 
-function preflight(): void {
+function preflight(): ReturnType<typeof resolveCargoRunner> {
+  const cargoRunner = resolveCargoRunner(process.env.CI_CARGO_RUNNER);
   for (const crateName of crateNames) {
     const configurationPath = resolve(workspaceRoot, "crates", crateName, "clippy.toml");
     if (!existsSync(configurationPath))
@@ -97,12 +99,13 @@ function preflight(): void {
     const controlPath = fixturePath(control);
     if (existsSync(controlPath)) throw new Error(`Refusing to overwrite a fixture: ${controlPath}`);
   }
+  return cargoRunner;
 }
 
 function main(): void {
   if (process.argv.slice(2).some((argument) => argument !== "--check"))
     throw new Error("Usage: node verification/tooling/check-tui-input-ownership.ts [--check]");
-  preflight();
+  const cargoRunner = preflight();
   if (process.argv.includes("--check")) {
     console.log("TUI input-ownership controls are ready; no Cargo command or mutation ran.");
     return;
@@ -129,8 +132,8 @@ function main(): void {
       "native-no-ring",
       ({ command }) => {
         const [executable, ...arguments_] = command;
-        if (executable === undefined) throw new Error("the Clippy command names no program");
-        return spawnSync(executable, arguments_, {
+        if (executable !== "cargo") throw new Error("expected a gated Cargo command for Clippy");
+        return spawnSync(cargoRunner, arguments_, {
           cwd: workspaceRoot,
           env,
           encoding: "utf8",

@@ -19,6 +19,9 @@ permissions:
 
 env:
   RUST_TOOLCHAIN: 1.98.1
+  # Plain Cargo helpers must be able to rewrite both fresh and restored outputs.
+  MBX_RESTORE_HARDLINK: "0"
+  MBX_STORE_HARDLINK: "0"
   # Local E2E and variants-cycles own the two excluded suites.
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
@@ -302,6 +305,8 @@ jobs:
           mbx clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
+        env:
+          CI_CARGO_RUNNER: mbx
         run: node verification/tooling/check-tui-input-ownership.ts
       - name: Lint the shared asynchronous core on wasm
         if: needs.plan.outputs.run_rust == 'true'
@@ -928,6 +933,7 @@ jobs:
         id: shards
         if: needs.plan.outputs.mode != 'cache_warm'
         env:
+          CI_CARGO_RUNNER: mbx
           QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
           CI_MODE: ${{ needs.plan.outputs.mode }}
           MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
