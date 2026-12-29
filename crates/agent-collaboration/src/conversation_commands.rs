@@ -41,7 +41,7 @@ struct ConversationArguments {
 enum ConversationCommand {
     /// Create a conversation and return its stable SessionRef without submitting a prompt.
     #[command(
-        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. ACP agents (Claude, Cursor, Antigravity) require --mode: auto, or a mode the agent offers; they accept advertised --model and --effort values, and run with fast off unless --fast auto. A full-access mode (Claude bypassPermissions) also needs --full-access-approval-id: the id `codex-router session request-full-access` printed, once the Mac owner approved it in Switchboard. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
+        long_about = "Create a conversation and return its stable SessionRef without submitting a prompt. --model and --effort are required for Codex endpoints. Omitting --mode defaults to auto on every endpoint. ACP agents (Claude, Cursor, Antigravity) also accept other advertised modes, accept advertised --model and --effort values, and run with fast off unless --fast auto. A full-access mode (Claude bypassPermissions) also needs --full-access-approval-id: the id `codex-router session request-full-access` printed, once the Mac owner approved it in Switchboard. Example: agent-collaboration conversation create --endpoint codex-local --model gpt-5.6 --effort medium --access workspace-write --cwd /path/to/project"
     )]
     Create(CreateArguments),
     /// Run an ACP prompt and wait up to the caller deadline. A detached Codex turn
@@ -76,7 +76,7 @@ struct CreateArguments {
     session_kind: Option<collaboration_client::protocol::RequestedSessionKind>,
     #[arg(long)]
     endpoint: String,
-    /// Required for ACP agents (Claude, Cursor, Antigravity): auto, or a mode the agent offers.
+    /// Defaults to auto. ACP agents also accept other advertised modes.
     #[arg(long)]
     mode: Option<String>,
     /// The agent's fast option (harness-defined text validated against advertised values;
@@ -152,7 +152,7 @@ struct PromptArguments {
     model: Option<String>,
     #[arg(long)]
     effort: Option<String>,
-    /// With --new, required for ACP agents: auto, or a mode the agent offers.
+    /// With --new, defaults to auto. ACP agents also accept other advertised modes.
     #[arg(long)]
     mode: Option<String>,
     /// With --new: harness-defined fast option text, as on conversation create.

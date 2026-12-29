@@ -97,6 +97,7 @@ impl ProviderOperationStore {
         let service = String::from(target.endpoint.service_id.clone());
         let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let id = String::from(target.session_id.clone());
+        self.note_binding_write(&id);
         let mut tx = self.transaction(TransactionStart::Immediate).await?;
         let Some(row) = sqlx::query_file!(
             "src/queries/read_desired_state_for_update.sql",

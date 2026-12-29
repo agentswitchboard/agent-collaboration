@@ -1,5 +1,4 @@
-//! Compiled-CLI proof, against a real Host, of what a Claude or Cursor create
-//! must name: a mode (D1 spec R1), and a fast choice of off or auto only (R7).
+//! Compiled CLI and Host coverage for Auto defaults and advertised fast choices.
 
 #![expect(
     clippy::expect_used,
@@ -109,11 +108,8 @@ fn created_target(rendered: &str) -> String {
         .expect("a created session")
 }
 
-/// Oracle: spec R1 "a Claude or Cursor create without a mode is refused": the real Host
-/// answers InvalidSetting at stage Validation, and the CLI maps that kind to exit code 2
-/// (`conversation_client_command_reporting.rs`, `report_create_operation_failure`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn conversation_create_without_mode_is_refused() {
+async fn conversation_create_defaults_to_auto() {
     // Arrange: a real Host with a Cursor provider, and a real working directory.
     let root = tempfile::tempdir().expect("Host root");
     let project = tempfile::tempdir().expect("project directory");
@@ -132,23 +128,17 @@ async fn conversation_create_without_mode_is_refused() {
     // Act: create a Cursor conversation without naming a mode.
     let (code, rendered) = create(root.path(), project.path(), &[]).await;
 
-    // Assert: exit code 2, a message that names the way out, and no session
-    // reached the agent.
-    assert_eq!(code, Some(2), "{rendered}");
-    assert!(rendered.contains("--mode auto"), "{rendered}");
+    assert_eq!(code, Some(0), "{rendered}");
+    assert!(rendered.contains(r#""requestedMode":"auto""#), "{rendered}");
     runtime.shutdown().await.expect("Host shutdown");
     let sessions_seen = std::fs::read(&receipt).map_or(serde_json::json!([]), |bytes| {
         serde_json::from_slice::<Value>(&bytes).expect("receipt JSON")["sessions"].clone()
     });
-    assert_eq!(sessions_seen, serde_json::json!([]));
+    assert!(!sessions_seen.as_array().unwrap().is_empty());
 }
 
-/// Oracle: D1 spec R1 and the Lead's decision on `conversation prompt --new`
-/// (it names --mode like conversation create): without --mode the Host
-/// refuses it with exit 2 naming --mode auto; with --mode auto it creates and
-/// prompts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn prompt_new_without_mode_is_refused_and_with_auto_works() {
+async fn prompt_new_accepts_omitted_and_explicit_auto() {
     let root = tempfile::tempdir().expect("Host root");
     let project = tempfile::tempdir().expect("project directory");
     let receipt = root.path().join("wire.json");
@@ -180,12 +170,12 @@ async fn prompt_new_without_mode_is_refused_and_with_auto_works() {
         arguments
     };
 
-    let (refused_code, refused) = run_cli(root.path(), &prompt_new(None)).await;
+    let (implicit_code, implicit) = run_cli(root.path(), &prompt_new(None)).await;
     let (auto_code, auto) = run_cli(root.path(), &prompt_new(Some("auto"))).await;
     runtime.shutdown().await.expect("Host shutdown");
 
-    assert_eq!(refused_code, Some(2), "{refused}");
-    assert!(refused.contains("--mode auto"), "{refused}");
+    assert_eq!(implicit_code, Some(0), "{implicit}");
+
     assert_eq!(auto_code, Some(0), "{auto}");
 }
 

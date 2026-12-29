@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use collaboration_protocol::{EndpointRef, SessionRef};
 use switchboard_credentials_store::{CredentialsStore, StoredSessionCredential};
-use switchboard_session_read_service::{BindingChanges, BindingLease};
+use switchboard_session_read_service::{BindingChange, BindingChanges, BindingLease};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry, SessionLogKey,
 };
@@ -109,14 +109,76 @@ impl StoredSessionReadDirectory {
     }
 
     pub async fn subscribe_commits(&self) -> BindingChanges {
-        let credentials = self.credentials.lock().await.subscribe_commits();
         let store = self.sessions.lock().await;
+        let credentials = self.credentials.lock().await;
         BindingChanges::new(
             store.subscribe_commits(),
-            credentials,
+            credentials.subscribe_commits(),
             store.subscribe_read_scope_changes(),
             store.session_row_writes(),
         )
+        .with_binding_writes(
+            store.subscribe_binding_writes(),
+            credentials.subscribe_binding_writes(),
+        )
+    }
+
+    pub async fn take_binding_change(&self, changes: &mut BindingChanges) -> BindingChange {
+        let _sessions = self.sessions.lock().await;
+        let _credentials = self.credentials.lock().await;
+        changes.take_change()
+    }
+
+    /// Outer None fences the feed. An inner None withdraws only this address.
+    pub async fn registered_workspace_for_session(
+        &self,
+        machine: &MachineId,
+        organization: &str,
+        id: &SessionId,
+    ) -> Option<Option<RegisteredWorkspace>> {
+        let mut sessions = self.sessions.lock().await;
+        let mut credentials = self.credentials.lock().await;
+        let binding = if !sessions.has_any_provider_session_record(id).await.ok()? {
+            credentials
+                .lookup_session_credential_by_agent_session_id(id)
+                .await
+                .ok()?
+                .and_then(|credential| interactive_binding(&sessions, &credential))
+        } else if let Some((target, attachment, central)) =
+            sessions.lookup_registered_scope(id).await.ok()?
+        {
+            let Some(credential) = credentials
+                .lookup_session_credential_by_agent_session_id(id)
+                .await
+                .ok()?
+            else {
+                return Some(None);
+            };
+            if !sessions.allows_attachment_read(&target, &attachment)
+                || !super::credential_matches_binding(
+                    &credential,
+                    &target,
+                    &attachment,
+                    &switchboard_session_store_contracts::ProviderSessionBinding::new(central),
+                )
+            {
+                return Some(None);
+            }
+            Some((
+                target,
+                attachment,
+                AttachmentGeneration::try_from(credential.attachment_generation).ok()?,
+            ))
+        } else {
+            sessions
+                .archived_session(id)
+                .await
+                .ok()?
+                .map(|row| (row.target, row.attachment, row.generation))
+        };
+        Some(binding.and_then(|(target, attachment, generation)| {
+            scoped_workspace(machine, organization, target, attachment, generation)
+        }))
     }
 
     /// Read both sides under the same lock order as a guarded release.
@@ -172,18 +234,22 @@ impl StoredSessionReadDirectory {
             else {
                 continue;
             };
-            if &attachment.machine_id != machine
-                || attachment.organization_id.as_str() != organization
-            {
-                continue;
-            }
-            result.push(RegisteredWorkspace {
-                service_id: String::from(target.endpoint.service_id),
-                endpoint_id: String::from(target.endpoint.endpoint_id),
-                session_id: session_id.as_str().to_owned(),
-                workspace_id: attachment.workspace_id,
-                attachment_generation: generation.get(),
-            });
+            result.extend(scoped_workspace(
+                machine,
+                organization,
+                target,
+                attachment,
+                generation,
+            ));
+        }
+        for row in sessions.list_archived_sessions().await.ok()? {
+            result.extend(scoped_workspace(
+                machine,
+                organization,
+                row.target,
+                row.attachment,
+                row.generation,
+            ));
         }
         Some(result)
     }
@@ -336,6 +402,24 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
             (located.log_key == *log_key).then_some((session_id, located.attachment_generation))
         })
     }
+}
+
+fn scoped_workspace(
+    machine: &MachineId,
+    organization: &str,
+    target: SessionRef,
+    attachment: ProviderRegistrationAttachment,
+    generation: AttachmentGeneration,
+) -> Option<RegisteredWorkspace> {
+    (&attachment.machine_id == machine && attachment.organization_id.as_str() == organization).then(
+        || RegisteredWorkspace {
+            service_id: String::from(target.endpoint.service_id),
+            endpoint_id: String::from(target.endpoint.endpoint_id),
+            session_id: String::from(target.session_id),
+            workspace_id: attachment.workspace_id,
+            attachment_generation: generation.get(),
+        },
+    )
 }
 
 #[cfg(test)]

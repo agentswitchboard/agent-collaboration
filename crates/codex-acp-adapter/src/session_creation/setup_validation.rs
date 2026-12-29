@@ -51,7 +51,7 @@ pub(super) struct RouterModelChoice<'a> {
     pub(super) fork_thread_id: Option<&'a str>,
     pub(super) access: RouterAccess,
     pub(super) scratch_path: &'a str,
-    /// The permission mode the caller asked for: only `auto` (or none) for Codex.
+    /// The normalized start mode for Codex.
     pub(super) requested_mode: Option<&'a str>,
 }
 
@@ -107,7 +107,7 @@ pub(super) fn router_model_choice(
         .ok_or(SessionSetupError::InvalidParameters)?;
     let root_message_id = router.get("rootMessageId").and_then(Value::as_str);
     let requested_mode = match router.get("mode") {
-        None | Some(Value::Null) => None,
+        None | Some(Value::Null) => Some("auto"),
         Some(Value::String(mode)) if mode == "auto" => Some(mode.as_str()),
         Some(_) => return Err(SessionSetupError::InvalidParameters),
     };

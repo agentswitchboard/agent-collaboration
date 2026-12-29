@@ -83,6 +83,7 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let attachment_generation = write.attachment_generation();
 
+        let writes = self.binding_writes.clone();
         let (mut transaction, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
@@ -120,6 +121,7 @@ impl CredentialsStore {
             transaction.rollback().await?;
             return Err(SessionCredentialStoreError::Collision);
         }
+        let _ = writes.send(Some(write.agent_session_id().clone()));
         Self::commit_session_credential(transaction, commits).await?;
         #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.credential_receipt_fault) {
@@ -165,6 +167,7 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let incoming_generation = write.attachment_generation();
 
+        let writes = self.binding_writes.clone();
         let (mut transaction, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
@@ -242,6 +245,7 @@ impl CredentialsStore {
         let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
             .await?
             .ok_or(SessionCredentialStoreError::NotFound)?;
+        let _ = writes.send(Some(write.agent_session_id().clone()));
         Self::commit_session_credential(transaction, commits).await?;
         #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.credential_receipt_fault) {
@@ -281,6 +285,7 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let incoming_generation = write.attachment_generation();
 
+        let writes = self.binding_writes.clone();
         let (mut transaction, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
@@ -305,6 +310,12 @@ impl CredentialsStore {
         .fetch_optional(&mut *transaction)
         .await?;
 
+        if let Some(previous) = sqlx::query_file!("src/queries/session_binding_id.sql", central_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            let _ = writes.send(previous.agent_session_id.parse().ok());
+        }
         match existing_generation {
             None => {
                 sqlx::query!(
@@ -371,6 +382,7 @@ impl CredentialsStore {
                 .await?;
             }
         }
+        let _ = writes.send(Some(write.agent_session_id().clone()));
 
         let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
             .await?
@@ -478,9 +490,16 @@ impl CredentialsStore {
         central_session_id: &CentralSessionId,
     ) -> Result<bool, SessionCredentialStoreError> {
         let central_id = central_session_id.as_str();
+        let writes = self.binding_writes.clone();
         let (mut transaction, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
+        if let Some(previous) = sqlx::query_file!("src/queries/session_binding_id.sql", central_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            let _ = writes.send(previous.agent_session_id.parse().ok());
+        }
         let deleted = sqlx::query!(
             "DELETE FROM session_credentials WHERE central_session_id = ?",
             central_id,
@@ -496,6 +515,7 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<bool, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
+        let writes = self.binding_writes.clone();
         let (mut transaction, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
@@ -505,6 +525,7 @@ impl CredentialsStore {
         )
         .execute(&mut *transaction)
         .await?;
+        let _ = writes.send(Some(agent_session_id.clone()));
         Self::commit_session_credential(transaction, commits).await?;
         Ok(deleted.rows_affected() > 0)
     }

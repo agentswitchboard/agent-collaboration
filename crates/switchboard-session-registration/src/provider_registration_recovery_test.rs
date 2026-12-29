@@ -483,78 +483,73 @@ async fn recovery_refuses_foreign_enrollment_and_unsettled_or_ended_managed_crea
     ));
 }
 
+#[path = "managed_creator_recovery_test.rs"]
+mod managed_creator;
+
 #[tokio::test]
-async fn registered_managed_creator_keeps_its_own_custody_and_registration_retries() {
+async fn failed_control_walk_retries_only_at_the_next_sweep() {
+    use router_clock::RuntimeClock as _;
+    use switchboard_message_system::{
+        MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
+    };
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
-    fixture.record_registered_parent(&registrar).await;
-    fixture
-        .save_parent_credential(&registrar, None, "claude-local", false)
-        .await;
-    let child = session_ref("sidekick");
-    let parent_id: CentralSessionId = PARENT_ID.parse().unwrap();
-    fixture
-        .record_launch(
-            &registrar,
-            &child,
-            parent_creator(),
-            StoredSessionKind::Delegate {
-                parent: parent_id.clone(),
-            },
+    let (_status, receiver) = tokio::sync::watch::channel(MessageSystemObservation {
+        status: MessageSystemStatus::Connecting,
+        reason: MessageSystemReason::NoReason,
+    });
+    let stopped = tokio_util::sync::CancellationToken::new();
+    let tasks = tokio_util::task::TaskTracker::new();
+    registrar
+        .start_reconciliation(
+            receiver,
+            stopped.clone(),
+            &tasks,
+            |_| panic!(),
+            |_| async {},
         )
-        .await;
-    let pending = registrar
-        .load_startup_snapshot()
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|row| row.target == child)
-        .collect::<Vec<_>>();
-    assert_eq!(pending.len(), 1);
-    let link = fixture.link();
-
-    assert!(
-        registrar
-            .interactive_sessions()
-            .creator_secret_by_central_id(&link, &parent_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let SessionCreator::Session {
-        session_id,
-        presented,
-    } = registrar
-        .recover_creator(&link, &parent_creator())
-        .await
-        .unwrap()
-    else {
-        panic!("expected managed creator")
+        .unwrap();
+    let failed = loop {
+        if let Some(call) = fixture.expire_unanswered_call() {
+            break call;
+        }
+        tokio::task::yield_now().await;
     };
-    assert_eq!(session_id, parent_id);
-    assert_parent_secret(&presented);
-
-    fixture.key.0.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        registrar.recover_creator(&link, &parent_creator()).await,
-        Err(RegistrationFailure::KeyUnavailable)
-    ));
-    let close_local = |_| async { panic!("transient creator failure closed a session") };
-    let pending = fixture
-        .drive(
-            registrar.recover_startup_rows(&link, pending, &close_local),
-            no_central_call,
-        )
-        .await;
-    assert!(matches!(&pending[..], [entry] if matches!(entry.duty, StartupDuty::Register(_))));
-    assert!(matches!(
-        registrar
-            .store
-            .lock()
-            .await
-            .provider_registration_state(&child)
-            .await
-            .unwrap(),
-        Some(ProviderRegistrationState::Launched { .. })
-    ));
+    assert!(matches!(failed, CentralCall::ListClosedMachineSessions(_)));
+    for expected in [0, 1, 0] {
+        let deadline = fixture
+            .clock
+            .monotonic_now()
+            .after(super::RECONCILE_INTERVAL);
+        let mut walks = 0;
+        fixture
+            .drive(
+                async {
+                    while !fixture.clock.has_not_due_check_now(deadline) {
+                        tokio::task::yield_now().await;
+                    }
+                },
+                |call| {
+                    let CentralCall::ListClosedMachineSessions(request) = call else {
+                        panic!("unexpected call")
+                    };
+                    walks += 1;
+                    assert!(walks <= expected);
+                    CentralCallReply::ListClosedMachineSessions(Envelope {
+                        target: request.target.clone(),
+                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    })
+                },
+            )
+            .await;
+        assert_eq!(walks, expected);
+        fixture.clock.advance(super::RECONCILE_INTERVAL).unwrap();
+    }
+    stopped.cancel();
+    tasks.close();
+    tasks.wait().await;
 }

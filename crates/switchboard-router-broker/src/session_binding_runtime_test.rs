@@ -562,3 +562,6 @@ async fn record_launch(
         .await
         .unwrap();
 }
+
+#[path = "archived_binding_test.rs"]
+mod archived;

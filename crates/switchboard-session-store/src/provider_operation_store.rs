@@ -47,6 +47,7 @@ pub struct ProviderOperationStore {
     page_limit: Option<u32>,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) binding_writes: tokio::sync::broadcast::Sender<Option<workspace_ids::SessionId>>,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
     /// The due read and the prune pass the same unreadable rows; they are logged once.
     reported_invalid_retention_ids: bool,
@@ -145,6 +146,7 @@ impl ProviderOperationStore {
             page_limit: None,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            binding_writes: tokio::sync::broadcast::channel(256).0,
             reported_invalid_retention_ids: false,
             session_row_writes,
             #[cfg(feature = "test-support")]
@@ -228,6 +230,23 @@ impl ProviderOperationStore {
     #[must_use]
     pub fn session_row_writes(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.session_row_writes)
+    }
+
+    /// Hints are consumed only after the commit signal, under the store lock.
+    /// A rollback can add a redundant lookup, never an uncommitted binding.
+    pub fn subscribe_binding_writes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Option<workspace_ids::SessionId>> {
+        self.binding_writes.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn binding_cost_connection(&mut self) -> &mut sqlx::SqliteConnection {
+        &mut self.connection
+    }
+
+    pub(crate) fn note_binding_write(&self, id: &str) {
+        let _ = self.binding_writes.send(id.parse().ok());
     }
 
     #[cfg(feature = "test-support")]
@@ -466,6 +485,18 @@ impl ProviderOperationStore {
         address: PinAddress<'_>,
         profile_id: uuid::Uuid,
     ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
+        match address {
+            PinAddress::Provider(target) => {
+                self.note_binding_write(&String::from(target.session_id.clone()))
+            }
+            PinAddress::Central(id) => {
+                let central = id.to_string();
+                if let Some(session) = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records WHERE central_session_id = ?", central)
+                    .fetch_optional(&mut self.connection).await? {
+                    self.note_binding_write(&session);
+                }
+            }
+        }
         let mut transaction = self.transaction(TransactionStart::Immediate).await?;
         let winner = account_profile_pin::pin_once(&mut transaction, address, profile_id).await?;
         transaction.commit().await?;

@@ -10,7 +10,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use switchboard_session_registration::{RegisteredWorkspace, StoredSessionReadDirectory};
+use switchboard_session_registration::{
+    BindingChange, RegisteredWorkspace, StoredSessionReadDirectory,
+};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -21,7 +23,7 @@ const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_ROWS: usize = 16_384;
 const QUEUE: usize = 256;
 const TARGET: usize = 200_000;
-type Table = BTreeMap<(String, String, String), Binding>;
+type Table = BTreeMap<String, Binding>;
 
 pub struct SessionBindingHub {
     epoch: Uuid,
@@ -33,6 +35,8 @@ pub struct SessionBindingHub {
     published: tokio::sync::Notify,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    refreshes: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -107,11 +111,7 @@ fn table(rows: Vec<RegisteredWorkspace>) -> Option<Table> {
             endpoint_id: row.endpoint_id,
             session_id: row.session_id,
         };
-        let key = (
-            binding.service_id.clone(),
-            binding.endpoint_id.clone(),
-            binding.session_id.clone(),
-        );
+        let key = binding.session_id.clone();
         if result.insert(key, binding).is_some() {
             return None;
         }
@@ -131,6 +131,8 @@ impl SessionBindingHub {
             published: tokio::sync::Notify::new(),
             #[cfg(test)]
             builds: Default::default(),
+            #[cfg(test)]
+            refreshes: Default::default(),
         }
     }
 
@@ -147,16 +149,35 @@ impl SessionBindingHub {
     ) {
         let mut changes = directory.subscribe_commits().await;
         let mut retry_backoff = INITIAL_RETRY_BACKOFF;
+        let mut rebuild = true;
         loop {
             #[cfg(test)]
-            self.builds
+            self.refreshes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let fresh = directory
-                .registered_workspaces(&self.machine, &self.organization)
-                .await
-                .and_then(table);
-            let unavailable = fresh.is_none();
-            let outcome = self.publish(fresh);
+            let pending = directory.take_binding_change(&mut changes).await;
+            let update = if rebuild {
+                BindingChange::FullRebuild
+            } else {
+                pending
+            };
+            let outcome = match update {
+                BindingChange::FullRebuild => {
+                    #[cfg(test)]
+                    self.builds
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.publish(
+                        directory
+                            .registered_workspaces(&self.machine, &self.organization)
+                            .await
+                            .and_then(table),
+                    )
+                }
+                BindingChange::Sessions(ids) => {
+                    let fresh = self.resolve_changes(&directory, &ids).await;
+                    self.publish_batch(fresh, &ids)
+                }
+            };
+            let unavailable = self.state.lock().is_ok_and(|state| state.rows.is_none());
             #[cfg(any(test, feature = "fixture-broker"))]
             self.published.notify_one();
             if outcome != PublishOutcome::Continue {
@@ -182,15 +203,40 @@ impl SessionBindingHub {
                 () = shutdown.cancelled() => break,
                 result = changes.changed() => {
                     if result.is_err() { break; }
+                    rebuild = unavailable;
                     retry_backoff = INITIAL_RETRY_BACKOFF;
                 }
-                () = sleep_until_if(self.clock.as_ref(), retry_at) => {}
+                () = sleep_until_if(self.clock.as_ref(), retry_at) => { rebuild = true; }
             }
         }
         self.publish(None);
     }
 
+    async fn resolve_changes(
+        &self,
+        directory: &StoredSessionReadDirectory,
+        ids: &[workspace_ids::SessionId],
+    ) -> Option<Table> {
+        let mut fresh = Vec::with_capacity(ids.len());
+        for id in ids {
+            fresh.extend(
+                directory
+                    .registered_workspace_for_session(&self.machine, &self.organization, id)
+                    .await?,
+            );
+        }
+        table(fresh)
+    }
+
     fn publish(&self, fresh: Option<Table>) -> PublishOutcome {
+        self.publish_batch(fresh, &[])
+    }
+
+    fn publish_batch(
+        &self,
+        fresh: Option<Table>,
+        ids: &[workspace_ids::SessionId],
+    ) -> PublishOutcome {
         let Ok(mut state) = self.state.lock() else {
             return PublishOutcome::LockPoisoned;
         };
@@ -200,14 +246,33 @@ impl SessionBindingHub {
         let Some(fresh) = fresh else {
             return state.invalidate();
         };
-        if let Some(previous) = state.rows.take() {
+        let mut retained = None;
+        if let Some(mut previous) = state.rows.take() {
+            if !ids.is_empty() {
+                let affected = ids
+                    .iter()
+                    .filter_map(|id| previous.remove_entry(id.as_str()))
+                    .collect();
+                retained = Some(previous);
+                previous = affected;
+                if retained
+                    .as_ref()
+                    .is_some_and(|rows| rows.len() + fresh.len() > MAX_ROWS)
+                {
+                    return state.invalidate();
+                }
+            }
             let changed = fresh
                 .iter()
                 .filter(|(key, value)| previous.get(*key) != Some(*value))
                 .map(|(_, value)| value.clone());
             let withdrawn = previous
                 .iter()
-                .filter(|(key, _)| !fresh.contains_key(*key))
+                .filter(|(key, old)| {
+                    fresh.get(*key).is_none_or(|new| {
+                        new.endpoint_id != old.endpoint_id || new.service_id != old.service_id
+                    })
+                })
                 .map(|(_, value)| Binding {
                     workspace_id: None,
                     ..value.clone()
@@ -224,7 +289,12 @@ impl SessionBindingHub {
                 });
             }
         }
-        state.rows = Some(fresh);
+        state.rows = Some(if let Some(mut rows) = retained {
+            rows.extend(fresh);
+            rows
+        } else {
+            fresh
+        });
         PublishOutcome::Continue
     }
 

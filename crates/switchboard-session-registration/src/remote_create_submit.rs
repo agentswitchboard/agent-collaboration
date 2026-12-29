@@ -123,19 +123,11 @@ impl ProviderSessionRegistration {
                 ));
             }
         };
-        let Some(mode) = request
+        let mode = request
             .settings
             .as_ref()
             .and_then(|settings| settings.mode.as_deref())
-            .or((agent_program == HarnessKind::Codex).then_some("auto"))
-        else {
-            return Err(remote_failure(
-                ConversationOperationFailureKind::InvalidSetting,
-                "a mode is required for remote provider session creation",
-                op_id,
-                endpoint,
-            ));
-        };
+            .unwrap_or("auto");
         if is_forbidden_remote_mode(mode) {
             return Err(remote_failure(
                 ConversationOperationFailureKind::AuthenticationRequired,

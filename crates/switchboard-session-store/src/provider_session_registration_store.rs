@@ -337,6 +337,7 @@ impl ProviderOperationStore {
         let service_id = String::from(record.target.endpoint.service_id.clone());
         let endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let policy = encode_json(&record.requested_policy)?;
         let creator = encode_json(&record.created_by)?;
@@ -474,6 +475,7 @@ impl ProviderOperationStore {
         let service_id = String::from(target.endpoint.service_id.clone());
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let attachment = encode_json(attachment)?;
         let central_id = binding.central_session_id.as_str();
         let updated = sqlx::query!(
@@ -522,6 +524,7 @@ impl ProviderOperationStore {
         let service_id = String::from(target.endpoint.service_id.clone());
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let attachment = encode_json(attachment)?;
         let archive = ends_for_good(ending);
         let (central_id, settlement) = match ending {

@@ -66,9 +66,7 @@ pub(crate) struct InitialSettingTarget<'connection> {
     pub(crate) session_id: &'connection SessionId,
 }
 
-/// Applies the requested settings in order. A request without a mode leaves
-/// the agent's mode alone; a named mode that fails returns its failure under
-/// the explicit-setting rules (D1 spec R1, R2).
+/// Apply Auto by default at creation. A named mode retains explicit-setting failure semantics.
 pub(crate) async fn apply_initial_settings(
     session: InitialSettingTarget<'_>,
     requested: &RequestedProviderSettings,
@@ -76,7 +74,12 @@ pub(crate) async fn apply_initial_settings(
     behavior: &dyn crate::ProviderBehavior,
     clock: &dyn router_clock::RuntimeClock,
 ) -> InitialSettingsOutcome {
-    let requested_mode = crate::RequestedPermissionMode::from_request(requested.mode.as_deref());
+    let requested_mode = crate::RequestedPermissionMode::from_request(Some(
+        requested
+            .mode
+            .as_deref()
+            .unwrap_or(crate::AUTO_PERMISSION_MODE),
+    ));
     let mut outcome = InitialSettingsOutcome {
         applied: Vec::new(),
         failure: None,
@@ -86,39 +89,34 @@ pub(crate) async fn apply_initial_settings(
             reason: None,
         },
     };
-    let planned_mode = if requested_mode == crate::RequestedPermissionMode::Unspecified {
-        outcome.permission_mode.actual = catalog.effective_settings().mode;
-        None
-    } else {
-        match crate::plan_permission_mode(
-            requested_mode,
-            &catalog.advertised_values(ProviderSettingKind::Mode),
-            behavior.auto_permission_mode(),
-        ) {
-            Err(refusal) => {
-                outcome.failure = Some(SettingSetupFailure::Invalid {
-                    kind: ProviderSettingKind::Mode,
-                    value: refusal.value,
-                    advertised: refusal.accepted,
-                });
-                return outcome;
-            }
-            Ok(crate::PermissionModePlan::Keep { reason, .. }) => {
-                outcome.permission_mode.actual = catalog.effective_settings().mode;
-                outcome.permission_mode.reason = reason;
-                None
-            }
-            Ok(crate::PermissionModePlan::Set {
-                mode,
-                accepted_fallback,
-                reason,
-                ..
-            }) => Some(PlannedMode {
-                value: mode,
-                accepted_fallback,
-                reason,
-            }),
+    let planned_mode = match crate::plan_permission_mode(
+        requested_mode,
+        &catalog.advertised_values(ProviderSettingKind::Mode),
+        behavior.auto_permission_mode(),
+    ) {
+        Err(refusal) => {
+            outcome.failure = Some(SettingSetupFailure::Invalid {
+                kind: ProviderSettingKind::Mode,
+                value: refusal.value,
+                advertised: refusal.accepted,
+            });
+            return outcome;
         }
+        Ok(crate::PermissionModePlan::Keep { reason, .. }) => {
+            outcome.permission_mode.actual = catalog.effective_settings().mode;
+            outcome.permission_mode.reason = reason;
+            None
+        }
+        Ok(crate::PermissionModePlan::Set {
+            mode,
+            accepted_fallback,
+            reason,
+            ..
+        }) => Some(PlannedMode {
+            value: mode,
+            accepted_fallback,
+            reason,
+        }),
     };
     for kind in [
         ProviderSettingKind::Mode,

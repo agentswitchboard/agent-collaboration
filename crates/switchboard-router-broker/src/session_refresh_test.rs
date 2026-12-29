@@ -35,7 +35,7 @@ impl BindingRuntime {
             run: Box::pin(self.hub.run(self.directory.clone(), self.shutdown.clone())),
         };
         feed.publish().await;
-        assert_eq!(feed.builds(), 1);
+        assert_eq!(feed.refreshes(), 1);
         feed
     }
 
@@ -78,6 +78,10 @@ impl BindingRuntime {
 }
 
 impl Feed<'_> {
+    fn refreshes(&self) -> usize {
+        self.fixture.hub.refreshes.load(Ordering::Relaxed)
+    }
+
     fn builds(&self) -> usize {
         self.fixture.hub.builds.load(Ordering::Relaxed)
     }
@@ -101,7 +105,7 @@ impl Feed<'_> {
     }
 
     async fn settle_batch(&mut self) {
-        let before = self.builds();
+        let before = self.refreshes();
         // All writers have finished. With no other task using these stores,
         // only a pending directory read can hold the session lock. Poll through
         // every ready watch without a cooperative yield between reads.
@@ -114,18 +118,18 @@ impl Feed<'_> {
             }
         }))
         .await;
-        if self.builds() != before {
+        if self.refreshes() != before {
             // notify_one retains a single permit even for several publications.
             self.fixture.await_publication().await;
         }
     }
 
     async fn scope_barrier(&mut self) {
-        let before = self.builds();
+        let before = self.refreshes();
         self.fixture.notifier.notify();
         self.publish().await;
         self.poll_once().await;
-        assert_eq!(self.builds(), before + 1);
+        assert_eq!(self.refreshes(), before + 1);
     }
 
     async fn stop(self) {
@@ -188,7 +192,7 @@ impl WriteReach {
         feed.settle_batch().await;
         fixture.assert_fresh().await;
         let watches = fixture.directory.subscribe_commits().await;
-        let before = feed.builds();
+        let before = feed.refreshes();
         let operations_only = changes
             .iter()
             .all(|change| matches!(change, BatchChange::Admit(_)));
@@ -232,7 +236,7 @@ impl WriteReach {
         feed.settle_batch().await;
         if operations_only {
             assert_eq!(
-                feed.builds(),
+                feed.refreshes(),
                 before,
                 "operation-only batch rebuilt the list"
             );
@@ -275,13 +279,14 @@ impl WriteReach {
             ))
             .await;
             // Poll setup separately so it cannot supply the tested wake.
-            let setup = feed.builds();
+            let setup = feed.refreshes();
             feed.poll_once().await;
-            if feed.builds() != setup {
+            if feed.refreshes() != setup {
                 feed.publish().await;
             }
             fixture.assert_fresh().await;
-            let before = feed.builds();
+            let full = feed.builds();
+            let before = feed.refreshes();
             let commits = fixture.sessions.lock().await.subscribe_commits();
 
             Box::pin(write.apply(&mut *fixture.sessions.lock().await)).await;
@@ -289,7 +294,7 @@ impl WriteReach {
             assert!(commits.has_changed().unwrap(), "{kind:?}");
             feed.poll_once().await;
             assert_eq!(
-                feed.builds() - before,
+                feed.refreshes() - before,
                 usize::from(kind.writes_session()),
                 "{kind:?}"
             );
@@ -297,6 +302,7 @@ impl WriteReach {
                 feed.publish().await;
             }
             fixture.assert_fresh().await;
+            assert_eq!(feed.builds(), full, "{kind:?} rebuilt the entire feed");
             *self.writes.entry(kind).or_default() += 1;
         }
         feed.stop().await;
@@ -345,15 +351,16 @@ async fn a_hundred_operations_do_not_rebuild_a_thousand_session_feed() {
         feed.poll_once().await;
         finish_prompt(&mut store, &id).await;
         feed.poll_once().await;
-        assert_eq!(feed.builds(), 1, "operation {index}");
+        assert_eq!(feed.refreshes(), 1, "operation {index}");
     }
     feed.scope_barrier().await;
-    assert_eq!(feed.builds(), 2);
+    assert_eq!(feed.refreshes(), 2);
 
     fixture.register_session().await;
     feed.publish().await;
     feed.poll_once().await;
-    assert_eq!(feed.builds(), 3);
+    assert_eq!(feed.refreshes(), 3);
+    assert_eq!(feed.builds(), 2);
     assert_eq!(
         fixture
             .hub
@@ -383,7 +390,7 @@ async fn operation_during_a_failed_read_backoff_preserves_the_retry_deadline() {
     feed.settle_batch().await;
     fixture.assert_fenced(&mut original).await;
     fixture.assert_retry_deadline(Duration::from_secs(1));
-    let builds = feed.builds();
+    let refreshes = feed.refreshes();
 
     // Repair without signalling. A retry restarted by this operation would
     // now fall half a second later than the original deadline.
@@ -401,13 +408,13 @@ async fn operation_during_a_failed_read_backoff_preserves_the_retry_deadline() {
         .unwrap();
     assert!(commits.sessions.has_changed().unwrap());
     feed.poll_once().await;
-    assert_eq!(feed.builds(), builds);
+    assert_eq!(feed.refreshes(), refreshes);
     fixture.assert_retry_deadline(half);
     fixture.assert_fenced(&mut original).await;
 
     fixture.clock.advance(half).unwrap();
     feed.settle_batch().await;
-    assert_eq!(feed.builds(), builds + 1);
+    assert_eq!(feed.refreshes(), refreshes + 1);
     fixture.connect(2, Some(2));
     fixture.assert_fresh().await;
     assert!(fixture.clock.active_waits().is_empty());
@@ -468,7 +475,7 @@ async fn refused_registration_never_wakes_and_costs_at_most_one_later_read() {
     assert!(result.is_err());
     assert!(!commits.has_changed().unwrap());
     feed.poll_once().await;
-    assert_eq!(feed.builds(), 1);
+    assert_eq!(feed.refreshes(), 1);
     fixture.connect(1, None);
     fixture.assert_fresh().await;
 
@@ -481,10 +488,10 @@ async fn refused_registration_never_wakes_and_costs_at_most_one_later_read() {
             .await
             .unwrap();
         feed.poll_once().await;
-        if index == 0 && feed.builds() == 2 {
+        if index == 0 && feed.refreshes() == 2 {
             feed.publish().await;
         }
-        assert!(feed.builds() <= 2);
+        assert!(feed.refreshes() <= 2);
         fixture.assert_fresh().await;
     }
     feed.scope_barrier().await;
@@ -515,14 +522,14 @@ async fn first_wake_reads_both_registrations_when_second_write_is_uncommitted() 
     let observe = async {
         pause.reached().await;
         feed.poll_once().await;
-        assert_eq!(feed.builds(), 2);
+        assert_eq!(feed.refreshes(), 2);
         fixture.connect(1, None);
         pause.release();
     };
     tokio::join!(register_second, observe);
     feed.publish().await;
     feed.poll_once().await;
-    assert_eq!(feed.builds(), 2);
+    assert_eq!(feed.refreshes(), 2);
     assert_eq!(
         fixture
             .hub

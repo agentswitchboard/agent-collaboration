@@ -57,6 +57,10 @@ pub fn is_forbidden_remote_mode(mode: &str) -> bool {
     )
 }
 
+fn default_auto_mode() -> String {
+    "auto".to_owned()
+}
+
 /// Caller request submitted to Central (`CentralCall::CreateSession`) from either a signed-in
 /// Owner on the Person WebSocket or an authenticated live Parent session on a Machine Link.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
@@ -69,6 +73,7 @@ pub struct CreateRemoteSessionRequest {
     pub agent_program: HarnessKind,
     pub working_directory: String,
     pub access: RemoteSessionAccess,
+    #[serde(default = "default_auto_mode")]
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -95,6 +100,7 @@ impl<'de> Deserialize<'de> for CreateRemoteSessionRequest {
             agent_program: HarnessKind,
             working_directory: String,
             access: RemoteSessionAccess,
+            #[serde(default = "default_auto_mode")]
             mode: String,
             #[serde(default)]
             model: Option<String>,

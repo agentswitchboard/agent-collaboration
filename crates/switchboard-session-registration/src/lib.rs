@@ -123,6 +123,7 @@ pub use session_title_projection::{
     TitleUpdateSettlement,
 };
 pub use session_title_settlement::RouterTitlePublishError;
+pub use switchboard_session_read_service::BindingChange;
 pub use wake_session_proof::WakeSessionProof;
 
 #[derive(Clone)]

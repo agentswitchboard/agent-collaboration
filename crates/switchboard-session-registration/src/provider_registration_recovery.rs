@@ -134,7 +134,8 @@ impl ProviderSessionRegistration {
     ) {
         let (close_local, close_reversible, reopen) = callbacks;
         let mut registered_changes = self.calls.subscribe_registered_link();
-        let mut last_link = None;
+        let mut observed_link = None;
+        let mut controls_synced = false;
         loop {
             if stopped.is_cancelled() {
                 break;
@@ -142,7 +143,7 @@ impl ProviderSessionRegistration {
             if let StartupSnapshotState::Loaded(startup_rows) = &mut snapshot {
                 let observation = *status.borrow_and_update();
                 if let Ok(link) = self.registered_link() {
-                    if let Some(old_link) = last_link.as_ref()
+                    if let Some(old_link) = observed_link.as_ref()
                         && !same_enrollment(old_link, &link)
                     {
                         self.retire_enrollment(old_link.enrollment(), &close_local)
@@ -151,22 +152,24 @@ impl ProviderSessionRegistration {
                     *startup_rows = self
                         .recover_startup_rows(&link, std::mem::take(startup_rows), &close_local)
                         .await;
-                    if last_link.as_ref() != Some(&link) {
-                        if let Err(error) = self
+                    if !controls_synced || observed_link.as_ref() != Some(&link) {
+                        let result = self
                             .sync_session_controls(&link, &close_local, &close_reversible, &reopen)
-                            .await
-                        {
+                            .await;
+                        controls_synced = result.is_ok();
+                        if let Err(error) = result {
                             tracing::warn!(%error, "session control recovery incomplete; keeping unconfirmed closures");
                         }
                     } else {
                         self.catch_up_endings(&link, &close_local, &reopen).await;
                     }
-                    last_link = Some(link);
+                    observed_link = Some(link);
                 } else if observation.status == MessageSystemStatus::EnrollmentEnded {
+                    controls_synced = false;
                     let ending = self
                         .calls
                         .ended_enrollment()
-                        .or_else(|| last_link.take().map(|link| link.enrollment().clone()));
+                        .or_else(|| observed_link.take().map(|link| link.enrollment().clone()));
                     if let Some(ending) = ending {
                         self.retire_enrollment(&ending, &close_local).await;
                     }
@@ -182,7 +185,7 @@ impl ProviderSessionRegistration {
                     if change.is_err()
                         || self
                             .registered_link()
-                            .is_ok_and(|link| last_link.as_ref() != Some(&link))
+                            .is_ok_and(|link| observed_link.as_ref() != Some(&link))
                     {
                         break change;
                     }

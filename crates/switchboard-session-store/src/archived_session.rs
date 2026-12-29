@@ -28,6 +28,7 @@ impl ProviderOperationStore {
         let service_id = String::from(target.endpoint.service_id.clone());
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_id = String::from(target.session_id.clone());
+        self.note_binding_write(&agent_id);
         let attachment = encode_json(attachment)?;
         let central_id = central_id.as_str();
         let saved = sqlx::query!(
@@ -121,6 +122,54 @@ impl ProviderOperationStore {
         else {
             return Ok(None);
         };
+        Ok(self.readable_archive(target, state, generation))
+    }
+
+    pub async fn list_archived_sessions(
+        &mut self,
+    ) -> Result<Vec<ArchivedSession>, ProviderOperationStoreError> {
+        let rows = sqlx::query_file!("src/queries/archived_sessions.sql")
+            .fetch_all(&mut self.connection)
+            .await?;
+        let mut archives = Vec::new();
+        for row in rows {
+            let decode = || {
+                let target = decode_provider_target(
+                    row.target_service_id,
+                    row.target_endpoint_id,
+                    row.target_session_id,
+                )?;
+                let generation = row
+                    .attachment_generation
+                    .and_then(|value| workspace_ids::AttachmentGeneration::try_from(value).ok())
+                    .ok_or(ProviderOperationStoreError::InvalidRecord)?;
+                let state = StoredProviderRegistration {
+                    registration_phase: row.registration_phase,
+                    registration_attachment_json: row.registration_attachment_json,
+                    registration_launch_json: row.registration_launch_json,
+                    central_session_id: row.central_session_id,
+                    central_settlement_json: row.central_settlement_json,
+                }
+                .decode(&target)?;
+                Ok::<_, ProviderOperationStoreError>(
+                    self.readable_archive(target, state, generation),
+                )
+            };
+            match decode() {
+                Ok(Some(archive)) => archives.push(archive),
+                Ok(None) => {}
+                Err(_) => tracing::error!("skipped unreadable archived session"),
+            }
+        }
+        Ok(archives)
+    }
+
+    fn readable_archive(
+        &self,
+        target: SessionRef,
+        state: ProviderRegistrationState,
+        generation: workspace_ids::AttachmentGeneration,
+    ) -> Option<ArchivedSession> {
         let ProviderRegistrationState::Ended {
             attachment,
             ending:
@@ -134,14 +183,17 @@ impl ProviderOperationStore {
                 },
         } = state
         else {
-            return Ok(None);
+            return None;
         };
-        Ok(self
-            .allows_attachment_read(&target, &attachment)
+        self.allows_attachment_read(&target, &attachment)
             .then_some(ArchivedSession {
                 target,
                 attachment,
                 generation,
-            }))
+            })
     }
 }
+
+#[cfg(test)]
+#[path = "archived_session_test.rs"]
+mod tests;

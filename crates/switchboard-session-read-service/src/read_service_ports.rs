@@ -55,12 +55,21 @@ pub type DirectoryLookup<'call, Found> =
 /// Keeps the two stores stable through the synchronous release callback.
 pub type BindingLease<'a> = Box<dyn Send + 'a>;
 
+type BindingWrites = tokio::sync::broadcast::Receiver<Option<SessionId>>;
+
+pub enum BindingChange {
+    FullRebuild,
+    Sessions(Vec<SessionId>),
+}
+
 pub struct BindingChanges {
     pub sessions: watch::Receiver<u64>,
     pub credentials: watch::Receiver<u64>,
     pub read_scope: watch::Receiver<u64>,
     session_row_writes: Arc<AtomicU64>,
     seen_writes: u64,
+    writes: Option<(BindingWrites, BindingWrites)>,
+    scope_changed: bool,
 }
 
 impl BindingChanges {
@@ -79,6 +88,51 @@ impl BindingChanges {
             read_scope,
             session_row_writes,
             seen_writes,
+            writes: None,
+            scope_changed: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_binding_writes(
+        mut self,
+        sessions: BindingWrites,
+        credentials: BindingWrites,
+    ) -> Self {
+        self.writes = Some((sessions, credentials));
+        self
+    }
+
+    /// Called with both writer locks held after a wake. Consume the entire
+    /// committed prefix, including commits coalesced by either watch.
+    pub fn take_change(&mut self) -> BindingChange {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let mut rebuild = std::mem::take(&mut self.scope_changed)
+            || self.read_scope.has_changed().unwrap_or(true);
+        // Scope changes can arrive independently of the store locks. Leave
+        // any new scope notification pending for the next wake.
+        self.sessions.borrow_and_update();
+        self.credentials.borrow_and_update();
+        self.seen_writes = self.session_row_writes.load(Ordering::Relaxed);
+        let Some((sessions, credentials)) = &mut self.writes else {
+            return BindingChange::FullRebuild;
+        };
+        let mut ids = std::collections::BTreeSet::new();
+        for source in [sessions, credentials] {
+            loop {
+                match source.try_recv() {
+                    Ok(Some(id)) => {
+                        ids.insert(id);
+                    }
+                    Ok(None) | Err(TryRecvError::Lagged(_)) => rebuild = true,
+                    Err(TryRecvError::Closed | TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if rebuild || ids.is_empty() {
+            BindingChange::FullRebuild
+        } else {
+            BindingChange::Sessions(ids.into_iter().collect())
         }
     }
 
@@ -90,7 +144,7 @@ impl BindingChanges {
             let check_writes = tokio::select! {
                 result = self.sessions.changed() => { result?; true }
                 result = self.credentials.changed() => { result?; false }
-                result = self.read_scope.changed() => { result?; false }
+                result = self.read_scope.changed() => { result?; self.scope_changed = true; false }
             };
             let writes = self.session_row_writes.load(Ordering::Relaxed);
             if !check_writes || writes != self.seen_writes {

@@ -39,6 +39,7 @@ impl CredentialsStore {
             StoredCredentialState::Archived => ("archived", None),
         };
         let id = central_session_id.as_str();
+        let writes = self.binding_writes.clone();
         let (mut tx, commits) = self
             .transaction_with_signal(TransactionStart::Immediate)
             .await?;
@@ -57,6 +58,12 @@ impl CredentialsStore {
         }
         let before = StoredCredentialState::decode(&row.desired_state, row.closed_at_ms)?;
         if before != desired_state {
+            if let Some(row) = sqlx::query_file!("src/queries/session_binding_id.sql", id)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                let _ = writes.send(row.agent_session_id.parse().ok());
+            }
             let updated = sqlx::query_file!(
                 "src/queries/set_session_desired_state.sql",
                 tag,

@@ -222,9 +222,10 @@ pub fn codex_session_new_params(
     if let Some(source_thread_id) = &request.fork {
         metadata.insert("forkThreadId".into(), json!(source_thread_id));
     }
-    if let Some(mode) = &request.mode {
-        metadata.insert("mode".into(), json!(mode));
-    }
+    metadata.insert(
+        "mode".into(),
+        json!(request.mode.as_deref().unwrap_or("auto")),
+    );
     Ok(json!({"cwd":request.cwd,"mcpServers":[],"_meta":{"codexRouter":metadata}}))
 }
 
@@ -320,33 +321,5 @@ fn permission_differences(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::permission_differences;
-    use collaboration_protocol::PermissionDifference;
-    use serde_json::json;
-
-    #[test]
-    fn setup_reports_parse_closed_classes_and_accept_old_responses() {
-        assert_eq!(permission_differences(&json!({})).unwrap(), vec![]);
-        assert_eq!(
-            permission_differences(
-                &json!({"_meta":{"codexRouter":{"permissionDifferences":["writableRoots"]}}})
-            )
-            .unwrap(),
-            vec![PermissionDifference::WritableRoots]
-        );
-        for invalid in [
-            json!(["/private/path"]),
-            json!(["unknown"]),
-            json!("writableRoots"),
-            json!(null),
-        ] {
-            assert!(
-                permission_differences(
-                    &json!({"_meta":{"codexRouter":{"permissionDifferences":invalid}}})
-                )
-                .is_err()
-            );
-        }
-    }
-}
+#[path = "acp_session_setup_test.rs"]
+mod tests;

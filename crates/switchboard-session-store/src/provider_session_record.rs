@@ -108,6 +108,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
@@ -195,6 +196,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
@@ -268,6 +270,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let updated = sqlx::query!(
             "UPDATE provider_session_records
              SET requested_mode=?, updated_at_ms=MAX(updated_at_ms,?)

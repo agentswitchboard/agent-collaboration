@@ -72,3 +72,32 @@ fn only_grant_launches_accept_central_actors() {
         );
     }
 }
+
+#[test]
+fn omitted_mode_requests_auto_without_changing_codex_access() {
+    let root = tempfile::tempdir().unwrap();
+    let scope = "session-019abcde-f001-7a23-8b45-6789abcdef23";
+    let scratch = root.path().join("scratch").join(scope);
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let actor = serde_json::json!({
+        "endpoint": {"serviceId":"019abcde-f001-7a23-8b45-6789abcdef20","endpointId":"codex-local"},
+        "sessionId":"caller"
+    });
+    for (access, expected) in [
+        ("workspace-write", RouterAccess::WorkspaceWrite),
+        ("write-restricted", RouterAccess::WriteRestricted),
+    ] {
+        let mut params = serde_json::json!({"_meta":{"codexRouter":{
+            "access":access, "createdBy":actor,"approver":actor,
+            "scratchScope":scope,"scratchPath":scratch,"model":"fixture","effort":"high"
+        }}});
+        let choice = router_model_choice(&params, CreateActorPolicy::LocalSessions).unwrap();
+        assert_eq!(choice.requested_mode, Some("auto"));
+        assert_eq!(choice.access, expected);
+        for mode in ["", "  ", "danger-full-access"] {
+            params["_meta"]["codexRouter"]["mode"] = serde_json::json!(mode);
+            assert!(router_model_choice(&params, CreateActorPolicy::LocalSessions).is_err());
+        }
+    }
+}
