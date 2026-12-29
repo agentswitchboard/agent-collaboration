@@ -130,6 +130,31 @@ fn capture(path: &std::path::Path) -> tracing::subscriber::DefaultGuard {
     )
 }
 
+async fn storage_id(fixture: &RegistrationFixture, session: &str) -> String {
+    let mut db = fixture.provider_connection().await;
+    let id: i64 =
+        sqlx::query_scalar("SELECT rowid FROM provider_session_records WHERE target_session_id=?")
+            .bind(session)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+    db.close().await.unwrap();
+    id.to_string()
+}
+
+fn assert_report(line: &str, mut ids: Vec<&str>) {
+    ids.sort_unstable();
+    let reason = if ids.is_empty() {
+        "recovered"
+    } else {
+        "invalid_registration"
+    };
+    assert!(line.contains("provider_session_records"));
+    assert!(line.contains(&format!("row_ids={ids:?}")));
+    assert!(line.contains(reason));
+    assert!(!line.contains(DAMAGED) && !line.contains("lead") && !line.contains("claude-local"));
+}
+
 fn reports(path: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap()
@@ -210,7 +235,7 @@ async fn restart_serves_only_the_valid_binding_and_retires_only_its_credential()
     );
     let messages = reports(&log);
     assert_eq!(messages.len(), 1);
-    assert!(messages[0].contains(DAMAGED));
+    assert_report(&messages[0], vec![&storage_id(&fixture, DAMAGED).await]);
 }
 
 #[tokio::test]
@@ -229,11 +254,9 @@ async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
     }
     let first = reports(&log);
     assert_eq!(first.len(), 1);
-    assert!(
-        first[0].contains("count=1")
-            && first[0].contains(DAMAGED)
-            && first[0].contains("claude-local")
-    );
+    let damaged = storage_id(&fixture, DAMAGED).await;
+    let parent = storage_id(&fixture, "lead").await;
+    assert_report(&first[0], vec![&damaged]);
     for (agent, id) in [
         ("lead", None),
         (DAMAGED, Some(CHILD_ID)),
@@ -247,11 +270,7 @@ async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
     run.stop().await;
     let lines = reports(&log);
     assert_eq!(lines.len(), 4);
-    assert!(
-        lines[1].contains("count=2") && lines[1].contains(DAMAGED) && lines[1].contains("lead")
-    );
-    assert!(
-        lines[2].contains("count=1") && lines[2].contains("lead") && !lines[2].contains(DAMAGED)
-    );
-    assert!(lines[3].contains("count=0"));
+    assert_report(&lines[1], vec![&damaged, &parent]);
+    assert_report(&lines[2], vec![&parent]);
+    assert_report(&lines[3], vec![]);
 }

@@ -6788,6 +6788,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "uuid",
  "workspace-ids",
 ]
@@ -6908,6 +6909,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "workspace-ids",
  "workspace-model",

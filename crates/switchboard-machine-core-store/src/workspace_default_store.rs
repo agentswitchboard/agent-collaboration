@@ -67,6 +67,7 @@ pub enum WorkspaceDefaultError {
     InvalidFolder,
 }
 
+#[derive(sqlx::FromRow)]
 struct DefaultRow {
     default_id: String,
     folder_path: Option<String>,
@@ -83,32 +84,35 @@ fn validate_time(value: &str, field: &'static str) -> Result<DateTime<Utc>, Work
         .ok_or(WorkspaceDefaultError::Corrupt(field))
 }
 
-fn decode_rows(rows: Vec<DefaultRow>) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
+fn decode_default(
+    row: DefaultRow,
+    result: &mut WorkspaceDefaults,
+) -> Result<(), WorkspaceDefaultError> {
     use WorkspaceDefaultError::Corrupt;
-    let mut result = WorkspaceDefaults::default();
-    for row in rows {
-        uuid::Uuid::parse_str(&row.default_id)
-            .ok()
-            .filter(|id| id.get_version_num() == 7 && id.to_string() == row.default_id)
-            .ok_or(Corrupt("default_id"))?;
-        let created = validate_time(&row.created_at, "created_at")?;
-        if validate_time(&row.updated_at, "updated_at")? < created {
-            return Err(Corrupt("updated_at"));
-        }
-        let workspace = row
-            .workspace_id
-            .parse()
-            .map_err(|_| Corrupt("workspace_id"))?;
-        match row.folder_path {
-            None => result.mac = Some(workspace),
-            Some(raw) => result.folders.push((
-                CanonicalFolder::try_from(raw).map_err(|_| Corrupt("folder_path"))?,
-                workspace,
-            )),
-        }
+
+    uuid::Uuid::parse_str(&row.default_id)
+        .ok()
+        .filter(|id| id.get_version_num() == 7 && id.to_string() == row.default_id)
+        .ok_or(Corrupt("default_id"))?;
+    let created = validate_time(&row.created_at, "created_at")?;
+    if validate_time(&row.updated_at, "updated_at")? < created {
+        return Err(Corrupt("updated_at"));
     }
-    Ok(result)
+    let workspace = row
+        .workspace_id
+        .parse()
+        .map_err(|_| Corrupt("workspace_id"))?;
+    match row.folder_path {
+        None => result.mac = Some(workspace),
+        Some(raw) => result.folders.push((
+            CanonicalFolder::try_from(raw).map_err(|_| Corrupt("folder_path"))?,
+            workspace,
+        )),
+    }
+    Ok(())
 }
+
+const READ_DEFAULTS: &str = "SELECT default_id, folder_path, workspace_id, created_at, updated_at FROM workspace_defaults ORDER BY folder_path";
 
 pub struct WorkspaceDefaultStore(MachineLocalStore);
 
@@ -121,9 +125,25 @@ impl WorkspaceDefaultStore {
     }
 
     pub async fn read(&mut self) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
-        let rows = sqlx::query_as!(DefaultRow,"SELECT default_id, folder_path, workspace_id, created_at, updated_at FROM workspace_defaults ORDER BY folder_path")
-            .fetch_all(&mut self.0.connection).await?;
-        decode_rows(rows)
+        use sqlx::FromRow;
+        let rows = sqlx::query(READ_DEFAULTS)
+            .fetch_all(&mut self.0.connection)
+            .await?;
+        let mut result = WorkspaceDefaults::default();
+        for row in rows {
+            if DefaultRow::from_row(&row)
+                .map_err(WorkspaceDefaultError::from)
+                .and_then(|row| decode_default(row, &mut result))
+                .is_err()
+            {
+                tracing::warn!(
+                    table = "workspace_defaults",
+                    row_id = "unreadable",
+                    reason = "invalid_default"
+                );
+            }
+        }
+        Ok(result)
     }
 
     pub async fn set(
@@ -170,3 +190,7 @@ impl WorkspaceDefaultStore {
 #[cfg(test)]
 #[path = "workspace_default_store_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace_default_cost_test.rs"]
+mod cost_tests;

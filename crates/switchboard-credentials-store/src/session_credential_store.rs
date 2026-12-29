@@ -1,9 +1,11 @@
-//! Checked SQLite operations on universal `session_credentials` in `credentials.sqlite`.
+//! SQLite operations on universal `session_credentials` in `credentials.sqlite`.
 
+use crate::session_credential::CredentialRow;
 use sqlite_storage_maintenance::{
     CommitSignal, CommitStageError, SignaledTransaction, TransactionStart,
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use sqlx::{FromRow, Row, sqlite::SqliteRow};
 use workspace_ids::{CentralSessionId, SessionId};
 
 use crate::{
@@ -391,22 +393,7 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
-        let Some(row) = sqlx::query_as!(
-            crate::session_credential::CredentialRow,
-            "SELECT central_session_id, machine_id, organization_id, enrollment_id,
-                    workspace_id, agent_program, endpoint_service_id, endpoint_id,
-                    agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at, desired_state, closed_at_ms
-             FROM session_credentials
-             WHERE agent_session_id = ?",
-            agent_id,
-        )
-        .fetch_optional(&mut self.connection)
-        .await?
-        else {
-            return Ok(None);
-        };
-        row.decode().map(Some)
+        read_credential(&mut self.connection, BY_AGENT, agent_id).await
     }
 
     /// Resolves an uncertain commit through a fresh read-only SQLite connection.
@@ -457,20 +444,10 @@ impl CredentialsStore {
     pub async fn list_session_credentials(
         &mut self,
     ) -> Result<Vec<StoredSessionCredential>, SessionCredentialStoreError> {
-        let rows = sqlx::query_as!(
-            crate::session_credential::CredentialRow,
-            "SELECT central_session_id, machine_id, organization_id, enrollment_id,
-                    workspace_id, agent_program, endpoint_service_id, endpoint_id,
-                    agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at, desired_state, closed_at_ms
-             FROM session_credentials
-             ORDER BY updated_at, central_session_id",
-        )
-        .fetch_all(&mut self.connection)
-        .await?;
-        rows.into_iter()
-            .map(crate::session_credential::CredentialRow::decode)
-            .collect()
+        let rows = sqlx::query(LIST_CREDENTIALS)
+            .fetch_all(&mut self.connection)
+            .await?;
+        Ok(readable_credentials(rows))
     }
 
     pub async fn delete_session_credential(
@@ -514,23 +491,67 @@ async fn read_credential_by_central_id(
     connection: &mut SqliteConnection,
     central_session_id: &CentralSessionId,
 ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
-    let central_id = central_session_id.as_str();
-    let Some(row) = sqlx::query_as!(
-        crate::session_credential::CredentialRow,
-        "SELECT central_session_id, machine_id, organization_id, enrollment_id,
-                workspace_id, agent_program, endpoint_service_id, endpoint_id,
-                agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                created_at, updated_at, desired_state, closed_at_ms
-         FROM session_credentials
-         WHERE central_session_id = ?",
-        central_id,
-    )
-    .fetch_optional(connection)
-    .await?
-    else {
-        return Ok(None);
+    read_credential(connection, BY_CENTRAL, central_session_id.as_str()).await
+}
+
+macro_rules! credential_select {
+    ($clause:literal) => {
+        concat!(
+            "SELECT central_session_id, machine_id, organization_id, enrollment_id,
+                    workspace_id, agent_program, endpoint_service_id, endpoint_id,
+                    agent_session_id, secret_sealed, typeof(secret_sealed) AS secret_class,
+                    attachment_generation, secret_generation, created_at, updated_at,
+                    desired_state, closed_at_ms
+             FROM session_credentials ",
+            $clause
+        )
     };
-    row.decode().map(Some)
+}
+
+const LIST_CREDENTIALS: &str = credential_select!("ORDER BY updated_at, central_session_id");
+const BY_CENTRAL: &str = credential_select!("WHERE central_session_id = ?");
+const BY_AGENT: &str = credential_select!("WHERE agent_session_id = ?");
+
+async fn read_credential(
+    connection: &mut SqliteConnection,
+    statement: &'static str,
+    id: &str,
+) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
+    sqlx::query(statement)
+        .bind(id)
+        .fetch_optional(connection)
+        .await?
+        .as_ref()
+        .map(decode_credential)
+        .transpose()
+}
+
+fn decode_credential(
+    row: &SqliteRow,
+) -> Result<StoredSessionCredential, SessionCredentialStoreError> {
+    // SQLx also accepts TEXT for Vec<u8>. Sealed credentials must be stored as BLOBs.
+    if row.try_get::<&str, _>("secret_class")? != "blob" {
+        return Err(SessionCredentialStoreError::InvalidRecord);
+    }
+    CredentialRow::from_row(row)
+        .map_err(|_| SessionCredentialStoreError::InvalidRecord)?
+        .decode()
+}
+
+fn readable_credentials(rows: Vec<SqliteRow>) -> Vec<StoredSessionCredential> {
+    rows.iter()
+        .filter_map(|row| {
+            decode_credential(row)
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        table = "session_credentials",
+                        row_id = "unreadable",
+                        reason = "invalid_credential"
+                    )
+                })
+                .ok()
+        })
+        .collect()
 }
 
 #[cfg(test)]

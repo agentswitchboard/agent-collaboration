@@ -1,4 +1,5 @@
 //! Check the point reads and reconnect scan with unrelated closed credentials.
+use super::super::{BY_AGENT, BY_CENTRAL, LIST_CREDENTIALS};
 use super::{CREDENTIALS_DATABASE, CredentialsStore, session_credential_write};
 use crate::{SessionCredentialStoreError, StoredCredentialState};
 use sqlx::Row;
@@ -7,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-async fn measure_credential_work(history: i64) -> [usize; 6] {
+async fn measure_credential_work(history: i64) -> [usize; 10] {
     let root = tempfile::tempdir().unwrap();
     let mut store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
         .await
@@ -65,6 +66,30 @@ async fn measure_credential_work(history: i64) -> [usize; 6] {
             "{details:?}"
         );
     }
+    for (statement, id, idx) in [
+        (LIST_CREDENTIALS, None, "session_credentials_inventory"),
+        (
+            BY_AGENT,
+            Some(write.agent_session_id().as_str()),
+            "session_credentials_address_idx",
+        ),
+        (
+            BY_CENTRAL,
+            Some(write.central_session_id().as_str()),
+            "sqlite_autoindex_session_credentials_1",
+        ),
+    ] {
+        let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {statement}"
+        )));
+        if let Some(id) = id {
+            query = query.bind(id);
+        }
+        let plan = query.fetch_all(&mut store.connection).await.unwrap();
+        eprintln!("{idx} {plan:?}");
+        assert!(plan.iter().any(|row| row.3.contains(idx)));
+        assert!(!plan.iter().any(|row| row.3.contains("TEMP B-TREE")));
+    }
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
     store
@@ -86,6 +111,43 @@ async fn measure_credential_work(history: i64) -> [usize; 6] {
             .unwrap()
     );
     let close = measured();
+    let all = store.list_session_credentials().await.unwrap();
+    let list = measured();
+    eprintln!("credential inventory {history} steps={list}");
+    assert_eq!(all.len(), usize::try_from(history).unwrap() + 1);
+    assert!(list > 0 && list < 40 * all.len());
+    let hit = store
+        .lookup_session_credential_by_central_id(target)
+        .await
+        .unwrap()
+        .unwrap();
+    let central_hit = measured();
+    assert_eq!(hit.central_session_id, *target);
+    let other = "019abcde-f001-7a23-8b49-6789abcdef25".parse().unwrap();
+    assert!(
+        store
+            .lookup_session_credential_by_central_id(&other)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let central_miss = measured();
+    assert_eq!(
+        store
+            .lookup_session_credential_by_agent_session_id(write.agent_session_id())
+            .await
+            .unwrap(),
+        Some(hit)
+    );
+    let agent_hit = measured();
+    assert!(
+        store
+            .lookup_session_credential_by_agent_session_id(&"absent".parse().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let agent_miss = measured();
     assert_eq!(
         store
             .session_desired_state_by_id(write.agent_session_id())
@@ -130,9 +192,20 @@ async fn measure_credential_work(history: i64) -> [usize; 6] {
         .await
         .unwrap()
         .remove_progress_handler();
-    let results = [close, lookup, miss, close_miss, catch_up, reopen];
+    let results = [
+        close,
+        lookup,
+        miss,
+        close_miss,
+        catch_up,
+        reopen,
+        central_hit,
+        central_miss,
+        agent_hit,
+        agent_miss,
+    ];
     eprintln!(
-        "credential rows={history} steps [close,lookup,miss,close_miss,catch_up,reopen] = {results:?}"
+        "credential rows={history} steps [close,lookup,miss,close_miss,catch_up,reopen,central_hit,central_miss,agent_hit,agent_miss] = {results:?}"
     );
     results
 }

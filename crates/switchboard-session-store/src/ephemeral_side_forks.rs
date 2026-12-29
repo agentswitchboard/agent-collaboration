@@ -69,12 +69,28 @@ impl ProviderOperationStore {
     ) -> Result<Vec<String>, Error> {
         let service = String::from(endpoint.service_id.clone());
         let adapter = String::from(endpoint.endpoint_id.clone());
-        sqlx::query_file!("src/queries/pending_ephemeral_forks.sql", service, adapter)
+        use sqlx::Row;
+        let rows = sqlx::query(include_str!("queries/pending_ephemeral_forks.sql"))
+            .bind(service)
+            .bind(adapter)
             .fetch_all(&mut self.connection)
-            .await?
-            .into_iter()
-            .map(|row| harness_id(row.harness_session_id))
-            .collect()
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                row.try_get("harness_session_id")
+                    .map_err(Error::from)
+                    .and_then(harness_id)
+                    .inspect_err(|_| {
+                        tracing::warn!(
+                            table = "ephemeral_side_forks",
+                            row_id = "unreadable",
+                            reason = "invalid_harness_id"
+                        )
+                    })
+                    .ok()
+            })
+            .collect())
     }
 }
 

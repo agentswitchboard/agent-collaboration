@@ -271,3 +271,35 @@ fn isolated_tree_requires_a_matching_root_and_feature_column() {
     assert!(check_tree("workspace-ids v1\t\t", BuildView::Production).is_err());
     assert!(check_tree(CORE_STORE, BuildView::Tests).is_err());
 }
+
+#[test]
+fn store_diagnostics_keep_the_subscriber_test_only_and_reject_extra_features() {
+    for (name, kind, features) in [
+        ("tracing", None, &[][..]),
+        (
+            "tracing-subscriber",
+            Some("dev"),
+            &["env-filter", "fmt", "json"][..],
+        ),
+    ] {
+        let approved = metadata(registry_edge(name, kind, true, features), false, Some(kind));
+        assert!(check_declared(&approved).is_ok());
+        assert!(check_resolved(&approved).is_ok());
+        let expanded = metadata(
+            registry_edge(name, kind, true, &["unapproved"]),
+            false,
+            None,
+        );
+        assert!(
+            check_declared(&expanded)
+                .unwrap_err()
+                .to_string()
+                .contains("features")
+        );
+    }
+    for name in ["tracing-subscriber", "futures-util"] {
+        let production = metadata(registry_edge(name, None, true, &[]), false, Some(None));
+        assert!(check_declared(&production).is_err());
+        assert!(check_resolved(&production).is_err());
+    }
+}

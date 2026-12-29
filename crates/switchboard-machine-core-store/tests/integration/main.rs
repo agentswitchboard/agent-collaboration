@@ -119,3 +119,5 @@ mod outbox_notify_sender_upgrade;
 mod pending_session_admissions;
 mod unseen_messages_upgrade;
 mod workspace_defaults;
+
+mod damaged_rows;

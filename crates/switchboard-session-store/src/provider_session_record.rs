@@ -363,36 +363,26 @@ impl ProviderOperationStore {
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
-        let rows = sqlx::query_file_as!(
-            ListedSessionRow,
-            "src/queries/list_provider_sessions.sql",
-            target_service_id,
-            target_endpoint_id,
-        )
-        .fetch_all(&mut self.connection)
-        .await?;
+        use sqlx::FromRow;
+        let rows = sqlx::query(include_str!("queries/list_provider_sessions.sql"))
+            .bind(target_service_id)
+            .bind(target_endpoint_id)
+            .fetch_all(&mut self.connection)
+            .await?;
         let mut sessions = Vec::new();
-        let mut skipped_ids = Vec::new();
-        let mut count = 0usize;
         for row in rows {
-            let stored_id = row.target_session_id.clone();
-            match row.decode(endpoint, self.registration_read_scope.as_ref()) {
+            match ListedSessionRow::from_row(&row)
+                .map_err(ProviderOperationStoreError::from)
+                .and_then(|row| row.decode(endpoint, self.registration_read_scope.as_ref()))
+            {
                 Ok(Some(record)) => sessions.push(record),
                 Ok(None) => {}
-                Err(
-                    ProviderOperationStoreError::InvalidRecord
-                    | ProviderOperationStoreError::InvalidIdentity,
-                ) => {
-                    count += 1;
-                    if skipped_ids.len() < 20 {
-                        skipped_ids.push(stored_id);
-                    }
-                }
-                Err(error) => return Err(error),
+                Err(_) => tracing::warn!(
+                    table = "provider_session_records",
+                    row_id = "unreadable",
+                    reason = "invalid_session"
+                ),
             }
-        }
-        if count > 0 {
-            tracing::error!(agent_program = ?target_endpoint_id, count, ?skipped_ids, "skipping unreadable provider sessions");
         }
         Ok(sessions)
     }
@@ -519,6 +509,7 @@ impl ListedSessionRow {
     }
 }
 
+#[derive(sqlx::FromRow)]
 struct ListedSessionRow {
     target_session_id: String,
     desired_state: String,

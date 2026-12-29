@@ -21,9 +21,17 @@ const STORE_LIBRARIES: &[&str] = &[
     "sqlx",
     "thiserror",
     "tokio",
+    "tracing",
     "uuid",
 ];
-const DEV_LIBRARIES: &[&str] = &["chrono", "hegeltest", "serde_json", "tempfile", "tokio"];
+const DEV_LIBRARIES: &[&str] = &[
+    "chrono",
+    "hegeltest",
+    "serde_json",
+    "tempfile",
+    "tokio",
+    "tracing-subscriber",
+];
 const SQLITE_FEATURES: &[&str] = &["macros", "migrate", "runtime-tokio", "sqlite"];
 const SQLITE_RESOLVED_FEATURES: &[&str] = &[
     "_rt-tokio",
@@ -97,6 +105,16 @@ pub(super) fn check_declared(metadata: &CargoMetadata) -> PolicyResult<()> {
             .into());
         }
         let features_allowed = match (kind, name) {
+            (DependencyKind::Normal, "tracing") => {
+                dependency.uses_default_features && dependency.features.is_empty()
+            }
+            (DependencyKind::Dev, "tracing-subscriber") => {
+                dependency.uses_default_features
+                    && dependency
+                        .features
+                        .iter()
+                        .all(|feature| matches!(feature.as_str(), "env-filter" | "fmt" | "json"))
+            }
             (_, "sqlx") => {
                 !dependency.uses_default_features
                     && dependency

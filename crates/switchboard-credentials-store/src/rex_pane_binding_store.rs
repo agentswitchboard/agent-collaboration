@@ -73,13 +73,26 @@ impl CredentialsStore {
 
     /// All saved panes, at most [`MOST_REX_PANES`]. One damaged row does not hide the others.
     pub async fn rex_panes(&mut self) -> Result<StoredRexPanes, Error> {
-        let rows = sqlx::query_file_as!(RexPaneRow, "src/queries/rex_pane_bindings.sql")
+        let rows = sqlx::query(include_str!("queries/rex_pane_bindings.sql"))
             .fetch_all(&mut self.connection)
             .await?;
         let total = rows.len();
         let panes: Vec<_> = rows
             .into_iter()
-            .filter_map(|row| row.decode().ok())
+            .filter_map(|row| {
+                use sqlx::FromRow;
+                RexPaneRow::from_row(&row)
+                    .map_err(Error::from)
+                    .and_then(RexPaneRow::decode)
+                    .inspect_err(|_| {
+                        tracing::warn!(
+                            table = "rex_pane_bindings",
+                            row_id = "unreadable",
+                            reason = "invalid_pane"
+                        )
+                    })
+                    .ok()
+            })
             .collect();
         Ok(StoredRexPanes {
             unreadable: total - panes.len(),

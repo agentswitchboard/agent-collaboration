@@ -7,7 +7,7 @@ use super::{
 use crate::provider_session_registration::{
     allows_session_read, decode_provider_target, ends_for_good, validate_target,
 };
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use sqlx::{Connection, FromRow, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
@@ -16,6 +16,8 @@ use switchboard_session_store_contracts::{
 
 #[path = "archived_session.rs"]
 mod archived_session;
+const MANAGED_IDS: &str = "SELECT typeof(target_session_id) AS storage_class, CAST(target_session_id AS BLOB) AS session_bytes FROM provider_session_records";
+
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_next_registration_receipt_for_test(&mut self) {
@@ -78,10 +80,31 @@ impl ProviderOperationStore {
     pub async fn managed_session_ids(
         &mut self,
     ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
-        let ids = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records")
+        let rows = sqlx::query(MANAGED_IDS)
             .fetch_all(&mut self.connection)
             .await?;
-        Ok(ids.into_iter().collect())
+        let mut reserved = std::collections::BTreeSet::new();
+        for row in rows {
+            let text = row.try_get::<&str, _>("storage_class")? == "text";
+            let id = row
+                .try_get::<&[u8], _>("session_bytes")
+                .ok()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|id| id.parse::<workspace_ids::SessionId>().ok());
+            if !text || id.is_none() {
+                tracing::warn!(
+                    table = "provider_session_records",
+                    row_id = "unreadable",
+                    reason = "invalid_reservation"
+                );
+            }
+            // This is a deny set. Even a BLOB spelling a valid interactive ID
+            // must reserve it, but can never supply a readable registration.
+            if let Some(id) = id {
+                reserved.insert(String::from(id));
+            }
+        }
+        Ok(reserved)
     }
 
     #[must_use]
@@ -283,42 +306,43 @@ impl ProviderOperationStore {
     pub async fn unsettled_provider_registrations(
         &mut self,
     ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, ProviderOperationStoreError> {
-        let rows = sqlx::query_file!("src/queries/unsettled_provider_registrations.sql")
+        let rows = sqlx::query(include_str!("queries/unsettled_provider_registrations.sql"))
             .fetch_all(&mut self.connection)
             .await?;
         let mut registrations = Vec::with_capacity(rows.len());
         let mut skipped = std::collections::BTreeSet::new();
-        let mut programs = std::collections::BTreeSet::new();
         for row in rows {
-            let stored = StoredProviderRegistration {
-                registration_phase: row.registration_phase,
-                registration_attachment_json: row.registration_attachment_json,
-                registration_launch_json: row.registration_launch_json,
-                central_session_id: row.central_session_id,
-                central_settlement_json: row.central_settlement_json,
-            };
-            let result = decode_provider_target(
-                row.target_service_id,
-                row.target_endpoint_id.clone(),
-                row.target_session_id.clone(),
-            )
-            .and_then(|target| stored.decode(&target).map(|state| (target, state)));
-            match result {
+            let decoded = (|| -> Result<_, ProviderOperationStoreError> {
+                let target = decode_provider_target(
+                    row.try_get("target_service_id")?,
+                    row.try_get("target_endpoint_id")?,
+                    row.try_get("target_session_id")?,
+                )?;
+                let state = StoredProviderRegistration::from_row(&row)?.decode(&target)?;
+                Ok((target, state))
+            })();
+            match decoded {
                 Ok(registration) => registrations.push(registration),
-                Err(
-                    ProviderOperationStoreError::InvalidRecord
-                    | ProviderOperationStoreError::InvalidIdentity,
-                ) => {
-                    programs.insert(row.target_endpoint_id);
-                    skipped.insert(row.target_session_id);
+                Err(_) => {
+                    skipped.insert(row.try_get::<i64, _>("storage_row")?.to_string());
                 }
-                Err(error) => return Err(error),
             }
         }
-        // Sweeps revisit the same rows. Compare the full set, including IDs beyond the sample.
         if skipped != self.reported_unreadable_registrations {
-            let skipped_ids = skipped.iter().take(20).collect::<Vec<_>>();
-            tracing::error!(agent_program = ?programs, count = skipped.len(), ?skipped_ids, "unreadable provider registrations changed");
+            // Compare the entire set and report recovery too. Harness IDs are
+            // opaque strings and may contain sensitive data even when valid.
+            let row_ids = skipped.iter().take(20).collect::<Vec<_>>();
+            let reason = if skipped.is_empty() {
+                "recovered"
+            } else {
+                "invalid_registration"
+            };
+            tracing::error!(
+                table = "provider_session_records",
+                ?row_ids,
+                reason,
+                "unreadable provider registrations changed"
+            );
             self.reported_unreadable_registrations = skipped;
         }
         Ok(registrations)
@@ -570,3 +594,7 @@ impl ProviderOperationStore {
         Ok(updated.rows_affected() == 1)
     }
 }
+
+#[cfg(test)]
+#[path = "managed_ids_cost_test.rs"]
+mod cost_tests;

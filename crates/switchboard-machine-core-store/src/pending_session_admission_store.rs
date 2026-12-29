@@ -4,6 +4,7 @@ use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlite_storage_maintenance::TransactionStart;
+use sqlx::FromRow;
 use uuid::{NoContext, Timestamp, Uuid, Variant};
 use workspace_ids::{MachineId, SessionApprovalId, SessionId, WorkspaceId};
 
@@ -145,7 +146,10 @@ impl PendingSessionAdmissionStore {
     pub async fn list(
         &mut self,
     ) -> Result<Vec<PendingSessionAdmissionRow>, PendingSessionAdmissionError> {
-        read_pending_admissions(&mut self.0.connection).await
+        let rows = sqlx::query(LIST_ADMISSIONS)
+            .fetch_all(&mut self.0.connection)
+            .await?;
+        Ok(read_pending_admissions(rows))
     }
 
     pub async fn delete_by_approval_id(
@@ -195,20 +199,32 @@ impl PendingSessionAdmissionStore {
     ) -> Result<u64, PendingSessionAdmissionError> {
         let cutoff = encode_timestamp(now, "expires_at")?;
         let mut tx = self.0.transaction(TransactionStart::Immediate).await?;
-        // Validate the canonical timestamps before using their text order for expiry.
-        read_pending_admissions(&mut tx).await?;
-        let changed = sqlx::query!(
-            "DELETE FROM pending_session_admissions WHERE expires_at <= ?",
-            cutoff
-        )
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        // Text order only selects candidates. A malformed expiry can sort before the cutoff.
+        let rows = sqlx::query(EXPIRED_CANDIDATES)
+            .bind(&cutoff)
+            .fetch_all(&mut *tx)
+            .await?;
+        let expired: Vec<_> = read_pending_admissions(rows)
+            .into_iter()
+            .filter(|row| row.expires_at <= now)
+            .map(|row| row.pending_admission_id.to_string())
+            .collect();
+        let mut changed = 0;
+        for batch in expired.chunks(128) {
+            let ids = serde_json::to_string(batch)
+                .map_err(|_| PendingSessionAdmissionError::Invalid("pending_admission_id"))?;
+            changed += sqlx::query(DELETE_EXPIRED)
+                .bind(ids)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        }
         tx.commit().await?;
         Ok(changed)
     }
 }
 
+#[derive(sqlx::FromRow)]
 struct StoredPendingAdmission {
     pending_admission_id: String,
     approval_id: String,
@@ -270,54 +286,27 @@ impl StoredPendingAdmission {
     }
 }
 
-async fn read_pending_admissions(
-    connection: &mut sqlx::SqliteConnection,
-) -> Result<Vec<PendingSessionAdmissionRow>, PendingSessionAdmissionError> {
-    // A wildcard type override makes SQLx reject a BLOB even if it contains valid UTF-8.
-    sqlx::query_as!(
-        StoredPendingAdmission,
-        r#"SELECT pending_admission_id AS "pending_admission_id!: _", approval_id AS "approval_id!: _",
-                  agent_session_id AS "agent_session_id!: _", endpoint_service_id AS "endpoint_service_id!: _",
-                  endpoint_id AS "endpoint_id!: _", harness AS "harness!: _",
-                  workspace_id AS "workspace_id!: _", machine_id AS "machine_id!: _",
-                  enrollment_id AS "enrollment_id!: _", organization_id AS "organization_id!: _",
-                  expires_at AS "expires_at!: _", created_at AS "created_at!: _", updated_at AS "updated_at!: _"
-           FROM pending_session_admissions ORDER BY created_at ASC, pending_admission_id ASC"#
-    )
-    .fetch_all(connection)
-    .await
-    .map_err(read_error)?
-    .into_iter()
-    .map(StoredPendingAdmission::decode)
-    .collect()
-}
+const LIST_ADMISSIONS: &str =
+    "SELECT * FROM pending_session_admissions ORDER BY created_at, pending_admission_id";
+const EXPIRED_CANDIDATES: &str = "SELECT * FROM pending_session_admissions WHERE expires_at <= ?";
+const DELETE_EXPIRED: &str = "DELETE FROM pending_session_admissions WHERE pending_admission_id IN (SELECT value FROM json_each(?))";
 
-fn read_error(error: sqlx::Error) -> PendingSessionAdmissionError {
-    // The checked query reports column decode errors by result position.
-    const FIELDS: [&str; 13] = [
-        "pending_admission_id",
-        "approval_id",
-        "agent_session_id",
-        "endpoint_service_id",
-        "endpoint_id",
-        "harness",
-        "workspace_id",
-        "machine_id",
-        "enrollment_id",
-        "organization_id",
-        "expires_at",
-        "created_at",
-        "updated_at",
-    ];
-    if let sqlx::Error::ColumnDecode { index, .. } = &error
-        && let Some(field) = index
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| FIELDS.get(index))
-    {
-        return PendingSessionAdmissionError::Corrupt(field);
-    }
-    PendingSessionAdmissionError::Storage(error)
+fn read_pending_admissions(rows: Vec<sqlx::sqlite::SqliteRow>) -> Vec<PendingSessionAdmissionRow> {
+    rows.iter()
+        .filter_map(|row| {
+            StoredPendingAdmission::from_row(row)
+                .map_err(PendingSessionAdmissionError::from)
+                .and_then(StoredPendingAdmission::decode)
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        table = "pending_session_admissions",
+                        row_id = "unreadable",
+                        reason = "invalid_admission"
+                    )
+                })
+                .ok()
+        })
+        .collect()
 }
 
 fn validate_endpoint(service_id: &str, endpoint_id: &str) -> Result<(), &'static str> {
@@ -370,3 +359,7 @@ fn encode_timestamp(
         Err(PendingSessionAdmissionError::Invalid(field))
     }
 }
+
+#[cfg(test)]
+#[path = "admission_cost_test.rs"]
+mod cost_tests;

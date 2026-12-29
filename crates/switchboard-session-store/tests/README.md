@@ -35,3 +35,5 @@ same neutral account pin, then verify durability and refusal of invalid UUIDs.
 The saved-state cases upgrade populated provider and credential databases
 together, check visibility for all seven registration shapes, and reopen
 both stores after closing managed, legacy and interactive sessions.
+
+The damaged-row integration cases reopen populated stores and check isolation of wrong SQLite storage classes and invalid domain data.

@@ -1,7 +1,7 @@
 //! Durable state for admitted interactive sessions, fenced by attachment generation.
 use crate::{
     CredentialsStore, SessionCredentialStoreError as Error, StoredCredentialState,
-    StoredSessionCredential, session_credential::CredentialRow,
+    StoredSessionCredential,
 };
 use sqlite_storage_maintenance::TransactionStart;
 use workspace_ids::{CentralSessionId, SessionId};
@@ -85,13 +85,10 @@ impl CredentialsStore {
         &mut self,
         enrollment_id: &str,
     ) -> Result<Vec<StoredSessionCredential>, Error> {
-        let rows = sqlx::query_file_as!(
-            CredentialRow,
-            "src/queries/closed_session_credentials.sql",
-            enrollment_id
-        )
-        .fetch_all(&mut self.connection)
-        .await?;
-        rows.into_iter().map(CredentialRow::decode).collect()
+        let rows = sqlx::query(include_str!("queries/closed_session_credentials.sql"))
+            .bind(enrollment_id)
+            .fetch_all(&mut self.connection)
+            .await?;
+        Ok(super::readable_credentials(rows))
     }
 }

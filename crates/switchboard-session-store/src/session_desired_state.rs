@@ -149,35 +149,48 @@ impl ProviderOperationStore {
         &mut self,
         enrollment_id: &str,
     ) -> Result<Vec<ReadableProviderRegistration>, Error> {
-        let rows = sqlx::query_file!("src/queries/closed_provider_sessions.sql", enrollment_id)
+        let rows = sqlx::query(include_str!("queries/closed_provider_sessions.sql"))
+            .bind(enrollment_id)
             .fetch_all(&mut self.connection)
             .await?;
-        rows.into_iter()
-            .map(|row| {
-                decode_desired_state("closed", row.closed_at_ms)?;
-                let attachment: ProviderRegistrationAttachment = serde_json::from_str(
-                    row.registration_attachment_json
-                        .as_deref()
-                        .ok_or(Error::InvalidRecord)?,
-                )
-                .map_err(|_| Error::InvalidRecord)?;
-                let central_session_id = row
-                    .central_session_id
-                    .ok_or(Error::InvalidRecord)?
-                    .parse()
-                    .map_err(|_| Error::InvalidRecord)?;
-                Ok(ReadableProviderRegistration {
-                    target: decode_provider_target(
-                        row.target_service_id,
-                        row.target_endpoint_id,
-                        row.target_session_id,
-                    )?,
-                    attachment,
-                    binding: ProviderSessionBinding::new(central_session_id),
-                })
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                decode_closed_registration(row)
+                    .inspect_err(|_| {
+                        tracing::warn!(
+                            table = "provider_session_records",
+                            row_id = "unreadable",
+                            reason = "invalid_closed_session"
+                        )
+                    })
+                    .ok()
             })
-            .collect()
+            .collect())
     }
+}
+
+fn decode_closed_registration(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<ReadableProviderRegistration, Error> {
+    use sqlx::Row;
+    decode_desired_state("closed", row.try_get("closed_at_ms")?)?;
+    let attachment: ProviderRegistrationAttachment =
+        serde_json::from_str(row.try_get("registration_attachment_json")?)
+            .map_err(|_| Error::InvalidRecord)?;
+    let central_session_id = row
+        .try_get::<&str, _>("central_session_id")?
+        .parse()
+        .map_err(|_| Error::InvalidRecord)?;
+    Ok(ReadableProviderRegistration {
+        target: decode_provider_target(
+            row.try_get("target_service_id")?,
+            row.try_get("target_endpoint_id")?,
+            row.try_get("target_session_id")?,
+        )?,
+        attachment,
+        binding: ProviderSessionBinding::new(central_session_id),
+    })
 }
 
 #[cfg(test)]
