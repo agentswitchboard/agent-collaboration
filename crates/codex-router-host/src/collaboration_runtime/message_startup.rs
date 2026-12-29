@@ -25,14 +25,13 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
-use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
-use switchboard_message_system::keep_warm_tool_port::{
-    KeepWarmCoordinator, KeepWarmRuntimePolicyClient,
-};
-use switchboard_message_system::wake_tool_port::WakeCoordinator;
-use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 use switchboard_message_system::{
-    schedule_run_port::ScheduleRunExecutionPort, schedule_tool_port::ScheduleCoordinator,
+    MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
+    approval_tool_port::ApprovalCoordinator,
+    keep_warm_tool_port::{KeepWarmCoordinator, KeepWarmRuntimePolicyClient},
+    schedule_run_port::ScheduleRunExecutionPort,
+    schedule_tool_port::ScheduleCoordinator,
+    wake_tool_port::WakeCoordinator,
 };
 use switchboard_session_registration::{
     ApprovalSessionRecord, InteractiveSessionAdmissionService, SessionAdmissionPushWake,
@@ -348,9 +347,20 @@ pub(super) async fn start_message_services(
     events = events
         .with_managed_notice(move |machine| push.notice_port(machine))
         .with_wake_delivery(move |machine| wake_push.wake_port(machine));
-    use crate::restart_interrupted_resumer::{recovery_task, restart_evidence};
+    use crate::restart_interrupted_resumer::prepare_restart_evidence;
     let repaired = &inventories.repaired_turns;
-    let evidence = restart_evidence(&router_root, repaired).await;
+    let store = provider_store_for_warm.as_ref();
+    let evidence = prepare_restart_evidence(&router_root, repaired, store).await;
+    let restart_recovery = evidence.and_then(|prepared| {
+        Some(prepared.into_recovery_task(
+            Arc::downgrade(inventories.provider_supervisor.as_ref()?),
+            Arc::downgrade(store?),
+            inventories.provider_delivery.as_ref()?.ownership_check(),
+            inventories.provider_hub.clone(),
+            Some(Arc::clone(&inventories.session_log)),
+            inventories.shutdown.clone(),
+        ))
+    });
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
@@ -493,16 +503,6 @@ pub(super) async fn start_message_services(
         }
         None => (None, None),
     };
-    let restart_recovery = evidence.and_then(|evidence| {
-        Some(recovery_task(
-            repaired,
-            Arc::downgrade(inventories.provider_supervisor.as_ref()?),
-            Arc::downgrade(provider_store_for_warm.as_ref()?),
-            inventories.provider_delivery.as_ref()?.ownership_check(),
-            evidence,
-            inventories.shutdown.clone(),
-        ))
-    });
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
     let calls = system.central_calls();
     let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());

@@ -4,7 +4,7 @@ use crate::{
     provider_acp_session_loading::{ProviderSessionLoadOutcome, ensure_provider_session_loaded},
     provider_cache_warm::{SupervisorWarmPromptSubmitter, WarmPromptSubmitter, WarmRun},
     provider_test_support::registration_scope,
-    restart_interrupted_resumer::{recovery_task, restart_evidence},
+    restart_interrupted_resumer::{prepare_restart_evidence, record_running_turns},
     session_owner_calls::InputAcceptance,
 };
 use acp_client_runtime::{McpHttpServer, ProviderModelPicker};
@@ -31,6 +31,8 @@ use switchboard_session_log::SessionLogEventPayload;
 use switchboard_session_payloads::{ItemBody, UserBody};
 use tokio_util::sync::CancellationToken;
 
+const EXPECTED_PROMPT: &str = "The Router restarted while your previous turn was running. Check message_inbox and verify what already completed before re-running commands, then resume your interrupted work.";
+
 async fn recovery_future(
     rig: &LoadRig,
     shutdown: CancellationToken,
@@ -43,13 +45,15 @@ async fn recovery_future(
         agent_turn_id: None,
         started_at_ms: time,
     });
-    let evidence = restart_evidence(rig.root.path(), &turns).await.unwrap();
-    recovery_task(
-        &turns,
+    let evidence = prepare_restart_evidence(rig.root.path(), &turns, None)
+        .await
+        .unwrap();
+    evidence.into_recovery_task(
         Arc::downgrade(&rig.supervisor),
         Arc::downgrade(&rig.store),
         rig.ownership.clone(),
-        evidence,
+        None,
+        None,
         shutdown,
     )
 }
@@ -81,10 +85,7 @@ async fn assert_recovery_prompt(rig: &LoadRig) {
         frames.last().and_then(|f| f.get("method")).unwrap(),
         "session/prompt"
     );
-    assert_eq!(
-        frames[1]["params"]["prompt"][0]["text"],
-        "The Router restarted while your previous turn was running. Check message_inbox and resume your interrupted work."
-    );
+    assert_eq!(frames[1]["params"]["prompt"][0]["text"], EXPECTED_PROMPT);
     rig.supervisor.shutdown().await.unwrap();
 }
 
@@ -185,12 +186,6 @@ async fn recording_supervisor(
     origin: InterruptedInput,
 ) -> Arc<ExternalProviderSupervisor> {
     let binding = interrupted_binding();
-    let endpoint =
-        serde_json::from_value(serde_json::to_value(&binding.endpoint).unwrap()).unwrap();
-    let hub = Arc::new(
-        ProviderSessionEventHub::new(rig.clock.clone(), registration_scope(rig.store.clone()))
-            .with_session_log(log),
-    );
     let id = json!({"sessionId": rig.target.session_id});
     let mut script = AcpFixtureScript::new()
         .expect_request("init", "initialize", json!({"protocolVersion": 1}))
@@ -215,6 +210,37 @@ async fn recording_supervisor(
         id,
         &rig.root.path().join("interrupted.jsonl"),
     );
+    let (supervisor, _) = logged_supervisor(rig, log, script, binding).await;
+    rig.ownership.release.notify_one();
+    assert_eq!(
+        ensure_provider_session_loaded(
+            &supervisor,
+            &rig.store,
+            rig.ownership.as_ref(),
+            &rig.target,
+            LoadPolicy::MayLoad,
+        )
+        .await,
+        ProviderSessionLoadOutcome::Ready
+    );
+    supervisor
+}
+
+async fn logged_supervisor(
+    rig: &LoadRig,
+    log: Arc<SessionLogWriter>,
+    script: AcpFixtureScript,
+    binding: ProviderBindingIdentity,
+) -> (
+    Arc<ExternalProviderSupervisor>,
+    Arc<ProviderSessionEventHub>,
+) {
+    let endpoint =
+        serde_json::from_value(serde_json::to_value(&binding.endpoint).unwrap()).unwrap();
+    let hub = Arc::new(
+        ProviderSessionEventHub::new(rig.clock.clone(), registration_scope(rig.store.clone()))
+            .with_session_log(log),
+    );
     let mut runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
         script.launch(),
         ProviderModelPicker::Standard,
@@ -230,23 +256,11 @@ async fn recording_supervisor(
     let supervisor = ExternalProviderSupervisor::with_fixture_hub(
         vec![runtime.into_binding(binding)],
         rig.store.clone(),
-        hub,
+        hub.clone(),
         rig.clock.clone(),
     )
     .unwrap();
-    rig.ownership.release.notify_one();
-    assert_eq!(
-        ensure_provider_session_loaded(
-            &supervisor,
-            &rig.store,
-            rig.ownership.as_ref(),
-            &rig.target,
-            LoadPolicy::MayLoad,
-        )
-        .await,
-        ProviderSessionLoadOutcome::Ready
-    );
-    Arc::new(supervisor)
+    (Arc::new(supervisor), hub)
 }
 
 async fn submit_warm(
@@ -394,14 +408,26 @@ async fn bounded<T>(stage: &str, work: impl Future<Output = T>) -> T {
     }
 }
 
-async fn interrupted_turn(rig: &LoadRig, origin: InterruptedInput) -> Arc<SessionLogWriter> {
+#[path = "restart_recovery_log_test.rs"]
+mod recovery_log;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Crash,
+    Graceful,
+}
+
+async fn check_restart(origin: InterruptedInput, mode: Stop) {
+    let mut rig = LoadRig::with_recovery(false, true).await;
+    rig.supervisor.shutdown().await.unwrap();
+    let rig = &mut rig;
     let path = rig.root.path().join("log.sqlite");
     let (log, task) = SessionLogWriter::open(&path, rig.clock.clone(), Default::default())
         .await
         .unwrap();
     log.run_startup_recovery().await.unwrap();
     let stop = CancellationToken::new();
-    let writer = tokio::spawn(task.run(stop.clone()));
+    let mut writer = tokio::spawn(task.run(stop.clone()));
     let supervisor = bounded("load", recording_supervisor(rig, log.clone(), origin)).await;
     let key =
         session_log_input(&ProviderIdentity::session_to_board(&rig.target).unwrap()).session_key;
@@ -446,10 +472,15 @@ async fn interrupted_turn(rig: &LoadRig, origin: InterruptedInput) -> Arc<Sessio
         }
     })
     .await;
-    // Freeze durable state before orderly supervisor teardown can append a turn end.
-    stop.cancel();
-    bounded("writer shutdown", writer).await.unwrap();
-    let mut shutdown = Box::pin(supervisor.shutdown_with_stop_now(&stop));
+    let mut shutdown = if mode == Stop::Graceful {
+        record_running_turns(&supervisor, &rig.store).await;
+        Box::pin(supervisor.shutdown()) as futures_util::future::BoxFuture<'_, _>
+    } else {
+        // Freeze durable state before teardown can append a turn end.
+        stop.cancel();
+        bounded("writer shutdown", &mut writer).await.unwrap();
+        Box::pin(supervisor.shutdown_with_stop_now(&stop))
+    };
     assert!(futures_util::poll!(&mut shutdown).is_pending());
     // The held ACP reply cannot drain. Advance the owner's open-reply budget.
     rig.clock
@@ -457,19 +488,31 @@ async fn interrupted_turn(rig: &LoadRig, origin: InterruptedInput) -> Arc<Sessio
         .unwrap();
     bounded("supervisor shutdown", shutdown).await.unwrap();
     drop(supervisor);
+    if mode == Stop::Graceful {
+        stop.cancel();
+        bounded("writer shutdown", writer).await.unwrap();
+    }
     log.close_log(&CancellationToken::new()).await.unwrap();
     drop(log);
 
-    let (reopened, _task) = SessionLogWriter::open(&path, rig.clock.clone(), Default::default())
+    let (reopened, task) = SessionLogWriter::open(&path, rig.clock.clone(), Default::default())
         .await
         .unwrap();
     let report = reopened.run_startup_recovery().await.unwrap();
-    assert_eq!(report.closed_turns.len(), 1);
-    assert_eq!(report.closed_turns[0].turn_id, turn);
-    assert_eq!(
-        report.closed_turns[0].agent_turn_id.as_deref(),
-        Some(input.as_str())
-    );
+    if mode == Stop::Graceful {
+        assert!(report.closed_turns.is_empty());
+        assert!(reopened.events_after(&history, 0, 100).await.unwrap().iter().any(|e| matches!(
+            &e.record.payload,
+            SessionLogEventPayload::TurnEnded { turn_id, outcome: switchboard_session_log::TurnEndOutcome::Lost } if turn_id == &turn
+        )));
+    } else {
+        assert_eq!(report.closed_turns.len(), 1);
+        assert_eq!(report.closed_turns[0].turn_id, turn);
+        assert_eq!(
+            report.closed_turns[0].agent_turn_id.as_deref(),
+            Some(input.as_str())
+        );
+    }
     match origin {
         InterruptedInput::Warm => {
             assert_eq!(saved_warm_input(rig).await.as_deref(), Some(input.as_str()));
@@ -483,49 +526,70 @@ async fn interrupted_turn(rig: &LoadRig, origin: InterruptedInput) -> Arc<Sessio
     }
     let binding = ExternalProviderSupervisor::schedule_fixture_binding();
     assert_ne!(binding.generation, interrupted_binding().generation);
-    let evidence = restart_evidence(rig.root.path(), &report.closed_turns)
-        .await
-        .unwrap();
+    let stop = CancellationToken::new();
+    let writer = tokio::spawn(task.run(stop.clone()));
+    let hub = recovery_log::attach_recovery_provider(rig, reopened.clone(), binding).await;
+    let evidence =
+        prepare_restart_evidence(rig.root.path(), &report.closed_turns, Some(&rig.store))
+            .await
+            .unwrap();
     rig.ownership.release.notify_one();
     // Only the recording supervisor has loaded this session so far.
     assert!(rig.supervisor.owner_session_snapshot(&rig.target).is_none());
-    let recovery = recovery_task(
-        &report.closed_turns,
+    let recovery = evidence.into_recovery_task(
         Arc::downgrade(&rig.supervisor),
         Arc::downgrade(&rig.store),
         rig.ownership.clone(),
-        evidence,
+        Some(hub),
+        Some(reopened.clone()),
         CancellationToken::new(),
     );
     bounded("recovery", recovery).await;
-    reopened
-}
 
-async fn check_restart(origin: InterruptedInput) {
-    let rig = LoadRig::with_recovery(false, true).await;
-    let log = interrupted_turn(&rig, origin).await;
     if matches!(origin, InterruptedInput::Warm) {
         assert!(rig.supervisor.owner_session_snapshot(&rig.target).is_none());
         rig.supervisor.shutdown().await.unwrap();
         assert!(!rig.root.path().join("wire.jsonl").exists());
     } else {
-        bounded("recovery prompt", assert_recovery_prompt(&rig)).await;
+        bounded("recovery prompt", assert_recovery_prompt(rig)).await;
+        recovery_log::assert_saved_message(&reopened, &key, &turn).await;
     }
-    log.close_log(&CancellationToken::new()).await.unwrap();
+    assert!(
+        prepare_restart_evidence(rig.root.path(), &[], Some(&rig.store))
+            .await
+            .is_none()
+    );
+    stop.cancel();
+    bounded("recovery writer shutdown", writer).await.unwrap();
+    reopened.close_log(&CancellationToken::new()).await.unwrap();
 }
 
 #[tokio::test]
 async fn conversation_prompt_resumes_without_a_saved_user_item() {
-    Box::pin(check_restart(InterruptedInput::Prompt)).await;
+    Box::pin(check_restart(InterruptedInput::Prompt, Stop::Crash)).await;
 }
 
 #[tokio::test]
 async fn evidenced_delivery_resumes_without_a_saved_user_item() {
-    Box::pin(check_restart(InterruptedInput::Delivery)).await;
+    Box::pin(check_restart(InterruptedInput::Delivery, Stop::Crash)).await;
 }
 
 #[tokio::test]
 async fn interrupted_warm_skips_load_but_the_next_real_prompt_resumes() {
-    Box::pin(check_restart(InterruptedInput::Warm)).await;
-    Box::pin(check_restart(InterruptedInput::PromptAfterWarm)).await;
+    Box::pin(check_restart(InterruptedInput::Warm, Stop::Crash)).await;
+    Box::pin(check_restart(
+        InterruptedInput::PromptAfterWarm,
+        Stop::Crash,
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn graceful_restart_resumes_once_after_the_log_closed_the_turn() {
+    Box::pin(check_restart(InterruptedInput::Prompt, Stop::Graceful)).await;
+}
+
+#[tokio::test]
+async fn graceful_restart_during_keep_warm_never_loads() {
+    Box::pin(check_restart(InterruptedInput::Warm, Stop::Graceful)).await;
 }

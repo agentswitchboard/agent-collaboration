@@ -101,7 +101,7 @@ async fn newest_turn_of_idle_open_human_session_resumes_once_across_key_forms() 
     assert_eq!(request.approver, expected.approver);
     assert_eq!(
         request.text,
-        "The Router restarted while your previous turn was running. Check message_inbox and resume your interrupted work."
+        "The Router restarted while your previous turn was running. Check message_inbox and verify what already completed before re-running commands, then resume your interrupted work."
     );
 }
 

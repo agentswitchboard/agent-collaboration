@@ -105,10 +105,13 @@ impl CollaborationRuntime {
         if let Some(commands) = self.session_commands.take() {
             commands.stop().await;
         }
-        if let Some(supervisor) = self.external_provider_supervisor.take()
-            && let Err(message) = supervisor.shutdown_with_stop_now(stop_now).await
-        {
-            failure.get_or_insert(io::Error::other(message));
+        if let Some(supervisor) = self.external_provider_supervisor.take() {
+            if let Some(store) = &self.provider_store {
+                crate::restart_interrupted_resumer::record_running_turns(&supervisor, store).await;
+            }
+            if let Err(message) = supervisor.shutdown_with_stop_now(stop_now).await {
+                failure.get_or_insert(io::Error::other(message));
+            }
         }
         while let Some(result) = self.provider_retirement_tasks.join_next().await {
             match result {

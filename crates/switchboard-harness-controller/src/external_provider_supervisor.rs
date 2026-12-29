@@ -62,6 +62,8 @@ pub mod provider_create_result;
 pub(crate) mod provider_create_result;
 mod provider_fork;
 mod recording_wait_notice;
+mod running_turns;
+pub use running_turns::RunningProviderTurn;
 pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;

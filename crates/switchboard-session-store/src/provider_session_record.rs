@@ -551,3 +551,4 @@ mod managed_registration;
 
 #[path = "provider_turn_history.rs"]
 mod provider_turn_history;
+pub use provider_turn_history::PendingRestartTurn;

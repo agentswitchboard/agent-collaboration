@@ -340,6 +340,7 @@ async fn warm_history_upgrades_populated_sessions_without_inventing_activity() {
     db.close().await.unwrap();
     let mut store = ProviderOperationStore::open(&path).await.unwrap();
     let [one, two] = expected_sessions().unwrap();
+    assert!(store.take_pending_restart_turns().await.unwrap().is_empty());
     for session in [&one, &two] {
         assert_eq!(
             store

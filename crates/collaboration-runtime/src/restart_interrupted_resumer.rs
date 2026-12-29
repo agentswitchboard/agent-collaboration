@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use switchboard_session_store_contracts::SessionDesiredState;
 use tokio_util::sync::CancellationToken;
 
-const RECOVERY_PROMPT: &str = "The Router restarted while your previous turn was running. Check message_inbox and resume your interrupted work.";
+const RECOVERY_PROMPT: &str = "The Router restarted while your previous turn was running. Check message_inbox and verify what already completed before re-running commands, then resume your interrupted work.";
 
 pub struct InterruptedTurnCandidate {
     pub session_key: String,

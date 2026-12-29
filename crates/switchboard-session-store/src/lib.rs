@@ -2,7 +2,7 @@
 
 mod account_profile_pin;
 mod ephemeral_side_forks;
-pub use provider_session_record::StoredDelegateParent;
+pub use provider_session_record::{PendingRestartTurn, StoredDelegateParent};
 mod provider_operation_store;
 mod provider_session_record;
 mod provider_session_registration;

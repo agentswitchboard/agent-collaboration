@@ -184,9 +184,16 @@ async fn terminal_stop_reason_migration_preserves_existing_operation_records() -
     sqlx::query("DROP TABLE ephemeral_side_forks")
         .execute(&mut connection)
         .await?;
-    sqlx::query("ALTER TABLE provider_session_records DROP COLUMN last_real_turn_ended_at_ms")
-        .execute(&mut connection)
-        .await?;
+    for statement in [
+        "DROP INDEX provider_session_records_pending_restart",
+        "ALTER TABLE provider_session_records DROP COLUMN pending_restart_recorded_at_ms",
+        "ALTER TABLE provider_session_records DROP COLUMN pending_restart_input_id",
+        "ALTER TABLE provider_session_records DROP COLUMN pending_restart_turn_id",
+        "ALTER TABLE provider_session_records DROP COLUMN last_warm_input_id",
+        "ALTER TABLE provider_session_records DROP COLUMN last_real_turn_ended_at_ms",
+    ] {
+        sqlx::query(statement).execute(&mut connection).await?;
+    }
     sqlx::query("ALTER TABLE provider_operations DROP COLUMN history_id")
         .execute(&mut connection)
         .await?;

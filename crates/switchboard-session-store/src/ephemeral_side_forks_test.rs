@@ -116,6 +116,27 @@ async fn check_plans(store: &mut ProviderOperationStore) {
             "target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
         );
     }
+    let record_restart = explain(include_str!("queries/record_pending_restart_turn.sql"))
+        .bind(FIRST)
+        .bind(SECOND)
+        .bind(42_i64)
+        .bind(SERVICE)
+        .bind("claude-local")
+        .bind("target")
+        .fetch_all(&mut *db)
+        .await
+        .unwrap();
+    assert_search(
+        &record_restart,
+        "target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+    );
+    for sql in [
+        include_str!("queries/pending_restart_turns.sql"),
+        include_str!("queries/clear_pending_restart_turns.sql"),
+    ] {
+        let plan = explain(sql).fetch_all(&mut *db).await.unwrap();
+        assert_search(&plan, "provider_session_records_pending_restart");
+    }
     let pending = explain(include_str!("queries/pending_ephemeral_forks.sql"))
         .bind(SERVICE)
         .bind("claude-local")
@@ -166,7 +187,7 @@ async fn check_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure(size: i64) -> [usize; 11] {
+async fn measure(size: i64) -> [usize; 15] {
     let folder = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&folder.path().join("sessions.sqlite"))
         .await
@@ -216,6 +237,36 @@ async fn measure(size: i64) -> [usize; 11] {
     let write_miss = measured();
     assert_eq!(store.last_warm_input_id(&missing).await.unwrap(), None);
     let read_miss = measured();
+    store
+        .record_pending_restart_turn(&target, FIRST, Some(SECOND), 42)
+        .await
+        .unwrap();
+    let record_restart = measured();
+    store
+        .record_pending_restart_turn(&missing, SECOND, None, 43)
+        .await
+        .unwrap();
+    let record_restart_miss = measured();
+    assert_eq!(
+        store.take_pending_restart_turns().await.unwrap(),
+        [crate::PendingRestartTurn {
+            target: target.clone(),
+            turn_id: FIRST.to_owned(),
+            agent_turn_id: Some(SECOND.to_owned()),
+            recorded_at_ms: 42
+        }]
+    );
+    let take_restart = measured();
+    assert!(store.take_pending_restart_turns().await.unwrap().is_empty());
+    let take_restart_empty = measured();
+    for (turn, time) in [("", 0), ("part\0tail", 0), (FIRST, -1)] {
+        assert!(matches!(
+            store
+                .record_pending_restart_turn(&target, turn, None, time)
+                .await,
+            Err(ProviderOperationStoreError::InvalidRecord)
+        ));
+    }
     for invalid in ["", "part\0tail"] {
         assert!(matches!(
             store.record_last_warm_input_id(&target, invalid).await,
@@ -280,6 +331,10 @@ async fn measure(size: i64) -> [usize; 11] {
         read_input,
         write_miss,
         read_miss,
+        record_restart,
+        record_restart_miss,
+        take_restart,
+        take_restart_empty,
         insert,
         upsert,
         list,
@@ -299,6 +354,10 @@ async fn turn_history_and_fork_cleanup_seek_only_the_requested_endpoint() {
         "read warm input",
         "record warm input miss",
         "read warm input miss",
+        "record restart",
+        "record restart miss",
+        "take restart (select and clear)",
+        "take restart empty (select and clear)",
         "insert",
         "upsert",
         "list",
@@ -310,7 +369,7 @@ async fn turn_history_and_fork_cleanup_seek_only_the_requested_endpoint() {
     .zip(large)
     {
         eprintln!("{name} VM steps 100={before}, 5000={after}");
-        if name.contains("warm input") {
+        if name.contains("warm input") || name.contains("restart") {
             assert_eq!(before, after, "{name} must scale at 1.00×");
         }
         assert!(
