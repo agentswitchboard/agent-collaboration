@@ -430,6 +430,7 @@ impl LinkClient {
             machine_id,
             central_time,
             effective_expires_at,
+            central_vocabulary: _,
         }) = &frame
         {
             let ConnectionState::AwaitingWelcome { expires_at, .. } = &self.state else {

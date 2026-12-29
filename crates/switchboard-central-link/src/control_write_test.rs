@@ -170,6 +170,7 @@ pub(super) async fn send_welcome(
     let central_time = fixture.clock.utc_now();
     let wire = encode_text(
         &LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: None,
             machine_id: fixture.machine.clone(),
             central_time,
             effective_expires_at: central_time + Duration::from_secs(lifetime_seconds),

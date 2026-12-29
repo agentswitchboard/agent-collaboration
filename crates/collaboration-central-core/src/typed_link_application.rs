@@ -25,6 +25,7 @@ pub struct MovedSessionBacklog {
 
 /// Shortcut to the post-commit carrier work and the separate run-registration continuation.
 pub struct CentralCallWork {
+    pub machine_change_notices: Vec<crate::CommittedMachineChangeNotice>,
     pub result: CentralCallDispatch,
     pub committed_delivery: Option<LinkCallCompletion>,
     pub completion: Option<LinkCallCompletion>,
@@ -34,6 +35,7 @@ pub struct CentralCallWork {
 impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
     fn from(result: TypedCallResult<CentralCallReply>) -> Self {
         Self {
+            machine_change_notices: Vec::new(),
             result: Ok(result),
             committed_delivery: None,
             completion: None,

@@ -16,8 +16,8 @@ use central_link_protocol::{
 };
 use central_storage::{AlarmPublicationFailure, StoreFailure};
 use collaboration_central_core::{
-    CentralCallWork, TargetCheckedCentralCall, ValidatedMachineConnection,
-    recheck_lent_link_authority,
+    CentralCallWork, CommittedMachineChangeNotice, TargetCheckedCentralCall,
+    ValidatedMachineConnection, recheck_lent_link_authority,
 };
 use fleet_actor_identity::{SessionCallOutcome, SessionService, SessionServiceError};
 use fleet_approvals::{
@@ -41,6 +41,7 @@ enum PendingSessionEnd {
     Answer {
         reply: Box<CentralCallReply>,
         effects: PendingApprovalEffects,
+        ended_session: Option<workspace_ids::CentralSessionId>,
     },
 }
 
@@ -67,6 +68,8 @@ where
                 Ok(request) => request,
                 Err(reason) => return Ok(TypedCallResult::Refused { reason }.into()),
             };
+        let ended_on = machine.machine_id().clone();
+        let ended_in = organization.clone();
         let machine = machine.clone();
         let clock = self.application.clock.clone();
         let ids = self.application.ids.clone();
@@ -85,11 +88,24 @@ where
                 reason: LinkCallRefusal::AuthorityLapsed { cause },
             }
             .into()),
-            Ok((proof, PendingSessionEnd::Answer { reply, effects })) => {
+            Ok((
+                proof,
+                PendingSessionEnd::Answer {
+                    reply,
+                    effects,
+                    ended_session,
+                },
+            )) => {
                 let offers = effects
                     .release(&proof)
                     .map_err(|_| StoreFailure::AnswerLost)?;
                 Ok(CentralCallWork {
+                    machine_change_notices: ended_session
+                        .map(|id| {
+                            CommittedMachineChangeNotice::session_control(ended_in, ended_on, id)
+                        })
+                        .into_iter()
+                        .collect(),
                     result: Ok(TypedCallResult::Answered { reply: *reply }),
                     committed_delivery: None,
                     mail_backlog_ready: None,
@@ -161,7 +177,7 @@ where
             &clock,
             &mut row_ids,
         );
-        if let Some(session_id) = end.ended_session {
+        if let Some(session_id) = end.ended_session.clone() {
             let session = ApprovalSession {
                 enrollment: ApprovalEnrollment {
                     machine_id: machine.machine_id().clone(),
@@ -172,6 +188,7 @@ where
             store.end_approval_session(&organization, &session).await?;
         }
         Ok(PendingSessionEnd::Answer {
+            ended_session: end.ended_session,
             reply: Box::new(EndFleetSessionRpc::reply(Envelope {
                 target: organization,
                 body: EndFleetSessionRpc::into_wire(checked),

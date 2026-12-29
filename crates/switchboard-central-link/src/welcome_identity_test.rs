@@ -69,6 +69,7 @@ fn dialing_driver(
 
 fn welcome_naming(fixture: &HeartbeatFixture, machine_id: MachineId) -> LinkFrame {
     LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id,
         central_time: fixture.clock.utc_now(),
         effective_expires_at: "2030-01-01T00:05:00Z".parse().unwrap(),

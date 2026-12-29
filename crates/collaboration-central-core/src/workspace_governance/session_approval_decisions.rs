@@ -157,6 +157,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             self.reached_governance_expiry_commit().await;
             self.run_governance_batch(statements).await?;
+            self.notify_session_approval_change(&expired);
             return Ok(answer(&expired));
         }
         Ok(answer(&current))
@@ -230,8 +231,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         let mut statements: Vec<GuardedStatement> = caller.floor_guards()?;
         statements.extend(actor.statements);
+        let mut changed = false;
         let answer = if row.is_due(now) {
             if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
+                changed = true;
                 statements.extend(expired);
             }
             refused(Refusal::ApprovalAlreadyTerminal {})
@@ -243,6 +246,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 now,
             )? {
                 Ok((next, moved)) => {
+                    changed = true;
                     statements.extend(moved);
                     match event {
                         SessionApprovalEvent::Withdraw => Reply::Withdrawn {
@@ -260,6 +264,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         self.commit_governance(operation, &actor.actor, &digest, &answer, now, statements)
             .await?;
+        if changed {
+            self.notify_session_approval_change(&row);
+        }
         if let (
             SessionApprovalEvent::Decide(SessionApprovalDecision::Approve),
             Reply::Decided { approval },

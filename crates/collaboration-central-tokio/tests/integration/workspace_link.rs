@@ -75,6 +75,7 @@ async fn ordinary_client_uses_installation_and_receives_correlated_workspace_and
     assert_eq!(
         welcome,
         LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: Some(central_link_protocol::MacVocabulary::CURRENT),
             machine_id: INSTALLATION.parse()?,
             central_time: chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0)
                 .ok_or("fixture UTC")?,
@@ -534,7 +535,7 @@ async fn require_fixture_welcome(
 ) -> Result<()> {
     let welcome = receive(socket).await?;
     if !matches!(welcome,
-        LinkFrame::Data(DataFrame::Welcome { machine_id, central_time, effective_expires_at })
+        LinkFrame::Data(DataFrame::Welcome { machine_id, central_time, effective_expires_at, .. })
             if machine_id.as_str() == INSTALLATION
             && central_time.timestamp() == now
             && effective_expires_at.timestamp() == now + 600)

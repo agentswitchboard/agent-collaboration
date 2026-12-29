@@ -32,7 +32,7 @@ pub async fn apply_session_wake_command<T: CentralTransaction>(
     now: EngineTime,
     ids: &dyn IdSource,
     recipient_standing: fleet_wakes::WakeRecipientLookup<T>,
-) -> Result<(WakeCommandReply, bool), StoreFailure>
+) -> Result<(WakeCommandReply, bool, Vec<fleet_contracts::WakeChange>), StoreFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
@@ -47,7 +47,8 @@ where
         now,
         ids: &mut engine_ids,
     };
-    let reply = S4aWakeService::in_transaction(tx)
+    let mut service = S4aWakeService::in_transaction(tx);
+    let reply = service
         .execute(&caller, operation, &mut context, recipient_standing)
         .await?;
     let refused_recipient = matches!(&reply.result,
@@ -57,7 +58,7 @@ where
                 error.class,
                 WakeErrorClass::InvalidRequest { field: WakeFieldName::Target }
             )));
-    Ok((reply, refused_recipient))
+    Ok((reply, refused_recipient, service.into_changes()))
 }
 
 /// Where the admitted `session`'s wait on `wake_id` stands at `now`, as the reply to the wait

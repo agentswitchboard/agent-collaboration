@@ -123,7 +123,64 @@ async fn tokio_session_admission_push_requires_commit_and_a_capable_link() -> Re
                 Ok(())
             },
         )
-        .await
+        .await?;
+        let target = central_link_protocol::MachineChangeNoticeTarget {
+            organization_id: target.organization_id,
+            machine_id: target.machine_id,
+            enrollment_id: target.enrollment_id,
+        };
+        for version in [5_u16, 6] {
+            let mut peer = fixture
+                .client()?
+                .get(fixture.url(fixture.organization_id.as_str()))
+                .bearer_auth(&fixture.token)
+                .header(
+                    central_link_protocol::MAC_VOCABULARY_HEADER,
+                    version.to_string(),
+                )
+                .upgrade()
+                .send()
+                .await?
+                .into_websocket()
+                .await?;
+            collaboration_central_conformance::session_approval_scenarios::check_change_approval(
+                &mut peer,
+                &target,
+                version,
+                async |op| {
+                    let caller = central.governance_caller(&owner, Vec::new(), true).await?;
+                    Ok(central.execute_person_session_approval(&caller, op).await?)
+                },
+            )
+            .await?;
+            if version == 6 {
+                let request = fleet_rpc::Envelope {
+                    target: target.clone(),
+                    body: central_link_protocol::MachineChangeNoticeRequest {
+                        topic: central_link_protocol::MachineChangeTopic::KeepWarmPolicy {
+                            workspace_id: None,
+                            session_id: None,
+                        },
+                    },
+                };
+                let result = fixture
+                    .host
+                    .call_machine::<central_link_protocol::MachineChangeNoticeRpc>(
+                        &target.organization_id,
+                        &target.machine_id,
+                        request,
+                    )
+                    .await;
+                if !matches!(result, Err(fleet_rpc::CallFailure::NeverReached)) {
+                    return Err("raw machine call accepted a service-owned change".into());
+                }
+                collaboration_central_conformance::approval_link_scenarios::heartbeat(&mut peer)
+                    .await?;
+            }
+            peer.close(reqwest_websocket::CloseCode::Normal, None)
+                .await?;
+        }
+        Ok(())
     }
     .await;
     fixture.close().await?;

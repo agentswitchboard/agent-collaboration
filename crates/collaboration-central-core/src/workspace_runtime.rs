@@ -64,6 +64,8 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
         Arc<dyn Fn(central_person_link::PersonRevision) + Send + Sync>,
     pub(crate) enrollment_invalidated:
         Arc<dyn Fn(fleet_contracts::EnrollmentInvalidation) + Send + Sync>,
+    pub(crate) machine_change_notice:
+        Arc<dyn Fn(crate::CommittedMachineChangeNotice) + Send + Sync>,
     pub(crate) session_admission_approved:
         Arc<dyn Fn(CommittedSessionAdmissionApproval) + Send + Sync>,
     pub(crate) approval_delivery_completion:
@@ -137,6 +139,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail_backlog_ready: Arc::new(|_| {}),
             mail_claim_retired: Arc::new(|_| {}),
             enrollment_invalidated: Arc::new(|_| {}),
+            machine_change_notice: Arc::new(|_| {}),
             session_admission_approved: Arc::new(|_| {}),
             person_revision_committed: Arc::new(|_| {}),
             ticket_custody: None,
@@ -282,6 +285,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         observer: Arc<dyn Fn(fleet_contracts::EnrollmentInvalidation) + Send + Sync>,
     ) -> Self {
         self.enrollment_invalidated = observer;
+        self
+    }
+
+    pub(crate) fn publish_wake_changes(&self, changes: Vec<fleet_contracts::WakeChange>) {
+        for notice in
+            crate::CommittedMachineChangeNotice::for_wakes(self.execution.organization(), changes)
+        {
+            (self.machine_change_notice)(notice);
+        }
+    }
+
+    pub fn with_machine_change_notice_observer(
+        mut self,
+        observer: Arc<dyn Fn(crate::CommittedMachineChangeNotice) + Send + Sync>,
+    ) -> Self {
+        self.machine_change_notice = observer;
         self
     }
 

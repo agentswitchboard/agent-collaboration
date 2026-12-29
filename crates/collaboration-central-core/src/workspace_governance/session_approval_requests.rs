@@ -88,6 +88,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     true => match self.expire_session_approval(&row, now)? {
                         Some((expired, statements)) => {
                             self.run_governance_batch(statements).await?;
+                            self.notify_session_approval_change(&expired);
                             expired
                         }
                         None => row,
@@ -195,12 +196,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         let host = self.execution.statement_host();
         let mut statements: Vec<GuardedStatement> = Vec::new();
+        let mut expired_rows = Vec::new();
         let mut waiting_pending = None;
         let mut reusable_approved = None;
         for row in read_open_for(host, owner, &workspace_id, stored_kind(subject.kind())).await? {
             if row.is_due(now) {
                 if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
                     statements.extend(expired);
+                    expired_rows.push(row);
                 }
                 continue;
             }
@@ -228,6 +231,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if let Some(row) = reusable_approved {
             if !statements.is_empty() {
                 self.run_governance_batch(statements).await?;
+            }
+            for expired in expired_rows {
+                self.notify_session_approval_change(&expired);
             }
             return Ok(Reply::Status {
                 approval: Box::new(row.record()),
@@ -264,6 +270,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if !statements.is_empty() {
             self.run_governance_batch(statements).await?;
         }
+        for expired in expired_rows {
+            self.notify_session_approval_change(&expired);
+        }
         Ok(Reply::Pending {
             approval: Box::new(row.record()),
         })
@@ -280,6 +289,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if row.is_due(now) {
             if let Some((_, statements)) = self.expire_session_approval(&row, now)? {
                 self.run_governance_batch(statements).await?;
+                self.notify_session_approval_change(&row);
             }
             return Ok(refused(Refusal::ApprovalExpired {}));
         }

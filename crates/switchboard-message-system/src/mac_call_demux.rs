@@ -62,7 +62,7 @@ impl MacCallDemuxFeeders {
                 | MacCallKind::ReadPromptPart
                 | MacCallKind::DeliverRemotePromptOutcome,
             ) => self.remote_create.as_ref(),
-            None => None,
+            Some(MacCallKind::MachineChangeNotice) | None => None,
         }
     }
 }

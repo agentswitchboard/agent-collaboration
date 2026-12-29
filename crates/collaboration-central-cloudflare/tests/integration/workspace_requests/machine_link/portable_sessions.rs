@@ -562,3 +562,31 @@ async fn workerd_two_mac_tool_request_downgrade_and_pass_on() -> Result<()> {
 mod mail_batch_proofs;
 #[path = "portable_welcome.rs"]
 mod portable_welcome;
+
+#[tokio::test]
+async fn workerd_machine_change_fan_out_and_control() -> Result<()> {
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome=collaboration_central_conformance::portable_session_scenarios::machine_changes::fan_out_and_control(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_machine_change_alarm_push() -> Result<()> {
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome =
+        collaboration_central_conformance::portable_session_scenarios::machine_changes::alarm_push(
+            &fixture,
+            async || {
+                fixture
+                    .inner
+                    .host
+                    .c2_evict(&fixture.inner.organization)
+                    .await?;
+                Ok(())
+            },
+        )
+        .await;
+    fixture.close().await?;
+    outcome
+}

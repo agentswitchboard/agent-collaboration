@@ -23,6 +23,7 @@ pub enum MacCallKind {
     ReadPromptPart,
     DeliverRemotePromptOutcome,
     SessionAdmissionApproved,
+    MachineChangeNotice,
 }
 
 /// A set serialized as an array. An empty set is a normal announcement.

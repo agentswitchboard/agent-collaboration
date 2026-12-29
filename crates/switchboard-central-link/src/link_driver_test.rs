@@ -89,6 +89,7 @@ impl HeartbeatFixture {
             .receive(
                 &attempt,
                 LinkFrame::Data(DataFrame::Welcome {
+                    central_vocabulary: None,
                     machine_id: self.machine.clone(),
                     central_time: self.clock.utc_now(),
                     effective_expires_at: "2030-01-01T00:05:00Z".parse().unwrap(),
@@ -407,6 +408,7 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
     let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
     let welcome = encode_text(
         &LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: None,
             machine_id: fixture.machine.clone(),
             central_time: fixture.clock.utc_now(),
             effective_expires_at: "2030-01-01T00:05:00Z".parse().unwrap(),
