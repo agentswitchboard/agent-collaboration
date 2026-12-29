@@ -67,6 +67,13 @@ impl SessionLogWriter {
     > {
         Ok(self.reader()?.turn_for_input(key, input).await?)
     }
+    pub async fn turn_end_outcome(
+        &self,
+        key: &SessionLogKey,
+        turn: &switchboard_session_payloads::TurnId,
+    ) -> Result<Option<switchboard_session_log::TurnEndOutcome>, SessionLogReadError> {
+        Ok(self.reader()?.turn_end_outcome(key, turn).await?)
+    }
     pub async fn turn_assistant_reply_text(
         &self,
         key: &SessionLogKey,

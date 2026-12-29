@@ -1,5 +1,6 @@
 //! Persist activity independently from session setup and operation settlement.
 use super::{OneStatementWrite, ProviderOperationStore, ProviderOperationStoreError, SessionRef};
+use sqlx::{Executor, Row, sqlite::SqliteRow};
 use switchboard_session_store_contracts::{ProviderTurnHistory, StoreFuture};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +23,27 @@ fn validate_restart_turn(
         validate_input_id(input)?;
     }
     Ok(())
+}
+
+fn decode_pending_restart_turn(
+    row: &SqliteRow,
+) -> Result<PendingRestartTurn, ProviderOperationStoreError> {
+    let turn_id: String = row.try_get("pending_restart_turn_id")?;
+    let agent_turn_id: Option<String> = row.try_get("pending_restart_input_id")?;
+    let recorded_at_ms = row
+        .try_get::<Option<i64>, _>("pending_restart_recorded_at_ms")?
+        .ok_or(ProviderOperationStoreError::InvalidRecord)?;
+    validate_restart_turn(&turn_id, agent_turn_id.as_deref(), recorded_at_ms)?;
+    Ok(PendingRestartTurn {
+        target: crate::provider_session_registration::decode_provider_target(
+            row.try_get("target_service_id")?,
+            row.try_get("target_endpoint_id")?,
+            row.try_get("target_session_id")?,
+        )?,
+        turn_id,
+        agent_turn_id,
+        recorded_at_ms,
+    })
 }
 
 impl ProviderOperationStore {
@@ -56,32 +78,15 @@ impl ProviderOperationStore {
         let mut tx = self
             .transaction(sqlite_storage_maintenance::TransactionStart::Immediate)
             .await?;
-        let rows = sqlx::query_file!("src/queries/pending_restart_turns.sql")
-            .fetch_all(&mut *tx)
-            .await?;
+        // Keep the checked query, but decode columns per row so one bad value cannot abort the batch.
+        let query = sqlx::query_file!("src/queries/pending_restart_turns.sql");
+        let rows = tx.fetch_all(query).await?;
         let mut turns = Vec::with_capacity(rows.len());
         for row in rows {
-            let turn_id = row
-                .pending_restart_turn_id
-                .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-            let recorded_at_ms = row
-                .pending_restart_recorded_at_ms
-                .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-            validate_restart_turn(
-                &turn_id,
-                row.pending_restart_input_id.as_deref(),
-                recorded_at_ms,
-            )?;
-            turns.push(PendingRestartTurn {
-                target: crate::provider_session_registration::decode_provider_target(
-                    row.target_service_id,
-                    row.target_endpoint_id,
-                    row.target_session_id,
-                )?,
-                turn_id,
-                agent_turn_id: row.pending_restart_input_id,
-                recorded_at_ms,
-            });
+            match decode_pending_restart_turn(&row) {
+                Ok(turn) => turns.push(turn),
+                Err(error) => tracing::warn!(%error, "skipping unreadable pending restart turn"),
+            }
         }
         sqlx::query_file!("src/queries/clear_pending_restart_turns.sql")
             .execute(&mut *tx)

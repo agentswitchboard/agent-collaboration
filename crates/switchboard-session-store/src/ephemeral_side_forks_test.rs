@@ -380,6 +380,49 @@ async fn turn_history_and_fork_cleanup_seek_only_the_requested_endpoint() {
 }
 
 #[tokio::test]
+async fn taking_pending_restart_turns_skips_and_clears_a_damaged_row() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&folder.path().join("sessions.sqlite"))
+        .await
+        .unwrap();
+    let target = target();
+    seed_history(&mut store, 1, &target).await;
+    store
+        .record_pending_restart_turn(&target, FIRST, Some(SECOND), 42)
+        .await
+        .unwrap();
+    let damaged = sqlx::query(
+        "UPDATE provider_session_records SET pending_restart_turn_id = '',
+         pending_restart_recorded_at_ms = 43 WHERE target_session_id = 'other-1'",
+    )
+    .execute(&mut store.connection)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+
+    let pending = store.take_pending_restart_turns().await.unwrap();
+
+    assert_eq!(
+        pending,
+        [crate::PendingRestartTurn {
+            target,
+            turn_id: FIRST.to_owned(),
+            agent_turn_id: Some(SECOND.to_owned()),
+            recorded_at_ms: 42,
+        }]
+    );
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_session_records WHERE pending_restart_turn_id IS NOT NULL",
+    )
+    .fetch_one(&mut store.connection)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    assert!(store.take_pending_restart_turns().await.unwrap().is_empty());
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn locked_store_keeps_equal_harness_ids_separate_and_rejects_invalid_fork_ids() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&folder.path().join("sessions.sqlite"))

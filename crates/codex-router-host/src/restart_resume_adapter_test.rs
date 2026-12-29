@@ -28,7 +28,6 @@ use switchboard_session_events::{
     ProviderSessionEventHub, RepairedTurn, SessionLogWriter, session_log_input,
 };
 use switchboard_session_log::SessionLogEventPayload;
-use switchboard_session_payloads::{ItemBody, UserBody};
 use tokio_util::sync::CancellationToken;
 
 const EXPECTED_PROMPT: &str = "The Router restarted while your previous turn was running. Check message_inbox and verify what already completed before re-running commands, then resume your interrupted work.";
@@ -45,7 +44,7 @@ async fn recovery_future(
         agent_turn_id: None,
         started_at_ms: time,
     });
-    let evidence = prepare_restart_evidence(rig.root.path(), &turns, None)
+    let evidence = prepare_restart_evidence(rig.root.path(), &turns, None, None)
         .await
         .unwrap();
     evidence.into_recovery_task(
@@ -184,6 +183,7 @@ async fn recording_supervisor(
     rig: &LoadRig,
     log: Arc<SessionLogWriter>,
     origin: InterruptedInput,
+    gate_sock: Option<&std::path::Path>,
 ) -> Arc<ExternalProviderSupervisor> {
     let binding = interrupted_binding();
     let id = json!({"sessionId": rig.target.session_id});
@@ -203,13 +203,17 @@ async fn recording_supervisor(
             .expect_request("warm", "session/prompt", id.clone())
             .respond("warm", json!({"stopReason": "end_turn"}));
     }
-    // Leave this request unanswered until shutdown, as in a mid-turn crash.
-    let script = script.expect_recorded_request(
+    script = script.expect_recorded_request(
         "interrupted",
         "session/prompt",
         id,
         &rig.root.path().join("interrupted.jsonl"),
     );
+    if let Some(socket) = gate_sock {
+        script = script
+            .wait_for_socket_signal(socket)
+            .respond("interrupted", json!({"stopReason": "end_turn"}));
+    }
     let (supervisor, _) = logged_supervisor(rig, log, script, binding).await;
     rig.ownership.release.notify_one();
     assert_eq!(
@@ -414,6 +418,7 @@ mod recovery_log;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Crash,
+    CrashAfterSnapshot,
     Graceful,
 }
 
@@ -428,52 +433,13 @@ async fn check_restart(origin: InterruptedInput, mode: Stop) {
     log.run_startup_recovery().await.unwrap();
     let stop = CancellationToken::new();
     let mut writer = tokio::spawn(task.run(stop.clone()));
-    let supervisor = bounded("load", recording_supervisor(rig, log.clone(), origin)).await;
-    let key =
-        session_log_input(&ProviderIdentity::session_to_board(&rig.target).unwrap()).session_key;
-    let mut updates = log.subscribe_live(&key).unwrap();
-    let input = InputId::generate();
-    bounded(
-        "input admission",
-        submit_interrupted(rig, &supervisor, origin, input.clone()),
-    )
-    .await;
-    let (history, turn) = loop {
-        if let Some(saved) = log.turn_for_input(&key, input.as_str()).await.unwrap() {
-            break saved;
-        }
-        bounded("durable turn start", updates.changes.recv())
-            .await
-            .unwrap();
-    };
-    let events = log.events_after(&history, 0, 100).await.unwrap();
-    assert_eq!(
-        events.last().unwrap().event_number,
-        log.saved_head(&key)
-            .await
-            .unwrap()
-            .unwrap()
-            .newest_event_number
-    );
-    assert!(events.iter().any(|event| matches!(
-        &event.record.payload,
-        SessionLogEventPayload::TurnStarted { turn_id } if turn_id == &turn
-    )));
-    assert!(!events.iter().any(|event| matches!(
-        event.record.payload.item().map(|item| &item.body),
-        Some(ItemBody::User {
-            body: UserBody::Message { .. }
-        })
-    )));
-    let wire = rig.root.path().join("interrupted.jsonl");
-    bounded("held ACP request", async {
-        while !wire.exists() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let mut shutdown = if mode == Stop::Graceful {
+    let (supervisor, key, history, turn, input) =
+        recovery_log::start_held_turn(rig, &log, origin, None).await;
+    if mode != Stop::Crash {
         record_running_turns(&supervisor, &rig.store).await;
+        recovery_log::assert_pending_turn(rig, &turn).await;
+    }
+    let mut shutdown = if mode == Stop::Graceful {
         Box::pin(supervisor.shutdown()) as futures_util::future::BoxFuture<'_, _>
     } else {
         // Freeze durable state before teardown can append a turn end.
@@ -529,10 +495,17 @@ async fn check_restart(origin: InterruptedInput, mode: Stop) {
     let stop = CancellationToken::new();
     let writer = tokio::spawn(task.run(stop.clone()));
     let hub = recovery_log::attach_recovery_provider(rig, reopened.clone(), binding).await;
-    let evidence =
-        prepare_restart_evidence(rig.root.path(), &report.closed_turns, Some(&rig.store))
-            .await
-            .unwrap();
+    let evidence = prepare_restart_evidence(
+        rig.root.path(),
+        &report.closed_turns,
+        Some(&rig.store),
+        Some(&reopened),
+    )
+    .await
+    .unwrap();
+    if mode == Stop::CrashAfterSnapshot {
+        assert_eq!(evidence.turns_for_test(), report.closed_turns);
+    }
     rig.ownership.release.notify_one();
     // Only the recording supervisor has loaded this session so far.
     assert!(rig.supervisor.owner_session_snapshot(&rig.target).is_none());
@@ -555,7 +528,7 @@ async fn check_restart(origin: InterruptedInput, mode: Stop) {
         recovery_log::assert_saved_message(&reopened, &key, &turn).await;
     }
     assert!(
-        prepare_restart_evidence(rig.root.path(), &[], Some(&rig.store))
+        prepare_restart_evidence(rig.root.path(), &[], Some(&rig.store), Some(&reopened))
             .await
             .is_none()
     );
@@ -580,6 +553,15 @@ async fn interrupted_warm_skips_load_but_the_next_real_prompt_resumes() {
     Box::pin(check_restart(
         InterruptedInput::PromptAfterWarm,
         Stop::Crash,
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn crash_after_shutdown_snapshot_keeps_only_the_repaired_turn() {
+    Box::pin(check_restart(
+        InterruptedInput::Prompt,
+        Stop::CrashAfterSnapshot,
     ))
     .await;
 }

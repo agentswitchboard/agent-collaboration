@@ -1,8 +1,12 @@
-use super::{SessionLogReader, TURN_ASSISTANT_REPLY_TEXT, TURN_FOR_INPUT, TurnId};
+use super::{
+    SessionLogReader, TURN_ASSISTANT_REPLY_TEXT, TURN_END_OUTCOME, TURN_FOR_INPUT, TurnId,
+};
 use crate::{
     SESSION_LOG_FILE_NAME, SessionLogEventPayload as Payload, SessionLogHistoryId, SessionLogKey,
     SessionLogSessionInput, SessionLogStore, TurnEndOutcome,
-    session_log_test_support::{AT_MS, assistant_message, event, save_commands},
+    session_log_test_support::{
+        AT_MS, assistant_message, event, save_commands, store_with_session,
+    },
 };
 use sqlx::Row as _;
 use std::sync::{
@@ -64,6 +68,78 @@ async fn seed_before_indexes(
     head.history_id
 }
 
+#[tokio::test]
+async fn turn_end_outcome_requires_a_matching_end_event() {
+    let (_folder, mut store, key) = store_with_session("turn-outcome").await;
+    let [ended, lost, interrupted, open, missing] =
+        ["ended", "lost", "interrupted", "open", "missing"].map(|id| id.parse::<TurnId>().unwrap());
+    let mut events = Vec::new();
+    for (turn, outcome) in [
+        (&ended, TurnEndOutcome::Ended),
+        (&lost, TurnEndOutcome::Lost),
+    ] {
+        events.push(event(
+            &store,
+            Payload::TurnStarted {
+                turn_id: turn.clone(),
+            },
+        ));
+        events.push(event(
+            &store,
+            Payload::TurnEnded {
+                turn_id: turn.clone(),
+                outcome,
+            },
+        ));
+    }
+    events.push(event(
+        &store,
+        Payload::TurnStarted {
+            turn_id: interrupted.clone(),
+        },
+    ));
+    events.push(event(
+        &store,
+        Payload::TurnInterrupted {
+            turn_id: interrupted.clone(),
+        },
+    ));
+    events.push(event(
+        &store,
+        Payload::TurnStarted {
+            turn_id: open.clone(),
+        },
+    ));
+    save_commands(&mut store, &key, events).await;
+
+    let reader = SessionLogReader::open(&store).await.unwrap();
+    for (turn, expected) in [
+        (&ended, Some(TurnEndOutcome::Ended)),
+        (&lost, Some(TurnEndOutcome::Lost)),
+        (&interrupted, None),
+        (&open, None),
+        (&missing, None),
+    ] {
+        assert_eq!(reader.turn_end_outcome(&key, turn).await.unwrap(), expected);
+    }
+
+    sqlx::query(
+        "UPDATE session_turns SET closed_event_id =
+            (SELECT closed_event_id FROM session_turns WHERE turn_id = ?) WHERE turn_id = ?",
+    )
+    .bind(lost.as_str())
+    .bind(ended.as_str())
+    .execute(store.connection.get().await.unwrap())
+    .await
+    .unwrap();
+    assert!(matches!(
+        reader.turn_end_outcome(&key, &ended).await,
+        Err(crate::SessionLogStoreError::InvalidRow("turn end event"))
+    ));
+    reader.close().await;
+    store.close().await.unwrap();
+}
+
 async fn assert_indexed_plan(
     db: &mut sqlx::SqliteConnection,
     sql: &'static str,
@@ -107,7 +183,7 @@ async fn upgraded_turn_and_reply_lookups_do_fixed_work_for_late_hits_and_misses(
         let turn: TurnId = format!("turn-{size}").parse().unwrap();
         let missing: TurnId = "turn-missing".parse().unwrap();
 
-        // Hold the other readers so both lookups use the instrumented SQLite worker.
+        // Hold the other readers so all lookups use the instrumented SQLite worker.
         let mut held = Vec::new();
         for _ in 0..3 {
             held.push(reader.acquire().await.unwrap());
@@ -127,6 +203,15 @@ async fn upgraded_turn_and_reply_lookups_do_fixed_work_for_late_hits_and_misses(
             "session_items_by_turn",
         )
         .await;
+        for id in [&turn, &missing] {
+            assert_indexed_plan(
+                &mut connection,
+                TURN_END_OUTCOME,
+                &[id.as_str(), key.as_str()],
+                "history_id=? AND turn_id=?",
+            )
+            .await;
+        }
         let steps = Arc::new(AtomicUsize::new(0));
         let counter = steps.clone();
         connection
@@ -153,6 +238,10 @@ async fn upgraded_turn_and_reply_lookups_do_fixed_work_for_late_hits_and_misses(
             .await
             .unwrap();
         let reply_miss = steps.swap(0, Ordering::Relaxed);
+        let outcome = reader.turn_end_outcome(&key, &turn).await.unwrap();
+        let end_hit = steps.swap(0, Ordering::Relaxed);
+        let unknown = reader.turn_end_outcome(&key, &missing).await.unwrap();
+        let end_miss = steps.swap(0, Ordering::Relaxed);
         reader
             .acquire()
             .await
@@ -169,9 +258,18 @@ async fn upgraded_turn_and_reply_lookups_do_fixed_work_for_late_hits_and_misses(
         assert_eq!(absent, None);
         assert_eq!(reply, Some(format!("reply-{size}")));
         assert_eq!(no_reply, None);
-        costs.push([input_hit, input_miss, reply_hit, reply_miss]);
+        assert_eq!(outcome, Some(TurnEndOutcome::Ended));
+        assert_eq!(unknown, None);
+        costs.push([
+            input_hit, input_miss, reply_hit, reply_miss, end_hit, end_miss,
+        ]);
     }
-    eprintln!("100/5000 VM steps [input hit, miss, reply hit, miss]: {costs:?}");
+    eprintln!("100/5000 VM steps [input hit, miss, reply hit, miss, end hit, miss]: {costs:?}");
+    assert_eq!(
+        &costs[0][4..],
+        &costs[1][4..],
+        "turn end lookups must scale at 1.00×"
+    );
     for (small, large) in costs[0].iter().zip(&costs[1]) {
         assert!(*small > 0 && *large > 0 && *large < 2 * small, "{costs:?}");
     }

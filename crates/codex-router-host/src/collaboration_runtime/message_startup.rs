@@ -350,14 +350,15 @@ pub(super) async fn start_message_services(
     use crate::restart_interrupted_resumer::prepare_restart_evidence;
     let repaired = &inventories.repaired_turns;
     let store = provider_store_for_warm.as_ref();
-    let evidence = prepare_restart_evidence(&router_root, repaired, store).await;
+    let log = &inventories.session_log;
+    let evidence = prepare_restart_evidence(&router_root, repaired, store, Some(log)).await;
     let restart_recovery = evidence.and_then(|prepared| {
         Some(prepared.into_recovery_task(
             Arc::downgrade(inventories.provider_supervisor.as_ref()?),
             Arc::downgrade(store?),
             inventories.provider_delivery.as_ref()?.ownership_check(),
             inventories.provider_hub.clone(),
-            Some(Arc::clone(&inventories.session_log)),
+            Some(Arc::clone(log)),
             inventories.shutdown.clone(),
         ))
     });
@@ -377,7 +378,7 @@ pub(super) async fn start_message_services(
         enrollment,
         facts: session_read_facts,
         ticket_authority,
-        session_log: Arc::clone(&inventories.session_log),
+        session_log: Arc::clone(log),
         provider_store: provider_store_for_warm.clone(),
         credentials: Arc::clone(&credentials_store),
         supervisor: inventories.provider_supervisor.clone(),
