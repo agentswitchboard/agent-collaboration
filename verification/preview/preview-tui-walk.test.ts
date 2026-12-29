@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
 import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
-import { replenishBearer } from "./preview-tui.ts";
+import { matchBridgeBearer, replenishBearer } from "./preview-tui.ts";
 import {
   BlankPicture,
   newChat,
@@ -25,6 +25,24 @@ import {
 import { fillQuestions } from "./preview-tui-steps.ts";
 import { walkRows } from "./preview-tui-walk.ts";
 
+test("bridge upgrades require an exact active bearer protocol", () => {
+  const expected = { daemon: "preview-daemon-right", gateway: "preview-gateway-right" };
+  for (const role of ["daemon", "gateway"] as const)
+    assert.equal(
+      matchBridgeBearer("switchboard.v1, bearer." + expected[role] + " ", expected),
+      role,
+    );
+  for (const header of [
+    "bearer.anything",
+    "bearer.preview-daemon-wrong",
+    "switchboard.v1",
+    "notbearer.preview-daemon-right",
+    "bearer.",
+    "bearer.preview-daemon-📚",
+  ])
+    assert.equal(matchBridgeBearer(header, expected), undefined);
+});
+
 test("each spent bridge bearer is replaced by a fresh private file", (context) => {
   const root = mkdtempSync(join(import.meta.dirname, "bearers-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -34,12 +52,17 @@ test("each spent bridge bearer is replaced by a fresh private file", (context) =
     for (let dial = 0; dial < 2; dial++) {
       fs.writeFileSync(file, "");
       const spent = fs.statSync(file);
-      replenishBearer(file, name);
+      const token = replenishBearer(file, name);
+      const expected = { daemon: "", gateway: "", [name]: token };
+      assert.equal(matchBridgeBearer("bearer." + token, expected), name);
+      for (const old of ids)
+        assert.equal(matchBridgeBearer("bearer.preview-" + name + "-" + old, expected), undefined);
       const fresh = fs.statSync(file);
       assert.notEqual(fresh.ino, spent.ino);
       assert.equal(fresh.mode & 0o777, 0o600);
       assert.equal(fresh.nlink, 1);
       const value = fs.readFileSync(file, "utf8");
+      assert.equal(token, value.trim());
       const id = z.uuidv7().parse(value.trim().slice(-36));
       assert.equal(value, `preview-${name}-${id}\n`);
       assert.ok(!ids.has(id));
@@ -211,7 +234,7 @@ function pickerScreen(frame: (actions: number) => string): Screen & { actions: s
       actions.push(keys);
     },
     async command(name) {
-      if (name === "Switch session" || name === "Choose folder") throw new Error("legacy");
+      if (name === "Chats" || name === "Choose folder") throw new Error("legacy");
       actions.push(["command", name]);
     },
     async type(text) {
@@ -432,7 +455,7 @@ test("Review requests never confirms Allow always while navigating", async (cont
   assert.ok(!stuck.actions.some(([key]) => key === "Enter"));
 });
 
-test("remembered folder and Switch session use the current app", async (context) => {
+test("remembered folder and Chats use the current app", async (context) => {
   context.mock.method(runtimeClock, "delay", async () => {});
   const screen = pickerScreen((count) => {
     if (!count) return "/work";
@@ -444,7 +467,7 @@ test("remembered folder and Switch session use the current app", async (context)
   };
   await setFolder(screen, "/work");
   await switchChat(screen, "nonce");
-  assert.deepEqual(screen.actions, [["command", "Switch session"], ["Enter"]]);
+  assert.deepEqual(screen.actions, [["command", "Chats"], ["Enter"]]);
   assert.equal(transcriptShown("Sessions nonce nonce Enter switch", "nonce"), false);
 });
 

@@ -6,13 +6,15 @@ import {
   missingRequiredChecks,
   notTestedSummary,
   requiredChecksForChanges,
+  requiredChecksForCheckouts,
 } from "./preview-required.ts";
 
+import { walkNotRun } from "./preview-report.ts";
 const baseline = ["two-mac-linked", "board-post-without-join", "website-loopback-smoke"];
 const acp = ["claude-live-prompt", "antigravity-live-prompt"];
 const codex = "codex-live-prompt";
 const changes = (router: string[], tui: string[] = [], website: string[] = []) =>
-  requiredChecksForChanges({ router, tui, website, tuiIncluded: tui.length > 0 });
+  requiredChecksForChanges({ router, tui, website });
 
 test("website and unrelated paths keep the baseline, provider paths add their own checks", () => {
   assert.deepEqual(changes([], [], ["src/page.ts"]), baseline);
@@ -20,10 +22,6 @@ test("website and unrelated paths keep the baseline, provider paths add their ow
   for (const name of ["codex-native-integration", "codex-account-adapter", "codex-router-proxy"]) {
     const router = [`crates/${name}/src/lib.rs`];
     assert.deepEqual(changes(router), [...baseline, codex]);
-    assert.deepEqual(
-      requiredChecksForChanges({ router, website: [], tui: [], tuiIncluded: true }),
-      [...baseline, codex],
-    );
   }
   for (const path of ["providers/x", "crates/acp-client-runtime/y"])
     assert.deepEqual(changes([path]), [...baseline, ...acp]);
@@ -117,4 +115,61 @@ test("a lone commit has no base and unexpected Git failures remain visible", () 
     () => changedFilesInCheckout("/repo", () => ({ status: 128, stdout: "", stderr: "bad repo" })),
     /bad repo/u,
   );
+});
+
+const checkout = (directory: string) => ({ directory, commit: "a".repeat(40), dirty: false });
+const repos = { router: checkout("/router"), website: checkout("/website") };
+function gitDiff(files: Record<string, string>): RunCommand {
+  return (directory, command, args) => {
+    assert.equal(command, "git");
+    assert.ok(Object.hasOwn(files, directory), directory);
+    return {
+      status: 0,
+      stderr: "",
+      stdout: args[0] === "merge-base" ? "base" : (files[directory] ?? ""),
+    };
+  };
+}
+const generalSteps = [1, 2, 3, 5, 6, 7, 8, 9].map((step) => "app " + step);
+test("prebuilt app requires all general steps without inspecting the binary directory", () => {
+  const tui = { ...checkout("/bin"), note: "prebuilt signed binaries from manifest" };
+  const required = requiredChecksForCheckouts(
+    { ...repos, tui },
+    gitDiff({ "/router": "", "/website": "" }),
+  );
+  assert.deepEqual(required, [...baseline, ...generalSteps]);
+  const rows = baseline.map((check) => ({
+    feature: "live" as const,
+    subject: "preview",
+    status: "passed" as const,
+    observed: "ok",
+    check,
+  }));
+  const walk = walkNotRun("skipped").rows;
+  assert.deepEqual(
+    missingRequiredChecks({ rows, walk }, required).map((id) => id.split(":")[0]),
+    generalSteps,
+  );
+});
+test("app checkout inspects its diff and adds step four only for Codex", () => {
+  for (const path of ["src/app.rs", "src/Codex.rs"]) {
+    const required = requiredChecksForCheckouts(
+      { ...repos, tui: checkout("/app") },
+      gitDiff({ "/router": "", "/website": "", "/app": path }),
+    );
+    assert.deepEqual(required, [
+      ...baseline,
+      ...(path === "src/app.rs"
+        ? generalSteps
+        : Array.from({ length: 9 }, (_, i) => "app " + (i + 1))),
+    ]);
+  }
+});
+test("omitted app keeps baseline and Router-triggered checks", () => {
+  for (const router of ["", "providers/x"]) {
+    assert.deepEqual(
+      requiredChecksForCheckouts(repos, gitDiff({ "/router": router, "/website": "" })),
+      router ? [...baseline, ...acp] : baseline,
+    );
+  }
 });

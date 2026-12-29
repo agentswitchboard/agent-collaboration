@@ -59,7 +59,9 @@ import {
   type ProductionSnapshot,
   type ReadyState,
 } from "./preview-schemas.ts";
-import { launcherEvents, PreviewRun } from "./preview-stack.ts";
+import { requiredChecksForCheckouts, missingRequiredChecks } from "./preview-required.ts";
+import { automaticWalk } from "./preview-tui-command.ts";
+import { launcherEvents, PreviewRun, withInterruptSignal } from "./preview-stack.ts";
 
 const scratch = mkdtempSync("/private/tmp/sbp-test-");
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -425,6 +427,13 @@ test("a skipped requirement turns an otherwise passing report red", () => {
     "app 4: a new chat with Codex",
     "board-post-without-join",
   ]);
+  const tui = { ...report.commits.router, note: "prebuilt signed binaries from manifest" };
+  const emptyDiff = () => ({ status: 0, stdout: "", stderr: "" });
+  const ids = requiredChecksForCheckouts({ ...report.commits, tui }, emptyDiff);
+  const appIds = ids.filter((id) => id.startsWith("app "));
+  const missingRequired = missingRequiredChecks(report, appIds);
+  assert.equal(missingRequired.length, 8);
+  assert.equal(reportSucceeded({ ...report, missingRequired }), false);
   const text = renderPreviewReport(report);
   const first = text.split("\n")[1] ?? "";
   assert.match(first, /^Not tested \(11\): codex-live-prompt, app 1/u);
@@ -566,3 +575,24 @@ test("the command refuses an unknown word and a state that is not there", () => 
 function immediate(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
+
+test("an aborted app walk stops before looking for scripts", async () => {
+  const walk = automaticWalk(readyState(), "unused", undefined, undefined, AbortSignal.abort());
+  await assert.rejects(walk, /stopped by signal/u);
+});
+
+test("interrupts abort work and remove both listeners", async () => {
+  const names = ["SIGTERM", "SIGINT"] as const;
+  const listeners = () => names.map((key) => process.listeners(key));
+  for (const name of names) {
+    const before = listeners();
+    let aborted = false;
+    const work = withInterruptSignal(async (signal) => {
+      process.emit(name, name);
+      aborted = signal.aborted;
+    });
+    await assert.rejects(work, new RegExp("stopped by " + name, "u"));
+    assert.ok(aborted);
+    assert.deepEqual(listeners(), before);
+  }
+});

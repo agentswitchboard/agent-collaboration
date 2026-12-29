@@ -85,7 +85,16 @@ export interface RouterBuild {
   readonly receipt: BuildReceipt;
 }
 
-const inputs = ["Cargo.toml", "Cargo.lock", ".cargo", "crates", "providers", "agent-skills"];
+const inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  ".cargo",
+  "rust-toolchain.toml",
+  "scripts/cargo_debug_signing_runner.sh",
+  "crates",
+  "providers",
+  "agent-skills",
+];
 
 export function assertSourcesUnchanged(routerDir: string, run: RunCommand, digest: string): void {
   if (sourceDigest(routerDir, run) === digest) return;

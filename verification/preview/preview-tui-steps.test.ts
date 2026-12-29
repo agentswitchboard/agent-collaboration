@@ -249,23 +249,33 @@ test("approval waits the remainder of 800 ms before Enter", async () => {
   }
 });
 
-test("Switch session dismisses a failed palette search before opening Chats", async () => {
+test("Chats opens the session picker directly without waiting on a missing command", async () => {
   const screen = scriptedScreen(
     "Ask anything",
-    "Switch session   esc\nNo results found",
+    "Sessions\n> nonce\nEnter switch",
+    "prompt nonce reply nonce",
+  );
+  await switchChat(screen, "nonce");
+  assert.deepEqual(screen.actions, ["Chats", "Enter"]);
+});
+
+test("an unavailable palette screen with an esc bar dismisses with Escape before F6", async () => {
+  const screen = scriptedScreen(
+    "Ask anything",
+    "Chats   esc\n┃ Rename Switchboard session   Session\n  Search sessions",
     "Ask anything",
     "Sessions\n> nonce\nEnter switch",
     "prompt nonce reply nonce",
   );
   screen.command = async (name) => {
     screen.actions.push(name);
-    if (name === "Switch session") throw new Error("timed out waiting for palette");
+    throw new Error("timed out waiting for palette");
   };
   await switchChat(screen, "nonce");
-  assert.deepEqual(screen.actions, ["Switch session", "Escape", "Chats", "Enter"]);
+  assert.deepEqual(screen.actions, ["Chats", "Escape", "F6", "Enter"]);
 });
 
-test("Switch session dismisses a rename dialog before F6 and retries with /sessions on timeout", async () => {
+test("Chats dismisses a rename dialog before F6 and retries with /sessions on timeout", async () => {
   for (const retry of [false, true]) {
     const screen = scriptedScreen(
       "",
@@ -277,7 +287,7 @@ test("Switch session dismisses a rename dialog before F6 and retries with /sessi
     );
     await switchChat(screen, "nonce");
     assert.deepEqual(screen.actions, [
-      "Switch session",
+      "Chats",
       "Escape",
       "F6",
       ...(retry ? ["/sessions", "Enter"] : []),

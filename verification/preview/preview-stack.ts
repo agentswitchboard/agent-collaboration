@@ -578,3 +578,23 @@ export function runWalkCommand(command: string, stateDirectory: string, output: 
   if (!existsSync(output))
     throw new Error(`the walk ended with ${result.status} and wrote no ${output}`);
 }
+
+export async function withInterruptSignal<Value>(
+  work: (signal: AbortSignal) => Promise<Value>,
+): Promise<Value> {
+  const controller = new AbortController();
+  const stopped = Promise.withResolvers<never>();
+  const onSignal = (name: NodeJS.Signals): void => {
+    const error = new Error(`stopped by ${name}`);
+    stopped.reject(error);
+    controller.abort(error);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    return await Promise.race([stopped.promise, work(controller.signal)]);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+}

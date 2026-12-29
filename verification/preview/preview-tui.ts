@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -5,7 +6,6 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -213,20 +213,41 @@ function writeConfig(file: string, value: unknown): string {
 }
 
 /** The daemon and the gateway each present a name of their own; the bridge brings the person. */
-function createBearer(file: string, name: keyof BridgeConfig["bearerFiles"]): void {
-  writeFileSync(file, `preview-${name}-${requestIdentity()}\n`, { mode: 0o600, flag: "wx" });
+type BridgeRole = keyof BridgeConfig["bearerFiles"];
+
+function createBearer(file: string, name: BridgeRole): string {
+  const token = `preview-${name}-${requestIdentity()}`;
+  writeFileSync(file, token + "\n", { mode: 0o600, flag: "wx" });
+  return token;
 }
 
-function writeBearer(folder: string, name: keyof BridgeConfig["bearerFiles"]): string {
-  const file = join(folder, `${name}.bearer`);
-  createBearer(file, name);
-  return file;
+function writeBearer(files: BridgeConfig["bearerFiles"], name: BridgeRole): string {
+  return createBearer(files[name], name);
 }
 
-export function replenishBearer(file: string, name: keyof BridgeConfig["bearerFiles"]): void {
+export function replenishBearer(file: string, name: BridgeRole): string {
   const temporary = `${file}.${requestIdentity()}.tmp`;
-  createBearer(temporary, name);
+  const token = createBearer(temporary, name);
   renameSync(temporary, file);
+  return token;
+}
+
+export function matchBridgeBearer(
+  protocolsHeader: string,
+  expected: Readonly<Record<BridgeRole, string>>,
+): BridgeRole | undefined {
+  const entry = protocolsHeader
+    .split(",")
+    .map((value) => value.trim())
+    .find((value) => value.startsWith("bearer."));
+  const token = entry?.slice("bearer.".length);
+  if (!token) return undefined;
+  const offered = Buffer.from(token);
+  for (const role of ["daemon", "gateway"] as const) {
+    const active = Buffer.from(expected[role]);
+    if (active.length === offered.length && timingSafeEqual(active, offered)) return role;
+  }
+  return undefined;
 }
 
 /** Starts the app's daemon and gateway as this run's own processes, never as LaunchAgents. */
@@ -253,10 +274,14 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
       existsSync(log) && ready(readFileSync(log, "utf8")) ? true : undefined,
     );
   };
-  const daemonBearer = writeBearer(folder, "daemon");
-  const gatewayBearer = writeBearer(folder, "gateway");
+  const bearerFiles = {
+    daemon: join(folder, "daemon.bearer"),
+    gateway: join(folder, "gateway.bearer"),
+  };
+  writeBearer(bearerFiles, "daemon");
+  writeBearer(bearerFiles, "gateway");
   const bridge = writeConfig(join(folder, "bridge.json"), {
-    bearerFiles: { daemon: daemonBearer, gateway: gatewayBearer },
+    bearerFiles,
     stateDirectory: request.centralRoot ?? request.stateDirectory,
     signInOrigin: request.signInOrigin,
     organizationId: request.organizationId,
@@ -278,7 +303,7 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
     central_person_authority_link: {
       url: personLinkUrl(request),
       person_id: request.personId,
-      bearer_file: daemonBearer,
+      bearer_file: bearerFiles.daemon,
     },
     session_log_path: join(mac.serviceDirectory, "session-log.sqlite"),
   });
@@ -297,7 +322,7 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
     peer: peerRecord(daemonPeerSchema.parse(decodeAuthoredJson(readFileSync(peerFile, "utf8")))),
     central_person_link: {
       url: personLinkUrl(request),
-      bearer_file: gatewayBearer,
+      bearer_file: bearerFiles.gateway,
       workspace_ids: [request.workspaceId],
     },
   });
@@ -347,20 +372,18 @@ async function serveBridge(config: BridgeConfig): Promise<void> {
   links.on("connection", (client: WebSocket) => void joinPersonLink(client, config));
   const web = createHttpServer((_request, answer) => answer.writeHead(404).end());
   const path = new URL(personLinkUrl(config)).pathname;
+  const expected = {
+    daemon: readFileSync(config.bearerFiles.daemon, "utf8").trim(),
+    gateway: readFileSync(config.bearerFiles.gateway, "utf8").trim(),
+  };
   web.on("upgrade", (request, socket, head) => {
     const protocols = request.headers["sec-websocket-protocol"] ?? "";
-    if (request.url !== path || !protocols.includes("bearer.")) {
+    const matched = request.url === path ? matchBridgeBearer(protocols, expected) : undefined;
+    if (!matched) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
       return;
     }
-    for (const name of ["gateway", "daemon"] as const) {
-      const file = config.bearerFiles[name];
-      if (
-        protocols.includes(`bearer.preview-${name}-`) ||
-        statSync(file, { throwIfNoEntry: false })?.size === 0
-      )
-        replenishBearer(file, name);
-    }
+    expected[matched] = replenishBearer(config.bearerFiles[matched], matched);
     links.handleUpgrade(request, socket, head, (client) => links.emit("connection", client));
   });
   await Promise.all([

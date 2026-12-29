@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   boardPost,
+  isolationRow,
+  liveChecks,
   commandRefusal,
   promptOnce,
   requireEcho,
@@ -169,4 +171,47 @@ test("a failed turn and an absent sign-in never suppress later checks", async ()
     ["failed", "notRun", "passed"],
   );
   assert.equal(rows[0]?.observed, "wrong answer");
+});
+
+test("post-walk isolation inspects both ports even when the first has a connection", async () => {
+  const processes = [{ role: "app", pid: 123, startedAt: "start", command: "app" }];
+  for (const busy of [0, 19741, 19742]) {
+    const ports: number[] = [];
+    const row = await isolationRow({ processes }, undefined, {
+      descendantsOf: () => [],
+      livingRecords: (records) => [...records],
+      connectionsTo: (port, pids) => {
+        ports.push(port);
+        assert.deepEqual(pids, [123]);
+        return port === busy ? ["connection"] : [];
+      },
+    });
+    assert.deepEqual(ports, [19741, 19742]);
+    assert.equal(row.check, "isolation-zero-19742");
+    assert.equal(row.status, busy ? "failed" : "passed");
+    assert.equal(
+      row.observed,
+      busy
+        ? `connections to 19741: ${Number(busy === 19741)}, 19742: ${Number(busy === 19742)} after turns and app walk`
+        : "zero connections to 19741/19742 from 1 processes after turns and app walk",
+    );
+  }
+});
+
+test("live checks can defer isolation until after the app walk", async () => {
+  for (const options of [{}, { includeIsolation: false }]) {
+    await liveChecks(
+      {
+        addresses: { macs: [{ accounts: { kind: "none" } }, { accounts: { kind: "none" } }] },
+      } as import("./preview-schemas.ts").ReadyState,
+      options,
+      async (steps) => {
+        assert.equal(
+          steps.some((step) => step.check === "isolation-zero-19742"),
+          options.includeIsolation !== false,
+        );
+        return [];
+      },
+    );
+  }
 });

@@ -161,12 +161,9 @@ async function openPicker(
     await waitFor(screen, command, shown, 3_000);
     return;
   } catch {
-    const failedSearch = pickerText(screen).includes("No results found");
     if (commandSent || modalOpen(screen, /No results found|New session title/u)) {
       screen.send("Escape");
       await runtimeClock.delay(100);
-      if (failedSearch && command === "Switch session")
-        return openPicker(screen, "Chats", shortcut, shown);
     }
   }
   screen.send(shortcut);
@@ -504,7 +501,7 @@ function sessionPickerLines(screen: Screen): string[] {
 }
 
 export async function switchChat(screen: Screen, nonce: string): Promise<void> {
-  await openPicker(screen, "Switch session", "F6", (text) => text.includes("Enter switch"));
+  await openPicker(screen, "Chats", "F6", (text) => text.includes("Enter switch"));
   await runtimeClock.delay(150);
   for (let move = 0; move < 8; move++) {
     const first = sessionPickerLines(screen).find((line) => line.trim());

@@ -22,7 +22,7 @@ export function requiredChecksForChanges(input: {
   readonly router: readonly string[];
   readonly website: readonly string[];
   readonly tui: readonly string[];
-  readonly tuiIncluded: boolean;
+  readonly tuiPrebuilt?: boolean;
 }): readonly string[] {
   const required = ["two-mac-linked", "board-post-without-join", "website-loopback-smoke"];
   const touches = (...roots: string[]) =>
@@ -43,6 +43,7 @@ export function requiredChecksForChanges(input: {
   if (shared || codex) required.push("codex-live-prompt");
   // Omitting the app from the run cannot waive coverage required by the diff.
   if (
+    input.tuiPrebuilt === true ||
     input.tui.length > 0 ||
     input.router.some((path) => path.startsWith("verification/preview/preview-tui"))
   ) {
@@ -54,15 +55,16 @@ export function requiredChecksForChanges(input: {
   return required;
 }
 
-export function requiredChecksForCheckouts({ router, website, tui }: Checkouts): readonly string[] {
+export function requiredChecksForCheckouts(
+  { router, website, tui }: Checkouts,
+  run: RunCommand = runCommand,
+): readonly string[] {
+  const tuiPrebuilt = tui?.note === "prebuilt signed binaries from manifest";
   return requiredChecksForChanges({
-    router: changedFilesInCheckout(router.directory),
-    website: changedFilesInCheckout(website.directory),
-    tui:
-      tui && tui.note !== "prebuilt signed binaries from manifest"
-        ? changedFilesInCheckout(tui.directory)
-        : [],
-    tuiIncluded: tui !== undefined,
+    router: changedFilesInCheckout(router.directory, run),
+    website: changedFilesInCheckout(website.directory, run),
+    tui: tui && !tuiPrebuilt ? changedFilesInCheckout(tui.directory, run) : [],
+    tuiPrebuilt,
   });
 }
 

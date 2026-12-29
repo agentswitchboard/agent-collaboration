@@ -13,7 +13,7 @@ import { requireSigned } from "./preview-build.ts";
 import { CentralLink, PreviewOwner } from "./preview-central-signin.ts";
 import { connectionsTo, descendantsOf, livingRecords } from "./preview-down.ts";
 import type { PreviewRow, ReadyState } from "./preview-schemas.ts";
-import { requireConnected } from "./preview-stack.ts";
+import { requireConnected, type MacLink } from "./preview-stack.ts";
 
 type Ask = (args: string[]) => unknown;
 
@@ -211,12 +211,30 @@ async function gateway(state: ReadyState): Promise<string> {
   return "daemon and gateway running, gateway socket accepted a connection";
 }
 
-function isolation(state: ReadyState): string {
-  const records = [...state.processes, ...descendantsOf(state.processes)];
-  const pids = livingRecords(records).map((record) => record.pid);
-  const connections = connectionsTo(19742, pids);
-  if (connections.length) throw new Error(`${connections.length} connections to 19742`);
-  return `zero connections to 19742 from ${pids.length} processes after turns`;
+const inspection = { descendantsOf, livingRecords, connectionsTo };
+function isolation(
+  state: Pick<ReadyState, "processes">,
+  phase: string,
+  inspect = inspection,
+): string {
+  const records = [...state.processes, ...inspect.descendantsOf(state.processes)];
+  const pids = inspect.livingRecords(records).map((record) => record.pid);
+  const first = inspect.connectionsTo(19741, pids).length;
+  const second = inspect.connectionsTo(19742, pids).length;
+  if (first || second) throw new Error(`connections to 19741: ${first}, 19742: ${second} ${phase}`);
+  return `zero connections to 19741/19742 from ${pids.length} processes ${phase}`;
+}
+
+export async function isolationRow(
+  state: Pick<ReadyState, "processes">,
+  phase = "after turns and app walk",
+  inspect = inspection,
+): Promise<PreviewRow> {
+  const [row] = await runSteps([
+    { check: "isolation-zero-19742", run: () => isolation(state, phase, inspect) },
+  ]);
+  if (!row) throw new Error("missing isolation result");
+  return row;
 }
 
 export interface LiveStep {
@@ -225,9 +243,10 @@ export interface LiveStep {
   readonly skip?: string | undefined;
 }
 
-export async function runSteps(steps: LiveStep[]): Promise<PreviewRow[]> {
+export async function runSteps(steps: LiveStep[], signal?: AbortSignal): Promise<PreviewRow[]> {
   const rows: PreviewRow[] = [];
   for (const { check, run, skip } of steps) {
+    signal?.throwIfAborted();
     const row = { feature: "live" as const, subject: "preview", check };
     if (skip) {
       rows.push({ ...row, status: "notRun", observed: skip });
@@ -246,7 +265,14 @@ export async function runSteps(steps: LiveStep[]): Promise<PreviewRow[]> {
   return rows;
 }
 
-export function liveChecks(state: ReadyState): Promise<PreviewRow[]> {
+export function liveChecks(
+  state: ReadyState,
+  {
+    includeIsolation = true,
+    signal,
+  }: { includeIsolation?: boolean; signal?: AbortSignal | undefined } = {},
+  execute = runSteps,
+): Promise<PreviewRow[]> {
   const { macs, liveClaude, liveAntigravity, workspaceId, areaId, tui } = state.addresses;
   const [mac] = macs;
   const from = {
@@ -264,27 +290,64 @@ export function liveChecks(state: ReadyState): Promise<PreviewRow[]> {
     skip: enabled ? undefined : "no test sign-in configured",
     run: () => promptOnce(caller(state, 0), mac.folder, from, provider, model, first),
   });
-  return runSteps([
-    prompt("claude", "haiku", lasting || !!liveClaude),
-    prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity),
-    prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity, true),
-    prompt(
-      "codex",
-      "gpt-6-luna",
-      (lasting && existsSync(join(mac.home, ".codex/auth.json"))) || !!state.addresses.liveCodex,
-    ),
-    prompt("cursor", undefined, lasting && existsSync(join(mac.home, ".cursor/cli-config.json"))),
-    { check: "two-mac-linked", run: () => linked(state) },
-    {
-      check: "board-post-without-join",
-      run: () => boardPost(caller(state, 0), caller(state, 1), workspaceId, areaId),
-    },
-    { check: "website-loopback-smoke", run: () => website(state) },
-    {
-      check: "tui-gateway-ready",
-      skip: tui ? undefined : "no app configured",
-      run: () => gateway(state),
-    },
-    { check: "isolation-zero-19742", run: () => isolation(state) },
-  ]);
+  return execute(
+    [
+      prompt("claude", "haiku", lasting || !!liveClaude),
+      prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity),
+      prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity, true),
+      prompt(
+        "codex",
+        "gpt-6-luna",
+        (lasting && existsSync(join(mac.home, ".codex/auth.json"))) || !!state.addresses.liveCodex,
+      ),
+      prompt("cursor", undefined, lasting && existsSync(join(mac.home, ".cursor/cli-config.json"))),
+      { check: "two-mac-linked", run: () => linked(state) },
+      {
+        check: "board-post-without-join",
+        run: () => boardPost(caller(state, 0), caller(state, 1), workspaceId, areaId),
+      },
+      { check: "website-loopback-smoke", run: () => website(state) },
+      {
+        check: "tui-gateway-ready",
+        skip: tui ? undefined : "no app configured",
+        run: () => gateway(state),
+      },
+      ...(includeIsolation
+        ? [{ check: "isolation-zero-19742", run: () => isolation(state, "after turns") }]
+        : []),
+    ],
+    signal,
+  );
+}
+
+/** The website's own smoke check: public keys, a guarded page, a guarded call, the owner's link. */
+export async function runWebsiteCheck(
+  state: ReadyState,
+  macLinks: (state: ReadyState) => Promise<MacLink[]>,
+): Promise<void> {
+  const { signInOrigin, organizationId } = state.addresses;
+  const expectStatus = async (
+    path: string,
+    expected: number,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const answer = await fetch(new URL(path, signInOrigin), { redirect: "manual", ...init });
+    if (answer.status !== expected)
+      throw new Error(`${path} answered ${answer.status}, not ${expected}`);
+    process.stdout.write(`${path}: ${answer.status}\n`);
+    return answer;
+  };
+  await expectStatus("/api/auth/jwks", 200);
+  const page = await expectStatus("/approvals", 303);
+  const target = new URL(page.headers.get("location") ?? "", signInOrigin);
+  if (target.pathname !== "/sign-in") throw new Error(`/approvals leads to ${target.pathname}`);
+  await expectStatus(`/api/fleet/organizations/${organizationId}/ws/web-token`, 401, {
+    method: "POST",
+    headers: { origin: signInOrigin, "content-type": "application/json" },
+    body: "{}",
+  });
+  for (const { mac, connected, observed } of await macLinks(state)) {
+    if (!connected) throw new Error(`${mac.label} is not linked: ${observed}`);
+    process.stdout.write(`${mac.label}: ${observed}\n`);
+  }
 }

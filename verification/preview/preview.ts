@@ -26,7 +26,7 @@ import {
 } from "./preview-central-root.ts";
 import { initializeCentral } from "./preview-central-warm.ts";
 import { liveProviders } from "./preview-providers.ts";
-import { liveChecks } from "./preview-live-check.ts";
+import { liveChecks, isolationRow, runWebsiteCheck } from "./preview-live-check.ts";
 import { CentralLink, PreviewOwner } from "./preview-central-signin.ts";
 import {
   connectionsTo,
@@ -69,7 +69,7 @@ import {
   readMacLinks,
   runWalkCommand,
   type MacLink,
-  type PreviewPorts,
+  withInterruptSignal,
 } from "./preview-stack.ts";
 
 const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
@@ -187,20 +187,6 @@ function prepareCandidate(options: Options, stateDirectory: string): Candidate {
   };
 }
 
-/** Ends the wait when a person stops the command; what was started is then taken down. */
-async function untilInterrupted<Value>(work: Promise<Value>): Promise<Value> {
-  const stopped = Promise.withResolvers<never>();
-  const onSignal = (name: NodeJS.Signals): void => stopped.reject(new Error(`stopped by ${name}`));
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-  try {
-    return await Promise.race([work, stopped.promise]);
-  } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-  }
-}
-
 async function up(options: Options, requested: string): Promise<ReadyState> {
   const startedAt = new Date(runtimeClock.wallNow()).toISOString();
   const providers = liveProviders(options);
@@ -209,39 +195,36 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
   const centralRoot = warm?.storage;
   const production = snapshotProduction();
   const stateDirectory = createStateDirectory(resolve(requested));
-  let candidate: Candidate;
-  let ports: PreviewPorts;
+  let run: PreviewRun | undefined;
+  let locked = false;
   try {
-    candidate = prepareCandidate(options, stateDirectory);
-    ports = await choosePorts(candidate.tui !== undefined, warm?.signInPort);
-    if (centralRoot) lockCentral(centralRoot, stateDirectory);
-  } catch (error) {
-    removeStateDirectory(stateDirectory);
-    throw error;
-  }
-  const starting: PreviewState = {
-    schemaVersion: 1,
-    phase: "starting",
-    stateDirectory,
-    startedAt,
-    centralRoot,
-    production,
-    processes: [],
-    ports: [ports.central, ports.signIn, ...ports.proxies, ...ports.tools, ...(ports.app ?? [])],
-    checkouts: candidate.checkouts,
-    binaries: candidate.binaries,
-  };
-  let run: PreviewRun;
-  try {
-    run = new PreviewRun(starting);
-  } catch (error) {
-    if (centralRoot) unlockCentral(centralRoot, stateDirectory);
-    removeStateDirectory(stateDirectory);
-    throw error;
-  }
-  try {
-    return await untilInterrupted(
-      bringUp(run, {
+    return await withInterruptSignal(async (signal) => {
+      const candidate = prepareCandidate(options, stateDirectory);
+      const ports = await choosePorts(candidate.tui !== undefined, warm?.signInPort);
+      signal.throwIfAborted();
+      if (centralRoot) {
+        lockCentral(centralRoot, stateDirectory);
+        locked = true;
+      }
+      run = new PreviewRun({
+        schemaVersion: 1,
+        phase: "starting",
+        stateDirectory,
+        startedAt,
+        centralRoot,
+        production,
+        processes: [],
+        ports: [
+          ports.central,
+          ports.signIn,
+          ...ports.proxies,
+          ...ports.tools,
+          ...(ports.app ?? []),
+        ],
+        checkouts: candidate.checkouts,
+        binaries: candidate.binaries,
+      });
+      return bringUp(run, {
         warm,
         providers,
         signInHost: candidate.signInHost,
@@ -249,9 +232,14 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
         lastingRoots: { "mac-a": options["mac-a-root"], "mac-b": options["mac-b-root"] },
         ports,
         say,
-      }),
-    );
+      });
+    });
   } catch (error) {
+    if (!run) {
+      if (locked && centralRoot) unlockCentral(centralRoot, stateDirectory);
+      removeStateDirectory(stateDirectory);
+      throw error;
+    }
     say(`the preview did not start: ${error instanceof Error ? error.message : String(error)}`);
     say("taking down what had started");
     say(renderTeardown(await takeDown(run.stop())));
@@ -352,7 +340,12 @@ async function down(options: Options): Promise<TeardownReceipt> {
   return receipt;
 }
 
-function walkTheApp(options: Options, state: ReadyState, evidence: string): WalkReport {
+async function walkTheApp(
+  options: Options,
+  state: ReadyState,
+  evidence: string,
+  signal?: AbortSignal,
+): Promise<WalkReport> {
   if (state.addresses.tui === undefined) return walkNotRun("no app configured");
   if (options["skip-tui-walk"] === true) return walkNotRun("--skip-tui-walk was given");
   const command = options["tui-walk-cmd"];
@@ -366,6 +359,7 @@ function walkTheApp(options: Options, state: ReadyState, evidence: string): Walk
       evidence,
       options["tui-scripts-dir"] ?? saved?.tuiScriptsDir,
       options["tui-dir"] ?? saved?.tuiDir ?? state.checkouts.tui?.directory,
+      signal,
     );
   }
   const output = join(evidence, "app-walk.json");
@@ -382,71 +376,51 @@ interface CheckResult {
   readonly walk: WalkReport;
 }
 
-async function check(options: Options, state: ReadyState, evidence: string): Promise<CheckResult> {
+async function check(
+  options: Options,
+  state: ReadyState,
+  evidence: string,
+  signal?: AbortSignal,
+): Promise<CheckResult> {
   const { stateDirectory, addresses, checkouts } = state;
   mkdirSync(evidence, { recursive: true, mode: 0o700 });
-  if (options.features === undefined)
-    return { rows: await liveChecks(state), walk: walkTheApp(options, state, evidence) };
-  const features = join(evidence, "router-features");
-  const website = [
-    process.execPath,
-    import.meta.filename,
-    "website-check",
-    "--state-dir",
-    stateDirectory,
-  ];
-  runFeatures([
-    ...z.array(featureNameSchema).min(1).parse(options.features.split(",")),
-    ...flagList({
-      "--build-receipt": join(stateDirectory, "build-receipt.json"),
-      "--target": join(stateDirectory, "target.json"),
-      "--evidence": features,
-      "--router-dir": checkouts.router.directory,
-      "--switchboard-dir": checkouts.website.directory,
-      "--staging-host": "self-hosted-tokio-node",
-      "--target-origin": addresses.signInOrigin,
-      "--central-origin": addresses.centralOrigin,
-      "--switchboard-feature-cmd": `sign-in=${website.map(shellWord).join(" ")}`,
-    }),
-    ...(options["allow-dirty"] === true ? ["--allow-dirty"] : []),
-  ]);
-  return {
-    rows: [
+  const rows = await liveChecks(state, { includeIsolation: false, signal });
+  signal?.throwIfAborted();
+  if (options.features !== undefined) {
+    const features = join(evidence, "router-features");
+    const website = [
+      process.execPath,
+      import.meta.filename,
+      "website-check",
+      "--state-dir",
+      stateDirectory,
+    ];
+    runFeatures([
+      ...z.array(featureNameSchema).min(1).parse(options.features.split(",")),
+      ...flagList({
+        "--build-receipt": join(stateDirectory, "build-receipt.json"),
+        "--target": join(stateDirectory, "target.json"),
+        "--evidence": features,
+        "--router-dir": checkouts.router.directory,
+        "--switchboard-dir": checkouts.website.directory,
+        "--staging-host": "self-hosted-tokio-node",
+        "--target-origin": addresses.signInOrigin,
+        "--central-origin": addresses.centralOrigin,
+        "--switchboard-feature-cmd": `sign-in=${website.map(shellWord).join(" ")}`,
+      }),
+      ...(options["allow-dirty"] === true ? ["--allow-dirty"] : []),
+    ]);
+    rows.push(
       ...readJson(join(features, "report.json"), featureReportSchema).rows,
       ...readJson(join(features, "switchboard-report.json"), switchboardPersonReportSchema).rows,
-    ],
-    walk: walkTheApp(options, state, evidence),
-  };
-}
-
-/** The website's own smoke check: public keys, a guarded page, a guarded call, the owner's link. */
-async function websiteCheck(options: Options): Promise<void> {
-  const state = requireReady(loadState(required(options["state-dir"], "state-dir")));
-  const { signInOrigin, organizationId } = state.addresses;
-  const expectStatus = async (
-    path: string,
-    expected: number,
-    init?: RequestInit,
-  ): Promise<Response> => {
-    const answer = await fetch(new URL(path, signInOrigin), { redirect: "manual", ...init });
-    if (answer.status !== expected)
-      throw new Error(`${path} answered ${answer.status}, not ${expected}`);
-    process.stdout.write(`${path}: ${answer.status}\n`);
-    return answer;
-  };
-  await expectStatus("/api/auth/jwks", 200);
-  const page = await expectStatus("/approvals", 303);
-  const target = new URL(page.headers.get("location") ?? "", signInOrigin);
-  if (target.pathname !== "/sign-in") throw new Error(`/approvals leads to ${target.pathname}`);
-  await expectStatus(`/api/fleet/organizations/${organizationId}/ws/web-token`, 401, {
-    method: "POST",
-    headers: { origin: signInOrigin, "content-type": "application/json" },
-    body: "{}",
-  });
-  for (const { mac, connected, observed } of await macLinksNow(state)) {
-    if (!connected) throw new Error(`${mac.label} is not linked: ${observed}`);
-    process.stdout.write(`${mac.label}: ${observed}\n`);
+    );
   }
+  signal?.throwIfAborted();
+  const walk = await walkTheApp(options, state, evidence, signal);
+  signal?.throwIfAborted();
+  const latest = requireReady(loadState(state.stateDirectory));
+  rows.push(await isolationRow(latest, "after turns and app walk"));
+  return { rows, walk };
 }
 
 function requireReady(state: PreviewState): ReadyState {
@@ -491,7 +465,7 @@ async function runAll(options: Options): Promise<boolean> {
   printReady(state, false);
   let result: CheckResult;
   try {
-    result = await check(options, state, evidence);
+    result = await withInterruptSignal((signal) => check(options, state, evidence, signal));
     state = requireReady(loadState(state.stateDirectory));
   } catch (error) {
     if (options["keep-up"] !== true)
@@ -576,7 +550,10 @@ async function main(args: readonly string[]): Promise<boolean> {
       return true;
     }
     case "website-check":
-      await websiteCheck(values);
+      await runWebsiteCheck(
+        requireReady(loadState(required(values["state-dir"], "state-dir"))),
+        macLinksNow,
+      );
       return true;
     default:
       throw new Error(`unknown command ${command}\n${USAGE}`);

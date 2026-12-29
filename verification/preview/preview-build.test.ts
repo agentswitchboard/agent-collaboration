@@ -158,6 +158,14 @@ test("a changed or a new source file ends the reuse of a build", () => {
     () => assertSourcesUnchanged(repository, run, second),
     /crates\/one.rs, crates\/two.rs/u,
   );
+  mkdirSync(join(repository, "scripts"));
+  for (const path of ["rust-toolchain.toml", "scripts/cargo_debug_signing_runner.sh"]) {
+    for (const content of ["new", "edited"]) {
+      const before = sourceDigest(repository, run);
+      writeFileSync(join(repository, path), content);
+      assert.notEqual(sourceDigest(repository, run), before, path);
+    }
+  }
 });
 
 test("Central and Sign-in are told the same names, all of them on loopback", () => {
