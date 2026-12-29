@@ -25,11 +25,11 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
-| Checks: SQLx | Rust | Check query metadata against native migrations. |
+| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
-| Variants: Layers, Cycles and TLS | Rust | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
-| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
-| Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
+| Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
+| Variants: Binaries, Native SQL and Quota | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
+| Wire contracts and command authority doctests | Full, affected test packages or Ubicloud cache warming | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
@@ -46,11 +46,15 @@ the previous maximum in its directory. Existing filenames stay valid.
 After enabling the merge queue, set `CI_MERGE_QUEUE_ACTIVE=true` to warm
 caches on main pushes and scope both Variants jobs on PRs. Until then,
 both jobs run for every Rust PR. With the flag enabled, scoped Rust PRs
-set `run_variants` for quota, CLI,
-native Central production inputs, CI guards, release targets or architecture
-checks. Full plans always run both Variants jobs. In `cache_warm`, only
-Clippy and TS, SQLx, the workspace test builder and both Worker builds run
-from the two waves. They skip shard selection, artifact uploads and consumers.
+set `run_variants` for quota, CLI, `agent-collaboration`,
+`codex-router-debug-hosts`, native Central production inputs, CI guards,
+release targets or architecture checks. Full plans always run both Variants jobs.
+
+In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both
+Worker builds run. When `TEST_BUILDER_RUNNER` selects an allowlisted x64
+Ubicloud runner, `wire-contracts-doctests` also checks every wire package
+with read-only cache access. These plans skip shard selection, artifact
+uploads and archive consumers.
 
 Only a 🦁 Lead may approve an entry in
 [`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
@@ -161,25 +165,42 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 | Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
 | Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
 
-PR jobs restore caches only. On main pushes the Clippy job saves the static
-Rust cache, pinned Rust tools and the pnpm store keyed by all four lockfiles.
-SQLx owns its tools. The workspace builder saves the test cache and the first
-workspace slice saves the pinned SQLite shell. The Worker test builder saves
-the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
-**Build production Central Worker WASM** owns the separate `wasm-release`
-cache.
+PRs and merge groups only restore caches. Linux CI uses
+`jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.
+Each family has one writer on pushes to `main`. Writers use the default
+cache mode. The five readers set `cache-mode: read` at job level because
+the runner controls cache access for the whole job. Each generation
+isolates target files and source timestamps. CI disables incremental
+archives (`incremental: false`) and compiler warming.
 
-With the default `ubuntu-latest` builder, `wire-contracts-doctests` restores
-`shared-key: test` with `save-if: false`, consuming no extra space in GitHub's
-10 GB cache budget. Only when `TEST_BUILDER_RUNNER` selects an allowlisted
-x64 Ubicloud runner does it switch to `shared-key: wire-contracts` on GitHub
-and save on pushes to `main` only. Ubicloud keeps the builder's 30 GB NVMe
-cache separate. Pruning waits for both jobs. When the builder saves no new
-`test` key on GitHub, pruning retires older GitHub keys in other families.
-Existing GitHub `test` keys
-remain until GitHub expires them after 7 days without use.
-The two pruning scripts manage disjoint key families. Actions write access
-also lets the runner guard recover stuck runs.
+CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
+`MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
+writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
+
+- **Checks: Clippy, Lint and TS** (`checks-clippy-ts`) writes `v2-static`,
+  pinned Rust tools and the pnpm store keyed by all four lockfiles. SQLx,
+  Local E2E and both Variants jobs read `v2-static`.
+- On Rust pushes to `main`, `checks-clippy-ts` also checks the SQLx tools
+  (`rust-tools-sqlx`) and SQLite scan-status shell (`sqlite-scan`) caches
+  with `lookup-only: true`. It builds and saves each tool only on a miss.
+  **Checks: SQLx** restores and verifies the SQLx tools. Workspace shards
+  restore the shell or build it locally on a miss.
+- **Build workspace tests** writes `v2-test`. `wire-contracts-doctests`
+  reads `v2-test` regardless of the builder runner. With Ubicloud, the
+  builder cache stays on Ubicloud and the GitHub reader can run cold.
+- **Build Central Worker test bundles** writes `v1-wasm`, worker-build and the
+  pinned workerd/Miniflare directory. **Build production Central Worker WASM**
+  writes `v1-wasm-release` and its own tools.
+
+The pruning job waits for all four writers and CI Gate.
+[`prune-main-caches.sh`](scripts/tooling/prune-main-caches.sh) groups
+Linux mbx keys by family and payload across generations and toolchains.
+A new target or sidecar retires only its own predecessors. A replacement
+target also retires legacy Linux `v[01]-rust-*` entries, including `e2e`
+under `static`. A sole existing target can finish an interrupted legacy
+migration. Without a stable replacement, legacy entries remain. Only
+`prune-release-caches.sh` manages Darwin arm64 release caches.
+Actions write access also lets the runner guard recover stuck runs.
 
 For CI failures use the review checks and investigation skills below. For
 process journeys, Worker tests and release evidence use the verification skill.

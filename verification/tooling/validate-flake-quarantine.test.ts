@@ -111,6 +111,13 @@ test("inflected invariant names stay blocking even in eligible TUI crates", () =
     assert.throws(() => validate({ ...entry, test: name }), /cannot be quarantined/, name);
 });
 
+for (const segment of ["refuses", "refusing", "deny", "denies", "denying", "fails_closed"]) {
+  test(`eligible TUI tests containing ${segment} cannot be quarantined`, (): void => {
+    const name = `ui::panel_${segment}_input`;
+    assert.throws(() => validate({ ...entry, test: name }), /protects a core invariant/);
+  });
+}
+
 test("protected segments match across separators and case without blocking substrings", () => {
   for (const segment of [
     "lost_message",
@@ -146,6 +153,11 @@ test("protected segments match across separators and case without blocking subst
     "tls",
     "pin",
     "refusal",
+    "refuse",
+    "refused",
+    "denied",
+    "unauthorized",
+    "fail_closed",
     "security",
     "permission",
     "boundary",
@@ -168,6 +180,13 @@ test("protected segments match across separators and case without blocking subst
     assert.throws(() => validate({ ...entry, test: name }), /cannot be quarantined/, name);
   assert.throws(() => validate({ ...entry, test: "ui/auth" }));
   assert.equal(validate({ ...entry, test: "ui::spinning_mailbox_author_label" }).length, 1);
+});
+
+test("the quota reset fail-closed contract cannot be quarantined", () => {
+  const crate = "agent-router-quota-tui";
+  const testName = "reset_mode_key_contract_is_fail_closed_and_committing_disables_exit";
+  assert.throws(() => validate({ ...entry, crate, test: testName }), /cannot be quarantined/);
+  assert.equal(validate({ ...entry, crate, test: "reset_mode_key_layout" }).length, 1);
 });
 
 test("the 14 day window and expiry are inclusive to the millisecond", () => {
