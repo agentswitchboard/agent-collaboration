@@ -1,5 +1,7 @@
 # Central Tokio tests
 
+`approval_lease_on_tokio` runs the shared Web and machine socket scenario with the native organization store. It covers grant and revoke replay, provider endings, MCP isolation and a parent passing a request on across Macs.
+
 Run this package's tests with nextest:
 
 ```sh

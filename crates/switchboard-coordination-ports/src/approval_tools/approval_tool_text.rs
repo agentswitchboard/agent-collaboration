@@ -143,6 +143,11 @@ pub fn approval_pass_on_text(result: &ApprovalToolResult<PassOnApprovalReply>) -
             }
             ApprovalDestination::People {} => "Passed on to the organization's people.".to_owned(),
         },
+        PassOnApprovalReply::PassedOnAndDecided { by, at, .. } => format!(
+            "Passed on to people and automatically approved by {} at {}.",
+            wire_text(by),
+            wire_text(at)
+        ),
         PassOnApprovalReply::AlreadyDecided { by, at } => format!(
             "Already decided by {} at {}. Nothing was passed on.",
             wire_text(by),

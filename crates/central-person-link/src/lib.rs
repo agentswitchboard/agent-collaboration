@@ -26,8 +26,28 @@ use central_link_protocol::{
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
-    ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
+    ApprovalDecideRequest, ApprovalLeaseCommand, ApprovalLeaseOperation, ApprovalListRequest,
+    ApprovalPersonOperation, ApprovalReadRequest,
 };
+
+fn approval_lease(
+    connection: &PersonSocketAttachment,
+    correlation: CorrelationId,
+    organization: fleet_identity_protocol::OrganizationId,
+    operation: ApprovalLeaseOperation,
+) -> PersonFrame {
+    if connection.client_type() != PersonClientType::Web {
+        return refusal(correlation, LinkCallRefusal::NotPermitted);
+    }
+    approval(
+        connection,
+        correlation,
+        ApprovalPersonOperation::Lease(ApprovalLeaseCommand {
+            organization,
+            operation,
+        }),
+    )
+}
 
 fn approval(
     connection: &PersonSocketAttachment,
@@ -279,6 +299,24 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 correlation_id,
                 PersonBoardCall::SendPersonDirectNudge(request),
             ),
+            CentralCall::GrantApprovalLease(request) => approval_lease(
+                connection,
+                correlation_id,
+                request.target,
+                ApprovalLeaseOperation::Grant(request.body),
+            ),
+            CentralCall::RevokeApprovalLease(request) => approval_lease(
+                connection,
+                correlation_id,
+                request.target,
+                ApprovalLeaseOperation::Revoke(request.body),
+            ),
+            CentralCall::ListApprovalLeases(request) => approval_lease(
+                connection,
+                correlation_id,
+                request.target,
+                ApprovalLeaseOperation::List(request.body),
+            ),
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -381,6 +419,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ListPersonSessions(_)
             | CentralCall::SessionActionApproval(_)
             | CentralCall::AuthorizeSessionReattachment(_)
+            | CentralCall::ActivateApprovalLeaseAck(_)
+            | CentralCall::ExpireApprovalLease(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)
             | CentralCall::Stop(_)

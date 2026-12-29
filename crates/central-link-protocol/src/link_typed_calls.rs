@@ -3,9 +3,10 @@
 use crate::{
     CorrelationId, FrameDirection, MachineLinkCloseCode,
     approval_rpc::{
-        ApprovalNoticeRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
-        ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
-        ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
+        ActivateApprovalLeaseAckRpc, ActivateApprovalLeaseRpc, ApprovalNoticeRpc,
+        ClearApprovalLeaseRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
+        ExpireApprovalLeaseRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
+        RaiseApprovalRpc, ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
@@ -14,12 +15,12 @@ use crate::{
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, EngineRepairRpc,
-        FetchPersonInboxRpc, IssueMachineCapabilityTicketRpc, ListOrganizationMachinesRpc,
-        ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, ListPersonSessionsRpc,
-        ListThreadPostsRpc, ListWorkspaceThreadsRpc, LookupOrganizationWorkspaceRpc,
-        OrganizationTicketSigningKeysRpc, PersonSessionApprovalRpc, PostToThreadRpc,
-        ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
-        RevokeOrganizationMachineEnrollmentRpc, SendPersonDirectNudgeRpc,
+        FetchPersonInboxRpc, GrantApprovalLeaseRpc, IssueMachineCapabilityTicketRpc,
+        ListApprovalLeasesRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
+        ListPersonApprovalsRpc, ListPersonSessionsRpc, ListThreadPostsRpc, ListWorkspaceThreadsRpc,
+        LookupOrganizationWorkspaceRpc, OrganizationTicketSigningKeysRpc, PersonSessionApprovalRpc,
+        PostToThreadRpc, ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
+        RevokeApprovalLeaseRpc, RevokeOrganizationMachineEnrollmentRpc, SendPersonDirectNudgeRpc,
         SetMachineWorkspaceAllowanceRpc, UpdateOrgWorkspaceSettingsRpc, WorkspaceBotRpc,
         WorkspaceCollaborationRpc, WorkspaceJoinRequestRpc, WorkspaceMembershipRpc,
     },
@@ -327,6 +328,9 @@ register_calls! {
     "engineRepair" => EngineRepair(EngineRepairRpc),
     "listOrganizationMachines" => ListOrganizationMachines(ListOrganizationMachinesRpc),
     "setMachineWorkspaceAllowance" => SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowanceRpc),
+    "grantApprovalLease" => GrantApprovalLease(GrantApprovalLeaseRpc),
+    "revokeApprovalLease" => RevokeApprovalLease(RevokeApprovalLeaseRpc),
+    "listApprovalLeases" => ListApprovalLeases(ListApprovalLeasesRpc),
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
     "readPersonApproval" => ReadPersonApproval(ReadPersonApprovalRpc),
     "decidePersonApproval" => DecidePersonApproval(DecidePersonApprovalRpc),
@@ -345,6 +349,8 @@ register_calls! {
     "fetchPersonInbox" => FetchPersonInbox(FetchPersonInboxRpc),
     "sendPersonDirectNudge" => SendPersonDirectNudge(SendPersonDirectNudgeRpc),
     "sessionActionApproval" => SessionActionApproval(SessionActionApprovalRpc),
+    "activateApprovalLeaseAck" => ActivateApprovalLeaseAck(ActivateApprovalLeaseAckRpc),
+    "expireApprovalLease" => ExpireApprovalLease(ExpireApprovalLeaseRpc),
     "registerRun" => RegisterRun(RegisterRunRpc),
     "raise" => Raise(RaiseApprovalRpc),
     "stop" => Stop(StopApprovalRpc),
@@ -383,6 +389,8 @@ register_calls! {
 
 register_calls! {
     MacCall, "MacCall", MacCallReader, MacCallReply, "MacCallReply", MacCallReplyReader, MacLinkRpc;
+    "activateApprovalLease" => ActivateApprovalLease(ActivateApprovalLeaseRpc),
+    "clearApprovalLease" => ClearApprovalLease(ClearApprovalLeaseRpc),
     "deliverEnding" => DeliverEnding(DeliverEndingRpc),
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
     "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
@@ -416,6 +424,11 @@ impl CentralCall {
             | Self::EngineRepair(_)
             | Self::ListOrganizationMachines(_)
             | Self::SetMachineWorkspaceAllowance(_)
+            | Self::GrantApprovalLease(_)
+            | Self::RevokeApprovalLease(_)
+            | Self::ListApprovalLeases(_)
+            | Self::ActivateApprovalLeaseAck(_)
+            | Self::ExpireApprovalLease(_)
             | Self::ListPersonApprovals(_)
             | Self::ReadPersonApproval(_)
             | Self::DecidePersonApproval(_)
@@ -471,6 +484,8 @@ impl MacCall {
     #[must_use]
     pub const fn announceable_kind(&self) -> Option<crate::MacCallKind> {
         match self {
+            Self::ActivateApprovalLease(_) => Some(crate::MacCallKind::ActivateApprovalLease),
+            Self::ClearApprovalLease(_) => Some(crate::MacCallKind::ClearApprovalLease),
             Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
             Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),

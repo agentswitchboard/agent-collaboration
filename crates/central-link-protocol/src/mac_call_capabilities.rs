@@ -13,6 +13,8 @@ use std::collections::BTreeSet;
     derive(specta::Type)
 )]
 pub enum MacCallKind {
+    ActivateApprovalLease,
+    ClearApprovalLease,
     DeliverEnding,
     ApprovalNotice,
     StartScheduleRun,

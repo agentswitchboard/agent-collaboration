@@ -71,6 +71,7 @@ mod organization_request_replay;
 mod workspace_governance;
 mod workspace_governance_store;
 pub use workspace_governance_store::GovernanceCaller;
+pub use workspace_governance_store::workspace_access::CentralApprovalGrantor;
 #[cfg(feature = "test-support")]
 pub use workspace_governance_store::workspace_access::read_active_workspace_roles;
 #[cfg(feature = "test-support")]

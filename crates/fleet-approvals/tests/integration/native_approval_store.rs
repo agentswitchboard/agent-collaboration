@@ -162,6 +162,41 @@ impl CentralTransaction for NativeApprovalTransaction {
 }
 
 impl ApprovalStoreTransaction for NativeApprovalTransaction {
+    async fn approval_grantor_standing(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        person: &workspace_ids::PersonId,
+    ) -> Result<Option<fleet_approvals::LeaseStanding>, StoreFailure> {
+        use fleet_signin::authorization_floor_store as floors;
+        let org = self.organization_id.clone();
+        let org_rows = self
+            .read_approval_statement(floors::organization_floor_statement(org.as_str()))
+            .await?;
+        let individual_rows = self
+            .read_approval_statement(floors::person_floor_statement(
+                org.as_str(),
+                person.as_str(),
+            ))
+            .await?;
+        let Some((organization, individual)) =
+            floors::decode_organization_floor(&org_rows, org.as_str())?.zip(
+                floors::decode_person_floor(&individual_rows, org.as_str(), person.as_str())?,
+            )
+        else {
+            return Ok(None);
+        };
+        let generation:Option<i64>=sqlx::query_scalar("SELECT membership_generation FROM workspace_members WHERE workspace_id=? AND person_id=? AND state='active' AND role IN ('workspace_manager','workspace_operator')")
+            .bind(workspace.as_str()).bind(person.as_str()).fetch_optional(&mut *self.transaction).await.map_err(sql_failure)?;
+        Ok(generation.map(|stored| fleet_approvals::LeaseStanding {
+            organization: organization.revision,
+            person: individual.revision,
+            membership: workspace_model::workspace_membership::MembershipGeneration::from_stored(
+                stored,
+            )
+            .unwrap(),
+        }))
+    }
+
     async fn approval_decision_caller(
         &mut self,
         _organization: &OrganizationId,
@@ -240,6 +275,7 @@ pub struct NativeApprovalStoreFixture {
     pub clock: StoreClock,
     ids: AtomicU64,
     clock_ids: AtomicBool,
+    pub(super) vm_steps: Option<std::sync::Arc<AtomicU64>>,
     /// A crash-cut child attaches to its parent's workspace and never removes it.
     owns_workspace: bool,
     armed_crash_cut: std::sync::Mutex<Option<CrashCut>>,
@@ -251,6 +287,10 @@ impl NativeApprovalStoreFixture {
     }
 
     pub async fn open_fresh() -> Self {
+        Self::open_through(i64::MAX).await
+    }
+
+    pub(super) async fn open_through(version: i64) -> Self {
         let workspace = std::env::temp_dir().join(format!(
             "fleet-approvals-proof-{}-{}",
             std::process::id(),
@@ -262,14 +302,22 @@ impl NativeApprovalStoreFixture {
             clock: StoreClock(AtomicI64::new(0)),
             ids: AtomicU64::new(1_000_000),
             clock_ids: AtomicBool::new(false),
+            vm_steps: None,
             owns_workspace: true,
             armed_crash_cut: std::sync::Mutex::new(None),
         };
         let pool = fixture.reopen_pool().await;
-        fleet_storage_schema::workspace_migrations::central_migrator()
-            .run(&pool)
-            .await
-            .unwrap();
+        let catalog = fleet_storage_schema::workspace_migrations::central_migrator();
+        sqlx::migrate::Migrator::with_migrations(
+            catalog
+                .iter()
+                .filter(|m| m.version <= version)
+                .cloned()
+                .collect(),
+        )
+        .run(&pool)
+        .await
+        .unwrap();
         sqlx::raw_sql(include_str!("../fixtures/approval_authority_records.sql"))
             .execute(&pool)
             .await
@@ -318,16 +366,28 @@ impl NativeApprovalStoreFixture {
         self.workspace.join("approvals.sqlite")
     }
 
-    async fn reopen_pool(&self) -> SqlitePool {
+    pub(super) async fn reopen_pool(&self) -> SqlitePool {
         let options = SqliteConnectOptions::new()
             .filename(self.database_path())
             .create_if_missing(true)
             .foreign_keys(true);
-        SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .unwrap()
+        let mut pool = SqlitePoolOptions::new().max_connections(1);
+        if let Some(steps) = self.vm_steps.clone() {
+            pool = pool.after_connect(move |connection, _| {
+                let steps = steps.clone();
+                Box::pin(async move {
+                    connection
+                        .lock_handle()
+                        .await?
+                        .set_progress_handler(1, move || {
+                            steps.fetch_add(1, Ordering::Relaxed);
+                            true
+                        });
+                    Ok(())
+                })
+            });
+        }
+        pool.connect_with(options).await.unwrap()
     }
 
     pub async fn apply<Reply>(

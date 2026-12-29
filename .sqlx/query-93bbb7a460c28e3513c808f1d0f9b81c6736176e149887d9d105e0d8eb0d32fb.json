@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT activation_id\nFROM approval_grant_lease_activations\nWHERE approval_grant_lease_id=? AND router_run_id=? AND activation_state='pending_arm'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "activation_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "activation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "93bbb7a460c28e3513c808f1d0f9b81c6736176e149887d9d105e0d8eb0d32fb"
+}

@@ -110,6 +110,26 @@ impl NativeApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for NativeApprovalDelivery {
+    fn lease_runs(&self) -> Vec<ApprovalHolderTarget> {
+        self.registry.lease_runs()
+    }
+
+    fn send_lease(&self, call: central_link_protocol::MacCall) -> LinkCallCompletion {
+        let registry = self.registry.clone();
+        let clock = self.clock.clone();
+        Box::pin(async move {
+            let address = MacCallAddress::from(&call);
+            let Some(org) = address.organization_id().cloned() else {
+                return;
+            };
+            let correlation = FreshCorrelationId::mint_at(clock.now().unix_millis());
+            let deadline = clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
+            if let Ok(pending) = registry.queue_call(&org, correlation, call, address, deadline) {
+                let _ = pending.wait(clock.as_ref()).await;
+            }
+        })
+    }
+
     fn rounds_for(
         &self,
         address: &MacCallAddress,

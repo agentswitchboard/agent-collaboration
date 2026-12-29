@@ -335,6 +335,33 @@ impl RequestView {
     }
 
     #[must_use]
+    pub fn has_lease_attribution(&self) -> bool {
+        fn attributed<A>(state: &RequestStateView<A, ProviderCancellation>) -> bool {
+            matches!(
+                state,
+                RequestStateView::Ended {
+                    ending: DestinationEnding::Standing {
+                        ending: StandingEnding::Decided {
+                            by: DecidedBy::ApprovalLease { .. }
+                        }
+                    } | DestinationEnding::Giver {
+                        decision: GiverDecision {
+                            by: DecidedBy::ApprovalLease { .. },
+                            ..
+                        }
+                    },
+                    ..
+                }
+            )
+        }
+        match self.fields() {
+            RequestViewFields::ProviderApproval { state, .. }
+            | RequestViewFields::ToolRequest { state, .. } => attributed(state),
+            RequestViewFields::ProviderQuestion { state, .. } => attributed(state),
+        }
+    }
+
+    #[must_use]
     pub const fn is_waiting(&self) -> bool {
         matches!(
             self.fields(),

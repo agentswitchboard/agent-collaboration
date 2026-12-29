@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE\nFROM approval_grant_leases\nWHERE approval_grant_lease_id=? AND erase_after_ms=?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7d18281ba9f3b2f2faa7f7e5f1591ceca41507a083e7756c1c81bb55150f1bd1"
+}

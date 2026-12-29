@@ -145,6 +145,22 @@ impl Raise {
         }
     }
 
+    /// Both legacy and current offers must bind a lease ending to exactly one single-use allow.
+    #[must_use]
+    pub fn unique_allow_once_option(&self) -> Option<&crate::OfferedOptionId> {
+        let options = match self {
+            Self::ProviderApproval { offer, .. } => offer.options(),
+            Self::ToolRequest { offer, .. } => offer.options(),
+            Self::ProviderQuestion { .. } => return None,
+        };
+        let mut eligible = options.as_slice().iter().filter(|option| {
+            option.effect == crate::OptionEffect::Allow
+                && matches!(option.lasts, crate::OptionLifetime::ThisRequest {})
+        });
+        let first = eligible.next()?;
+        eligible.next().is_none().then_some(&first.id)
+    }
+
     pub fn contents_digest(&self) -> Result<RequestContentsDigest, ApprovalDigestError> {
         RequestContentsDigest::from_wire(self)
     }

@@ -33,6 +33,12 @@ mod approval_crash_cuts;
 #[cfg(test)]
 mod approval_decision_log_cases;
 #[cfg(test)]
+mod approval_lease_cost;
+#[cfg(test)]
+mod approval_lease_history;
+#[cfg(test)]
+mod approval_lease_upgrade;
+#[cfg(test)]
 mod approval_retention_boundary;
 #[cfg(test)]
 mod approval_store_atomicity;

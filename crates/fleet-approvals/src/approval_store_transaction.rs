@@ -23,6 +23,14 @@ pub enum ApprovalEnrollmentStanding {
 /// The host lends the already applying transaction and retains commit and rollback.
 /// Its enrollment lookup delegates to the machine-login owner in that transaction.
 pub trait ApprovalStoreTransaction: OrganizationTransaction + Send {
+    fn approval_grantor_standing(
+        &mut self,
+        _workspace: &workspace_ids::WorkspaceId,
+        _person: &PersonId,
+    ) -> impl Future<Output = Result<Option<crate::LeaseStanding>, StoreFailure>> + Send {
+        async { Err(StoreFailure::Unavailable) }
+    }
+
     fn read_approval_statement(
         &mut self,
         statement: Statement,

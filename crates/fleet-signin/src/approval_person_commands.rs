@@ -92,8 +92,25 @@ named_record! {
     }
 }
 
+pub type ApprovalLeaseListRequest = central_link_protocol::person_link_rpc::ListApprovalLeases;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "operation", content = "request", rename_all = "camelCase")]
+pub enum ApprovalLeaseOperation {
+    Grant(approval_request_protocol::GrantApprovalLeaseRequest),
+    Revoke(approval_request_protocol::RevokeApprovalLeaseRequest),
+    List(ApprovalLeaseListRequest),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalLeaseCommand {
+    pub organization: OrganizationId,
+    pub operation: ApprovalLeaseOperation,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApprovalPersonOperation {
+    Lease(ApprovalLeaseCommand),
     List(ApprovalListRequest),
     Read(ApprovalReadRequest),
     Decide(ApprovalDecideRequest),
@@ -103,10 +120,32 @@ impl ApprovalPersonOperation {
     #[must_use]
     pub const fn organization(&self) -> &OrganizationId {
         match self {
+            Self::Lease(request) => &request.organization,
             Self::List(request) => &request.organization,
             Self::Read(request) => &request.organization,
             Self::Decide(request) => &request.organization,
         }
+    }
+}
+
+impl ApprovalLeaseCommand {
+    #[must_use]
+    pub const fn operation_id(&self) -> Option<&RequestId> {
+        match &self.operation {
+            ApprovalLeaseOperation::Grant(request) => Some(&request.operation_id),
+            ApprovalLeaseOperation::Revoke(request) => Some(&request.operation_id),
+            ApprovalLeaseOperation::List(_) => None,
+        }
+    }
+
+    pub fn intent_digest(&self) -> Result<String, PersonRequestRefusal> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha512};
+
+        let intent = serde_json::to_value(("approvalLease", &self.organization, &self.operation))
+            .map_err(|_| PersonRequestRefusal::OperationBody)?;
+        let canonical = canonical_json(&intent).map_err(|_| PersonRequestRefusal::OperationBody)?;
+        Ok(URL_SAFE_NO_PAD.encode(Sha512::digest(canonical.as_bytes())))
     }
 }
 

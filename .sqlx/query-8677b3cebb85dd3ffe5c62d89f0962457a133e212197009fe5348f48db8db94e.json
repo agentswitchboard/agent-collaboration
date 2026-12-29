@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT central_session_id\nFROM actor_machine_sessions s\nWHERE s.central_session_id=? AND s.workspace_id=? AND s.session_kind='ordinary'\nAND s.session_state='active' AND NOT EXISTS(SELECT 1\nFROM actor_delegates d\nWHERE d.delegate_session_id=s.central_session_id)\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "central_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8677b3cebb85dd3ffe5c62d89f0962457a133e212197009fe5348f48db8db94e"
+}

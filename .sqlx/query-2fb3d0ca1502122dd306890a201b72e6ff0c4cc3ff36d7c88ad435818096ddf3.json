@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE\nFROM approval_grant_lease_activations\nWHERE activation_id IN\n(SELECT activation_id\nFROM approval_grant_lease_activations\nWHERE approval_grant_lease_id=?\nLIMIT 64)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2fb3d0ca1502122dd306890a201b72e6ff0c4cc3ff36d7c88ad435818096ddf3"
+}

@@ -127,6 +127,12 @@ workspace_identifiers!(
     /// One approval request raised by a Router.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ApprovalRequestId,
+    /// One non-renewable provider approval grant.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    ApprovalGrantLeaseId,
+    /// One grant countdown on a particular Router run.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    ApprovalGrantLeaseActivationId,
     /// The never-reused Central identity of one provider session incarnation.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     CentralSessionId,

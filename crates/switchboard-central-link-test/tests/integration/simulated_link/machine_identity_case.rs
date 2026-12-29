@@ -69,6 +69,7 @@ fn a_valid_token_for_another_enrolled_machine_never_admits_the_local_driver() {
                     machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
                     clock: driver_clock.clone(),
                     lease_source: Arc::new(SimulatedLeases {
+                        work_enrollment: None,
                         central: central.clone(),
                         clock: clock.clone(),
                         token,

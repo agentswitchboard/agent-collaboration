@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v6.rs"]
+mod below_six;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
@@ -50,8 +52,10 @@ impl MacVocabulary {
     pub const V1: Self = Self(1);
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
+    pub const V5: Self = Self(5);
+    pub const V6: Self = Self(6);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(5);
+    pub const CURRENT: Self = Self::V6;
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -120,6 +124,12 @@ pub(crate) fn adapt_for_reader<'a>(
         return Ok(Cow::Borrowed(frame));
     };
     let mut current = Cow::Borrowed(frame);
+    if vocabulary < MacVocabulary::V6
+        && let LinkFrame::Data(data) = frame
+        && let Some(adapted) = below_six::adapt_data_frame_below_6(data, vocabulary.number())?
+    {
+        return Ok(Cow::Owned(LinkFrame::Data(adapted)));
+    }
     if vocabulary < MacVocabulary::V3
         && let LinkFrame::Data(data) = frame
         && let Some(adapted) = below_three::adapt_data_frame_below_3(data, vocabulary.number())?

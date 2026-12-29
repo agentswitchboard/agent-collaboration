@@ -90,6 +90,13 @@ pub struct SelectedApprovalSocket {
 
 /// Select a physical socket once. Its send capability cannot route through a replacement.
 pub trait ApprovalDeliveryTransport: Send + Sync {
+    fn lease_runs(&self) -> Vec<ApprovalHolderTarget> {
+        Vec::new()
+    }
+
+    fn send_lease(&self, _call: central_link_protocol::MacCall) -> LinkCallCompletion {
+        Box::pin(async {})
+    }
     fn rounds_for(
         &self,
         address: &MacCallAddress,
@@ -140,6 +147,56 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
 
     /// Each host prints it. Required, because a host without it would lose the line silently.
     fn observe(&self, observation: fleet_contracts::CentralObservation);
+}
+
+pub(crate) struct LiveLeaseRuns(pub Arc<dyn ApprovalDeliveryTransport>);
+
+impl fleet_approvals::ApprovalRunCapabilities for LiveLeaseRuns {
+    fn eligible_runs(&self) -> Vec<fleet_approvals::ApprovalHolderScope> {
+        self.0
+            .lease_runs()
+            .into_iter()
+            .map(|target| fleet_approvals::ApprovalHolderScope {
+                organization_id: target.organization_id,
+                run: fleet_approvals::ApprovalRun {
+                    router_run: target.router_run,
+                    enrollment: fleet_approvals::ApprovalEnrollment {
+                        machine_id: target.machine_id,
+                        enrollment_id: target.enrollment_id,
+                    },
+                },
+            })
+            .collect()
+    }
+    fn supports_lease(&self, scope: &fleet_approvals::ApprovalHolderScope) -> bool {
+        self.eligible_runs().contains(scope)
+    }
+}
+
+pub(crate) fn lease_call(
+    delivery: fleet_approvals::ApprovalLeaseDelivery,
+) -> central_link_protocol::MacCall {
+    use fleet_approvals::ApprovalLeaseDelivery;
+    let target = |scope: fleet_approvals::ApprovalHolderScope| ApprovalHolderTarget {
+        organization_id: scope.organization_id,
+        machine_id: scope.run.enrollment.machine_id,
+        enrollment_id: scope.run.enrollment.enrollment_id,
+        router_run: scope.run.router_run,
+    };
+    match delivery {
+        ApprovalLeaseDelivery::Activate(scope, body) => {
+            central_link_protocol::MacCall::ActivateApprovalLease(Envelope {
+                target: target(scope),
+                body,
+            })
+        }
+        ApprovalLeaseDelivery::Clear(scope, body) => {
+            central_link_protocol::MacCall::ClearApprovalLease(Envelope {
+                target: target(scope),
+                body,
+            })
+        }
+    }
 }
 
 pub(crate) struct ApprovalDelivery<Transactions> {
@@ -201,11 +258,20 @@ where
             let run = match (&command, registered_run) {
                 (HolderCommand::Register, None) => claimed_run,
                 (_, Some(bound)) if *bound == claimed_run => bound.clone(),
-                (HolderCommand::Register | HolderCommand::Raise(_) | HolderCommand::Stop(_), _) => {
+                (
+                    HolderCommand::Register
+                    | HolderCommand::Raise(_)
+                    | HolderCommand::Stop(_)
+                    | HolderCommand::Ack(_)
+                    | HolderCommand::Expire(_),
+                    _,
+                ) => {
                     let reply = match command {
                         HolderCommand::Register => {
                             HolderReply::Register(RegisterRunReply::RunNotRegistered {})
                         }
+                        HolderCommand::Ack(_) => HolderReply::Ack(approval_request_protocol::ActivateApprovalLeaseAckReply::AuthorityRefused { refusal: RunRefusal::RunNotRegistered {} }),
+                        HolderCommand::Expire(_) => HolderReply::Expire(approval_request_protocol::ExpireApprovalLeaseReply::WrongRun {}),
                         HolderCommand::Raise(_) => {
                             HolderReply::Raise(RaiseReply::AuthorityRefused {
                                 refusal: RunRefusal::RunNotRegistered {},
@@ -229,7 +295,12 @@ where
             };
             let applied = self
                 .application
-                .apply_holder(machine.clone(), run.clone(), command)
+                .apply_holder_on(
+                    machine.clone(),
+                    run.clone(),
+                    command,
+                    Some(LiveLeaseRuns(self.transport.clone())),
+                )
                 .await;
             match applied {
                 Ok(HolderApplied::Answer {

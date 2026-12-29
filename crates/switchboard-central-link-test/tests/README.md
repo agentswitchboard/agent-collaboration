@@ -1,5 +1,7 @@
 # Native Central link integration
 
+The Turmoil lease case in `integration/simulated_link/mac_calls.rs` observes acknowledgement, clear and expiry frames from the Router approval bridge on its registered run.
+
 The integration target uses Central’s public fixture and the Mac driver’s loopback constructor to prove Welcome, on-socket renewal, expiry, revocation, and replacement against the real Tokio server.
 
 The custody journey joins the real admitted driver to in-process Tokio Central and a real Mac SQLite store on one manual clock.

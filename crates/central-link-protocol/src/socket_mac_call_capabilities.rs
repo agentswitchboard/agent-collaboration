@@ -158,6 +158,10 @@ impl SocketMacCallState {
     /// The generic, fixture or probe route cannot bypass capability admission.
     pub fn check_request(&self, request: &MacCall) -> Result<(), MacCallSkip> {
         match request {
+            MacCall::ActivateApprovalLease(_) => {
+                self.check_kind(MacCallKind::ActivateApprovalLease)
+            }
+            MacCall::ClearApprovalLease(_) => self.check_kind(MacCallKind::ClearApprovalLease),
             MacCall::DeliverEnding(_) => self.check_kind(MacCallKind::DeliverEnding),
             MacCall::ApprovalNotice(_) => self.check_kind(MacCallKind::ApprovalNotice),
             MacCall::StartScheduleRun(_) => self.check_kind(MacCallKind::StartScheduleRun),

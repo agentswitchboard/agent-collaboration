@@ -25,7 +25,9 @@ impl MacCall {
             | Self::StagePromptPart(_)
             | Self::ReadPromptPart(_)
             | Self::DeliverRemotePromptOutcome(_) => true,
-            Self::DeliverEnding(_)
+            Self::ActivateApprovalLease(_)
+            | Self::ClearApprovalLease(_)
+            | Self::DeliverEnding(_)
             | Self::ApprovalNotice(_)
             | Self::StartScheduleRun(_)
             | Self::SessionAdmissionApproved(_) => false,

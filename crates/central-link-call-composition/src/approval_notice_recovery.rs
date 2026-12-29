@@ -367,12 +367,15 @@ where
                 match state
                     .delivery
                     .application
-                    .apply_holder(
+                    .apply_holder_on(
                         state.machine.clone(),
                         state.run.clone(),
                         HolderCommand::Recover {
                             after: state.cursor.take(),
                         },
+                        Some(crate::approval_delivery::LiveLeaseRuns(
+                            state.delivery.transport.clone(),
+                        )),
                     )
                     .await
                 {
@@ -385,6 +388,13 @@ where
                             .delivery
                             .reclaim_settled(offers.settled_mac_calls)
                             .await;
+                        for lease in offers.leases {
+                            state
+                                .delivery
+                                .transport
+                                .send_lease(crate::approval_delivery::lease_call(lease))
+                                .await;
+                        }
                         state.page.extend(offers.endings);
                         state.cursor = next;
                         if state.cursor.is_none() {
@@ -404,6 +414,8 @@ where
                     Ok(HolderApplied::Answer {
                         reply:
                             HolderReply::Register(_)
+                            | HolderReply::Ack(_)
+                            | HolderReply::Expire(_)
                             | HolderReply::Raise(_)
                             | HolderReply::Stop(_)
                             | HolderReply::DeliveryAnswer,

@@ -49,6 +49,12 @@ where
 
     async fn offer_live(&self, offers: CommittedApprovalEffects) {
         self.reclaim_settled(offers.settled_mac_calls).await;
+        stream::iter(offers.leases)
+            .for_each_concurrent(8, |lease| {
+                self.transport
+                    .send_lease(crate::approval_delivery::lease_call(lease))
+            })
+            .await;
         let mut live_items: Vec<(Arc<SocketApprovalRounds>, Offer)> = Vec::new();
         let items = offers
             .endings

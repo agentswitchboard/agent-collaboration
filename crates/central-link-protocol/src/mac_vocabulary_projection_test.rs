@@ -12,9 +12,10 @@ use crate::{
     CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, MacCall, ReceiptResult,
     ReplyPayload, RequestStatusAnswer, TimeLeft, TokenRenewalResult, TypedCallResult,
     approval_rpc::{
-        ApprovalNoticeRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
-        ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
-        ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
+        ActivateApprovalLeaseAckRpc, ActivateApprovalLeaseRpc, ApprovalNoticeRpc,
+        ClearApprovalLeaseRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
+        ExpireApprovalLeaseRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
+        RaiseApprovalRpc, ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
@@ -139,6 +140,17 @@ pub(super) enum MacCentralCallReply {
             <ReportRemotePromptOutcomeRpc as Rpc>::Target,
             <ReportRemotePromptOutcomeRpc as Rpc>::Reply,
         >,
+    ),
+    #[serde(rename = "activateApprovalLeaseAck")]
+    ActivateApprovalLeaseAck(
+        Envelope<
+            <ActivateApprovalLeaseAckRpc as Rpc>::Target,
+            <ActivateApprovalLeaseAckRpc as Rpc>::Reply,
+        >,
+    ),
+    #[serde(rename = "expireApprovalLease")]
+    ExpireApprovalLease(
+        Envelope<<ExpireApprovalLeaseRpc as Rpc>::Target, <ExpireApprovalLeaseRpc as Rpc>::Reply>,
     ),
     #[serde(rename = "registerRun")]
     RegisterRun(Envelope<<RegisterRunRpc as Rpc>::Target, <RegisterRunRpc as Rpc>::Reply>),
@@ -287,6 +299,17 @@ pub(super) enum MacProductionCall {
             <DeliverRemotePromptOutcomeRpc as Rpc>::Request,
         >,
     ),
+    #[serde(rename = "activateApprovalLease")]
+    ActivateApprovalLease(
+        Envelope<
+            <ActivateApprovalLeaseRpc as Rpc>::Target,
+            <ActivateApprovalLeaseRpc as Rpc>::Request,
+        >,
+    ),
+    #[serde(rename = "clearApprovalLease")]
+    ClearApprovalLease(
+        Envelope<<ClearApprovalLeaseRpc as Rpc>::Target, <ClearApprovalLeaseRpc as Rpc>::Request>,
+    ),
     #[serde(rename = "deliverEnding")]
     DeliverEnding(Envelope<<DeliverEndingRpc as Rpc>::Target, <DeliverEndingRpc as Rpc>::Request>),
     #[serde(rename = "approvalNotice")]
@@ -410,6 +433,12 @@ fn project_data_frame_exhaustive(frame: DataFrame) -> Option<MacToRouterFrame> {
 
 fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacCentralCallReply> {
     match reply {
+        CentralCallReply::ActivateApprovalLeaseAck(e) => {
+            Some(MacCentralCallReply::ActivateApprovalLeaseAck(e))
+        }
+        CentralCallReply::ExpireApprovalLease(e) => {
+            Some(MacCentralCallReply::ExpireApprovalLease(e))
+        }
         CentralCallReply::RegisterRun(e) => Some(MacCentralCallReply::RegisterRun(e)),
         CentralCallReply::Raise(e) => Some(MacCentralCallReply::Raise(e)),
         CentralCallReply::Stop(e) => Some(MacCentralCallReply::Stop(e)),
@@ -487,6 +516,9 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         | CentralCallReply::EngineRepair(_)
         | CentralCallReply::ListOrganizationMachines(_)
         | CentralCallReply::SetMachineWorkspaceAllowance(_)
+        | CentralCallReply::GrantApprovalLease(_)
+        | CentralCallReply::RevokeApprovalLease(_)
+        | CentralCallReply::ListApprovalLeases(_)
         | CentralCallReply::ListPersonApprovals(_)
         | CentralCallReply::ReadPersonApproval(_)
         | CentralCallReply::DecidePersonApproval(_)
@@ -511,6 +543,8 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
 
 fn project_mac_call_exhaustive(call: MacCall) -> Option<MacProductionCall> {
     match call {
+        MacCall::ActivateApprovalLease(e) => Some(MacProductionCall::ActivateApprovalLease(e)),
+        MacCall::ClearApprovalLease(e) => Some(MacProductionCall::ClearApprovalLease(e)),
         MacCall::DeliverEnding(e) => Some(MacProductionCall::DeliverEnding(e)),
         MacCall::ApprovalNotice(e) => Some(MacProductionCall::ApprovalNotice(e)),
         MacCall::StartScheduleRun(e) => Some(MacProductionCall::StartScheduleRun(e)),

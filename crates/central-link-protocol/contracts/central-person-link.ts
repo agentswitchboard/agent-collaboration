@@ -54,7 +54,50 @@ export type ApprovalDescription = string;
 
 export type ApprovalDigestError = "serialization" | "nonInteger";
 
+/**  One non-renewable provider approval grant. */
+export type ApprovalGrantLeaseId = string;
+
 export type ApprovalInvalidReason = { kind: "invalidAnswer"; reason: InvalidAnswer } | { kind: "invalidApprovalEnding"; reason: InvalidApprovalEnding };
+
+export type ApprovalLeaseDurationPreset = "1h" | "8h" | "24h";
+
+export type ApprovalLeaseEndedReason = "hardExpiry" | "routerExpired" | "revokedByPerson" | "authorityStandingChanged" | "targetSessionEnded" | "routerRunRetired";
+
+export type ApprovalLeaseState = "pendingActivation" | "active" | "expired" | "revoked" | "targetEnded";
+
+export type ApprovalLeaseTarget = { kind: "topSession"; workspaceId: WorkspaceId; sessionId: CentralSessionId } | { kind: "workspaceRoot"; workspaceId: WorkspaceId };
+
+export type ApprovalLeaseTargetKind = "topSession" | "workspaceRoot";
+
+export type ApprovalLeaseView = ApprovalLeaseView_Serialize | ApprovalLeaseView_Deserialize;
+
+export type ApprovalLeaseView_Deserialize = {
+	approvalGrantLeaseId: ApprovalGrantLeaseId,
+	workspaceId: WorkspaceId,
+	target: ApprovalLeaseTarget,
+	issuerPersonId: PersonId,
+	durationPreset: ApprovalLeaseDurationPreset,
+	grantedAt: string,
+	hardExpiresAt: string,
+	state: ApprovalLeaseState,
+	endedAt?: string | null,
+	endedReason?: ApprovalLeaseEndedReason | null,
+	armedRunCount: number,
+};
+
+export type ApprovalLeaseView_Serialize = {
+	approvalGrantLeaseId: ApprovalGrantLeaseId,
+	workspaceId: WorkspaceId,
+	target: ApprovalLeaseTarget,
+	issuerPersonId: PersonId,
+	durationPreset: ApprovalLeaseDurationPreset,
+	grantedAt: string,
+	hardExpiresAt: string,
+	state: ApprovalLeaseState,
+	endedAt: string | null,
+	endedReason: ApprovalLeaseEndedReason | null,
+	armedRunCount: number,
+};
 
 export type ApprovalListFilter = "waiting" | "all";
 
@@ -302,7 +345,7 @@ export type DecidePersonApproval = {
 	answer: Answer,
 };
 
-export type DecidedBy = { kind: "person"; personId: string } | { kind: "session"; session: CentralSessionId };
+export type DecidedBy = { kind: "person"; personId: string } | { kind: "session"; session: CentralSessionId } | { kind: "approvalLease"; approvalGrantLeaseId: ApprovalGrantLeaseId; issuerPersonId: string; targetKind: ApprovalLeaseTargetKind };
 
 export type Delivery = { kind: "owed" } | { kind: "receivedByHolder" } | { kind: "closedWithoutReceipt" };
 
@@ -352,6 +395,18 @@ export type FullAccessTargetText = string;
 export type GiverDecision<AcceptedAnswer> = {
 	by: DecidedBy,
 	answer: AcceptedAnswer,
+};
+
+export type GrantApprovalLeaseReply = GrantApprovalLeaseReply_Serialize | GrantApprovalLeaseReply_Deserialize;
+
+export type GrantApprovalLeaseReply_Deserialize = { kind: "granted"; lease: ApprovalLeaseView_Deserialize } | { kind: "activeLeaseExists"; existingLeaseId: ApprovalGrantLeaseId } | { kind: "targetNotEligible" } | { kind: "notPermitted" } | { kind: "operationConflict" };
+
+export type GrantApprovalLeaseReply_Serialize = { kind: "granted"; lease: ApprovalLeaseView_Serialize } | { kind: "activeLeaseExists"; existingLeaseId: ApprovalGrantLeaseId } | { kind: "targetNotEligible" } | { kind: "notPermitted" } | { kind: "operationConflict" };
+
+export type GrantApprovalLeaseRequest = {
+	target: ApprovalLeaseTarget,
+	durationPreset: ApprovalLeaseDurationPreset,
+	operationId: RequestId,
 };
 
 /**  A subject grant's ceiling: it only ever narrows. */
@@ -418,6 +473,28 @@ export type LinkCallRefusal = { kind: "unknownCall" } | { kind: "wrongTarget" } 
 { kind: "sessionProofNotAccepted" } |
 /**  Central rolled back or declined to apply the call. The link remains open. */
 { kind: "centralFault" };
+
+export type ListApprovalLeases = ListApprovalLeases_Serialize | ListApprovalLeases_Deserialize;
+
+export type ListApprovalLeasesReply = ListApprovalLeasesReply_Serialize | ListApprovalLeasesReply_Deserialize;
+
+export type ListApprovalLeasesReply_Deserialize = { kind: "page"; items: ApprovalLeaseView_Deserialize[]; next?: ApprovalGrantLeaseId | null };
+
+export type ListApprovalLeasesReply_Serialize = { kind: "page"; items: ApprovalLeaseView_Serialize[]; next: ApprovalGrantLeaseId | null };
+
+export type ListApprovalLeases_Deserialize = {
+	workspaceId?: WorkspaceId | null,
+	includeEnded: boolean,
+	cursor?: ApprovalGrantLeaseId | null,
+	limit: PersonApprovalPageLimit,
+};
+
+export type ListApprovalLeases_Serialize = {
+	workspaceId: WorkspaceId | null,
+	includeEnded: boolean,
+	cursor: ApprovalGrantLeaseId | null,
+	limit: PersonApprovalPageLimit,
+};
 
 /**
  *  `after`, `limit` and `stateFilter` may be omitted; an omitted limit is 100
@@ -1172,15 +1249,15 @@ export type PersonLinkReplyEnvelope_Deserialize = { kind: "centralCallReply"; co
 
 export type PersonLinkReplyEnvelope_Serialize = { kind: "centralCallReply"; correlationId: string; result: TypedCallResult_Serialize<PersonLinkReply_Serialize> };
 
-export type PersonLinkReply_Deserialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<OrganizationWorkspacePage_Deserialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspaceResult> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspaceResult> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysReply_Deserialize> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecordsResult_Deserialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<OrganizationMachinePage_Deserialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowanceResult_Deserialize> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollmentResult> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalReply_Deserialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ApprovalListReply_Deserialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ApprovalReadReply_Deserialize> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<ApprovalDecideReply> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipReply_Deserialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestReply_Deserialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<PersonBoardThreadPage_Deserialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<PersonBoardPostPage_Deserialize> } | { call: "postToThread"; envelope: PersonLinkBody<PersonPostToThreadReply> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<PersonInboxPage_Deserialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<PersonDirectNudgeReply> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonReply_Deserialize> };
+export type PersonLinkReply_Deserialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<OrganizationWorkspacePage_Deserialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspaceResult> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspaceResult> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysReply_Deserialize> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecordsResult_Deserialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<OrganizationMachinePage_Deserialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowanceResult_Deserialize> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollmentResult> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalReply_Deserialize> } | { call: "grantApprovalLease"; envelope: PersonLinkBody<GrantApprovalLeaseReply_Deserialize> } | { call: "revokeApprovalLease"; envelope: PersonLinkBody<RevokeApprovalLeaseReply_Deserialize> } | { call: "listApprovalLeases"; envelope: PersonLinkBody<ListApprovalLeasesReply_Deserialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ApprovalListReply_Deserialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ApprovalReadReply_Deserialize> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<ApprovalDecideReply> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipReply_Deserialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestReply_Deserialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<PersonBoardThreadPage_Deserialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<PersonBoardPostPage_Deserialize> } | { call: "postToThread"; envelope: PersonLinkBody<PersonPostToThreadReply> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<PersonInboxPage_Deserialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<PersonDirectNudgeReply> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonReply_Deserialize> };
 
-export type PersonLinkReply_Serialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<OrganizationWorkspacePage_Serialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspaceResult> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspaceResult> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysReply_Serialize> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecordsResult_Serialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<OrganizationMachinePage_Serialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowanceResult_Serialize> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollmentResult> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalReply_Serialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ApprovalListReply_Serialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ApprovalReadReply_Serialize> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<ApprovalDecideReply> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipReply_Serialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestReply_Serialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<PersonBoardThreadPage_Serialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<PersonBoardPostPage_Serialize> } | { call: "postToThread"; envelope: PersonLinkBody<PersonPostToThreadReply> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<PersonInboxPage_Serialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<PersonDirectNudgeReply> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonReply_Serialize> };
+export type PersonLinkReply_Serialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<OrganizationWorkspacePage_Serialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspaceResult> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspaceResult> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysReply_Serialize> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecordsResult_Serialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<OrganizationMachinePage_Serialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowanceResult_Serialize> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollmentResult> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalReply_Serialize> } | { call: "grantApprovalLease"; envelope: PersonLinkBody<GrantApprovalLeaseReply_Serialize> } | { call: "revokeApprovalLease"; envelope: PersonLinkBody<RevokeApprovalLeaseReply_Serialize> } | { call: "listApprovalLeases"; envelope: PersonLinkBody<ListApprovalLeasesReply_Serialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ApprovalListReply_Serialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ApprovalReadReply_Serialize> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<ApprovalDecideReply> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipReply_Serialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestReply_Serialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<PersonBoardThreadPage_Serialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<PersonBoardPostPage_Serialize> } | { call: "postToThread"; envelope: PersonLinkBody<PersonPostToThreadReply> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<PersonInboxPage_Serialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<PersonDirectNudgeReply> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonReply_Serialize> };
 
 export type PersonLinkRequest = PersonLinkRequest_Serialize | PersonLinkRequest_Deserialize;
 
-export type PersonLinkRequest_Deserialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<ListOrganizationWorkspaces_Deserialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspace> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspace> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysRequest> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecords_Deserialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<ListOrganizationMachines_Deserialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowance> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollment> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalOp_Deserialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ListPersonApprovals_Deserialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ReadPersonApproval> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<DecidePersonApproval> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipRequest_Deserialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestOp_Deserialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<ListWorkspaceThreads_Deserialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<ListThreadPosts_Deserialize> } | { call: "postToThread"; envelope: PersonLinkBody<PostToThread> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<FetchPersonInbox_Deserialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<SendPersonDirectNudge> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonOp_Deserialize> };
+export type PersonLinkRequest_Deserialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<ListOrganizationWorkspaces_Deserialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspace> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspace> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysRequest> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecords_Deserialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<ListOrganizationMachines_Deserialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowance> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollment> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalOp_Deserialize> } | { call: "grantApprovalLease"; envelope: PersonLinkBody<GrantApprovalLeaseRequest> } | { call: "revokeApprovalLease"; envelope: PersonLinkBody<RevokeApprovalLeaseRequest> } | { call: "listApprovalLeases"; envelope: PersonLinkBody<ListApprovalLeases_Deserialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ListPersonApprovals_Deserialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ReadPersonApproval> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<DecidePersonApproval> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipRequest_Deserialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestOp_Deserialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<ListWorkspaceThreads_Deserialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<ListThreadPosts_Deserialize> } | { call: "postToThread"; envelope: PersonLinkBody<PostToThread> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<FetchPersonInbox_Deserialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<SendPersonDirectNudge> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonOp_Deserialize> };
 
-export type PersonLinkRequest_Serialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<ListOrganizationWorkspaces_Serialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspace> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspace> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysRequest> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecords_Serialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<ListOrganizationMachines_Serialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowance> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollment> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalOp_Serialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ListPersonApprovals_Serialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ReadPersonApproval> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<DecidePersonApproval> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipRequest_Serialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestOp_Serialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<ListWorkspaceThreads_Serialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<ListThreadPosts_Serialize> } | { call: "postToThread"; envelope: PersonLinkBody<PostToThread> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<FetchPersonInbox_Serialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<SendPersonDirectNudge> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonOp_Serialize> };
+export type PersonLinkRequest_Serialize = { call: "listOrganizationWorkspaces"; envelope: PersonLinkBody<ListOrganizationWorkspaces_Serialize> } | { call: "createOrganizationWorkspace"; envelope: PersonLinkBody<CreateOrganizationWorkspace> } | { call: "lookupOrganizationWorkspace"; envelope: PersonLinkBody<LookupOrganizationWorkspace> } | { call: "organizationTicketSigningKeys"; envelope: PersonLinkBody<OrganizationTicketSigningKeysRequest> } | { call: "readOrganizationChangeRecords"; envelope: PersonLinkBody<ReadOrganizationChangeRecords_Serialize> } | { call: "listOrganizationMachines"; envelope: PersonLinkBody<ListOrganizationMachines_Serialize> } | { call: "setMachineWorkspaceAllowance"; envelope: PersonLinkBody<SetMachineWorkspaceAllowance> } | { call: "revokeOrganizationMachineEnrollment"; envelope: PersonLinkBody<RevokeOrganizationMachineEnrollment> } | { call: "personSessionApproval"; envelope: PersonLinkBody<PersonSessionApprovalOp_Serialize> } | { call: "grantApprovalLease"; envelope: PersonLinkBody<GrantApprovalLeaseRequest> } | { call: "revokeApprovalLease"; envelope: PersonLinkBody<RevokeApprovalLeaseRequest> } | { call: "listApprovalLeases"; envelope: PersonLinkBody<ListApprovalLeases_Serialize> } | { call: "listPersonApprovals"; envelope: PersonLinkBody<ListPersonApprovals_Serialize> } | { call: "readPersonApproval"; envelope: PersonLinkBody<ReadPersonApproval> } | { call: "decidePersonApproval"; envelope: PersonLinkBody<DecidePersonApproval> } | { call: "workspaceMembership"; envelope: PersonLinkBody<WorkspaceMembershipRequest_Serialize> } | { call: "workspaceJoinRequest"; envelope: PersonLinkBody<WorkspaceJoinRequestOp_Serialize> } | { call: "listWorkspaceThreads"; envelope: PersonLinkBody<ListWorkspaceThreads_Serialize> } | { call: "listThreadPosts"; envelope: PersonLinkBody<ListThreadPosts_Serialize> } | { call: "postToThread"; envelope: PersonLinkBody<PostToThread> } | { call: "fetchPersonInbox"; envelope: PersonLinkBody<FetchPersonInbox_Serialize> } | { call: "sendPersonDirectNudge"; envelope: PersonLinkBody<SendPersonDirectNudge> } | { call: "mcpPerson"; envelope: PersonLinkBody<McpPersonOp_Serialize> };
 
 export type PersonMachinePageLimit = number;
 
@@ -1488,6 +1565,17 @@ export type RequestedToolRule = {
 export type ResourceName = string;
 
 export type RetainedOptionStorage = "agentSettingsFile" | "agentRulesFile";
+
+export type RevokeApprovalLeaseReply = RevokeApprovalLeaseReply_Serialize | RevokeApprovalLeaseReply_Deserialize;
+
+export type RevokeApprovalLeaseReply_Deserialize = { kind: "revoked"; lease: ApprovalLeaseView_Deserialize } | { kind: "alreadyEnded"; lease: ApprovalLeaseView_Deserialize } | { kind: "notVisible" } | { kind: "notPermitted" } | { kind: "operationConflict" };
+
+export type RevokeApprovalLeaseReply_Serialize = { kind: "revoked"; lease: ApprovalLeaseView_Serialize } | { kind: "alreadyEnded"; lease: ApprovalLeaseView_Serialize } | { kind: "notVisible" } | { kind: "notPermitted" } | { kind: "operationConflict" };
+
+export type RevokeApprovalLeaseRequest = {
+	approvalGrantLeaseId: ApprovalGrantLeaseId,
+	operationId: RequestId,
+};
 
 /**  The UUIDv7 operation id is recorded as the revocation's proof request. */
 export type RevokeOrganizationMachineEnrollment = {

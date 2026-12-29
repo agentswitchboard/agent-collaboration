@@ -92,6 +92,7 @@ impl NativeApprovalStoreFixture {
             clock: StoreClock(AtomicI64::new(attachment.clock_millis)),
             ids: AtomicU64::new(attachment.next_id),
             clock_ids: std::sync::atomic::AtomicBool::new(false),
+            vm_steps: None,
             owns_workspace: false,
             armed_crash_cut: std::sync::Mutex::new(None),
         }
@@ -115,6 +116,7 @@ impl NativeApprovalStoreFixture {
             clock: StoreClock(AtomicI64::new(attachment.clock_millis)),
             ids: AtomicU64::new(attachment.next_id),
             clock_ids: std::sync::atomic::AtomicBool::new(self.clock_ids.load(Ordering::Relaxed)),
+            vm_steps: None,
             owns_workspace: true,
             armed_crash_cut: std::sync::Mutex::new(None),
         }

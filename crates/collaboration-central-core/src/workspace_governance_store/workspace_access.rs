@@ -123,8 +123,65 @@ pub(crate) async fn active_generation_granting(
     person: &PersonId,
     permission: WorkspacePermission,
 ) -> Result<Option<MembershipGeneration>, StoreFailure> {
-    Ok(read_membership(host, organization, workspace, person)
-        .await?
-        .filter(|row| row.is_active() && row.role.permissions().contains(permission))
-        .map(|row| row.generation))
+    Ok(granting_generation(
+        read_membership(host, organization, workspace, person).await?,
+        permission,
+    ))
+}
+
+fn granting_generation(
+    row: Option<super::membership_store::MemberRow>,
+    permission: WorkspacePermission,
+) -> Option<MembershipGeneration> {
+    row.filter(|row| row.is_active() && row.role.permissions().contains(permission))
+        .map(|row| row.generation)
+}
+
+pub struct CentralApprovalGrantor;
+
+impl<T: fleet_approvals::ApprovalStoreTransaction> fleet_approvals::ApprovalGrantorStanding<T>
+    for CentralApprovalGrantor
+{
+    async fn standing(
+        &self,
+        loan: &mut T,
+        workspace: &WorkspaceId,
+        person: &PersonId,
+    ) -> Result<Option<fleet_approvals::LeaseStanding>, StoreFailure> {
+        use super::membership_store::{decode_membership, membership_lookup};
+        use fleet_signin::{
+            authorization_floor_store as floors,
+            person_proof::{OrganizationFloorState, PersonFloorState},
+        };
+        let org = loan.organization_id().clone();
+        let rows = loan
+            .read_approval_statement(membership_lookup(org.as_str(), workspace, person))
+            .await?;
+        let Some(membership) = granting_generation(
+            decode_membership(&rows)?,
+            WorkspacePermission::ApproveToolCalls,
+        ) else {
+            return Ok(None);
+        };
+        let org_rows = loan
+            .read_approval_statement(floors::organization_floor_statement(org.as_str()))
+            .await?;
+        let person_rows = loan
+            .read_approval_statement(floors::person_floor_statement(
+                org.as_str(),
+                person.as_str(),
+            ))
+            .await?;
+        let organization = floors::decode_organization_floor(&org_rows, org.as_str())?;
+        let individual = floors::decode_person_floor(&person_rows, org.as_str(), person.as_str())?;
+        Ok(organization.zip(individual).and_then(|(org, individual)| {
+            (org.state == OrganizationFloorState::Active
+                && individual.state == PersonFloorState::Active)
+                .then_some(fleet_approvals::LeaseStanding {
+                    organization: org.revision,
+                    person: individual.revision,
+                    membership,
+                })
+        }))
+    }
 }

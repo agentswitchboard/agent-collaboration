@@ -18,8 +18,17 @@ use crate::{
     },
 };
 
+#[path = "approval_lease_activations.rs"]
+mod activations;
 #[path = "approval_store_destination_commands.rs"]
 mod destination_commands;
+#[path = "approval_lease_commands.rs"]
+mod lease_commands;
+#[path = "approval_lease_queries.rs"]
+mod lease_queries;
+#[path = "approval_lease_store.rs"]
+mod leases;
+pub use lease_commands::LeaseAnswer;
 #[path = "approval_store_erasure.rs"]
 mod erasure;
 #[path = "approval_store_fixture_destinations.rs"]
@@ -46,6 +55,7 @@ mod person_commands;
 mod person_decide;
 pub use person_application::{
     PersonApprovalStoreOutput, PersonApprovalStoreReply, apply_person_command,
+    apply_person_with_capabilities,
 };
 #[path = "approval_store_run_commands.rs"]
 mod run_commands;
@@ -100,6 +110,8 @@ pub struct ApprovalApplyingStore<'loan, Transaction, Sessions> {
     sessions: &'loan Sessions,
     clock: &'loan dyn Clock,
     row_ids: &'loan mut dyn IdSource,
+    lease_deliveries: Vec<crate::ApprovalLeaseDelivery>,
+    capabilities: Option<&'loan dyn crate::ApprovalRunCapabilities>,
     holder_offers: Vec<CommittedApprovalOffer>,
     notice_offers: Vec<CommittedApprovalNotice>,
     settled_mac_calls: Vec<crate::SettledApprovalMacCall>,
@@ -122,14 +134,26 @@ where
             sessions,
             clock,
             row_ids,
+            lease_deliveries: Vec::new(),
+            capabilities: None,
             holder_offers: Vec::new(),
             notice_offers: Vec::new(),
             settled_mac_calls: Vec::new(),
         }
     }
 
+    #[must_use]
+    pub fn with_lease_capabilities(
+        mut self,
+        capabilities: &'loan dyn crate::ApprovalRunCapabilities,
+    ) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
     pub fn finish_effects(self) -> PendingApprovalEffects {
         self.commit.pending_effects(CommittedApprovalEffects {
+            leases: self.lease_deliveries,
             endings: self.holder_offers,
             notices: self.notice_offers,
             settled_mac_calls: self.settled_mac_calls,

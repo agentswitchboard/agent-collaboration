@@ -48,6 +48,63 @@ fn approval_calls() -> [String; 3] {
     ]
 }
 
+#[test]
+fn approval_lease_management_is_web_only_and_organization_bound() {
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let web = attachment(PersonClientType::Web);
+    let cli = attachment(PersonClientType::Cli);
+    let mut pinned = serde_json::to_value(attachment(PersonClientType::TuiGateway)).unwrap();
+    pinned["targetMachineId"] = json!("019f0000-0000-7000-8000-00000000e002");
+    let gateway = serde_json::from_value(pinned).unwrap();
+    let workspace = "019f0000-0000-7000-8000-00000000f007";
+    let operation = "019f0000-0000-7000-8000-00000000f008";
+    let lease = "019f0000-0000-7000-8000-00000000f009";
+    for text in [
+        call(
+            15,
+            "grantApprovalLease",
+            json!({"target":{"kind":"workspaceRoot","workspaceId":workspace},"durationPreset":"1h","operationId":operation}),
+        ),
+        call(
+            16,
+            "revokeApprovalLease",
+            json!({"approvalGrantLeaseId":lease,"operationId":operation}),
+        ),
+        call(
+            17,
+            "listApprovalLeases",
+            json!({"workspaceId":workspace,"includeEnded":false,"cursor":null,"limit":10}),
+        ),
+    ] {
+        assert!(matches!(
+            dispatch(&web, &text),
+            PersonFrame::Approval {
+                operation: fleet_signin::approval_person_commands::ApprovalPersonOperation::Lease(
+                    _
+                ),
+                ..
+            }
+        ));
+        for (connection, frame, expected) in [
+            (&cli, text.clone(), LinkCallRefusal::NotPermitted),
+            (&gateway, text.clone(), LinkCallRefusal::NotPermitted),
+            (
+                &web,
+                text.replace(ORGANIZATION, workspace),
+                LinkCallRefusal::WrongTarget,
+            ),
+        ] {
+            let PersonFrame::Reply(reply) = dispatch(connection, &frame) else {
+                panic!("expected refusal")
+            };
+            assert!(
+                matches!(reply.as_slice(), [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                if matches!(result.as_ref(), TypedCallResult::Refused { reason } if reason == &expected))
+            );
+        }
+    }
+}
+
 fn admin_call() -> String {
     call(
         3,

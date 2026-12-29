@@ -42,6 +42,9 @@ const CUT_ENV: &str = "APPROVAL_CRASH_CUT";
 /// The V3 write families, each applied through the real applying service.
 #[derive(Clone, Copy, Debug)]
 enum CrashFamily {
+    GrantLease,
+    LeaseDecision,
+    RevokeLease,
     Raise,
     Decide,
     Deadline,
@@ -79,6 +82,36 @@ impl CrashFamily {
         let (fixture, holder, requester) = fixture_with_owner().await;
         let waiting = provider(&key(&holder.run, 1), &requester, "Crash cut");
         match self {
+            Self::GrantLease | Self::LeaseDecision | Self::RevokeLease => {
+                super::approval_atomicity_person::person_attachment(&fixture, &holder).await;
+                super::approval_lease_upgrade::allow_run(&fixture).await;
+                if !matches!(self, Self::GrantLease) {
+                    Self::GrantLease.apply_lease(&fixture).await.reply.unwrap();
+                }
+                if matches!(self, Self::LeaseDecision) {
+                    let lease_id = only_lease(&fixture).await;
+                    let run = super::approval_lease_upgrade::LiveRun(holder.clone());
+                    let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
+                    let (applied, _) = fixture
+                        .apply_on_loan(None, async |loan, commit, ids| {
+                            let mut store = fleet_approvals::ApprovalApplyingStore::new(
+                                &commit,
+                                loan,
+                                &super::native_approval_store::StoredSessionFacts,
+                                &fixture.clock,
+                                ids,
+                            )
+                            .with_lease_capabilities(&run);
+                            store.acknowledge_lease(&admission, lease_id).await
+                        })
+                        .await;
+                    let (proof, pending) = applied.unwrap();
+                    assert_eq!(
+                        pending.take_fixture_reply(&proof).unwrap(),
+                        approval_request_protocol::ActivateApprovalLeaseAckReply::Armed {}
+                    );
+                }
+            }
             Self::Raise | Self::StopMarker => {}
             Self::Decide | Self::Deadline => {
                 let (raised, _) = raise_and_commit(&fixture, &holder, &waiting).await;
@@ -116,6 +149,9 @@ impl CrashFamily {
         let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
         let waiting = provider(&key(&holder.run, 1), &requester, "Crash cut");
         match self {
+            Self::GrantLease | Self::LeaseDecision | Self::RevokeLease => {
+                self.apply_lease(fixture).await
+            }
             Self::Raise => applied(
                 fixture
                     .apply(None, async |store| {
@@ -196,6 +232,109 @@ impl CrashFamily {
                     })
                     .await,
             ),
+        }
+    }
+}
+
+async fn only_lease(fixture: &NativeApprovalStoreFixture) -> workspace_ids::ApprovalGrantLeaseId {
+    let ids = fixture
+        .inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases")
+        .await;
+    let [id] = ids.as_slice() else {
+        panic!("expected one grant")
+    };
+    id.parse().unwrap()
+}
+
+impl CrashFamily {
+    async fn apply_lease(self, fixture: &NativeApprovalStoreFixture) -> Applied {
+        use super::native_approval_store::{FIXTURE_WORKSPACE, StoredSessionFacts};
+        use approval_request_protocol::{
+            ApprovalLeaseDurationPreset, ApprovalLeaseTarget, GrantApprovalLeaseRequest,
+            RevokeApprovalLeaseRequest,
+        };
+        use fleet_signin::approval_person_commands::{
+            ApprovalLeaseCommand, ApprovalLeaseOperation, ApprovalPersonOperation,
+        };
+        let (holder, requester) = owner();
+        let run = super::approval_lease_upgrade::LiveRun(holder.clone());
+        if matches!(self, Self::LeaseDecision) {
+            let request = provider(&key(&holder.run, 7), &requester, "Lease crash cut");
+            let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
+            let (result, evidence) = fixture
+                .apply_on_loan(None, async |loan, commit, ids| {
+                    let mut store = fleet_approvals::ApprovalApplyingStore::new(
+                        &commit,
+                        loan,
+                        &StoredSessionFacts,
+                        &fixture.clock,
+                        ids,
+                    )
+                    .with_lease_capabilities(&run);
+                    let reply = store
+                        .raise_from_holder(&admission, Box::new(request))
+                        .await?;
+                    Ok((reply, store.finish_effects()))
+                })
+                .await;
+            let writes = evidence.sql_writes.len();
+            return Applied {
+                writes,
+                reply: result.map(|(proof, (reply, effects))| {
+                    let offers = effects.release(&proof).unwrap();
+                    assert_eq!(offers.endings.len(), usize::from(writes > 0));
+                    format!("{:?}", reply.take_fixture_reply(&proof).unwrap())
+                }),
+            };
+        }
+        let web = super::approval_atomicity_person::socket_attachment(
+            fixture,
+            &holder,
+            "web",
+            &["approval:decide"],
+        );
+        let operation = if matches!(self, Self::GrantLease) {
+            ApprovalLeaseOperation::Grant(GrantApprovalLeaseRequest {
+                target: ApprovalLeaseTarget::WorkspaceRoot {
+                    workspace_id: FIXTURE_WORKSPACE.parse().unwrap(),
+                },
+                duration_preset: ApprovalLeaseDurationPreset::OneHour,
+                operation_id: super::fixtures::operation_id(611),
+            })
+        } else {
+            ApprovalLeaseOperation::Revoke(RevokeApprovalLeaseRequest {
+                approval_grant_lease_id: only_lease(fixture).await,
+                operation_id: super::fixtures::operation_id(612),
+            })
+        };
+        let command = ApprovalPersonOperation::Lease(ApprovalLeaseCommand {
+            organization: holder.organization_id,
+            operation,
+        });
+        let (result, evidence) = fixture
+            .apply_on_loan(None, async |loan, commit, ids| {
+                let admitted = fleet_signin::admit_person_link_approval(&web, command, loan)
+                    .await?
+                    .unwrap();
+                let applied = fleet_approvals::apply_person_with_capabilities(
+                    admitted,
+                    &commit,
+                    ids,
+                    Some(&run),
+                )
+                .await?
+                .unwrap();
+                Ok(applied.reply)
+            })
+            .await;
+        Applied {
+            writes: evidence.sql_writes.len(),
+            reply: result.map(|(proof, reply)| {
+                let fleet_approvals::PersonApprovalStoreReply::Lease(pending) = reply else {
+                    panic!("wrong lease receipt")
+                };
+                format!("{:?}", pending.take_fixture_reply(&proof).unwrap())
+            }),
         }
     }
 }
@@ -439,6 +578,32 @@ async fn retirement_crash_cuts_keep_the_exact_image_and_one_effect() {
     crash_cut_family(
         CrashFamily::Retirement,
         "retirement_crash_cuts_keep_the_exact_image_and_one_effect",
+    )
+    .await;
+}
+#[tokio::test]
+async fn approval_lease_grant_crash_cuts_preserve_replay() {
+    crash_cut_family(
+        CrashFamily::GrantLease,
+        "approval_lease_grant_crash_cuts_preserve_replay",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn approval_lease_decision_crash_cuts_preserve_replay() {
+    crash_cut_family(
+        CrashFamily::LeaseDecision,
+        "approval_lease_decision_crash_cuts_preserve_replay",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn approval_lease_revoke_crash_cuts_preserve_replay() {
+    crash_cut_family(
+        CrashFamily::RevokeLease,
+        "approval_lease_revoke_crash_cuts_preserve_replay",
     )
     .await;
 }

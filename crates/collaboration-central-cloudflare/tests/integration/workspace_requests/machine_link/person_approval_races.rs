@@ -6,7 +6,7 @@ use collaboration_central_conformance::{
         approval_socket::{PersonApprovalEndpoint, PersonApprovalSocket},
         person_approval_races::{
             DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
-            PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
+            PersonApprovalRaceFixture, RacePauseStep, check_approval_lease, check_decision_race,
             check_person_session_race, check_record_owner_decision,
         },
     },
@@ -76,6 +76,15 @@ impl PersonApprovalRaceFixture for Fixture {
         self.runtime().after_event().await?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn approval_lease_on_workerd() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let url = fixture.link_url(fixture.organization.as_str());
+    let result = check_approval_lease(&fixture, &fixture.client, &url).await;
+    fixture.close().await?;
+    result
 }
 
 async fn check(competitor: DecisionCompetitor, order: DecisionRaceOrder) -> Result<()> {

@@ -147,14 +147,25 @@ pub(crate) async fn read_membership(
     workspace: &WorkspaceId,
     person: &PersonId,
 ) -> Result<Option<MemberRow>, StoreFailure> {
-    const SQL: &str = select_members!(" WHERE m.workspace_id=? AND m.person_id=?");
     let rows = host
-        .read(Statement {
-            sql: SQL,
-            args: vec![text(organization), text(workspace), text(person)],
-        })
+        .read(membership_lookup(organization, workspace, person))
         .await?;
-    match decode_rows(&rows)?.as_slice() {
+    decode_membership(&rows)
+}
+
+pub(super) fn membership_lookup(
+    organization: &str,
+    workspace: &WorkspaceId,
+    person: &PersonId,
+) -> Statement {
+    Statement {
+        sql: select_members!(" WHERE m.workspace_id=? AND m.person_id=?"),
+        args: vec![text(organization), text(workspace), text(person)],
+    }
+}
+
+pub(super) fn decode_membership(rows: &ReadOutcome) -> Result<Option<MemberRow>, StoreFailure> {
+    match decode_rows(rows)?.as_slice() {
         [] => Ok(None),
         [row] => Ok(Some(row.clone())),
         _ => Err(corrupt("workspace_members.workspace_person")),

@@ -195,7 +195,9 @@ pub(crate) fn ending_frame(
         MacCall::ApprovalNotice(_) => {
             Err("received a notice while expecting a holder ending".into())
         }
-        MacCall::MacProbe(_)
+        MacCall::ActivateApprovalLease(_)
+        | MacCall::ClearApprovalLease(_)
+        | MacCall::MacProbe(_)
         | MacCall::StartScheduleRun(_)
         | MacCall::ControlSession(_)
         | MacCall::PromptSession(_)

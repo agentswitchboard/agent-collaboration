@@ -64,6 +64,19 @@ pub(super) fn approval_reply(
 ) -> PersonLinkReply {
     let target = organization.clone();
     let reply = match answer {
+        PersonApprovalAnswer::Lease(answer) => {
+            use central_link_protocol::person_link_rpc::{
+                GrantApprovalLeaseRpc, ListApprovalLeasesRpc, RevokeApprovalLeaseRpc,
+            };
+            use fleet_approvals::LeaseAnswer;
+            match answer {
+                LeaseAnswer::Grant(body) => GrantApprovalLeaseRpc::reply(Envelope { target, body }),
+                LeaseAnswer::Revoke(body) => {
+                    RevokeApprovalLeaseRpc::reply(Envelope { target, body })
+                }
+                LeaseAnswer::List(body) => ListApprovalLeasesRpc::reply(Envelope { target, body }),
+            }
+        }
         PersonApprovalAnswer::List(body) => {
             ListPersonApprovalsRpc::reply(Envelope { target, body })
         }
