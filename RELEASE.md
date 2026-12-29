@@ -440,7 +440,7 @@ If any post-deploy smoke, inventory invariant, or real-browser check fails, halt
 ## 5. `agent-collaboration` Version Bumps, GitHub Release & Homebrew Tap
 
 1. **When the release is cut, before §1 pins the candidate:**
-   - Advance the workspace package version (`Cargo.toml`, `Cargo.lock`, and any version-checked schema files such as `provider_observation.schema.json`) once, in a pull request of its own.
+   - Advance the workspace package version (`Cargo.toml`, `Cargo.lock`, and any version-checked schema files such as `provider_observation.schema.json`) once.
 2. **Publishing `v<version>` (Standing Promotion, §0.1):**
    - Only after the versioned commit is on `main` (and any required Central/Website/TUI consumers are live when coupled), push the matching `v<version>` tag, then start the release from `main` with `gh workflow run release.yml --ref main -f tag=v<version> -f dry_run=false` (pushing the tag alone starts nothing) so `.github/workflows/release.yml` builds the Developer ID signed Apple Silicon release asset (`dev.shravansunder.<executable>`).
    - Once the build job has published the GitHub release asset, optionally run `node verification/tooling/publish-homebrew-tap-local.ts` from the repository root on Apple Silicon to verify the digest, update `ShravanSunder/homebrew-taps`, test a real Homebrew install, and push without waiting for a second CI runner. Confirm `.github/workflows/release.yml` completes green on both jobs.

@@ -177,9 +177,9 @@ live, on the Mac and in Central.
   [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
   and the standing promotion authorization in `RELEASE.md` §0.1).
-- A pull request is a whole deliverable, or a chunk the owner agreed to. Only
-  an active P0/P1 hotfix goes alone. The version and `Cargo.lock` advance once,
-  when a release is cut.
+- A pull request is a chunk of a deliverable. Only an active P0/P1 hotfix goes
+  alone. The version, `Cargo.lock` and the schema snapshot advance once, when a
+  release is cut.
 - When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
   checked-in MCP provider-observation schema snapshot so `x-router-version`
   stays in sync:
