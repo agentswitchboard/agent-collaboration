@@ -793,7 +793,8 @@ test("cache warming selects the separate wire writer only for x64 Ubicloud build
     ["ubicloud-standard-2", true],
     ["ubicloud-standard-4", true],
     ["ubicloud-standard-8", true],
-    ["  Ubicloud-STANDARD-16  ", true],
+    ["Ubicloud-STANDARD-16", true],
+    [" ubicloud-standard-16 ", false],
   ] as const) {
     const testBuilderUsesUbicloud = isUbicloudTestBuilderRunner(runner);
     assert.equal(testBuilderUsesUbicloud, expected, runner ?? "unset");

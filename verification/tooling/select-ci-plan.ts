@@ -108,7 +108,7 @@ export function isUbicloudTestBuilderRunner(runner: string | undefined): boolean
     "ubicloud-standard-4",
     "ubicloud-standard-8",
     "ubicloud-standard-16",
-  ].includes(runner?.trim().toLowerCase() ?? "");
+  ].includes((runner ?? "").toLowerCase());
 }
 
 // Reverse dependency graph and plan assembly start here.

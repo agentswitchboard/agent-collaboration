@@ -168,6 +168,7 @@ test("cache warming requires the exact wire flag and job result for the selected
     "ubuntu-latest",
     "ubicloud-standard-8-arm",
     "ubicloud-standard-32",
+    " ubicloud-standard-16 ",
     "other",
     "",
   ]) {
@@ -180,7 +181,7 @@ test("cache warming requires the exact wire flag and job result for the selected
     "ubicloud-standard-2",
     "ubicloud-standard-4",
     "ubicloud-standard-8",
-    "Ubicloud-Standard-16",
+    "Ubicloud-STANDARD-16",
   ]) {
     const ubicloud = { ...warm, TEST_BUILDER_RUNNER: runner };
     gate(ubicloud, 1);

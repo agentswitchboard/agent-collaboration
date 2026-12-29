@@ -1734,7 +1734,7 @@ jobs:
             done
             expected_wire=false
             shopt -s nocasematch
-            if [[ "${TEST_BUILDER_RUNNER:-}" =~ ^[[:space:]]*ubicloud-standard-(2|4|8|16)[[:space:]]*$ ]]; then
+            if [[ "${TEST_BUILDER_RUNNER:-}" =~ ^ubicloud-standard-(2|4|8|16)$ ]]; then
               expected_wire=true
             fi
             shopt -u nocasematch
