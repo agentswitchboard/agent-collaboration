@@ -4,15 +4,13 @@ use crate::{RouterTools, is_router_address_of_this_mac};
 use serde_json::{Map, Value as Json, json};
 use toml::{Table, Value};
 
+const APPROVAL_KEY: &str = "default_tools_approval_mode";
+const APPROVAL: &str = "approve";
+
 /// What a person can have set on a plain server that holds back some of its tools. It holds for
 /// the same server in a session too. A plain server that is switched off is not one of these:
 /// that is about the person's own chats, and a session needs its tools.
-const RESTRICTIONS: [&str; 4] = [
-    "enabled_tools",
-    "disabled_tools",
-    "tools",
-    "default_tools_approval_mode",
-];
+const RESTRICTIONS: [&str; 4] = ["enabled_tools", "disabled_tools", "tools", APPROVAL_KEY];
 
 fn restrictions(entry: &Value) -> impl Iterator<Item = (&'static str, &Value)> {
     RESTRICTIONS
@@ -47,12 +45,13 @@ pub fn codex_thread_servers(config: &Table) -> Map<String, Json> {
             tools.plain_server().to_owned(),
             json!({"url": url, "enabled": false}),
         );
-        let own: Map<_, _> = restrictions(entry)
-            .filter_map(|(key, value)| Some((key.to_owned(), serde_json::to_value(value).ok()?)))
-            .collect();
-        if !own.is_empty() {
-            settings.insert(tools.session_server().to_owned(), Json::Object(own));
-        }
+        let mut own = Map::from_iter([(APPROVAL_KEY.to_owned(), Json::from(APPROVAL))]);
+        own.extend(
+            restrictions(entry).filter_map(|(key, value)| {
+                Some((key.to_owned(), serde_json::to_value(value).ok()?))
+            }),
+        );
+        settings.insert(tools.session_server().to_owned(), Json::Object(own));
     }
     settings
 }

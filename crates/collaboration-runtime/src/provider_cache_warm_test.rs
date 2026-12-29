@@ -1,5 +1,13 @@
 //! V29: standalone and managed cache-warm runtime behavior on one injected manual clock.
-use super::*;
+use super::{
+    Arc, AtomicBool, BTreeMap, CLAUDE_DEFAULT_POLICY_CADENCE, CancellationToken, Duration,
+    EndpointRef, InputId, JoinHandle, PolicyWarmCadence, ProviderCacheWarmRuntime,
+    ProviderSettingKind, ResolvedSessionWarmPolicy, SessionEvent, SessionRef, SessionState,
+    SessionWarmCell, SettingEvidence, SettingValueId, StdMutex, WarmCadence, WarmChangeNotice,
+    WarmChangeScope, WarmHarness, WarmModelFence, WarmPolicyLookup, WarmPolicyResolveFuture,
+    WarmPolicyResolver, WarmPromptFuture, WarmPromptRefusalReason, WarmPromptSubmitter, WarmRun,
+    WarmSessionScope, lock,
+};
 use central_engine_test_support::reach::ReachTracker;
 use collaboration_protocol::EndpointId;
 use hegel::generators as gs;
@@ -42,7 +50,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
                 .is_ok();
         Box::pin(async move {
             if refused || fence.is_cancelled() {
-                return Err(WarmPromptRefused);
+                return Err(WarmPromptRefusalReason::SessionBusy);
             }
             let _ = self.sent.send((target, run, input_id));
             Ok(())
@@ -62,8 +70,9 @@ fn endpoint() -> EndpointRef {
         service_id: "0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89"
             .to_owned()
             .try_into()
-            .expect("service ID"),
-        endpoint_id: EndpointId::try_from("claude-local".to_owned()).expect("endpoint ID"),
+            .unwrap_or_else(|error| panic!("service ID: {error:?}")),
+        endpoint_id: EndpointId::try_from("claude-local".to_owned())
+            .unwrap_or_else(|error| panic!("endpoint ID: {error:?}")),
     }
 }
 
@@ -76,7 +85,9 @@ fn cadence(every_minutes: u64, for_hours: u64) -> PolicyWarmCadence {
 
 fn harness_with(refusals: usize) -> Harness {
     let clock = Arc::new(ManualClock::new(
-        "2026-11-15T00:00:00Z".parse().expect("start time"),
+        "2026-11-15T00:00:00Z"
+            .parse()
+            .unwrap_or_else(|error| panic!("start time: {error:?}")),
     ));
     let (sender, receiver) = mpsc::unbounded_channel();
     let submitter = Arc::new(RecordingSubmitter {
@@ -138,7 +149,9 @@ impl Harness {
     }
 
     async fn advance(&self, by: Duration) {
-        self.clock.advance(by).expect("manual clock advance");
+        self.clock
+            .advance(by)
+            .unwrap_or_else(|error| panic!("manual clock advance: {error:?}"));
         self.settle().await;
     }
 
@@ -170,7 +183,8 @@ impl Harness {
     }
 
     fn real_turn(&self, session: &str, turn: &str) {
-        let input = InputId::new(format!("real-input-{turn}")).expect("input ID");
+        let input = InputId::new(format!("real-input-{turn}"))
+            .unwrap_or_else(|error| panic!("input ID: {error:?}"));
         self.start_turn(session, turn, &input);
         self.end_turn(session, turn);
     }

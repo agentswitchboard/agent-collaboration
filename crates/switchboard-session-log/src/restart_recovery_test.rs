@@ -112,6 +112,7 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
         vec![crate::RepairedTurn {
             session: key.clone(),
             turn_id: "turn-1".parse().expect("turn id"),
+            agent_turn_id: None,
             started_at_ms: AT_MS,
         }]
     );
@@ -285,11 +286,13 @@ async fn damaged_notice_columns_never_block_or_panic_repair_and_good_turns_are_s
             crate::RepairedTurn {
                 session: key.clone(),
                 turn_id: "turn-good-1".parse().expect("turn id"),
+                agent_turn_id: None,
                 started_at_ms: AT_MS,
             },
             crate::RepairedTurn {
                 session: key.clone(),
                 turn_id: "turn-good-2".parse().expect("turn id"),
+                agent_turn_id: None,
                 started_at_ms: AT_MS,
             },
         ]
@@ -401,6 +404,7 @@ async fn damaged_notice_columns_never_block_or_panic_repair_and_good_turns_are_s
         [crate::RepairedTurn {
             session: bad_id_key.clone(),
             turn_id: "turn-healthy".parse().expect("turn id"),
+            agent_turn_id: None,
             started_at_ms: AT_MS,
         }]
     );

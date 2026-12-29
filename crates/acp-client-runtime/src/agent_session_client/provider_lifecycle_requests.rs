@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use agent_client_protocol::schema::v1::ListSessionsRequest;
-use agent_client_protocol::{Agent, ConnectionTo, JsonRpcMessage as _};
+use agent_client_protocol::{Agent, ConnectionTo, JsonRpcMessage as _, UntypedMessage};
 
 use super::{ExternalProviderRuntimeError, ProviderSessionSummary, acp_operation_error};
 
@@ -62,6 +62,18 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         request_fork(&self.commands, opening).await
     }
 
+    pub async fn delete_session_transcript(&self, id: String) -> bool {
+        if !self.base_capabilities.supports_delete || id.trim().is_empty() {
+            return false;
+        }
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        self.commands
+            .send(ProviderCommand::DeleteSession(id, reply))
+            .await
+            .is_ok()
+            && receive.await.unwrap_or(false)
+    }
+
     pub async fn discard_fork(&self, id: String) {
         let (reply, receive) = tokio::sync::oneshot::channel();
         if self
@@ -79,8 +91,13 @@ pub(super) async fn serve(
     connection: ConnectionTo<Agent>,
     config: OwnerOpenConfiguration,
     reply_signals: &WriterReplySignals,
+    registry: super::ephemeral_side_question::EphemeralSideQuestionRegistry,
 ) {
     match command {
+        ProviderCommand::SideQuestion(question) => question.run(&connection, &registry).await,
+        ProviderCommand::DeleteSession(id, reply) => {
+            let _ = reply.send(delete_ephemeral_fork(&connection, &id).await);
+        }
         ProviderCommand::List { cwd, reply } => {
             let _ = reply.send(list_provider_sessions(connection, cwd).await);
         }
@@ -94,7 +111,20 @@ pub(super) async fn serve(
         }
     }
 }
-async fn discard(connection: &ConnectionTo<Agent>, id: String) {
+pub(super) async fn delete_ephemeral_fork(connection: &ConnectionTo<Agent>, id: &str) -> bool {
+    let Ok(request) = UntypedMessage::new("session/delete", serde_json::json!({"sessionId": id}))
+    else {
+        tracing::warn!("could not encode ephemeral fork deletion");
+        return false;
+    };
+    if connection.send_request(request).block_task().await.is_err() {
+        tracing::warn!("agent did not confirm ephemeral fork deletion");
+        return false;
+    }
+    true
+}
+
+pub(super) async fn discard(connection: &ConnectionTo<Agent>, id: String) {
     if connection
         .send_request_to(Agent, CloseSessionRequest::new(SessionId::new(id)))
         .block_task()
@@ -120,6 +150,14 @@ fn fork_error(
     }
 }
 
+fn set_cut(request: &mut ForkSessionRequest, message: Option<String>) {
+    if let Some(id) = message {
+        request.meta.get_or_insert_with(Default::default).insert(
+            "jetbrains".into(),
+            serde_json::json!({"air":{"fork":{"version":1,"messageId":id}}}),
+        );
+    }
+}
 async fn fork(
     connection: &ConnectionTo<Agent>,
     config: &OwnerOpenConfiguration,
@@ -137,6 +175,7 @@ async fn fork(
         .mcp_servers(config.mcp_servers_for_session(setup.mcp_session_auth.as_ref()))
         .additional_directories(folders.additional_directories);
     request.meta = folders.meta;
+    set_cut(&mut request, opening.cut_message_id);
     // Keep RPC errors separate from a success whose child we cannot identify.
     let Ok(request) = request.to_untyped_message() else {
         tracing::warn!("fork request could not be encoded");

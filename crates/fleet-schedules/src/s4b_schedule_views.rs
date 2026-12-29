@@ -71,6 +71,7 @@ fn missed_reason(reason: MissedReason) -> wire::MissedReason {
     match reason {
         MissedReason::MacOffline => wire::MissedReason::MacOffline,
         MissedReason::SessionBusy => wire::MissedReason::SessionBusy,
+        MissedReason::InternalFault => wire::MissedReason::InternalFault,
         MissedReason::SessionBlocked => wire::MissedReason::SessionBlocked,
         MissedReason::SessionClosed => wire::MissedReason::SessionClosed,
         MissedReason::SessionGone => wire::MissedReason::SessionGone,

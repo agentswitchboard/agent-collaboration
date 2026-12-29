@@ -46,7 +46,8 @@ use crate::{
 mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
-const TOTAL_VARIANTS: usize = 77;
+const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
+const TOTAL_VARIANTS: usize = 87;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -416,7 +417,7 @@ fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one
 #[test]
 fn every_mac_below_the_still_waiting_vocabulary_gets_fifteen_minutes_and_an_older_word() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V4_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_V4_DOWNGRADE_VARIANT..FIRST_V5_DOWNGRADE_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(
             adapt_link_frame_for_number(&frame, 4),
@@ -578,5 +579,20 @@ fn stored_schema_diffs_are_covered_by_samples() {
             missing.is_empty(),
             "schema {number} added entries with no covering sample in mac_vocabulary_downgrade_samples_test.rs: {missing:?}"
         );
+    }
+}
+
+#[test]
+fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_V5_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(adapt_link_frame_for_number(&frame, 5), None, "{label}");
+        let older = adapt_link_frame_for_number(&frame, 4).unwrap();
+        let wire = encode_text(&older, FrameDirection::ToRouter).unwrap();
+        assert!(!wire.contains("failureReason") && !wire.contains("internalFault"));
+        if variant < 79 {
+            assert!(wire.contains("sessionBusy"));
+        }
     }
 }

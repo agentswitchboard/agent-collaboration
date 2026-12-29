@@ -107,6 +107,7 @@ pub(crate) async fn validate_start(
     reason = "observer coordinates execution, clock, channels, invocation flag, and timeout"
 )]
 pub(crate) async fn observe_attempt(
+    context: watch::Sender<Option<switchboard_machine_core_store::AcceptedTurnContext>>,
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
     clock: &dyn RuntimeClock,
@@ -117,6 +118,9 @@ pub(crate) async fn observe_attempt(
     invoked: Arc<AtomicBool>,
 ) {
     let reporter = ObservedReporter {
+        session: start.session_id.as_str().to_owned(),
+        context,
+        acceptance: std::sync::OnceLock::new(),
         key: (start.run_id.clone(), start.attempt),
         heard,
         clock,
@@ -136,6 +140,9 @@ pub(crate) async fn observe_attempt(
 }
 
 struct ObservedReporter<'run> {
+    session: String,
+    context: watch::Sender<Option<switchboard_machine_core_store::AcceptedTurnContext>>,
+    acceptance: std::sync::OnceLock<ScheduleRunOutcome>,
     key: ReportKey,
     heard: mpsc::UnboundedSender<HeardOutcome>,
     clock: &'run dyn RuntimeClock,
@@ -145,6 +152,20 @@ struct ObservedReporter<'run> {
 }
 
 impl ScheduleRunReporter for ObservedReporter<'_> {
+    fn observe_target(&self, endpoint_id: String, turn_id: Option<String>) {
+        self.context.send_modify(|slot| {
+            let deadline_at_ms = slot.as_ref().map_or(0, |target| target.deadline_at_ms);
+            *slot = Some(switchboard_machine_core_store::AcceptedTurnContext {
+                session_id: self.session.clone(),
+                endpoint_id,
+                turn_id,
+                deadline_at_ms,
+            });
+        });
+        if let Some(accepted) = self.acceptance.get() {
+            let _ = self.heard.send((self.key.clone(), accepted.clone()));
+        }
+    }
     fn mark_submission_started(&self) {
         self.invoked.store(true, Ordering::SeqCst);
     }
@@ -156,6 +177,16 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
             if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. })
                 && self.accepted.borrow().is_none()
             {
+                let deadline =
+                    self.clock.utc_now().timestamp_millis().saturating_add(
+                        i64::try_from(self.timeout.as_millis()).unwrap_or(i64::MAX),
+                    );
+                self.context.send_modify(|slot| {
+                    if let Some(target) = slot {
+                        target.deadline_at_ms = deadline;
+                    }
+                });
+                let _ = self.acceptance.set(outcome.clone());
                 self.accepted.send_replace(Some(now.after(self.timeout)));
             }
             // Handed over without waiting, so a slow disk cannot stall the turn's observer.
@@ -175,7 +206,16 @@ pub(crate) async fn save_runs(
     for (key, run) in runs {
         let mut count = 0;
         for outcome in &run.outcomes {
-            match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
+            match store
+                .record_context(
+                    &key.0,
+                    key.1,
+                    outcome,
+                    clock.utc_now(),
+                    run.context.as_ref(),
+                )
+                .await
+            {
                 Ok(
                     ScheduleOutcomeWrite::Recorded { .. }
                     | ScheduleOutcomeWrite::Duplicate

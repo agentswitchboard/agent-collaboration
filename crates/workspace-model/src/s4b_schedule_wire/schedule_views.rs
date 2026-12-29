@@ -189,6 +189,7 @@ pub enum ScheduleRunStateKind {
 pub enum StartFailureReason {
     MacOffline,
     SessionBusy,
+    InternalFault,
     SessionBlocked,
     SessionGone,
 }
@@ -200,6 +201,7 @@ pub enum MissedReason {
     SessionClosed,
     MacOffline,
     SessionBusy,
+    InternalFault,
     SessionBlocked,
     SessionGone,
     /// The schedule's previous run was still running at this firing (one run at a time).

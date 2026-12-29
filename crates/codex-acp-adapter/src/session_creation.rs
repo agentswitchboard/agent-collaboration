@@ -48,7 +48,7 @@ pub enum SessionSetupError {
 }
 mod codex_permission_mode;
 mod native_failure;
-mod router_permission_profile;
+pub(crate) mod router_permission_profile;
 use native_failure::{map_native_failure, map_thread_failure};
 /// Retains one connection and a receipt minted only by successful fresh thread/start.
 mod session_load_adoption;
@@ -420,8 +420,7 @@ impl AcpSessionBinding {
     pub(crate) fn setup_result(&self) -> Value {
         Value::Object(self.setup_fields())
     }
-    /// The permission mode this created session runs in, from native's read-back.
-    /// `None` for a session this connection did not create with a Router access.
+    /// Native's read-back for a Router session, including a restored grant.
     pub(crate) fn permission_mode_report(
         &self,
     ) -> Option<collaboration_protocol::CodexPermissionModeReport> {
@@ -516,6 +515,7 @@ impl AcpSessionBinding {
             permission_differences: Vec::new(),
             requested_mode: None,
         };
+        session.restore_grant(tool_servers, &inputs.scratch_scopes);
         let response = session
             .resume_with_receipt(catalog, &inputs.generation, &inputs.params, tool_servers)
             .await?;
@@ -536,8 +536,7 @@ impl AcpSessionBinding {
             .or_else(|| response.get("reasoningEffort"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        session.settings_observation =
-            observe_settings(&response, SettingsObservationSource::ThreadResume, None);
+
         if barrier.is_some_and(|barrier| !barrier.resolved_by_resume(&response)) {
             return Err(SessionSetupError::CancellationUnresolved);
         }

@@ -181,6 +181,7 @@ impl RecipientInbox {
                 true
             }
             DirectHandoff::Writing { .. }
+            | DirectHandoff::PendingPickup { .. }
             | DirectHandoff::NoticeRefused { .. }
             | DirectHandoff::Seen { .. } => false,
         });

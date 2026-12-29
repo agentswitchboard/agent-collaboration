@@ -207,6 +207,10 @@ pub fn rebase_baseline_for_test(
 
 fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
     let event = match fact {
+        PublicationFact::PartialReplayBoundary(_) => {
+            hub.push(HubPublicationFact::PartialReplayBoundary);
+            return;
+        }
         PublicationFact::ReplayBoundary(_) => {
             hub.push(HubPublicationFact::ReplayBoundary);
             return;

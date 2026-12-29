@@ -42,6 +42,31 @@ impl CentralKeepWarmPolicyResolver {
         Self { client, store }
     }
 
+    pub(super) async fn terminal_policy(
+        &self,
+        lookup: &dyn switchboard_message_system::keep_warm_tool_port::LocalToCentralSessionLookup,
+        session: &str,
+    ) -> Option<PolicyWarmCadence> {
+        let link = self.client.registered_link()?;
+        let address = workspace_ids::SessionRef {
+            machine_id: link.enrollment().machine_id.clone(),
+            session_id: session.to_owned().try_into().ok()?,
+        };
+        let id = lookup.central_id(&address, &link).await.ok()??;
+        let effective = self
+            .client
+            .resolve_for_session_on(&link, id.clone(), None, CENTRAL_KEEP_WARM_RESOLVE_BUDGET)
+            .await
+            .ok()?;
+        if effective.subject.harness != HarnessKind::Claude
+            || effective.subject.session_id != id
+            || self.client.registered_link().as_ref() != Some(&link)
+        {
+            return None;
+        }
+        cadence_from_wire(effective.policy)
+    }
+
     /// Reads non-secret registration scope metadata verified against the persisted active local
     /// enrollment while keeping sealed session bindings strictly behind the live-link read gate.
     async fn offline_verified_scope(

@@ -371,6 +371,27 @@ pub(super) async fn drive_commit_run(
             },
             None => PlannedCommit::unstaged(facts),
         };
+        planned.correlate_turn_inputs();
+        let replay = std::mem::take(&mut planned.replay);
+        if !replay.is_empty() && planned.events.is_empty() {
+            match writer.refill_or_backfill(&key, replay).await {
+                Ok(batch) => planned.events = batch,
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "could not compare the saved session with the load replay"
+                    );
+                    drop(history);
+                    if let Some(hub) = &hub {
+                        hub.revert_staged_commits(registration.session(), vec![planned.undo])
+                            .await;
+                    }
+                    commit.end(Ok(SaveRefusal::Unplaceable));
+                    requeue(remaining.collect());
+                    return;
+                }
+            }
+        }
         let count = planned.events.len();
         // A live edit can become the opening on replay. Keep its original
         // place in the stopping door's wait until the group is settled.

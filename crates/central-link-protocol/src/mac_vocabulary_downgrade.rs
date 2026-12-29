@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v5.rs"]
+mod below_five;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
 mod below_still_waiting;
 #[path = "mac_vocabulary_downgrade_v2.rs"]
@@ -49,6 +51,9 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
+    if vocabulary < 5 {
+        adapted = below_five::adapt(frame);
+    }
     if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
         let current = adapted.as_ref().unwrap_or(frame);
         if let Some(next) = below_still_waiting::adapt_data_frame_below_still_waiting(current) {
@@ -563,6 +568,7 @@ fn downgrade_missed_reason_v0(reason: MissedReason) -> Option<MissedReason> {
     match reason {
         MissedReason::SessionClosed => Some(MissedReason::SessionGone),
         MissedReason::MacOffline
+        | MissedReason::InternalFault
         | MissedReason::SessionBusy
         | MissedReason::SessionBlocked
         | MissedReason::SessionGone

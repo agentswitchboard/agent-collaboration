@@ -1,6 +1,11 @@
 use super::test_support::{BUSY, Reports, failed};
-use super::*;
-use StartFailureReason::{SessionBlocked, SessionBusy, SessionGone};
+use super::{
+    Arc, BoxFuture, Connection, Duration, HeldBindingCheckout, ManagedPromptOutcome, Mutex,
+    NativePayloadSchemas, NativeScheduledPromptRunner, Outcome, ScheduledPromptTier,
+    ScheduledPromptTierOutcome, ScheduledThreadLease, StartFailureReason,
+    UnmaterializedBindingStore, UnmaterializedThreadHolder, Value, json, test_support,
+};
+use StartFailureReason::{InternalFault, SessionBlocked, SessionBusy, SessionGone};
 use codex_acp_adapter::test_support::native_approval_peer::NativeApprovalPeer;
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, SessionSetupInputs,
@@ -44,10 +49,13 @@ fn schemas() -> Arc<NativePayloadSchemas> {
     }});
     let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
         "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&doc).unwrap(),
+        serde_json::to_vec(&doc).unwrap_or_else(|error| panic!("fixture: {error:?}")),
     )]))
-    .unwrap();
-    Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap())
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
+    Arc::new(
+        NativePayloadSchemas::from_bundle(&bundle)
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+    )
 }
 
 struct Fixture {
@@ -61,7 +69,9 @@ struct Fixture {
 struct Server(WebSocketStream<UnixStream>);
 
 fn accepted() -> Outcome {
-    let accepted_at = "2030-01-01T10:00:00Z".parse().unwrap();
+    let accepted_at = "2030-01-01T10:00:00Z"
+        .parse()
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     Outcome::TurnAccepted { accepted_at }
 }
 
@@ -102,12 +112,20 @@ impl codex_acp_adapter::CodexSessionAccess for ScheduledAccess {
         session: &'a str,
     ) -> BoxFuture<'a, Result<(), collaboration_protocol::ConversationOperationFailureKind>> {
         assert_eq!(session, THREAD);
-        Box::pin(std::future::ready(*self.0.lock().unwrap()))
+        Box::pin(std::future::ready(
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        ))
     }
     fn restore<'a>(&'a self, session: &'a str) -> BoxFuture<'a, std::io::Result<()>> {
         assert_eq!(session, THREAD);
         assert!(
-            self.0.lock().unwrap().is_ok(),
+            self.0
+                .lock()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}"))
+                .is_ok(),
             "a closed session must not restore a bearer"
         );
         Box::pin(std::future::ready(Ok(())))
@@ -162,10 +180,18 @@ impl codex_acp_adapter::CodexSessionAccess for RouterThread {
         let settings = json!({"agent-router-session": {"enabled": false}});
         Box::pin(std::future::ready(Ok(Some(
             codex_acp_adapter::RouterThreadServers {
+                grant: Some(codex_acp_adapter::RouterThreadGrant {
+                    access: collaboration_protocol::RouterAccess::WorkspaceWrite,
+                    working_directory: "/work".into(),
+                    scratch_folder: "/scratch/thread".into(),
+                }),
                 servers: vec![json!({
                     "name": "router-session", "command": "/bin/bridge", "args": ["file"], "env": [],
                 })],
-                settings: settings.as_object().unwrap().clone(),
+                settings: settings
+                    .as_object()
+                    .unwrap_or_else(|| panic!("fixture missing"))
+                    .clone(),
             },
         ))))
     }
@@ -186,12 +212,23 @@ async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers(
 
     let resume = server.request("thread/resume").await;
 
+    assert_eq!(resume["params"]["threadId"], THREAD);
+    assert_eq!(resume["params"]["permissions"], "router-workspace-write");
+    let config = &resume["params"]["config"];
     assert_eq!(
-        resume["params"],
-        json!({"threadId": THREAD, "config": {"mcp_servers": {
+        config["permissions.router-workspace-write.filesystem"]["/scratch/thread"],
+        "write"
+    );
+    assert_eq!(
+        config["shell_environment_policy.set.TMPDIR"],
+        "/scratch/thread"
+    );
+    assert_eq!(
+        config["mcp_servers"],
+        json!({
             "router-session": {"command": "/bin/bridge", "args": ["file"], "env": {}},
             "agent-router-session": {"enabled": false},
-        }}})
+        })
     );
     server.reply(&resume, thread("idle")).await;
     server.accept_turn(&fixture.reports).await;
@@ -207,7 +244,7 @@ async fn a_schedule_whose_thread_cannot_have_its_tools_says_whether_waiting_help
     for (failure, closes, expected) in [
         (ErrorKind::Unsupported, false, SessionBlocked),
         (ErrorKind::Other, true, SessionBlocked),
-        (ErrorKind::Other, false, SessionBusy),
+        (ErrorKind::Other, false, InternalFault),
     ] {
         let mut fixture = Fixture::new();
         Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
@@ -321,7 +358,7 @@ async fn invalid_inputs_are_refused_before_admission() {
     for (id, text, reason) in [
         ("invalid", TEXT, SessionGone),
         (THREAD, "", SessionBlocked),
-        (THREAD, TEXT, SessionBusy),
+        (THREAD, TEXT, InternalFault),
     ] {
         let reports = Reports::default();
         f.runner.try_execute(id, text, &reports).await;
@@ -371,6 +408,8 @@ async fn read_and_resume_refuse_busy_missing_or_invalid_threads_before_submissio
         );
         let reason = if matches!(case, 1 | 4 | 5) {
             SessionGone
+        } else if matches!(case, 2 | 7 | 8 | 9) {
+            InternalFault
         } else {
             SessionBusy
         };
@@ -381,7 +420,7 @@ async fn read_and_resume_refuse_busy_missing_or_invalid_threads_before_submissio
 #[tokio::test]
 async fn rejection_reads_again_and_never_infers_missing_from_provider_text() {
     for (status, reason) in [
-        ("idle", SessionBusy),
+        ("idle", InternalFault),
         ("active", SessionBusy),
         ("notLoaded", SessionGone),
         ("missing", SessionGone),
@@ -449,7 +488,7 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
         let f = Fixture::new();
         let (task, mut server) = f.started("idle").await;
         let mut wrong = completion("failed");
-        wrong["params"]["turn"]["id"] = json!(OTHER);
+        *wrong.pointer_mut("/params/turn/id").unwrap() = json!(OTHER);
         server.send(wrong).await;
         server.send(json!({"method":"turn/completed","params":{"threadId":OTHER,"turn":{"id":TURN,"status":"failed"}}})).await;
         let expected = match status {
@@ -471,7 +510,10 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
             }
             _ => {
                 let mut done = completion(status);
-                done["id"] = Value::Null;
+                let _previous = done
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("id".into(), Value::Null);
                 server.send(done).await;
                 if status == "completed" {
                     Outcome::TurnFinished {}
@@ -506,7 +548,10 @@ async fn resolution_of_one_typed_id_never_withdraws_the_other_and_replays_do_not
     let mut peer = f.approvals();
     let (task, mut server) = f.started("idle").await;
     let mut text = approval();
-    text["id"] = json!("0");
+    let _previous = text
+        .as_object_mut()
+        .unwrap()
+        .insert("id".into(), json!("0"));
     server.send(approval()).await;
     server.send(approval()).await;
     server.send(text).await;
@@ -532,7 +577,7 @@ async fn loaded_wait_survives_the_old_grace_deadline_until_custody_expires_it() 
     server.send(approval()).await;
     let ask = peer.asks.recv().await.unwrap();
     let mut unrelated = resolution();
-    unrelated["params"]["threadId"] = json!(OTHER);
+    *unrelated.pointer_mut("/params/threadId").unwrap() = json!(OTHER);
     server.send(unrelated).await;
     for seconds in [59, 1] {
         f.clock.advance(Duration::from_secs(seconds)).unwrap();

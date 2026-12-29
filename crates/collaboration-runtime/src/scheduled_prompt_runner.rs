@@ -31,12 +31,14 @@ pub enum ScheduledLoad {
     SessionNotFound,
     Blocked,
     Busy,
+    InternalFault,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScheduledSubmission {
     Started,
     ProviderStarted,
+    Busy,
     Unsent,
     /// Not sent, because the session log is behind.
     RecordingBehind,
@@ -168,9 +170,11 @@ impl ScheduledPromptRunner {
             return;
         }
         let mark_handoff = || reporter.mark_submission_started();
+        let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let started =
             match submission_evidence(self.backend.submit(&target, prompt, &mark_handoff).await) {
                 SubmissionEvidence::Started => {
+                    reporter.observe_target(endpoint.clone(), None);
                     reporter
                         .report(ScheduleRunOutcome::TurnAccepted {
                             accepted_at: self.clock.utc_now(),
@@ -178,11 +182,9 @@ impl ScheduledPromptRunner {
                         .await;
                     true
                 }
-                SubmissionEvidence::Unsent => {
+                SubmissionEvidence::Unsent(reason) => {
                     reporter
-                        .report(ScheduleRunOutcome::StartFailed {
-                            reason: StartFailureReason::SessionBusy,
-                        })
+                        .report(ScheduleRunOutcome::StartFailed { reason })
                         .await;
                     return;
                 }
@@ -209,6 +211,7 @@ impl ScheduledPromptRunner {
             }
             return;
         };
+        reporter.observe_target(endpoint, Some(turn.clone()));
         if !started {
             reporter
                 .report(ScheduleRunOutcome::TurnAccepted {
@@ -239,7 +242,7 @@ impl ScheduledPromptRunner {
             .backend
             .saved_state(session_id)
             .await
-            .map_err(|_| StartFailureReason::SessionBusy)?
+            .map_err(|_| StartFailureReason::InternalFault)?
         {
             state
                 .authorize(SavedSessionCommand::Schedule)
@@ -263,7 +266,7 @@ impl ScheduledPromptRunner {
                     .backend
                     .recorded(&candidate)
                     .await
-                    .map_err(|_| ResolveError::Refused(StartFailureReason::SessionBusy))?)
+                    .map_err(|_| ResolveError::Refused(StartFailureReason::InternalFault))?)
                 && found.replace(candidate).is_some()
             {
                 return Err(ResolveError::Refused(StartFailureReason::SessionGone));
@@ -285,12 +288,13 @@ impl ScheduledPromptRunner {
             | ScheduledLoad::Unsupported
             | ScheduledLoad::SessionNotFound => return Err(StartFailureReason::SessionGone),
             ScheduledLoad::Blocked => return Err(StartFailureReason::SessionBlocked),
+            ScheduledLoad::InternalFault => return Err(StartFailureReason::InternalFault),
             ScheduledLoad::Busy => return Err(StartFailureReason::SessionBusy),
         }
         let snapshot = self
             .backend
             .snapshot(&target)
-            .ok_or(StartFailureReason::SessionBusy)?;
+            .ok_or(StartFailureReason::InternalFault)?;
         let run = scheduled_prompt_run(&snapshot).map_err(|refusal| match refusal {
             ScheduledPromptRefusal::BlockedOnApproval => StartFailureReason::SessionBlocked,
             ScheduledPromptRefusal::Busy => StartFailureReason::SessionBusy,
@@ -306,14 +310,14 @@ impl ScheduledPromptRunner {
             .await
             .map_err(|error| match error {
                 SessionEventHubError::SessionNotFound | SessionEventHubError::Unavailable => {
-                    StartFailureReason::SessionBusy
+                    StartFailureReason::InternalFault
                 }
             })?;
         let content = PromptContent::text(instruction.to_owned())
             .map_err(|_| StartFailureReason::SessionBlocked)?;
         let now = self.clock.utc_now();
         let seconds =
-            u64::try_from(now.timestamp()).map_err(|_| StartFailureReason::SessionBusy)?;
+            u64::try_from(now.timestamp()).map_err(|_| StartFailureReason::InternalFault)?;
         let minted = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
             uuid::NoContext,
             seconds,
@@ -321,8 +325,8 @@ impl ScheduledPromptRunner {
         ))
         .to_string();
         let operation_id =
-            OperationId::try_from(minted.clone()).map_err(|_| StartFailureReason::SessionBusy)?;
-        let input_id = InputId::new(minted).map_err(|_| StartFailureReason::SessionBusy)?;
+            OperationId::try_from(minted.clone()).map_err(|_| StartFailureReason::InternalFault)?;
+        let input_id = InputId::new(minted).map_err(|_| StartFailureReason::InternalFault)?;
         let prompt = ScheduledPrompt {
             operation_id,
             input_id,
@@ -340,7 +344,7 @@ impl ScheduledPromptRunner {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SubmissionEvidence {
     Started,
-    Unsent,
+    Unsent(StartFailureReason),
     RecordingBehind,
     Ambiguous,
 }
@@ -351,9 +355,13 @@ fn submission_evidence(receipt: ScheduledSubmission) -> SubmissionEvidence {
             SubmissionEvidence::Started
         }
         ScheduledSubmission::RecordingBehind => SubmissionEvidence::RecordingBehind,
+        ScheduledSubmission::Busy | ScheduledSubmission::QueuePlanChanged => {
+            SubmissionEvidence::Unsent(StartFailureReason::SessionBusy)
+        }
         ScheduledSubmission::Unsent
-        | ScheduledSubmission::QueuePlanChanged
-        | ScheduledSubmission::Failed(ProviderOperationEffect::None) => SubmissionEvidence::Unsent,
+        | ScheduledSubmission::Failed(ProviderOperationEffect::None) => {
+            SubmissionEvidence::Unsent(StartFailureReason::InternalFault)
+        }
         ScheduledSubmission::Queued
         | ScheduledSubmission::Steered
         | ScheduledSubmission::Unknown

@@ -11,7 +11,7 @@ use switchboard_session_calls::{
     RequestStatusResponse, StageResponse,
 };
 use switchboard_session_log::{AdmittedPart, QueueChangeKind};
-use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex};
+use switchboard_session_payloads::{CommandRefusalCode, Sha256Hex};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 #[path = "command_decision.rs"]
 mod command_decision;
@@ -22,7 +22,8 @@ use crate::command_core::{
 };
 use crate::command_values::{EntryChange, NewPrompt, PromptAsk, StageRefusal, unrecorded};
 use crate::content_digest::{command_digest, manifest_digest};
-use crate::saved_answer::{pulled_back_target, queued_parts, saved_answer};
+#[path = "command_repeat.rs"]
+mod command_repeat;
 
 /// The command owner of every session on this Router.
 #[derive(Clone)]
@@ -82,77 +83,6 @@ impl SessionCommandService {
                     NotAdmitted::Unavailable(reason) => CommandResponse::Unavailable { reason },
                 })
             })
-    }
-
-    /// A repeat's saved answer, a refusal of a reused id, or `None` for a new request.
-    async fn repeat(
-        &self,
-        state: &OwnerState,
-        admitted: &Admitted,
-        request_id: &str,
-        digest: &Sha256Hex,
-    ) -> Option<CommandEnding> {
-        // D46: a stop sent once unrecorded answers its own repeat the same and sends nothing;
-        // anything else under its id is a conflict.
-        if let Some(stop) = state.unrecorded_stops.get(request_id) {
-            return Some(
-                if stop.sender == admitted.person && stop.content_sha256 == *digest {
-                    CommandEnding::StopRequestedRecordingUnavailable {
-                        turn_id: stop.turn_id.clone(),
-                    }
-                } else {
-                    unrecorded(CommandRefusalCode::RequestIdConflict)
-                },
-            );
-        }
-        let receipt = match self
-            .core
-            .writer
-            .receipt(&admitted.log_key, request_id)
-            .await
-        {
-            Ok(receipt) => receipt?,
-            Err(_) => return Some(unrecorded(CommandRefusalCode::RecordingBehind)),
-        };
-        if receipt.state == CommandReceiptState::Retired {
-            return Some(unrecorded(CommandRefusalCode::RequestRetired));
-        }
-        if receipt.sender_person_id != admitted.person.as_str()
-            || receipt.content_sha256.as_deref() != Some(digest.as_str())
-        {
-            return Some(unrecorded(CommandRefusalCode::RequestIdConflict));
-        }
-        let events = self
-            .core
-            .writer
-            .request_events(&admitted.log_key, request_id)
-            .await
-            .unwrap_or_default();
-        let waiting = self
-            .core
-            .writer
-            .waiting_prompts(&admitted.log_key)
-            .await
-            .unwrap_or_default();
-        // A repeated pull-back gets back the parts it first returned, from the entry's own
-        // queued receipt, though the entry has left the waiting list (R60, R67).
-        let pulled_back_parts = match pulled_back_target(&events) {
-            Some(target) => self
-                .core
-                .writer
-                .request_events(&admitted.log_key, &target)
-                .await
-                .ok()
-                .and_then(|target_events| queued_parts(&target_events)),
-            None => None,
-        };
-        Some(
-            saved_answer(&events, &waiting.entries, pulled_back_parts).unwrap_or(
-                CommandEnding::Received {
-                    event_number: receipt.receipt_event_number,
-                },
-            ),
-        )
     }
 
     /// Expiry, recording behind and the sender's order, for a new request.

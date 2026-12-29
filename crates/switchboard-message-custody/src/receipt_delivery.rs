@@ -434,6 +434,7 @@ fn owed_handoff_receipt(handoff: DirectHandoff) -> Option<ReceiptKind> {
         }),
         DirectHandoff::Waiting
         | DirectHandoff::Writing { .. }
+        | DirectHandoff::PendingPickup { .. }
         | DirectHandoff::NotKnown
         | DirectHandoff::NotSeen { .. }
         | DirectHandoff::Seen { .. }

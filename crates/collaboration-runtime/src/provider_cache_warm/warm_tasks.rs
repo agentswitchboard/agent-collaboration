@@ -147,7 +147,7 @@ impl WarmInner {
                             &session_id,
                             epoch,
                             kind,
-                            ClockInstant::ZERO.after(at.elapsed()),
+                            super::warm_history::deadline(at),
                         );
                     }
                 }
@@ -240,7 +240,7 @@ impl WarmInner {
                                 &session_id,
                                 epoch,
                                 kind,
-                                ClockInstant::ZERO.after(at.elapsed()),
+                                super::warm_history::deadline(at),
                             );
                         }
                     }
@@ -261,7 +261,7 @@ impl WarmInner {
                                 &session_id,
                                 poll_epoch,
                                 WarmTimerKind::PollPolicy,
-                                ClockInstant::ZERO.after(poll_at.elapsed()),
+                                super::warm_history::deadline(poll_at),
                             );
                         }
                         None
@@ -272,7 +272,7 @@ impl WarmInner {
                             &session_id,
                             epoch,
                             kind,
-                            ClockInstant::ZERO.after(at.elapsed()),
+                            super::warm_history::deadline(at),
                         );
                         None
                     }
@@ -312,7 +312,7 @@ impl WarmInner {
                         session_id.to_owned(),
                         cell.run,
                         timer,
-                        ClockInstant::ZERO.after(at.elapsed()),
+                        super::warm_history::deadline(at),
                     ));
                     self.record_task(task);
                 }
@@ -401,6 +401,14 @@ impl WarmInner {
             () = self.shutdown.cancelled() => return,
             submitted = self.submitter.submit_warm_prompt(target, run, input_id.clone(), fence, model) => submitted,
         };
+        match submitted {
+            Ok(()) => {
+                tracing::info!(event="keep_warm_sent", endpoint=?self.endpoint.endpoint_id, session_id)
+            }
+            Err(reason) => {
+                tracing::debug!(event="keep_warm_refused", endpoint=?self.endpoint.endpoint_id, session_id, ?reason)
+            }
+        }
         if let Some(cell_ref) = lock(&self.sessions)
             .sessions
             .get(session_id)

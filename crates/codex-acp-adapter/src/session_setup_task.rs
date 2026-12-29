@@ -84,6 +84,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                 };
             }
         };
+        session.restore_grant(tool_servers.as_ref(), &inputs.scratch_scopes);
         let outcome = match session
             .resume_with_receipt(
                 &mut catalog,

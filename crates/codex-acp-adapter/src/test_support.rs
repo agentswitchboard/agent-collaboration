@@ -9,3 +9,14 @@ pub mod recording_scratch_scopes;
 
 #[cfg(feature = "test-support")]
 pub mod binding_preservation;
+
+#[cfg(feature = "test-support")]
+pub async fn load_managed_session(
+    catalog: &mut crate::AcpSchemaCatalog,
+    inputs: crate::SessionSetupInputs,
+    servers: &crate::RouterThreadServers,
+) -> Result<crate::AcpSessionBinding, crate::SessionSetupError> {
+    crate::AcpSessionBinding::load_existing_guarded(catalog, inputs, None, Some(servers), None)
+        .await
+        .map(|(binding, _)| binding)
+}

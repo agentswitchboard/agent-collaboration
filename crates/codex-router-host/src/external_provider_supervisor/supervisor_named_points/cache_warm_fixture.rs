@@ -15,8 +15,8 @@ use crate::{
 use codex_router_antigravity_pool::{AccountSlotTable, AntigravityAccountPool, PoolError};
 use collaboration_protocol::{EndpointRef, OperationId, ProviderBindingIdentity, SessionRef};
 use collaboration_runtime::provider_cache_warm::{
-    SessionModelLedger, WarmModelFence, WarmPolicyResolver, WarmPromptFuture, WarmPromptRefused,
-    WarmPromptSubmitter, WarmRun,
+    SessionModelLedger, WarmModelFence, WarmPolicyResolver, WarmPromptFuture,
+    WarmPromptRefusalReason, WarmPromptSubmitter, WarmRun,
 };
 use provider_session_machines::{
     session_lifecycle_machine::SessionLifecycle, session_owner::SessionSnapshot,
@@ -210,9 +210,9 @@ impl CacheWarmFixture {
     ) -> &AccountSlotTable<impl Send + Sync + 'static, impl Send + Sync + 'static> {
         self.supervisor
             .pool_for_test(&self.endpoint)
-            .expect("account pool")
+            .expect("account pool missing")
             .table()
-            .expect("fixture slot table")
+            .expect("fixture slot table missing")
     }
 
     pub fn observe_owners(&self) -> mpsc::UnboundedReceiver<ObservedOwner> {
@@ -232,11 +232,11 @@ impl CacheWarmFixture {
     pub fn on_exit(&self, account: Uuid) {
         self.supervisor
             .pool_for_test(&self.endpoint)
-            .expect("account pool")
+            .expect("account pool missing")
             .table()
-            .expect("fixture table")
+            .expect("fixture table missing")
             .get(account)
-            .expect("live fixture account")
+            .expect("live fixture account missing")
             .retirement
             .cancel();
     }
@@ -269,7 +269,7 @@ impl CacheWarmFixture {
         ));
         let lane = live
             .begin_lane_write(&binding.generation, target, Arc::new(|| {}))
-            .expect("store write");
+            .expect("missing store write");
         assert!(!live.finish_write(CustodyEnd::NoWrite));
         move || {
             lane.settle(CustodyEnd::Written);
@@ -316,7 +316,7 @@ impl CacheWarmFixture {
             .lock()
             .expect("held prompts")
             .remove(&String::from(target.session_id.clone()))
-            .expect("held turn")
+            .expect("held turn missing")
             .send(())
             .expect("live mock connection");
     }
@@ -348,7 +348,7 @@ impl CacheWarmFixture {
         let Some(door) = self
             .supervisor
             .pool_for_test(&self.endpoint)
-            .expect("account pool")
+            .expect("account pool missing")
             .table()
             .and_then(|table| table.get(account))
         else {
@@ -423,7 +423,7 @@ impl CacheWarmFixture {
         &self,
         target: &SessionRef,
         run: WarmRun,
-    ) -> Result<(), WarmPromptRefused> {
+    ) -> Result<(), WarmPromptRefusalReason> {
         self.submitter
             .submitter
             .submit_warm_prompt(

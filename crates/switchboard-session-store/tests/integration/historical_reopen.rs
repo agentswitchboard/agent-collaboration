@@ -133,6 +133,9 @@ fn expected_operation() -> TestResult<ProviderOperationRecord> {
         },
     }))?;
     Ok(ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_id: OperationId::try_from("019abcde-f001-7a23-8b45-6789abcdef22".to_owned())?,
         operation_kind: ProviderOperationKind::ConversationPrompt,
@@ -188,7 +191,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 7);
+    assert_eq!(after.len(), before.len() + 9);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -203,6 +206,8 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (202612230001, true),
             (202612250001, true),
             (202612260001, true),
+            (20261228000001, true),
+            (20261228000002, true),
         ]
     );
     assert_eq!(
@@ -215,4 +220,157 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
     assert_eq!(opened_without_setup.as_ref(), Some(&without_setup));
     assert_eq!(inventory, vec![without_setup, with_setup]);
     Ok(())
+}
+
+#[tokio::test]
+async fn remote_reply_upgrade_preserves_filled_december_store() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("filled.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let migrations = sqlx::migrate!("./migrations");
+    sqlx::migrate::Migrator::with_migrations(
+        migrations
+            .iter()
+            .filter(|m| m.version <= 202612260001)
+            .cloned()
+            .collect(),
+    )
+    .run(&mut db)
+    .await
+    .unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM provider_operations),
+                (SELECT count(*) FROM provider_session_records),
+                MAX(version) FROM _sqlx_migrations",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 2, 202612260001));
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let endpoint = session_ref("claude-local", "saved-with-setup")
+        .unwrap()
+        .endpoint;
+    assert!(
+        store
+            .pending_ephemeral_forks(&endpoint)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .record_ephemeral_fork(
+            &endpoint,
+            "temporary",
+            "019f0000-0000-7000-8000-000000000001",
+            42,
+        )
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.pending_ephemeral_forks(&endpoint).await.unwrap(),
+        ["temporary"]
+    );
+    store
+        .clear_ephemeral_fork(&endpoint, "temporary")
+        .await
+        .unwrap();
+    assert!(
+        store
+            .pending_ephemeral_forks(&endpoint)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let old = expected_operation().unwrap();
+    assert_eq!(
+        store.inspect(&old.operation_id).await.unwrap().as_ref(),
+        Some(&old)
+    );
+    for session in expected_sessions().unwrap() {
+        assert_eq!(
+            store.session_record(&session.target).await.unwrap(),
+            Some(session)
+        );
+    }
+    store.close().await.unwrap();
+    assert_eq!(
+        applied_migrations(&path)
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .version,
+        20261228000002
+    );
+}
+
+#[tokio::test]
+async fn warm_history_upgrades_populated_sessions_without_inventing_activity() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("warm.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let migrations = sqlx::migrate!("./migrations");
+    sqlx::migrate::Migrator::with_migrations(
+        migrations
+            .iter()
+            .filter(|m| m.version <= 20261228000001)
+            .cloned()
+            .collect(),
+    )
+    .run(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM provider_session_records")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        2
+    );
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let [one, two] = expected_sessions().unwrap();
+    assert!(store.take_pending_restart_turns().await.unwrap().is_empty());
+    for session in [&one, &two] {
+        assert_eq!(
+            store
+                .session_record(&session.target)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(session)
+        );
+        assert_eq!(
+            store.last_warm_input_id(&session.target).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            session.last_real_turn_ended_at(&mut store).await.unwrap(),
+            None
+        );
+    }
+    one.record_last_real_turn_ended_at(&mut store, 1_798_000_000_000)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.last_real_turn_ended_at(&one.target).await.unwrap(),
+        Some(1_798_000_000_000)
+    );
+    assert_eq!(
+        store.last_real_turn_ended_at(&two.target).await.unwrap(),
+        None
+    );
+    store.close().await.unwrap();
 }

@@ -2,8 +2,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! A reconcile's evidence and the state it left the delivery in (R10, R15), which always
 //! agree: one cannot be built or decoded otherwise.
-use super::OperationId;
 use super::wake_views::WakeDeliveryState;
+use super::{OperationId, WakeDeliveryFailureReason};
 use crate::Timestamp;
 use crate::automation_timing::DeliveryId;
 use schemars::JsonSchema;
@@ -87,6 +87,8 @@ pub struct DeliveryReconciliation {
     delivery_id: DeliveryId,
     evidence: DeliveryEvidence,
     state: WakeDeliveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<WakeDeliveryFailureReason>,
 }
 
 impl DeliveryReconciliation {
@@ -104,9 +106,24 @@ impl DeliveryReconciliation {
             delivery_id,
             evidence,
             state,
+            failure_reason: None,
         })
     }
 
+    #[must_use]
+    pub fn failure_reason(&self) -> Option<WakeDeliveryFailureReason> {
+        self.failure_reason
+    }
+    pub fn set_failure_reason(
+        &mut self,
+        reason: Option<WakeDeliveryFailureReason>,
+    ) -> Result<(), ReconciliationMismatch> {
+        if reason.is_some() && self.state != WakeDeliveryState::NotDelivered {
+            return Err(ReconciliationMismatch);
+        }
+        self.failure_reason = reason;
+        Ok(())
+    }
     #[must_use]
     pub fn operation_id(&self) -> &OperationId {
         &self.operation_id
@@ -136,6 +153,8 @@ struct DeliveryReconciliationFields {
     delivery_id: DeliveryId,
     evidence: DeliveryEvidence,
     state: WakeDeliveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<WakeDeliveryFailureReason>,
 }
 
 impl<'de> Deserialize<'de> for DeliveryReconciliation {
@@ -147,6 +166,10 @@ impl<'de> Deserialize<'de> for DeliveryReconciliation {
             fields.evidence,
             fields.state,
         )
+        .and_then(|mut answer| {
+            answer.set_failure_reason(fields.failure_reason)?;
+            Ok(answer)
+        })
         .map_err(serde::de::Error::custom)
     }
 }

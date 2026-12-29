@@ -1,12 +1,17 @@
 //! Every R6, R7, CO1 and CO2 row of the wake machine, and its declared table.
-use super::*;
+use super::{
+    DeliveryId, DeliveryReport, DeliveryView, FinishReason, NewWakeDelivery, TrackedWake,
+    TransitionError, WaitOutcome, WakeEffect, WakeEvent, WakeMachine, WakeRefusal, WakeReport,
+    WakeState,
+};
 use crate::s4a_test_fixtures::{
     SequenceIds, VersionFourIds, admitted, as_session, at, context, owner, repeating,
 };
 use crate::s4a_wake_model::WakeCreator;
-use central_engine_model::check_transitions;
+use central_engine_model::{Machine, check_transitions};
 use workspace_model::automation_timing::{ExpiryRule, TimingRule};
 
+const LEGACY_FAILURE: DeliveryView = DeliveryView::NotDelivered { reason: None };
 type Outcome = Result<(TrackedWake, Vec<WakeEffect>), TransitionError<WakeRefusal>>;
 
 fn step(wake: &TrackedWake, event: WakeEvent, now: &str) -> Outcome {
@@ -14,7 +19,7 @@ fn step(wake: &TrackedWake, event: WakeEvent, now: &str) -> Outcome {
 }
 
 fn ok(wake: &TrackedWake, event: WakeEvent, now: &str) -> (TrackedWake, Vec<WakeEffect>) {
-    step(wake, event, now).unwrap()
+    step(wake, event, now).unwrap_or_else(|error| panic!("fixture: {error:?}"))
 }
 
 fn due(minute: &str) -> WakeEvent {
@@ -47,12 +52,20 @@ fn one_shot_at(minute: &str) -> TrackedWake {
 /// A repeating wake that fired at 10:05 and whose delivery is in `view`.
 fn fired(view: DeliveryView) -> TrackedWake {
     let (mut wake, _) = ok(&repeating("creator"), due("10:05"), "2026-12-02T10:05:00Z");
-    wake.delivery.as_mut().unwrap().view = view;
+    let link = wake
+        .delivery
+        .as_mut()
+        .unwrap_or_else(|| panic!("missing delivery"));
+    link.view = view;
     wake
 }
 
 fn delivery_id(wake: &TrackedWake) -> DeliveryId {
-    wake.delivery.as_ref().unwrap().delivery_id.clone()
+    let link = wake
+        .delivery
+        .as_ref()
+        .unwrap_or_else(|| panic!("missing delivery"));
+    link.delivery_id.clone()
 }
 
 fn created(effects: &[WakeEffect]) -> Vec<&NewWakeDelivery> {
@@ -154,7 +167,9 @@ fn r7_pause_drops_an_undispatched_delivery_and_tells_first_fire_waiters() {
     let (paused, effects) = ok(&wake, pause(), "2026-12-02T10:06:00Z");
     assert_eq!(
         paused.delivery.as_ref().unwrap().view,
-        DeliveryView::NotDelivered
+        DeliveryView::NotDelivered {
+            reason: Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::Discarded)
+        }
     );
     assert_eq!(
         effects,
@@ -177,11 +192,7 @@ fn r7_pause_or_cancel_during_dispatch_marks_the_delivery_and_never_recalls_accep
         (DeliveryView::Dispatching, DeliveryReport::InProgress, true),
         (DeliveryView::Uncertain, DeliveryReport::Uncertain, true),
         (DeliveryView::Accepted, DeliveryReport::Accepted, false),
-        (
-            DeliveryView::NotDelivered,
-            DeliveryReport::NotDelivered,
-            false,
-        ),
+        (LEGACY_FAILURE, DeliveryReport::NotDelivered, false),
         (
             DeliveryView::DiscardedPossiblyDelivered,
             DeliveryReport::DiscardedPossiblyDelivered,
@@ -490,7 +501,7 @@ fn r6_ticks_collapse_into_a_pending_or_dispatching_delivery_while_uncertain_fire
         next.delivery.as_ref().unwrap().view,
         DeliveryView::Undispatched
     );
-    for view in [DeliveryView::Accepted, DeliveryView::NotDelivered] {
+    for view in [DeliveryView::Accepted, LEGACY_FAILURE] {
         let (_, effects) = ok(&fired(view), due("10:10"), "2026-12-02T10:10:00Z");
         assert_eq!(
             created(&effects).len(),

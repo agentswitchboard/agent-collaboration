@@ -402,6 +402,15 @@ impl SessionOwnerDoor {
         }
     }
 
+    pub(crate) fn existing_owners(&self) -> Vec<(SessionRef, Arc<SessionOwnerAddress>)> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(target, owner)| (target.clone(), Arc::clone(owner)))
+            .collect()
+    }
+
     pub fn existing(&self, target: &SessionRef) -> Option<Arc<SessionOwnerAddress>> {
         self.sessions
             .lock()

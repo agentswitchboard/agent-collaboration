@@ -120,9 +120,16 @@ impl MemberWriter<'_> {
                     Err(SessionLogEventRefusal::WaitNotOpen)
                 }
             },
-            Payload::Refilled { .. } | Payload::TitleChanged { .. } | Payload::Forked { .. } => {
-                Ok(())
+            Payload::Refilled { from_turn_id, .. } => {
+                if self.turn_state(history_id, from_turn_id.as_str()).await?
+                    == Some(TurnState::Interrupted)
+                {
+                    Ok(())
+                } else {
+                    Err(SessionLogEventRefusal::TurnNotOpen)
+                }
             }
+            Payload::TitleChanged { .. } | Payload::Forked { .. } => Ok(()),
             Payload::Command { command } => {
                 return crate::command_projection::check_command(
                     self.connection,

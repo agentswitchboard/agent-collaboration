@@ -34,7 +34,8 @@ pub use wake_error_class::{
 pub use wake_errors::{WakeErrorCode, WakeErrorStage, WakeOperationError};
 pub use wake_reconciliation::{DeliveryEvidence, DeliveryReconciliation, ReconciliationMismatch};
 pub use wake_views::{
-    CancelDeliveryOutcome, FirstFireView, WakeDeliveryState, WakeDeliveryView, WakeSummaryView,
+    CancelDeliveryOutcome, FirstFireView, WakeDeliveryFailureReason, WakeDeliveryState,
+    WakeDeliveryView, WakeSummaryView,
 };
 pub use wake_wire_values::{
     DEFAULT_FIRST_FIRE_WAIT_SECONDS, DEFAULT_WAKE_PAGE_LIMIT, FirstFireCursor,

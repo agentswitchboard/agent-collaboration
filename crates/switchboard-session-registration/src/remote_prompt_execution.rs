@@ -2,7 +2,7 @@
 use crate::{
     CALL_BUDGET, ProviderSessionRegistration,
     remote_prompt_state::RetainedAnswer as Answer,
-    remote_session_runtime::{NativeAnswer, RemoteSessionRuntime},
+    remote_session_runtime::{NativeAnswer, RemoteSessionRuntime, stop_label},
 };
 use central_link_protocol::session_remote_ops_rpc::{
     ExecutePromptSessionReply as Reply, PromptRemoteSessionRefusal as Refusal, PromptSession,
@@ -58,7 +58,27 @@ impl RemoteSessionRuntime {
             {
                 return Err(Refusal::OperationConflict {});
             }
-            // No surviving caller proof means no authority to release a retained local answer.
+            if record.history_id.is_some()
+                && store
+                    .session_target(&request.target_session_id)
+                    .await
+                    .map_err(|_| Refusal::Unavailable {})?
+                    != record.target
+            {
+                return Err(Refusal::OperationConflict {});
+            }
+            drop(store);
+            if let Some(answer) = self
+                .saved_answer(&record, &request.caller_central_session_id)
+                .await?
+            {
+                if registrar.registered_link().as_ref().ok() != Some(link) {
+                    return Err(Refusal::Unavailable {});
+                }
+                return Ok(Reply::Settled {
+                    outcome: answer.first_part(),
+                });
+            }
             let outcome = if record.stage == ProviderOperationStage::Terminal
                 && record.effect == Effect::Applied
             {
@@ -141,6 +161,18 @@ impl RemoteSessionRuntime {
                 }
                 None => return Err(Refusal::Unavailable {}),
             }
+            registrar
+                .store
+                .lock()
+                .await
+                .bind_remote_prompt(
+                    &operation,
+                    &target,
+                    &request.caller_central_session_id,
+                    None,
+                )
+                .await
+                .map_err(|_| Refusal::Unavailable {})?;
             Execution::Native {
                 target,
                 text,
@@ -153,7 +185,7 @@ impl RemoteSessionRuntime {
             Execution::Provider(Box::new(ConversationPromptRequest {
                 operation_id: operation,
                 target,
-                input_id: None,
+                input_id: Some(collaboration_protocol::InputId::generate()),
                 generation: None,
                 requested_by: ProviderIdentity::try_human(format!(
                     "central-session:{}",
@@ -183,11 +215,42 @@ impl RemoteSessionRuntime {
                         operation,
                     } => {
                         runtime
-                            .run_codex(&registrar, target, text, request.effort, operation)
+                            .run_codex(
+                                &registrar,
+                                target,
+                                text,
+                                request.effort,
+                                operation,
+                                &request.caller_central_session_id,
+                            )
                             .await
                     }
                     Execution::Provider(input) => {
-                        runtime.run_provider(*input, &request.operation_id).await
+                        let operation = input.operation_id.clone();
+                        let target = input.target.clone();
+                        let input_id = input.input_id.clone();
+                        let answer = runtime
+                            .run_provider(
+                                *input,
+                                &request.operation_id,
+                                Some((&registrar, &request.caller_central_session_id)),
+                            )
+                            .await;
+                        if let (Some(input_id), Answer::Completed { text, .. }) =
+                            (input_id, &answer)
+                        {
+                            runtime
+                                .save_reply_location(
+                                    &registrar,
+                                    &target,
+                                    &operation,
+                                    &request.caller_central_session_id,
+                                    input_id.as_str(),
+                                    text,
+                                )
+                                .await;
+                        }
+                        answer
                     }
                 };
                 let Some(outcome) = runtime
@@ -231,17 +294,25 @@ impl RemoteSessionRuntime {
         text: MessageText,
         effort: Option<String>,
         operation: OperationId,
+        caller: &workspace_ids::CentralSessionId,
     ) -> Answer {
-        let result = self.harness.native_prompt(target, text, effort).await;
+        let result = self
+            .harness
+            .native_prompt(target.clone(), text, effort)
+            .await;
+        let mut native_turn = None;
         let (answer, effect, stop) = match result {
-            NativeAnswer::Completed(text) => (
-                Answer::Completed {
-                    stop_reason: "completed".into(),
-                    text: text.map(String::from).unwrap_or_default(),
-                },
-                Effect::Applied,
-                Some(ProviderPromptStopReason::EndTurn),
-            ),
+            NativeAnswer::Completed { text, turn } => {
+                native_turn = turn;
+                (
+                    Answer::Completed {
+                        stop_reason: "completed".into(),
+                        text: text.map(String::from).unwrap_or_default(),
+                    },
+                    Effect::Applied,
+                    Some(ProviderPromptStopReason::EndTurn),
+                )
+            }
             NativeAnswer::LimitExceeded => (
                 Answer::LimitExceeded,
                 Effect::Applied,
@@ -266,6 +337,10 @@ impl RemoteSessionRuntime {
             tracing::error!(?operation, "failed to persist native prompt settlement");
             return Answer::Unknown;
         }
+        if let (Some(turn), Answer::Completed { text, .. }) = (native_turn, &answer) {
+            self.save_reply_location(registrar, &target, &operation, caller, &turn, text)
+                .await;
+        }
         answer
     }
 
@@ -273,6 +348,10 @@ impl RemoteSessionRuntime {
         &self,
         input: ConversationPromptRequest,
         id: &workspace_ids::SessionOperationId,
+        proof: Option<(
+            &ProviderSessionRegistration,
+            &workspace_ids::CentralSessionId,
+        )>,
     ) -> Answer {
         if !self.harness.load(input.target.clone()).await {
             return Answer::Failed("Could not load the target session".into());
@@ -286,7 +365,20 @@ impl RemoteSessionRuntime {
             Ok(submission) if submission.admission == ConversationAdmissionState::Existing => {
                 return Answer::Unknown;
             }
-            Ok(_) => self.prompts.lock().await.dispatched(id),
+            Ok(_) => {
+                if let Some((registrar, caller)) = proof
+                    && registrar
+                        .store
+                        .lock()
+                        .await
+                        .bind_remote_prompt(&operation, &target, caller, None)
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("remote prompt admission has no saved caller proof");
+                }
+                self.prompts.lock().await.dispatched(id);
+            }
         }
         match self.harness.wait(operation).await {
             Ok(Output::Available {
@@ -297,14 +389,7 @@ impl RemoteSessionRuntime {
                         response,
                     },
             }) if actual == target => {
-                let stop_reason = match stop_reason {
-                    ProviderPromptStopReason::EndTurn => "endTurn".into(),
-                    ProviderPromptStopReason::MaxTokens => "maxTokens".into(),
-                    ProviderPromptStopReason::MaxTurnRequests => "maxTurnRequests".into(),
-                    ProviderPromptStopReason::Cancelled => "cancelled".into(),
-                    ProviderPromptStopReason::Refusal => "refusal".into(),
-                    ProviderPromptStopReason::Unknown(value) => value,
-                };
+                let stop_reason = stop_label(stop_reason);
                 Answer::Completed {
                     stop_reason,
                     text: response.map(String::from).unwrap_or_default(),

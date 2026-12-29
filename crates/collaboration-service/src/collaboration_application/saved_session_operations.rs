@@ -137,6 +137,27 @@ pub struct SavedSessionControl {
 }
 
 impl ConversationOperations {
+    /// Match a reminder to the registered parent, including a parent named by Central ID.
+    pub async fn is_delegate_of(&self, target: &SessionRef, caller: &SessionRef) -> bool {
+        use switchboard_session_store::StoredDelegateParent;
+        use switchboard_session_store_contracts::ProviderRegistrationState;
+        let Some(store) = &self.provider_operations else {
+            return false;
+        };
+        let mut store = store.lock().await;
+        match store.delegate_parent(target).await {
+            Ok(Some(StoredDelegateParent::LocalSession(parent))) => parent == *caller,
+            Ok(Some(StoredDelegateParent::RemoteCentralSession(parent))) => {
+                matches!(store.managed_session_read_denied(caller).await, Ok(false))
+                    && matches!(
+                        store.provider_registration_state(caller).await,
+                        Ok(Some(ProviderRegistrationState::Registered { binding, .. }))
+                            if binding.central_session_id == parent
+                    )
+            }
+            Ok(Some(StoredDelegateParent::Human { .. }) | None) | Err(_) => false,
+        }
+    }
     pub async fn workspace_sessions_list(
         &self,
         caller: AuthenticatedSessionCreator,

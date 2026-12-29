@@ -477,3 +477,42 @@ fn tracked_unique_id_cancel_still_matches_after_seen_history_overflow() {
         None
     );
 }
+
+#[test]
+fn selected_rejection_and_cancelled_permission_belong_to_the_exact_run() {
+    use crate::{
+        acp_transport::TransportRun, owner_wire::OwnerAcpWire, test_behavior::TestProviderBehavior,
+    };
+    use provider_session_machines::{SessionGeneration, session_owner::OwnerIncarnation};
+    let (wire, _out) =
+        OwnerAcpWire::new(std::num::NonZeroUsize::MIN, Arc::new(TestProviderBehavior));
+    let wire = Arc::new(wire);
+    let run = TransportRun {
+        incarnation: OwnerIncarnation("019f0000-0000-7000-8000-000000000001".parse().unwrap()),
+        generation: SessionGeneration::from_number(1),
+    };
+    wire.open_route(run, "session".into());
+    assert!(wire.activate_route(run));
+    let claims = test_claims().with_wire(Arc::downgrade(&wire));
+    for (id, tool, outcome) in [
+        (1, "allowed", json!({"outcome":"selected","optionId":"yes"})),
+        (2, "rejected", json!({"outcome":"selected","optionId":"no"})),
+        (3, "cancelled", json!({"outcome":"cancelled"})),
+    ] {
+        let incoming = json!({"id":id,"jsonrpc":"2.0","method":"session/request_permission","params":{
+"sessionId":"session","toolCall":{"toolCallId":tool},
+"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}});
+        assert!(claims.incoming(incoming.to_string()).is_some());
+        let (frame, ids) = claims
+            .outgoing(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}}).to_string());
+        assert!(frame.is_some());
+        claims.flushed(ids);
+    }
+    assert_eq!(
+        wire.declined_tools.lock().unwrap().remove(&run),
+        Some(BTreeSet::from([
+            "rejected".to_owned(),
+            "cancelled".to_owned()
+        ]))
+    );
+}

@@ -194,6 +194,10 @@ impl CommandCore {
         let Ok(item_id) = self.mint().parse::<ItemId>() else {
             return Delivered::Answered(unrecorded(CommandRefusalCode::ContentUnsupported));
         };
+        let (request, first_seen_at_ms) = match prompt_identity(request_id, self.now_ms()) {
+            Ok(identity) => identity,
+            Err(reason) => return Delivered::Answered(unrecorded(reason)),
+        };
         // R61: the claim and the turn's admission identity are flushed before the agent hears
         // of the prompt; a prompt that acts at once flushes its receipt in the same save.
         let mut claim = Vec::new();
@@ -229,16 +233,6 @@ impl CommandCore {
         if let Some(stopped) = self.stop_unless_effect_allowed(delivery, true).await {
             return stopped;
         }
-        let Ok(request) = request_id.parse() else {
-            return Delivered::Answered(CommandEnding::MayHaveHappened {
-                event_number: claim_number,
-            });
-        };
-        let Ok(first_seen_at_ms) = FirstSeenAtMs::try_from(self.now_ms()) else {
-            return Delivered::Answered(CommandEnding::MayHaveHappened {
-                event_number: claim_number,
-            });
-        };
         let (message_text, body_ref) = message_text(&delivery.prompt.parts, &text);
         let agent_prompt = AgentPrompt {
             attachments,
@@ -577,3 +571,18 @@ impl CommandCore {
         Ok(text)
     }
 }
+
+fn prompt_identity(
+    request_id: &str,
+    now_ms: u64,
+) -> Result<(workspace_ids::RequestId, FirstSeenAtMs), CommandRefusalCode> {
+    Ok((
+        request_id
+            .parse()
+            .map_err(|_| CommandRefusalCode::ContentUnsupported)?,
+        FirstSeenAtMs::try_from(now_ms).map_err(|_| CommandRefusalCode::ContentUnsupported)?,
+    ))
+}
+#[cfg(test)]
+#[path = "prompt_identity_test.rs"]
+mod identity_tests;

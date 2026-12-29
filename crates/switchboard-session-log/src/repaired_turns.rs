@@ -10,6 +10,8 @@ use crate::SessionLogKey;
 pub struct RepairedTurn {
     pub session: SessionLogKey,
     pub turn_id: TurnId,
+    /// The input correlated with TurnStarted, when the publisher supplied one.
+    pub agent_turn_id: Option<String>,
     /// Millisecond timestamp from the turn's `TurnStarted` event so a clean stop, crash
     /// repair, and normal turn end derive the same deterministic notice request id.
     pub started_at_ms: i64,
@@ -30,6 +32,10 @@ pub(super) fn repaired_turn(
         (Some(session), Ok((event, created_at))) => Some(RepairedTurn {
             session: session.clone(),
             turn_id,
+            agent_turn_id: row
+                .try_get::<Option<String>, _>("agent_turn_id")
+                .ok()
+                .flatten(),
             started_at_ms: uuid_v7_timestamp_ms(event).unwrap_or(created_at),
         }),
         (None, _) => {

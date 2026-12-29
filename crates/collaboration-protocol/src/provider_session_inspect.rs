@@ -60,6 +60,8 @@ pub struct ProviderSettingsCatalogView {
 pub struct ProviderSettingChoiceView {
     pub value: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_full_access_approval: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]

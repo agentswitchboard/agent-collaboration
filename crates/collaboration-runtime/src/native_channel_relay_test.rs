@@ -35,6 +35,11 @@ impl CodexSessionAccess for OneThread {
             "agent-router-session": {"enabled": false},
         });
         let servers = (session == OURS).then(|| RouterThreadServers {
+            grant: Some(codex_acp_adapter::RouterThreadGrant {
+                access: collaboration_protocol::RouterAccess::WriteRestricted,
+                working_directory: "/work".into(),
+                scratch_folder: "/scratch/thread".into(),
+            }),
             servers: vec![
                 json!({"name": "router-session", "command": "/bin/bridge", "args": [], "env": []}),
             ],
@@ -58,7 +63,7 @@ fn servers_of(request: &str) -> Value {
 }
 
 fn load(thread: &str, config: &Value) -> String {
-    json!({"id": 7, "method": "thread/resume", "params": {"threadId": thread, "config": config}})
+    json!({"id": 7, "method": "thread/resume", "params": {"threadId": thread, "config": config,"permissions":"other"}})
         .to_string()
 }
 
@@ -81,18 +86,23 @@ async fn a_client_can_neither_switch_off_nor_change_a_server_of_a_thread_of_the_
     let dotted = json!({
         "mcp_servers.router-session.enabled": false,
         "mcp_servers.own.command": "/bin/own",
-        "model": "own-model",
+        "model": "own-model","permissions.router-write-restricted.filesystem./other":"write",
     });
     let sent: Value =
         serde_json::from_str(&relayed(&load(OURS, &dotted)).await).expect("the request");
-    assert_eq!(
-        sent["params"]["config"],
-        json!({
-            "mcp_servers": first,
-            "mcp_servers.own.command": "/bin/own",
-            "model": "own-model",
-        })
+    assert_eq!(sent["params"]["permissions"], "router-write-restricted");
+    let config = &sent["params"]["config"];
+    assert_eq!(config["mcp_servers"], first);
+    assert_eq!(config["mcp_servers.own.command"], "/bin/own");
+    assert_eq!(config["model"], "own-model");
+    assert!(
+        config
+            .get("permissions.router-write-restricted.filesystem./other")
+            .is_none()
     );
+    let roots = &config["permissions.router-write-restricted.filesystem"];
+    assert_eq!(roots["/scratch/thread"], "write");
+    assert_eq!(roots["/work/docs/wip"], "write");
 }
 
 #[tokio::test]

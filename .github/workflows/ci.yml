@@ -2,24 +2,26 @@ name: Validate changes
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
 
 # A newer push to the same PR makes the older run obsolete.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('mq-{0}', github.ref)) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 permissions:
   contents: read
   actions: read
 
 env:
-  # Keep the CI cache separate from keys fed by the runner's preinstalled Rust.
-  CI_RUST_CACHE_PREFIX: v1-rust
-  CI_RUST_CACHE_COMMAND: bash scripts/tooling/ci-rust-cache-command.sh {0}
   RUST_TOOLCHAIN: 1.98.1
+  # Plain Cargo helpers must be able to rewrite both fresh and restored outputs.
+  MBX_RESTORE_HARDLINK: "0"
+  MBX_STORE_HARDLINK: "0"
   # Local E2E and variants-cycles own the two excluded suites.
   WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
@@ -38,6 +40,9 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       run_ts: ${{ steps.plan.outputs.run_ts }}
+      run_variants: ${{ steps.plan.outputs.run_variants }}
+      quarantine_exclude_filter: ${{ steps.plan.outputs.quarantine_exclude_filter }}
+      quarantine_include_filter: ${{ steps.plan.outputs.quarantine_include_filter }}
       run_rust: ${{ steps.plan.outputs.run_rust }}
       run_worker: ${{ steps.plan.outputs.run_worker }}
       run_quota: ${{ steps.plan.outputs.run_quota }}
@@ -78,6 +83,7 @@ jobs:
       - name: Evaluate path precheck
         id: precheck
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -91,6 +97,8 @@ jobs:
       - name: Compute Cargo graph CI plan
         id: plan
         env:
+          TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -130,14 +138,15 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # This job owns writes to shared-key: static on main pushes.
       - if: needs.plan.outputs.run_rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-static
+          incremental: "false"
+          compiler-warm: "false"
       - name: Restore pinned Rust tools
         id: rust_tools
         if: needs.plan.outputs.run_rust == 'true'
@@ -283,25 +292,27 @@ jobs:
         if: needs.plan.outputs.run_rust == 'true'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets -- -D warnings
+          mbx clippy --workspace --all-targets -- -D warnings
       - name: Lint the non-default sign-in launcher
         if: needs.plan.outputs.run_rust == 'true'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
-          cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
+          mbx clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
       - name: Lint the non-default preview launcher
         if: needs.plan.outputs.run_rust == 'true'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
-          cargo clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
+          mbx clippy --locked -p codex-router-debug-hosts --features preview-host --all-targets --no-deps -- -D warnings
       - name: Challenge TUI terminal input ownership
         if: needs.plan.outputs.run_rust == 'true'
+        env:
+          CI_CARGO_RUNNER: mbx
         run: node verification/tooling/check-tui-input-ownership.ts
       - name: Lint the shared asynchronous core on wasm
         if: needs.plan.outputs.run_rust == 'true'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
-          cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
+          mbx clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
       - name: Wait for background static checks
         wait-all:
       - name: Measure pinned tool cache footprint
@@ -337,6 +348,8 @@ jobs:
       CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
       - name: Free runner disk space
         background: true
         shell: bash
@@ -353,12 +366,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        env:
+          ACTIONS_CACHE_MODE: read
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-static
+          incremental: "false"
+          compiler-warm: "false"
       - name: Restore pinned SQLx tool
         id: sqlx_tools
         uses: actions/cache/restore@v4
@@ -389,6 +406,12 @@ jobs:
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
         wait-all:
+      - name: Check new SQLx migration filenames
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/check-sqlx-migration-names.ts
       - name: Check SQLx query metadata against native migrations
         id: sqlite_metadata
         run: |
@@ -402,6 +425,22 @@ jobs:
             tmp/rust-tools/bin/sqlx
             tmp/rust-tools/bin/cargo-sqlx
           key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
+      - name: Restore the pinned SQLite scan-status shell
+        id: sqlite_scan
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5
+      - name: Build the pinned SQLite scan-status shell
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan.outputs.cache-hit != 'true'
+        run: bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"
+      - name: Save the pinned SQLite scan-status shell
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}
 
   checks-local-e2e:
     name: "Checks: Local E2E"
@@ -432,12 +471,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        env:
+          ACTIONS_CACHE_MODE: read
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-static
+          incremental: "false"
+          compiler-warm: "false"
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -479,16 +522,16 @@ jobs:
         run: |
           mkdir -m 700 "$CODEX_ROUTER_E2E_PARENT"
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p agent-collaboration --all-features --bins --message-format=json-render-diagnostics
-          cargo build --locked -p agent-collaboration --all-features --bins --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/agent-collaboration-build.jsonl"
+          mbx build --locked -p agent-collaboration --all-features --bins --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/agent-collaboration-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/agent-collaboration-build.jsonl" agent-collaboration
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime --message-format=json-render-diagnostics
-          cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/runtime-host-build.jsonl"
+          mbx build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/runtime-host-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/runtime-host-build.jsonl" codex-router-debug-hosts
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher --message-format=json-render-diagnostics
-          cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/signin-launcher-build.jsonl"
+          mbx build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher --message-format=json-render-diagnostics > "$CODEX_ROUTER_E2E_PARENT/signin-launcher-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "$CODEX_ROUTER_E2E_PARENT/signin-launcher-build.jsonl" codex-router-debug-hosts
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
-          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
+          mbx nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
       - name: Run deterministic local process journeys
         env:
           TMPDIR: /tmp
@@ -497,11 +540,11 @@ jobs:
         run: |
           set -o pipefail
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all
-          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee -a "$CODEX_ROUTER_E2E_PARENT/nextest.log"
+          mbx nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee -a "$CODEX_ROUTER_E2E_PARENT/nextest.log"
           # This integration target rebuilds sibling debug-host bins without runtime-test-support.
           # Run it after all journeys that consume the prebuilt board-debug-runtime.
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all
-          cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"
+          mbx nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$CODEX_ROUTER_E2E_PARENT/nextest.log" "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"; then
             echo "End-to-end child lifecycle leak detected" >&2
             exit 1
@@ -517,13 +560,14 @@ jobs:
   variants-cycles:
     name: "Variants: Layers, Cycles and TLS"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
@@ -545,13 +589,16 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # checks-clippy-ts owns writes to shared-key: static.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        env:
+          ACTIONS_CACHE_MODE: read
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-static
+          incremental: "false"
+          compiler-warm: "false"
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -625,34 +672,35 @@ jobs:
       - name: Check central engine native property-test dependency offline
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p central-engine-model --tests
-          cargo check --locked --offline -p central-engine-model --tests
+          mbx check --locked --offline -p central-engine-model --tests
       - name: Verify workspace crate layer boundaries
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check
-          cargo nextest run --locked --offline -p workspace-architecture-check
+          mbx nextest run --locked --offline -p workspace-architecture-check
       - name: Ratchet full workspace module cycles
         if: needs.plan.outputs.mode == 'full'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
-          cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+          mbx nextest run --locked --offline -p workspace-architecture-check --run-ignored only
       - name: Ratchet edited crate module cycles
         if: needs.plan.outputs.mode == 'scoped' && needs.plan.outputs.cycle_packages != ''
         env:
           ARCHITECTURE_PACKAGES: ${{ needs.plan.outputs.cycle_packages }}
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
-          cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+          mbx nextest run --locked --offline -p workspace-architecture-check --run-ignored only
 
   variants-bins-guard:
     name: "Variants: Binaries, Native SQL and Quota"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
@@ -672,12 +720,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        env:
+          ACTIONS_CACHE_MODE: read
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-static
+          incremental: "false"
+          compiler-warm: "false"
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -718,10 +770,10 @@ jobs:
       - name: Build codex-router variants and verify binary targets
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics
-          cargo build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-default-build.jsonl"
+          mbx build -p codex-router-cli --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-default-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "${RUNNER_TEMP}/codex-router-default-build.jsonl" codex-router-cli
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics
-          cargo build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-all-features-build.jsonl"
+          mbx build -p codex-router-cli --all-features --bin codex-router --message-format=json-render-diagnostics > "${RUNNER_TEMP}/codex-router-all-features-build.jsonl"
           node verification/tooling/assert-tls-provider-graph.ts artifacts "${RUNNER_TEMP}/codex-router-all-features-build.jsonl" codex-router-cli
           set -o pipefail
           cargo metadata --locked --no-deps --format-version 1 |
@@ -734,7 +786,7 @@ jobs:
       - name: Test the preview launcher
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
-          cargo nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
+          mbx nextest run --locked --profile ci --status-level all --final-status-level all -p codex-router-debug-hosts --features preview-host --bin preview-router-host
       - if: needs.plan.outputs.run_quota == 'true'
         uses: actions/setup-node@v5
         with:
@@ -749,9 +801,9 @@ jobs:
         if: needs.plan.outputs.run_quota == 'true'
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
-          cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
+          mbx build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
           node verification/tooling/assert-tls-provider-graph.ts native-tls -- cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
-          cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
+          mbx nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
 
   test-builder:
     name: Build workspace tests
@@ -827,13 +879,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
-      # Pure producer owns writes to shared-key: test on main pushes and exits once archive uploads.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: test
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-test
+          incremental: "false"
+          compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks
         run: cargo fetch --locked
       - name: Restore pinned Rust tools
@@ -865,7 +918,7 @@ jobs:
             extra_features=(--features codex-router-cli/keychain-test-support)
           fi
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
-          cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
+          mbx nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
           ls -lh "$RUNNER_TEMP/workspace-tests.tar.zst"
           archive_sha256="$(sha256sum "$RUNNER_TEMP/workspace-tests.tar.zst" | awk '{print $1}')"
           {
@@ -878,14 +931,21 @@ jobs:
       # an empty full run or an empty cutover selection fails here.
       - name: Select non-empty test shards
         id: shards
+        if: needs.plan.outputs.mode != 'cache_warm'
         env:
+          CI_CARGO_RUNNER: mbx
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
           CI_MODE: ${{ needs.plan.outputs.mode }}
           MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
           TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
           NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
-        run: node verification/tooling/select-test-shards.ts
+        run: |
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            export WORKSPACE_TEST_FILTER="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
+          node verification/tooling/select-test-shards.ts
       - name: Upload workspace test archive for Wave 2 shards
-        if: steps.shards.outputs.has_runnable_tests == 'true'
+        if: needs.plan.outputs.mode != 'cache_warm' && steps.shards.outputs.has_runnable_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.TEST_ARCHIVE_NAME }}
@@ -950,23 +1010,26 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        env:
+          ACTIONS_CACHE_MODE: >-
+            ${{
+              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
+              && 'write'
+              || 'read'
+            }}
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          # Reuse the GitHub builder's cache until the x64 builder moves to Ubicloud.
-          shared-key: >-
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: >-
             ${{
               contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
-              && 'wire-contracts'
-              || 'test'
+              && 'v1-wire-contracts'
+              || 'v1-test'
             }}
-          save-if: >-
-            ${{
-              github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' &&
-              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
-            }}
+          incremental: "false"
+          compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks
         run: cargo fetch --locked
       - name: Restore pinned Rust tools
@@ -992,16 +1055,16 @@ jobs:
         run: |
           set -euo pipefail
           has_package() {
-            [[ "$CI_MODE" == "full" ]] || [[ " $TEST_PACKAGES_ARGS " == *" -p $1 "* ]]
+            [[ "$CI_MODE" == "full" || "$CI_MODE" == "cache_warm" ]] || [[ " $TEST_PACKAGES_ARGS " == *" -p $1 "* ]]
           }
           if has_package "fleet-contracts"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p fleet-contracts --features wire-export
-            cargo check --locked --offline -p fleet-contracts --features wire-export
+            mbx check --locked --offline -p fleet-contracts --features wire-export
           fi
           for wire_export_crate in workspace-model fleet-engine fleet-signin; do
             if has_package "$wire_export_crate"; then
               node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo check --locked --offline -p "$wire_export_crate" --features wire-export
-              cargo check --locked --offline -p "$wire_export_crate" --features wire-export
+              mbx check --locked --offline -p "$wire_export_crate" --features wire-export
             fi
           done
           if has_package "collaboration-central-core"; then
@@ -1013,63 +1076,63 @@ jobs:
               signin_wire_export_test::signin_schema_parity_test::provisioning_wire_contracts \
               person_request::signed_claims::tests::signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions; do
               node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p collaboration-central-core --features wire-export --lib --no-tests fail -E "test(=$wire_test)"
-              cargo nextest run --locked --offline -p collaboration-central-core --features wire-export \
+              mbx nextest run --locked --offline -p collaboration-central-core --features wire-export \
                 --lib --no-tests fail -E "test(=$wire_test)"
             done
           fi
           if has_package "approval-request-protocol"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
-            cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
+            mbx nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
           fi
           if has_package "central-link-protocol"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=organization_roster_rpc::typescript_tests::organization_roster_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::workspace_governance_typescript_tests::workspace_governance_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=request_status::typescript_tests::unavailable_status_typescript_matches_the_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::central_person_link_types_match_generated_serde_wire)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::central_person_link_types_match_generated_serde_wire)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::central_person_link_types_match_generated_serde_wire)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::canonical_person_link_fixtures_typecheck_in_typescript)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::canonical_person_link_fixtures_typecheck_in_typescript)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::canonical_person_link_fixtures_typecheck_in_typescript)"
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::invalid_person_link_fixtures_fail_at_marked_specimens)"
-            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::invalid_person_link_fixtures_fail_at_marked_specimens)"
+            mbx nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=person_link_rpc::person_link_wire_export_test::invalid_person_link_fixtures_fail_at_marked_specimens)"
           fi
           if has_package "fleet-identity-protocol"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
-            cargo nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
+            mbx nextest run --locked --offline -p fleet-identity-protocol --features wire-export --test integration --no-tests fail -E "test(=session_typescript::session_lifecycle_types_match_generated_typescript)"
           fi
           if has_package "fleet-actor-identity"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-actor-identity --doc
-            cargo test --locked -p fleet-actor-identity --doc
+            mbx test --locked -p fleet-actor-identity --doc
           fi
           if has_package "fleet-mail"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-mail --doc AdmittedReceipt
-            cargo test --locked -p fleet-mail --doc AdmittedReceipt
+            mbx test --locked -p fleet-mail --doc AdmittedReceipt
           fi
           if has_package "fleet-signin"; then
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-signin --doc
-            cargo test --locked -p fleet-signin --doc
+            mbx test --locked -p fleet-signin --doc
           fi
           if has_package "fleet-engine"; then
             # Code outside the engine must not start a due batch or copy a permit.
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-engine --doc
-            cargo test --locked -p fleet-engine --doc
+            mbx test --locked -p fleet-engine --doc
           fi
           if has_package "fleet-runtime-ports"; then
             # The deterministic-nonce seal must not compile without test-support.
             node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo test --locked -p fleet-runtime-ports --doc
-            cargo test --locked -p fleet-runtime-ports --doc
+            mbx test --locked -p fleet-runtime-ports --doc
           fi
 
   test-shards:
     name: Test Rust workspace (${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }})
     needs: [plan, test-builder]
-    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true'
+    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -1124,29 +1187,11 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5
       - name: Build the pinned SQLite scan-status shell
         if: steps.sqlite_scan.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          scan_dir="$RUNNER_TEMP/session-sqlite-scan"
-          mkdir -p "$scan_dir"
-          curl --fail --silent --show-error --location --proto '=https' \
-            https://www.sqlite.org/2026/sqlite-amalgamation-3510300.zip \
-            --output "$scan_dir/sqlite.zip"
-          echo "acb1e6f5d832484bf6d32b681e858c38add8b2acdfd42ac5df24b8afb46552b4  $scan_dir/sqlite.zip" | sha256sum --check
-          unzip -q "$scan_dir/sqlite.zip" -d "$scan_dir"
-          cc -O2 -DSQLITE_ENABLE_STMT_SCANSTATUS -DSQLITE_ENABLE_STAT4 \
-            "$scan_dir/sqlite-amalgamation-3510300/shell.c" \
-            "$scan_dir/sqlite-amalgamation-3510300/sqlite3.c" \
-            -lpthread -ldl -lm -o "$scan_dir/sqlite3"
+        run: bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"
       - name: Expose the SQLite scan-status shell
         run: |
           test -x "$RUNNER_TEMP/session-sqlite-scan/sqlite3"
           echo "SESSION_SQLITE_SCAN_CLI=$RUNNER_TEMP/session-sqlite-scan/sqlite3" >> "$GITHUB_ENV"
-      - name: Save the pinned SQLite scan-status shell
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.sqlite_scan.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
-          key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}
       - name: Install TypeScript fixture dependencies
         run: |
           pnpm --dir verification install --frozen-lockfile
@@ -1195,10 +1240,22 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
           rm -f "$RUNNER_TEMP/workspace-tests.tar.zst"
       - name: Run workspace test partition
+        env:
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
         run: |
+          effective_filter="$WORKSPACE_TEST_FILTER"
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            effective_filter="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
           # Exercise private fixture setup under the ordinary Unix mask.
           umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$effective_filter" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+      - name: Quarantined workspace tests (watch)
+        if: matrix.shard == 1 && needs.plan.outputs.quarantine_include_filter != ''
+        env:
+          QUARANTINE_INCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_include_filter }}
+        run: |
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed or matched no tests"
       - name: Test isolated default Router port cutover
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
@@ -1223,14 +1280,14 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: wasm-release
-          workspaces: |
-            . -> target
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-wasm-release
+          incremental: "false"
+          compiler-warm: "false"
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -1277,11 +1334,11 @@ jobs:
       - name: Check workspace wasm shell and portable conformance
         run: |
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --features test-support -- -D warnings
-          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --features test-support -- -D warnings
+          mbx clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --features test-support -- -D warnings
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features link,test-support -- -D warnings
-          cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features link,test-support -- -D warnings
+          mbx clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features link,test-support -- -D warnings
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
-          cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
+          mbx check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
       - name: Build deployment WASM bundles once without test features
         run: |
           node verification/tooling/assert-tls-provider-graph.ts worker-none -- worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
@@ -1295,6 +1352,7 @@ jobs:
           wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build-link/index_bg.wasm crates/collaboration-central-cloudflare/build-link/index_bg.wasm
           node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
       - name: Upload optimized production bundles for workerd
+        if: needs.plan.outputs.mode != 'cache_warm'
         id: production_upload
         uses: actions/upload-artifact@v4
         with:
@@ -1336,15 +1394,14 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Single producer owns shared-key: wasm writes on main pushes.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: wasm
-          workspaces: |
-            . -> target
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v1-wasm
+          incremental: "false"
+          compiler-warm: "false"
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -1424,7 +1481,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/worker-artifacts"
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
-          cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
+          mbx nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
           tar --zstd -cf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE" \
             crates/collaboration-central-cloudflare/build-test-support \
             crates/collaboration-central-cloudflare/build-link-test-support
@@ -1436,6 +1493,7 @@ jobs:
             echo "bundles_sha256=$bundles_sha256"
           } >> "$GITHUB_OUTPUT"
       - name: Upload Worker bundles and test archive
+        if: needs.plan.outputs.mode != 'cache_warm'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.WORKER_ARTIFACT_NAME }}
@@ -1459,7 +1517,7 @@ jobs:
   worker-shards:
     name: Central Worker workerd (${{ matrix.partition }}/3)
     needs: [plan, wasm-test-builder]
-    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1554,7 +1612,7 @@ jobs:
   worker-ts:
     name: Test TypeScript workerd targets
     needs: [plan, wasm-test-builder, deploy-wasm]
-    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1621,9 +1679,11 @@ jobs:
     steps:
       - name: Verify required CI jobs for selected plan
         env:
+          TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
           PLAN_RESULT: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
+          RUN_VARIANTS: ${{ needs.plan.outputs.run_variants }}
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
           RUN_WIRE: ${{ needs.plan.outputs.run_wire_contracts }}
           RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
@@ -1651,15 +1711,15 @@ jobs:
           }
           [[ "$PLAN_RESULT" == "success" ]] || fail "Select CI plan did not succeed: '$PLAN_RESULT'"
           case "$MODE" in
-            docs|ts_only|scoped|full) ;;
+            docs|ts_only|scoped|cache_warm|full) ;;
             *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
           esac
-          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
             value="${!flag}"
             [[ "$value" == "true" || "$value" == "false" ]] || fail "Select CI plan returned $flag='$value'"
           done
           # Each Rust obligation runs inside a job that run_rust starts.
-          for flag in RUN_TESTS RUN_WORKER RUN_QUOTA; do
+          for flag in RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA; do
             if [[ "${!flag}" == "true" && "$RUN_RUST" != "true" ]]; then
               fail "Select CI plan set $flag without RUN_RUST"
             fi
@@ -1667,12 +1727,36 @@ jobs:
           expected_run_ts=true
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
-          if [[ "$MODE" == "full" ]]; then
-            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          if [[ "$GITHUB_EVENT_NAME" == "merge_group" && "$MODE" != "full" ]]; then
+            fail "A merge group requires a full plan"
+          fi
+          if [[ "$MODE" == "cache_warm" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == "push" ]] || fail "Only a push can warm caches"
+            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER; do
+              [[ "${!flag}" == "true" ]] || fail "A cache_warm plan must set $flag"
+            done
+            for flag in RUN_VARIANTS RUN_QUOTA RUN_E2E; do
+              [[ "${!flag}" == "false" ]] || fail "A cache_warm plan must not set $flag"
+            done
+            expected_wire=false
+            shopt -s nocasematch
+            if [[ "${TEST_BUILDER_RUNNER:-}" =~ ^ubicloud-standard-(2|4|8|16)$ ]]; then
+              expected_wire=true
+            fi
+            shopt -u nocasematch
+            [[ "$RUN_WIRE" == "$expected_wire" ]] || fail "A cache_warm plan requires RUN_WIRE=$expected_wire"
+            if [[ "$expected_wire" == "false" && "$WIRE_CONTRACTS_RESULT" != "skipped" ]]; then
+              fail "A cache_warm plan with a GitHub builder requires wire-contracts-doctests to skip"
+            fi
+            for result in TEST_SHARDS_RESULT WORKER_SHARDS_RESULT WORKER_TS_RESULT; do
+              [[ "${!result}" == "skipped" ]] || fail "A cache_warm plan requires $result=skipped"
+            done
+          elif [[ "$MODE" == "full" ]]; then
+            for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
             done
           elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
-            for flag in RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+            for flag in RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "false" ]] || fail "A $MODE plan must not set $flag"
             done
           fi
@@ -1694,13 +1778,16 @@ jobs:
           check_job "checks-clippy-ts" "$require_clippy" "$CLIPPY_RESULT"
           check_job "checks-sqlx" "$RUN_RUST" "$SQLX_RESULT"
           check_job "checks-local-e2e" "$RUN_E2E" "$E2E_RESULT"
-          check_job "variants-cycles" "$RUN_RUST" "$CYCLES_RESULT"
-          check_job "variants-bins-guard" "$RUN_RUST" "$BINS_RESULT"
+          check_job "variants-cycles" "$RUN_VARIANTS" "$CYCLES_RESULT"
+          check_job "variants-bins-guard" "$RUN_VARIANTS" "$BINS_RESULT"
           check_job "deploy-wasm" "$RUN_WORKER" "$DEPLOY_RESULT"
           check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
           check_job "wire-contracts-doctests" "$RUN_WIRE" "$WIRE_CONTRACTS_RESULT"
           require_test_shards=false
-          if [[ "$RUN_TESTS" == "true" ]]; then
+          require_worker_consumers="$RUN_WORKER"
+          if [[ "$MODE" == "cache_warm" ]]; then
+            require_worker_consumers=false
+          elif [[ "$RUN_TESTS" == "true" ]]; then
             case "$HAS_RUNNABLE_TESTS" in
               true) require_test_shards=true ;;
               false)
@@ -1712,15 +1799,15 @@ jobs:
           fi
           check_job "test-shards" "$require_test_shards" "$TEST_SHARDS_RESULT"
           check_job "wasm-test-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
-          check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
-          check_job "worker-ts" "$RUN_WORKER" "$WORKER_TS_RESULT"
+          check_job "worker-shards" "$require_worker_consumers" "$WORKER_SHARDS_RESULT"
+          check_job "worker-ts" "$require_worker_consumers" "$WORKER_TS_RESULT"
           printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, has_runnable_tests=%s, run_worker=%s, run_quota=%s, run_e2e=%s)\n' \
             "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "${HAS_RUNNABLE_TESTS:-n/a}" "$RUN_WORKER" "$RUN_QUOTA" "$RUN_E2E"
 
   prune-caches:
     name: Prune superseded main caches
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
-    # Waits for all main rust-cache producers and gate before pruning.
+    # Wait for main cache writers and their post steps before pruning.
     needs: [plan, checks-clippy-ts, checks-sqlx, test-builder, wire-contracts-doctests, wasm-test-builder, deploy-wasm, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5

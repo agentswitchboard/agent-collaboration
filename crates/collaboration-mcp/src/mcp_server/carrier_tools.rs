@@ -19,6 +19,9 @@ use super::{
 use collaboration_protocol::remote_sessions::{
     ListWorkspaceSessionsReply, RemotePromptResult, WorkspaceSessionsInput,
 };
+#[path = "delegate_wake.rs"]
+mod delegate_wake;
+use delegate_wake::{create_reminder, with_reminder};
 use router_clock::{ClockInstant, RuntimeClock};
 
 #[tool_router(router = carrier_tool_router, vis = "pub(super)")]
@@ -101,10 +104,16 @@ impl CollaborationMcpServer {
             Ok(creator) => creator,
             Err(refused) => return *refused,
         };
+        let reminder = create_reminder(
+            creator.as_ref().map(|who| who.session()),
+            request.create.session_kind,
+        );
         if is_remote {
-            return self
-                .conversation_create_remote(request, creator, context, None)
-                .await;
+            return with_reminder(
+                self.conversation_create_remote(request, creator, context, None)
+                    .await,
+                reminder,
+            );
         }
         if self.mcp_token_authenticator.is_some()
             && creator.is_none()
@@ -139,7 +148,10 @@ impl CollaborationMcpServer {
             }
             Err(error) => Err(error),
         };
-        conversation_create_tool_result(result, operation_id)
+        with_reminder(
+            conversation_create_tool_result(result, operation_id),
+            reminder,
+        )
     }
 
     #[tool(name = "conversation_load", description = "Loads one conversation through its advertised client using an exact target, working directory, access and requester. External providers require a caller UUIDv7 operation ID; Codex load must omit it because it is not inspectable. Returns a completed settlement or an inspectable provider operation when pending; uncertain work is never replayed.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationResult>>())]
@@ -234,6 +246,11 @@ impl CollaborationMcpServer {
         {
             return super::caller_auth::saved_state_refusal(kind, operation_id.as_ref());
         }
+        let parent = caller.filter(|session| {
+            super::caller_auth::conversation_actor_session(&prompt.requested_by).as_ref()
+                == Some(*session)
+        });
+        let target = prompt.target.clone();
         let endpoint = prompt.target.endpoint.clone();
 
         let connected = tokio::select! {
@@ -271,7 +288,22 @@ impl CollaborationMcpServer {
         } else {
             client.prompt(prompt, timeout, context.ct).await
         };
-        conversation_prompt_tool_result(result, operation_id)
+        let reminder = if result.is_ok()
+            && let Some(parent) = parent
+            && self
+                .application
+                .conversations()
+                .is_delegate_of(&target, parent)
+                .await
+        {
+            delegate_wake::delegate_wake_reminder(&parent.endpoint.endpoint_id)
+        } else {
+            None
+        };
+        with_reminder(
+            conversation_prompt_tool_result(result, operation_id),
+            reminder,
+        )
     }
 
     #[tool(name = "conversation_cancel", description = "Requests cancellation of one exact conversation operation. Requires a new operation ID and the target operation, conversation, and requester; accepted cancellation is distinct from confirmed cessation. Codex ACP reports unsupportedCapability with a turn interrupt fix.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationSubmission>>())]
@@ -323,6 +355,10 @@ impl CollaborationMcpServer {
             Ok(creator) => creator,
             Err(refused) => return *refused,
         };
+        let reminder = create_reminder(
+            creator.as_ref().map(|who| who.session()),
+            request.input.create.session_kind,
+        );
         if let Some(machine) = request.target_machine_id {
             let Some(prompt_id) = request
                 .input
@@ -348,9 +384,11 @@ impl CollaborationMcpServer {
                 message: request.input.message,
                 effort: request.input.prompt_effort,
             };
-            return self
-                .conversation_create_remote(remote, creator, context, Some(follow))
-                .await;
+            return with_reminder(
+                self.conversation_create_remote(remote, creator, context, Some(follow))
+                    .await,
+                reminder,
+            );
         }
         if self.mcp_token_authenticator.is_some()
             && creator.is_none()
@@ -366,7 +404,10 @@ impl CollaborationMcpServer {
         let result =
             ConversationClient::create_and_prompt(&access, request.input, timeout, context.ct)
                 .await;
-        conversation_tool_result(result, Some(operation_id))
+        with_reminder(
+            conversation_tool_result(result, Some(operation_id)),
+            reminder,
+        )
     }
 
     #[tool(name = "events_observe", description = "Explicitly attaches to one conversation and returns bounded call-local events. Each event is also streamed as a notifications/codexRouter/observationEvent notification ({event, cursor}) while the call is open; the result still lists every event. Provider history ends at snapshotEnd before live events. Continue with afterSequence, epoch and generation.serviceEpoch as serviceEpoch. An invalid continuation requires resync. Concurrent sends have no ordering guarantee relative to attachment.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<BoundedObservationResult>>())]

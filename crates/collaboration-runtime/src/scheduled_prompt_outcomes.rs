@@ -5,6 +5,7 @@ use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, StartFailureReason}
 pub trait ScheduledPromptOutcomes: Send + Sync {
     /// After this point, silence cannot safely be treated as an unsent prompt.
     fn mark_submission_started(&self) {}
+    fn observe_target(&self, _endpoint: String, _turn: Option<String>) {}
     fn report(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, ()>;
 }
 
@@ -15,6 +16,15 @@ pub enum ScheduledPromptTierOutcome {
 }
 
 pub trait ScheduledPromptTier: Send + Sync {
+    fn recover_codex<'a>(
+        &'a self,
+        _session: &'a str,
+        _turn: &'a str,
+        _deadline: Option<i64>,
+        _reporter: &'a dyn ScheduledPromptOutcomes,
+    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
+        Box::pin(std::future::ready(ScheduledPromptTierOutcome::NotOwned))
+    }
     fn try_execute<'a>(
         &'a self,
         session_id: &'a str,
@@ -30,6 +40,22 @@ pub struct CompositeScheduledPromptRunner {
 impl CompositeScheduledPromptRunner {
     pub fn new(tiers: Vec<Box<dyn ScheduledPromptTier>>) -> Self {
         Self { tiers }
+    }
+
+    pub async fn recover_codex(
+        &self,
+        session: &str,
+        turn: &str,
+        deadline: Option<i64>,
+        reporter: &dyn ScheduledPromptOutcomes,
+    ) {
+        for tier in &self.tiers {
+            if tier.recover_codex(session, turn, deadline, reporter).await
+                == ScheduledPromptTierOutcome::Handled
+            {
+                return;
+            }
+        }
     }
 
     pub async fn execute(

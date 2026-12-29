@@ -89,6 +89,8 @@ wire_object! {
     pub struct AgentMode {
         pub id: String,
         pub name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub requires_full_access_approval: bool,
     }
 }
 

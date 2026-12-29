@@ -73,7 +73,7 @@ impl SessionLogWriter {
     pub async fn record_wait_closed(
         &self,
         wait: ApprovalWaitRecord,
-    ) -> Result<(), SessionLogCommitFailure> {
+    ) -> Result<Option<SessionLogKey>, SessionLogCommitFailure> {
         self.check_ready()
             .map_err(|_| SessionLogCommitFailure::NotSaved(RecordingBehindReason::Recovering))?;
         let session = self
@@ -84,7 +84,7 @@ impl SessionLogWriter {
             .await
             .map_err(|error| SessionLogCommitFailure::NotSaved(error.trouble().into()))?;
         let Some(session) = session else {
-            return Ok(());
+            return Ok(None);
         };
         let event = self.new_event(SessionLogEventPayload::ApprovalWaitClosed {
             private_ref: wait.private_ref,
@@ -92,8 +92,12 @@ impl SessionLogWriter {
             item_id: wait.item_id,
             local_state: switchboard_session_log::WaitCloseState::Closed,
         });
-        self.commit_events(session, None, vec![event])
-            .await
-            .map(|_| ())
+        match self.commit_events(session.clone(), None, vec![event]).await {
+            Ok(_)
+            | Err(SessionLogCommitFailure::Refused(crate::SessionLogEventRefusal::WaitNotOpen)) => {
+                Ok(Some(session))
+            }
+            Err(error) => Err(error),
+        }
     }
 }

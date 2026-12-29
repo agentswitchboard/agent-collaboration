@@ -3,7 +3,7 @@ use super::{
     HeldBindingDisposition as Held, NativeEntryMode as Entry, NativeObservationEvent as Event,
     NativeReadObservation as Read, NativeResumeObservation as Resume,
     NativeRunFailureKind as Failure, NativeScheduleRunMachine as Run,
-    NativeStartRefusal::{SessionBusy, SessionGone},
+    NativeStartRefusal::{InternalFault, SessionBusy, SessionGone},
     NativeStartTurnObservation as Start, ObservationDecision as Decision,
     StartTurnDecision as Outcome,
 };
@@ -13,8 +13,10 @@ use hegel::generators as gs;
 fn submitted(entry: Entry, read: Read) -> Run {
     let mut run = Run::new(entry);
     if entry == Entry::PersistedOrLive {
-        run.on_read_thread(read).unwrap();
-        run.on_resume_thread(Resume::IdleNoInProgressTurn).unwrap();
+        run.on_read_thread(read)
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"));
+        run.on_resume_thread(Resume::IdleNoInProgressTurn)
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     }
     assert!(!run.submission_started());
     assert!(run.on_begin_submission());
@@ -70,6 +72,7 @@ fn a_run_ends_once_and_never_reopens_submission() {
         "unavailable",
         "held unavailable finish",
         "rejected busy restore",
+        "rejected internal restore",
         "rejected transport finish",
         "rejected gone",
         "restore",
@@ -92,9 +95,9 @@ fn a_run_ends_once_and_never_reopens_submission() {
             (Read::MissingNotLoaded, Ok(()), "missing"),
             (Read::Active, Err(SessionBusy), "active"),
             (Read::Rejected, Err(SessionGone), "rejected read"),
-            (Read::Other, Err(SessionBusy), "other"),
-            (Read::InvalidResponse, Err(SessionBusy), "invalid"),
-            (Read::TransportUnavailable, Err(SessionBusy), "offline"),
+            (Read::Other, Err(InternalFault), "other"),
+            (Read::InvalidResponse, Err(InternalFault), "invalid"),
+            (Read::TransportUnavailable, Err(InternalFault), "offline"),
         ];
         let resumes = [
             (Resume::IdleNoInProgressTurn, Ok(()), "resumed"),
@@ -103,10 +106,10 @@ fn a_run_ends_once_and_never_reopens_submission() {
                 Err(SessionBusy),
                 "busy resume",
             ),
-            (Resume::OtherOrInvalid, Err(SessionBusy), "bad resume"),
+            (Resume::OtherOrInvalid, Err(InternalFault), "bad resume"),
             (
                 Resume::TransportUnavailable,
-                Err(SessionBusy),
+                Err(InternalFault),
                 "offline resume",
             ),
             (Resume::NotLoaded, Err(SessionGone), "unloaded resume"),
@@ -163,17 +166,21 @@ fn a_run_ends_once_and_never_reopens_submission() {
                 Start::Accepted => (Outcome::TurnAccepted, "accepted"),
                 Start::AcceptedMissingTurnId => (Outcome::AmbiguousAfterDispatch, "missing turn"),
                 Start::AmbiguousOrTimeout => (Outcome::AmbiguousAfterDispatch, "unknown"),
-                Start::InvalidInput => (unsent(SessionBusy, Held::Restore), "invalid input"),
-                Start::Unavailable => (unsent(SessionBusy, Held::Finish), "unavailable"),
+                Start::InvalidInput => (unsent(InternalFault, Held::Restore), "invalid input"),
+                Start::Unavailable => (unsent(InternalFault, Held::Finish), "unavailable"),
                 Start::Rejected { .. } => match follow {
                     Read::NotLoaded | Read::MissingNotLoaded | Read::Rejected => {
                         (unsent(SessionGone, Held::Restore), "rejected gone")
                     }
                     Read::TransportUnavailable => (
-                        unsent(SessionBusy, Held::Finish),
+                        unsent(InternalFault, Held::Finish),
                         "rejected transport finish",
                     ),
-                    _ => (unsent(SessionBusy, Held::Restore), "rejected busy restore"),
+                    Read::Active => (unsent(SessionBusy, Held::Restore), "rejected busy restore"),
+                    _ => (
+                        unsent(InternalFault, Held::Restore),
+                        "rejected internal restore",
+                    ),
                 },
             };
             assert_eq!(run.on_start_turn(start), Some(outcome));

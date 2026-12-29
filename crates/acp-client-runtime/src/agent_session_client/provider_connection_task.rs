@@ -4,8 +4,8 @@ use super::{AtomicU64, ExternalProviderApprovalRefusalWarning};
 
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
-    CancellationToken, Client, Duration, ExternalProviderLaunch, ExternalProviderRuntimeError,
-    HashMap, Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
+    CancellationToken, Client, Duration, ExternalProviderRuntimeError, HashMap, Lines,
+    MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
     ProviderAuthStatusHandler, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
     ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
     ProviderRequestFallback, ProviderRequestSessionGuard, SessionEventSink,
@@ -13,35 +13,6 @@ use super::{
     provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Passes the ACP connection inputs to the transport initializer."
-    )]
-    pub(super) async fn initialize_with_timeout_and_mcp_servers(
-        launch: ExternalProviderLaunch,
-        model_picker: crate::ProviderModelPicker,
-        initialize_timeout: Duration,
-        configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
-        request_policy: Arc<AcpRequestPolicy<P>>,
-        event_sink: Arc<dyn SessionEventSink>,
-        behavior: Arc<dyn crate::ProviderBehavior>,
-        clock: Arc<dyn router_clock::RuntimeClock>,
-    ) -> Result<Self, ExternalProviderRuntimeError> {
-        let transport = super::provider_transport::ProviderTransport::spawn(&launch)?;
-        Self::initialize_over_transport(
-            transport,
-            launch.persistence_target,
-            model_picker,
-            initialize_timeout,
-            configured_mcp_servers,
-            request_policy,
-            event_sink,
-            behavior,
-            clock,
-        )
-        .await
-    }
-
     /// Opens the ACP connection over `transport` and initializes it.
     #[expect(
         clippy::too_many_arguments,
@@ -178,6 +149,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let provider_reaping_finished = CancellationToken::new();
         #[cfg(feature = "test-observation")]
         let mark_provider_reaping_finished = provider_reaping_finished.clone();
+        let permission_wire = Arc::downgrade(&owner_wire);
         let task = tokio::spawn(async move {
             use futures_util::StreamExt as _;
             #[cfg(feature = "test-observation")]
@@ -188,7 +160,8 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                 tokio::spawn(crate::provider_transport_diagnostics::drain_provider_stderr(stderr))
             });
             let callback_claims = Arc::new(
-                crate::provider_callback_claims::ProviderCallbackClaims::new(Arc::clone(&clock)),
+                crate::provider_callback_claims::ProviderCallbackClaims::new(Arc::clone(&clock))
+                    .with_wire(permission_wire),
             );
             let transport_ending = CancellationToken::new();
             let outgoing = crate::provider_transport_diagnostics::ObservedProviderSink::new(
@@ -280,9 +253,14 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let plan_claims = Arc::clone(&callback_claims);
             let elicitation_claims = Arc::clone(&callback_claims);
             let fallback_claims = Arc::clone(&callback_claims);
+            let ephemeral =
+                super::ephemeral_side_question::EphemeralSideQuestionRegistry::default();
             let builder = Client
                 .builder()
                 .name("codex-router-host")
+                .with_handler(
+                    super::ephemeral_side_question::EphemeralSideQuestionHandler(ephemeral.clone()),
+                )
                 .with_handler(ProviderRequestSessionGuard::new(
                     request_routes,
                     guard_claims,
@@ -408,8 +386,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                         },
                     };
                     let steer_wire = connection_behavior.steer_wire();
-                    let admission = initialized.and_then(|response| {
-                        super::provider_client_initialization::provider_protocol_admission(response, steer_wire)
+                    let admission = initialized.and_then(|(response, supports_delete)| {
+                        let (admission, mut report) =
+                            super::provider_client_initialization::provider_protocol_admission(response, steer_wire)?;
+                        report.supports_delete = supports_delete;
+                        Ok((admission, report))
                     });
                     let mut auxiliary = None;
                     let opened = match admission {
@@ -455,10 +436,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                         let config=config.clone();
                                         let stop=task_shutdown.clone();
                                         let reply_signals=reply_signals.clone();
+                                        let ephemeral=ephemeral.clone();
                                         listings.spawn(async move {
                                             tokio::select!{
                                                 ()=stop.cancelled()=>{},
-                                                ()=provider_lifecycle_requests::serve(command,connection,config,&reply_signals)=>{}
+                                                ()=provider_lifecycle_requests::serve(command,connection,config,&reply_signals,ephemeral)=>{}
                                             }
                                         });
                                     }

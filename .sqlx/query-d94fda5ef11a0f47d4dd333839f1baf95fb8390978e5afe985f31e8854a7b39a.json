@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT operation_id,operation_kind,binding_json,\n                    target_service_id,target_endpoint_id,target_session_id,\n                    stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,\n                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id\n             FROM provider_operations WHERE operation_id=?",
+  "query": "SELECT operation_id,operation_kind,binding_json,\n                    target_service_id,target_endpoint_id,target_session_id,\n                    stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,\n                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id,caller_central_session_id,turn_id,history_id\n             FROM provider_operations WHERE operation_id=?",
   "describe": {
     "columns": [
       {
@@ -167,6 +167,39 @@
             "name": "antigravity_account_id"
           }
         }
+      },
+      {
+        "name": "caller_central_session_id",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_operations",
+            "name": "caller_central_session_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_operations",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "history_id",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_operations",
+            "name": "history_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -187,8 +220,11 @@
       true,
       true,
       false,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "c4cc32fa9003e2a073f921daac24a5d5296712138214e4785ac4ed50a036502c"
+  "hash": "d94fda5ef11a0f47d4dd333839f1baf95fb8390978e5afe985f31e8854a7b39a"
 }

@@ -14,6 +14,11 @@ use crate::{MachineLocalStore, MachineLocalStoreError};
 
 pub const SCHEDULE_ATTEMPT_RETENTION: TimeDelta = TimeDelta::days(60);
 
+const ACCEPTED_WITHOUT_TERMINAL: &str =
+    "SELECT run_id, attempt, outcomes_json, acknowledged_count, pending_delivery,
+            created_at, updated_at, session_id, endpoint_id, turn_id, deadline_at_ms
+     FROM schedule_run_attempts WHERE recovery_pending = 1";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PendingScheduleCursor {
     pub row_id: i64,
@@ -56,6 +61,26 @@ pub enum ScheduleAttemptStoreError {
     InvalidOutcome,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcceptedTurnContext {
+    pub session_id: String,
+    pub endpoint_id: String,
+    pub turn_id: Option<String>,
+    pub deadline_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcceptedAttemptRow {
+    pub run_id: ScheduleRunId,
+    pub attempt: StartAttempt,
+    pub accepted_at: Timestamp,
+    pub acknowledged: bool,
+    pub session_id: Option<String>,
+    pub endpoint_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub deadline_at_ms: Option<i64>,
+}
+
 pub struct ScheduleAttemptStore(MachineLocalStore);
 
 impl ScheduleAttemptStore {
@@ -81,10 +106,11 @@ impl ScheduleAttemptStore {
         }
         let now = canonical_time(now);
         sqlx::query(
-            "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
-             VALUES (?1, ?2, '[]', 0, 0, ?3, ?3)
+            "INSERT INTO schedule_run_attempts(run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, recovery_pending, created_at, updated_at)
+             VALUES (?1, ?2, '[]', 0, 0, 0, ?3, ?3)
              ON CONFLICT(run_id) DO UPDATE SET attempt=excluded.attempt, outcomes_json='[]',
-             acknowledged_count=0, pending_delivery=0,
+             acknowledged_count=0, pending_delivery=0, recovery_pending=0,
+             session_id=NULL, endpoint_id=NULL, turn_id=NULL, deadline_at_ms=NULL,
              updated_at=max(schedule_run_attempts.updated_at,excluded.updated_at)",
         ).bind(run_id.as_str()).bind(i64::from(attempt.get())).bind(now)
             .execute(&mut *tx).await?;
@@ -99,6 +125,47 @@ impl ScheduleAttemptStore {
         outcome: &ScheduleRunOutcome,
         now: Timestamp,
     ) -> Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError> {
+        self.record_with_context(run_id, attempt, outcome, now, None)
+            .await
+    }
+
+    pub async fn accepted_without_terminal(
+        &mut self,
+    ) -> Result<Vec<AcceptedAttemptRow>, ScheduleAttemptStoreError> {
+        let rows = sqlx::query(ACCEPTED_WITHOUT_TERMINAL)
+            .fetch_all(&mut self.0.connection)
+            .await?;
+        let mut accepted = Vec::new();
+        for row in rows {
+            let Some((run_id, stored)) = extract_row(&row).and_then(|raw| decode_row(raw).ok())
+            else {
+                // Isolate damaged histories as in the pending-delivery scan.
+                continue;
+            };
+            if let [ScheduleRunOutcome::TurnAccepted { accepted_at }] = stored.outcomes.as_slice() {
+                accepted.push(AcceptedAttemptRow {
+                    run_id,
+                    attempt: stored.attempt,
+                    accepted_at: *accepted_at,
+                    acknowledged: stored.acknowledged_count == 1,
+                    session_id: row.try_get("session_id")?,
+                    endpoint_id: row.try_get("endpoint_id")?,
+                    turn_id: row.try_get("turn_id")?,
+                    deadline_at_ms: row.try_get("deadline_at_ms")?,
+                });
+            }
+        }
+        Ok(accepted)
+    }
+
+    pub async fn record_with_context(
+        &mut self,
+        run_id: &ScheduleRunId,
+        attempt: StartAttempt,
+        outcome: &ScheduleRunOutcome,
+        now: Timestamp,
+        context: Option<&AcceptedTurnContext>,
+    ) -> Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError> {
         let mut tx = self.0.transaction(TransactionStart::Immediate).await?;
         let Some(mut row) = read(&mut tx, run_id)
             .await?
@@ -107,6 +174,12 @@ impl ScheduleAttemptStore {
             tx.commit().await?;
             return Ok(ScheduleOutcomeWrite::StaleAttempt);
         };
+        if matches!(outcome, ScheduleRunOutcome::TurnAccepted { .. })
+            && let Some(context) = context
+        {
+            sqlx::query("UPDATE schedule_run_attempts SET session_id=?, endpoint_id=?, turn_id=coalesce(?,turn_id), deadline_at_ms=? WHERE run_id=?")
+                .bind(&context.session_id).bind(&context.endpoint_id).bind(&context.turn_id).bind(context.deadline_at_ms).bind(run_id.as_str()).execute(&mut *tx).await?;
+        }
         if row.outcomes.contains(outcome) {
             tx.commit().await?;
             return Ok(ScheduleOutcomeWrite::Duplicate);
@@ -116,14 +189,19 @@ impl ScheduleAttemptStore {
             return Err(ScheduleAttemptStoreError::InvalidOutcome);
         }
         let count = row.outcomes.len();
+        let recovery_pending = i64::from(matches!(
+            row.outcomes.as_slice(),
+            [ScheduleRunOutcome::TurnAccepted { .. }]
+        ));
         let encoded = serde_json::to_string(&row.outcomes)
             .map_err(|_| ScheduleAttemptStoreError::InvalidOutcome)?;
         sqlx::query(
             "UPDATE schedule_run_attempts
-             SET outcomes_json=?, pending_delivery=1, updated_at=max(updated_at,?)
+             SET outcomes_json=?, pending_delivery=1, recovery_pending=?, updated_at=max(updated_at,?)
              WHERE run_id=?",
         )
         .bind(encoded)
+        .bind(recovery_pending)
         .bind(canonical_time(now))
         .bind(run_id.as_str())
         .execute(&mut *tx)
@@ -403,3 +481,7 @@ fn checked_time(raw: &str) -> Result<Timestamp, ScheduleAttemptStoreError> {
 #[cfg(test)]
 #[path = "schedule_attempt_store_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "schedule_recovery_upgrade_test.rs"]
+mod recovery_upgrade;

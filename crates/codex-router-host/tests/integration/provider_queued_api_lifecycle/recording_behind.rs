@@ -106,10 +106,14 @@ async fn three_prompts_while_the_log_is_locked(staging: &std::path::Path) -> Beh
         // Until the first save has failed a prompt can be taken, or find the Router busy.
         if let Err(refused) = probe.await.expect("probe task") {
             let refused = format!("{refused:?}");
-            if refused.contains("cannot save session records") {
+            if refused.contains("cannot save session records")
+                && (refused.contains("file is busy")
+                    || refused.contains("a save is taking too long"))
+            {
                 break refused;
             }
         }
+        pass_time(&host, &clock, Duration::from_millis(50)).await;
     };
     assert!(
         refusal.contains("Send the prompt again when saving has caught up"),

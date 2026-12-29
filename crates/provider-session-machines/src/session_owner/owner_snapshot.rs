@@ -245,6 +245,7 @@ pub enum PublicationBatch {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PublicationFact {
     ReplayBoundary(RunAttempt<LoadAttempt>),
+    PartialReplayBoundary(RunAttempt<LoadAttempt>),
     HistoryUnavailable(RunAttempt<LoadAttempt>),
     Replay {
         run: RunAttempt<LoadAttempt>,

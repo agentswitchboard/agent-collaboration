@@ -91,6 +91,7 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
+            Scenario::SideQuestion => assert!(Box::pin(inline_question::check(self)).await.is_ok()),
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact
@@ -458,3 +459,6 @@ pub(super) async fn pinned_parent(
         .unwrap();
     assert_eq!(loaded.antigravity_account_id, Some(pin));
 }
+
+#[path = "daily_inline_question.rs"]
+mod inline_question;

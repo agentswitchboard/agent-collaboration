@@ -23,7 +23,7 @@ import {
   type Screen,
 } from "./preview-tui-driver.ts";
 import { fillQuestions } from "./preview-tui-steps.ts";
-import { walkRows } from "./preview-tui-walk.ts";
+import { approvalTurnSettled, walkRows } from "./preview-tui-walk.ts";
 
 test("bridge upgrades require an exact active bearer protocol", () => {
   const expected = { daemon: "preview-daemon-right", gateway: "preview-gateway-right" };
@@ -423,6 +423,15 @@ test("Auto refuses Enter if filtering still highlights Antigravity", async (cont
   await assert.rejects(selectMode(screen, "Auto"), /Claude · Auto/u);
   assert.deepEqual(screen.actions.slice(-2), [["type", "Claude · Auto"], ["Escape"]]);
   assert.ok(!screen.actions.some(([key]) => key === "Enter"));
+});
+
+test("approval settlement distinguishes Declined from an active Decline action", (): void => {
+  assert.equal(approvalTurnSettled("Declined; no reason reported\nReady"), true);
+  assert.equal(approvalTurnSettled("Ready\n[a] Allow once [d] Decline"), false);
+  assert.equal(approvalTurnSettled("Ready\nDecline"), false);
+  assert.equal(approvalTurnSettled("Ready\nReview requests"), false);
+  assert.equal(approvalTurnSettled("Ready\nAllow once"), false);
+  assert.equal(approvalTurnSettled("Declined; no reason reported\nRunning"), false);
 });
 
 test("approval decisions use literal keys on the legacy card", async () => {

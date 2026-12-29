@@ -96,6 +96,7 @@ impl ProviderSessionEventHub {
                 | HubPublicationFact::StagedItems(_)
                 | HubPublicationFact::Skills(_)
                 | HubPublicationFact::ReplayBoundary
+                | HubPublicationFact::PartialReplayBoundary
                 | HubPublicationFact::HistoryUnavailable
                 | HubPublicationFact::Durable(_) => continue,
             };

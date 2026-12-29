@@ -7,13 +7,33 @@ use std::sync::Arc;
 use switchboard_session_calls::{
     ReadContractVersion, UnavailableReason,
     session_client::{
-        AgentLoadState, AgentProgram, CapabilitiesRequest, ClientEnding, ClientReply,
+        AgentLoadState, AgentMode, AgentProgram, CapabilitiesRequest, ClientEnding, ClientReply,
         ClientSetting, SessionCapabilities, SessionChoices, SettingReason, SettingRefusal,
         SettingsChange, SettingsChangeRequest, StartOptions, StartOptionsRequest,
     },
 };
+use switchboard_session_payloads::side_question::{SideQuestionAction, SideQuestionReply};
 use switchboard_session_ports::{GuardedReply, VerifiedReadPrincipal};
 use switchboard_session_read_service::{GateBarrier, ReleaseFence, authorize_session_for};
+
+// V2 clients on 0.1.273 deny unknown AgentMode fields until the reader rollout completes.
+fn omit_v2_approval_flags(modes: &mut [AgentMode]) {
+    for mode in modes {
+        mode.requires_full_access_approval = false;
+    }
+}
+
+fn v2_capabilities(mut capabilities: SessionCapabilities) -> SessionCapabilities {
+    omit_v2_approval_flags(&mut capabilities.modes);
+    capabilities
+}
+
+fn v2_start_options(mut options: StartOptions) -> StartOptions {
+    for agent in &mut options.agents {
+        omit_v2_approval_flags(&mut agent.modes);
+    }
+    options
+}
 
 fn not_open(reason: switchboard_session_payloads::CommandRefusalCode) -> bool {
     use switchboard_session_payloads::CommandRefusalCode as Code;
@@ -86,7 +106,7 @@ impl SessionCommandService {
             .agent
             .capabilities_for_client(&admitted.log_key, driver, owner, open)
             .await;
-        self.client_reply(admitted.fence, answer)
+        self.client_reply(admitted.fence, answer.map(v2_capabilities))
     }
 }
 
@@ -139,11 +159,11 @@ impl SessionCommandService {
         let agents = core.agent.start_agents().await;
         self.client_reply(
             fence,
-            Some(StartOptions {
+            Some(v2_start_options(StartOptions {
                 agents,
                 folders,
                 folders_truncated,
-            }),
+            })),
         )
     }
 }
@@ -380,3 +400,39 @@ impl SessionCommandService {
         self.client_reply(admitted.fence, response)
     }
 }
+
+impl SessionCommandService {
+    pub async fn side_question(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        address: workspace_ids::SessionReadAddress,
+        version: ReadContractVersion,
+        id: workspace_ids::RequestId,
+        action: SideQuestionAction,
+    ) -> GuardedReply<ClientReply<SideQuestionReply>> {
+        let core = &self.core;
+        if version != ReadContractVersion::V2
+            || !core.agent.owns_machine(principal.person_id())
+            || matches!(&action, SideQuestionAction::Ask(text)
+                if text.len() > 64 * 1024 || !text.chars().any(|ch| !ch.is_whitespace() && !ch.is_control()))
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core.admit(principal, &address, version, DRIVE).await {
+            Ok(a) => a,
+            Err(e) => return denied(e),
+        };
+        if !core.gate.holds(&admitted.fence) {
+            return denied(NotAdmitted::Refused);
+        }
+        let answer = core
+            .agent
+            .side_question(&admitted.log_key, id, action)
+            .await;
+        self.client_reply(admitted.fence, Some(answer))
+    }
+}
+
+#[cfg(test)]
+#[path = "session_client_test.rs"]
+mod tests;

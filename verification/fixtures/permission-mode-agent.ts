@@ -10,7 +10,7 @@
 //   (no auto), claude-without-auto-or-accept-edits (default, plan) or cursor.
 //   Behaviours, any order:
 //   clamp-auto: a requested "auto" lands on "acceptEdits", as claude-agent-acp
-//     0.81.0 does for a model without auto support.
+//     0.117.0 does for a model without auto support.
 //   reject-mode: every mode change is answered with an error.
 //   plain-prompts: record and end prompts without asking for permission.
 //   silent-prompts: record prompts but send no response, even after cancel.

@@ -27,6 +27,7 @@ impl DriverScenario {
 /// Scenarios exercised through the shared Case fixture.
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
+    SideQuestion,
     ForkFailure(super::fork_reasons::Failure),
     ManagedFork,
     ManagedCompact,

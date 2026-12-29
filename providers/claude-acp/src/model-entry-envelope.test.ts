@@ -23,6 +23,7 @@ await test("embedded lifecycle decorators admit fresh replacements and reject re
       source,
       "--",
       new URL("./fixtures/public-model-library.ts", import.meta.url).href,
+      new URL("./fixtures/protocol-router.ts", import.meta.url).href,
       new URL("./fixtures/public-sdk.ts", import.meta.url).href,
     ],
     {

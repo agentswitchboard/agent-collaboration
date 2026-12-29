@@ -379,7 +379,8 @@ impl OpenPiece {
                  ORDER BY items.place, items.item_id"
             }
             Self::Turn => {
-                "SELECT turn_row_id AS row_id, turn_id, started_event_id, created_at FROM session_turns \
+                "SELECT turn_row_id AS row_id, turn_id, started_event_id, agent_turn_id, created_at \
+                 FROM session_turns \
                  WHERE history_id = ? AND turn_state = 'open' ORDER BY turn_row_id"
             }
         }

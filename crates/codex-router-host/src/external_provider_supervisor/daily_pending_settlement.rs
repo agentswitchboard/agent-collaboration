@@ -148,7 +148,7 @@ pub(super) async fn assert_blocked(
     let reason = if archived {
         StartFailureReason::SessionBlocked
     } else {
-        StartFailureReason::SessionBusy
+        StartFailureReason::InternalFault
     };
     assert_eq!(
         *answers.0.lock().unwrap(),
