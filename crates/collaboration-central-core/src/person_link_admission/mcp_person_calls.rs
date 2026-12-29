@@ -92,7 +92,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             self.execution.statement_host(),
             ids.as_ref(),
             connection.organization(),
-        );
+        )
+        .with_live_changes(&self.live_changes);
         // Org connectors and org-shared accounts belong to the Org Owner and
         // Managers, who hold the org workspace-settings permission.
         let authority = CatalogAuthority {

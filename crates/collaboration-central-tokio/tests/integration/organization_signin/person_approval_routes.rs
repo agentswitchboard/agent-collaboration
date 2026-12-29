@@ -29,6 +29,16 @@ impl PersonApprovalHarness for ApprovalFixture<'_> {
         }
     }
 
+    async fn drive_approval_alarm(&self) -> Result {
+        self.fixture
+            .runtime(A)
+            .await?
+            .after_event()
+            .await
+            .map_err(|error| format!("approval alarm failed: {error:?}"))?;
+        Ok(())
+    }
+
     async fn post_revision(&self, body: &Value) -> Result<(u16, Vec<u8>)> {
         let reply = post(
             &self.fixture.client(),

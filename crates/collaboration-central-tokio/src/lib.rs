@@ -27,6 +27,7 @@ mod sign_in_trust;
 pub use object_storage::ObjectStorage;
 pub use object_storage::{StoreMigrations, direct_mail::NativeDirectMessageStore};
 pub use sign_in_trust::NativeSignInTrust;
+mod live_change_wakes;
 mod workspace_host;
 mod workspace_ticket_custody;
 pub use workspace_host::{TokioWorkspaceHost, TokioWorkspaceStores};

@@ -313,10 +313,21 @@ async fn dispatch_machine_frames(
                 return;
             }
         };
+        let _scope = runtime.live_change_scope();
         if matches!(frame, LinkFrame::Data(_)) {
             pending.on_frame(runtime.runtime().clock().now().unix_millis());
         }
         match frame {
+            LinkFrame::Data(DataFrame::SubscribeChanges { .. }) => {
+                writes
+                    .close(
+                        &mut socket,
+                        close_code::POLICY,
+                        "unsupported link operation",
+                    )
+                    .await;
+                return;
+            }
             LinkFrame::Data(DataFrame::SubscribeTicketAuthority(subscribe)) => {
                 let frames = ticket_feeds
                     .subscribe_machine(

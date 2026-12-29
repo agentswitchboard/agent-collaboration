@@ -81,7 +81,7 @@ impl SessionStoreFixture {
             .await;
         store.close().await;
         match result {
-            Ok(ControlFlow::Continue((outcome, commit))) => {
+            Ok(ControlFlow::Continue((outcome, commit, _))) => {
                 if let Some(commit) = commit {
                     commit.record_committed();
                 }

@@ -224,10 +224,14 @@ export type CallerWorkspaceMembership = "activeManager" | "activeOperator" |
 /**  Not a member, with a pending request to join that has not expired. */
 "joinPending" | "notMember";
 
+export type CentralChangedEnvelope = { kind: "centralChanged"; topics: LiveTopic[] };
+
 /**  The never-reused Central identity of one provider session incarnation. */
 export type CentralSessionId = string;
 
 export type ChangeRecordPageLimit = number;
+
+export type ChangesSubscribedEnvelope = { kind: "changesSubscribed"; topics: LiveTopic[] };
 
 export type ChoiceOption = {
 	optionId: OfferedOptionId,
@@ -520,6 +524,8 @@ export type ListWorkspaceThreads_Serialize = {
 	after: BoardThreadCursor | null,
 	limit: PersonBoardPageLimit,
 };
+
+export type LiveTopic = "approvals" | "machines";
 
 export type Location = Location_Serialize | Location_Deserialize;
 
@@ -1678,6 +1684,8 @@ export type SubjectGrantView = {
 	ceiling: GrantCeilingMode,
 	state: GrantState,
 };
+
+export type SubscribeChangesEnvelope = { kind: "subscribeChanges"; topics: LiveTopic[] };
 
 export type TargetedAuditRecord = {
 	id: string,

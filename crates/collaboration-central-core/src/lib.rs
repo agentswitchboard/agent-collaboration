@@ -79,6 +79,8 @@ pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
 #[cfg(feature = "test-support")]
 pub const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
     workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL;
+mod live_changes;
+pub use live_changes::{EventScope, LiveChangeNoticeSink, LiveChanges};
 mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
@@ -193,8 +195,8 @@ mod person_event;
 mod person_link_admission;
 mod person_session_reads;
 pub use central_person_link::{
-    PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonRevision,
-    PersonSocketAttachment,
+    PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonFrame, PersonRevision,
+    PersonSocketAttachment, dispatch as dispatch_person_frame, granted_live_topics,
 };
 pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};
 pub mod kek_ledger;

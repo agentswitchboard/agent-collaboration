@@ -101,8 +101,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         plan: MachineLoginPlan<Answer>,
     ) -> Result<(Answer, Option<EnrollmentInvalidation>), StoreFailure> {
+        let machines_changed = plan.machines_changed;
         let (answer, statements, invalidation) = plan.into_applying();
-        self.apply_machine_login_write(statements, invalidation.as_ref())
+        self.apply_machine_login_write(statements, invalidation.as_ref(), machines_changed)
             .await?
             .into_result()?;
         Ok((answer, invalidation))
@@ -113,6 +114,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         statements: Vec<central_storage::GuardedStatement>,
         invalidation: Option<&EnrollmentInvalidation>,
+        machines_changed: bool,
     ) -> Result<CommittedMachineLoginWrite, StoreFailure> {
         #[cfg(feature = "test-support")]
         self.execution
@@ -134,6 +136,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             {
                 schedule(completion);
             }
+            if machines_changed {
+                self.live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Machines);
+            }
             return Ok(CommittedMachineLoginWrite {
                 publication_failure: ended.publication_failure,
             });
@@ -148,7 +154,12 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 })
                 .await?
             {
-                BatchOutcome::Applied { .. } => {}
+                BatchOutcome::Applied { .. } => {
+                    if machines_changed {
+                        self.live_changes
+                            .mark_committed(central_link_protocol::LiveTopic::Machines);
+                    }
+                }
                 _ => return Err(StoreFailure::Unavailable),
             }
         }

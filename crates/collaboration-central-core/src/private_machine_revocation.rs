@@ -25,6 +25,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .machine_login_service()
             .prepare_revoke_enrollment(authority, enrollment_id, DecisionTime { now_ms })
             .await?;
+        let machines_changed = matches!(&prepared, PreparedEnrollmentRevocation::Revoked(plan) if plan.machines_changed);
         let (result, invalidation) = match prepared {
             PreparedEnrollmentRevocation::NotFound => (ResultKind::NotFound {}, None),
             PreparedEnrollmentRevocation::AlreadyEnded => (ResultKind::AlreadyEnded {}, None),
@@ -35,7 +36,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
         };
         let committed = self
-            .apply_machine_login_write(statements, invalidation.as_ref())
+            .apply_machine_login_write(statements, invalidation.as_ref(), machines_changed)
             .await?;
         // The revocation is durable once committed, even when its engine alarm
         // failed to publish afterwards, so the machine's links close either way.

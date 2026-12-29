@@ -49,3 +49,6 @@ pub use approval_store_transaction::{
 
 mod approval_time_statement;
 pub use approval_time_statement::ApprovalApplyingTime;
+
+#[cfg(feature = "test-support")]
+pub mod waiting_page_fixture;

@@ -26,14 +26,25 @@ use sqlx_core::{
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub(crate) struct ApprovalLinkApplication<Transactions> {
+    pub live_changes: Arc<collaboration_central_core::LiveChanges>,
     pub transactions: Arc<Transactions>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdSource>,
 }
 
+impl<T> ApprovalLinkApplication<T> {
+    pub(crate) fn mark_committed(&self, effects: &CommittedApprovalEffects) {
+        if effects.person_visible_changed {
+            self.live_changes
+                .mark_committed(central_link_protocol::LiveTopic::Approvals);
+        }
+    }
+}
+
 impl<T> Clone for ApprovalLinkApplication<T> {
     fn clone(&self) -> Self {
         Self {
+            live_changes: self.live_changes.clone(),
             transactions: self.transactions.clone(),
             clock: self.clock.clone(),
             ids: self.ids.clone(),
@@ -170,6 +181,7 @@ where
                         .map_err(ApprovalDispatchFailure::Release)?,
                     offers: effects
                         .release(&proof)
+                        .inspect(|effects| self.mark_committed(effects))
                         .map_err(ApprovalDispatchFailure::Release)?,
                     publication_failure: committed.publication_failure,
                 }),
