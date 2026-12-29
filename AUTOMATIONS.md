@@ -59,12 +59,15 @@ of at most 14 days. In `cause`, describe the suspected root cause in 10–300
 characters or write `cause unknown, being looked at`. Future start dates,
 expired entries and invalid records fail every non-docs plan.
 
-Core safety and invariant tests must stay blocking. The
-[validator](verification/tooling/validate-flake-quarantine.ts) rejects protected
-crates and test name segments covering message delivery, interruption,
-approvals, authentication, security, custody, storage upgrades and recovery.
+Only tests in `agent-session-tui`, `agent-router-quota-tui` and
+`agent-collaboration-tui` are eligible for quarantine. All other crates,
+including newly added crates, are protected by default. Even in eligible crates,
+the [validator](verification/tooling/validate-flake-quarantine.ts) blocks
+safety and invariant terms in test names, including inflections such as
+`authenticated`, `cancels`, `receipts` and `persisted`. It matches whole
+segments and adjacent pairs regardless of case.
 
-Shard selection and blocking partitions exclude these tests. Shard 1 runs
+Shard selection and blocking partitions exclude quarantined tests. Shard 1 runs
 the watch step when present and reports failures as warnings.
 [CODEOWNERS](.github/CODEOWNERS) requests review for CI controls. Required
 code owner approval is a separate ruleset setting.

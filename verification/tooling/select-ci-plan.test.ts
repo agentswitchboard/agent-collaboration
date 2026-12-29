@@ -71,6 +71,7 @@ const packages: readonly FixturePackage[] = [
     dependencies: ["codex-router-cli"],
   },
   { name: "agent-collaboration-tui", dir: "crates/agent-collaboration-tui" },
+  { name: "codex-router-debug-hosts", dir: "crates/codex-router-debug-hosts" },
   {
     name: "agent-collaboration",
     dir: "crates/agent-collaboration",
@@ -749,6 +750,8 @@ test("queue scopes variants only on narrow PRs and retains full coverage of CI c
   assert.equal(scoped.runRust, true);
   assert.equal(scoped.runVariants, false);
   for (const path of [
+    "crates/agent-collaboration/src/lib.rs",
+    "crates/codex-router-debug-hosts/src/lib.rs",
     "crates/codex-router-cli/src/lib.rs",
     "crates/fleet-store-sqlx/src/lib.rs",
     "crates/codex-router-quota-reset-test-harness/src/lib.rs",

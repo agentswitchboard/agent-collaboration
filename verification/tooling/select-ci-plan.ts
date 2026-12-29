@@ -411,6 +411,8 @@ export function deriveCiPlanFromInputs(input: {
       (!input.mergeQueueActive ||
         runQuota ||
         affected.has(cliPackage) ||
+        affected.has("agent-collaboration") ||
+        affected.has("codex-router-debug-hosts") ||
         classified.nativeCentralHostTouched ||
         classified.ciGuardTouched ||
         manifests.releaseTargets ||

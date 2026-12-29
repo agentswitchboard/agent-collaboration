@@ -12,7 +12,7 @@ import {
 
 const entry = {
   id: "abc",
-  crate: "router",
+  crate: "agent-session-tui",
   test: "suite::Case_1",
   reason: "  flaky connection  ",
   cause: "  intermittent network congestion  ",
@@ -25,7 +25,7 @@ const now = Date.parse(entry.expiresAt);
 const another = {
   ...entry,
   id: "xyz",
-  crate: "alpha",
+  crate: "agent-collaboration-tui",
   issueUrl: "https://linear.app/team-name/issue/CI-12",
 };
 function validate(...entries: unknown[]) {
@@ -43,7 +43,7 @@ test("quarantine begins at addedAt and requires a finite clock", () => {
 test("UI flakes need a cause or an explicit investigation statement", () => {
   const ui = {
     ...entry,
-    crate: "codex-router-cli",
+    crate: "agent-router-quota-tui",
     test: "ui::layout::tests::panel_width_wraps_cleanly",
   };
   assert.equal(validate(ui)[0]?.cause, "intermittent network congestion");
@@ -58,6 +58,18 @@ test("UI flakes need a cause or an explicit investigation statement", () => {
 
 test("protected crates reject even harmless test names", () => {
   for (const crate of [
+    "switchboard-local-peer-auth",
+    "switchboard-outbound-tls",
+    "switchboard-approval-holder",
+    "codex-router-auth",
+    "codex-router-proxy",
+    "codex-router-cli",
+    "fleet-store-sqlx",
+    "central-storage",
+    "sqlx-durable-object",
+    "provider-session-machines",
+    "future-security-crate",
+    "future-layout-tui",
     "fleet-approvals",
     "fleet-mail",
     "fleet-signin",
@@ -76,6 +88,27 @@ test("protected crates reject even harmless test names", () => {
     "central-person-link-client",
   ])
     assert.throws(() => validate({ ...entry, crate }), /cannot be quarantined/, crate);
+});
+
+test("inflected invariant names stay blocking even in eligible TUI crates", () => {
+  for (const name of [
+    "authentication_fails_closed",
+    "session_cancels_active_turn",
+    "turn_stopped_cleanly",
+    "task_interrupted",
+    "delivery_receipts_preserved",
+    "token_revoked",
+    "authorized_caller",
+    "permissions_enforced",
+    "persisted_state_reloads",
+    "ui::rejects_untrusted_input",
+    "ui::lost_messages",
+    "ui::message-deliveries",
+    "ui::ML.KEM",
+    "ui::WEBCRYPTO",
+    "ui::reopened_after_corruption",
+  ])
+    assert.throws(() => validate({ ...entry, test: name }), /cannot be quarantined/, name);
 });
 
 test("protected segments match across separators and case without blocking substrings", () => {
@@ -192,7 +225,7 @@ test("unknown fields, invalid approval, unsafe filters and duplicate entries fai
 });
 test("exact filters sort package and test pairs independently of file order", () => {
   const include =
-    "(package(=alpha) & test(=suite::Case_1)) | (package(=router) & test(=suite::Case_1))";
+    "(package(=agent-collaboration-tui) & test(=suite::Case_1)) | (package(=agent-session-tui) & test(=suite::Case_1))";
   assert.equal(buildNextestIncludeFilter(validate(entry, another)), include);
   assert.equal(buildNextestExcludeFilter(validate(another, entry)), "not (" + include + ")");
   assert.equal(buildNextestIncludeFilter([]), "");
