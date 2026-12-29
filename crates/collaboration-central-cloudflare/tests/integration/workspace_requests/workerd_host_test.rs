@@ -195,3 +195,16 @@ async fn log_wait_detects_eof() {
     drop(writer);
     wait_for_logs(&Mutex::new(Vec::new()), reader, |_| false).await;
 }
+
+#[tokio::test]
+async fn log_wait_reads_the_last_line_before_observing_eof() {
+    let logs = Mutex::new(vec!["old".to_owned()]);
+    let (sender, receiver) = tokio::sync::watch::channel(1);
+    logs.lock().unwrap().push("ready".into());
+    sender.send(2).unwrap();
+    drop(sender);
+    wait_for_logs(&logs, receiver, |lines| {
+        lines.iter().skip(1).any(|line| line == "ready")
+    })
+    .await;
+}
