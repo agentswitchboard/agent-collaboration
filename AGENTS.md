@@ -12,21 +12,21 @@ Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must l
 references that `REVIEW.md` routes to, at the policy revision (the destination branch's commit
 before the change's own commits; see [Where the rules are read from](REVIEW.md#where-the-rules-are-read-from)).
 
-- Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
-  verification checks and their recipes in
-  [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md).
-- Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or
-  reviewing any diff. It defines the merge bar, the automated `R001`–`R004`
-  rulebook, the blocking invariants, and the changed-path routing to
+- [VERIFICATION.md](VERIFICATION.md): the preview first and the mandatory checks for each
+  changed path, with their recipes in
+  [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md). Read by the Verifier
+  before observing a change and the Builder before handing one over.
+- [REVIEW.md](REVIEW.md): the merge bar, the automated `R001`–`R004` rulebook, the
+  blocking invariants, and the changed-path routing to
   [review-codex-router](.agents/skills/review-codex-router/SKILL.md) and
-  [sunstack-review-checks](.agents/skills/sunstack-review-checks/SKILL.md).
-- Read [RELEASE.md](RELEASE.md) before any staging cutover, production
-  Cloudflare deploy, cross-repo wire-parity audit, GitHub release tag, or
-  Homebrew publication.
-- Read [AUTOMATIONS.md](AUTOMATIONS.md) whenever checking CI, investigating a
-  CI or release failure, editing `.github/workflows/`, or deciding which
-  evidence CI supplies and what still needs local Apple Silicon or
-  live-target proof.
+  [sunstack-review-checks](.agents/skills/sunstack-review-checks/SKILL.md). Read also by the
+  Builder before opening a pull request or preparing proof.
+- [RELEASE.md](RELEASE.md): staging cutover, production Cloudflare deploy, cross-repo
+  wire-parity audit, GitHub release tag and Homebrew publication. Read by the Initiative
+  Lead, or whoever releases, before any of them.
+- [AUTOMATIONS.md](AUTOMATIONS.md): what CI proves and what still needs local Apple Silicon
+  or live-target proof. Read by whoever checks CI, investigates a CI or release failure, or
+  edits `.github/workflows/`.
 - `AGENTS.md`, `AUTOMATIONS.md`, `RELEASE.md`, and `VERIFICATION.md` stay thin.
   Verification, review, and diagnostic procedures live in `.agents/skills/`
   ([verify-codex-router](.agents/skills/verify-codex-router/SKILL.md),
@@ -177,9 +177,9 @@ live, on the Mac and in Central.
   [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
   and the standing promotion authorization in `RELEASE.md` §0.1).
-- Before merging a user-facing code change, advance the workspace package
-  version to the next unused semantic version and update `Cargo.lock`. Do not
-  merge releasable code while leaving Homebrew on an older version.
+- A pull request is a chunk of a deliverable. Only an active P0/P1 hotfix goes
+  alone. The version, `Cargo.lock` and the schema snapshot advance once, when a
+  release is cut.
 - When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
   checked-in MCP provider-observation schema snapshot so `x-router-version`
   stays in sync:
