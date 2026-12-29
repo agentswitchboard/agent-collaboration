@@ -319,20 +319,24 @@ impl TargetPrompts {
             fully_delivered: false,
         };
         self.settled.push_back(id.clone());
-        if self.settled.len() > MAX_RETAINED_SETTLEMENTS {
-            let position = self
-                .settled
-                .iter()
-                .position(|key| {
-                    matches!(
-                        self.entries.get(key),
-                        Some(Settled {
-                            fully_delivered: true,
-                            ..
-                        })
-                    )
-                })
-                .unwrap_or(0);
+        self.trim_delivered();
+        Some(first)
+    }
+
+    fn trim_delivered(&mut self) {
+        use TargetPromptState::Settled;
+        while self.settled.len() > MAX_RETAINED_SETTLEMENTS {
+            let Some(position) = self.settled.iter().position(|key| {
+                matches!(
+                    self.entries.get(key),
+                    Some(Settled {
+                        fully_delivered: true,
+                        ..
+                    })
+                )
+            }) else {
+                break;
+            };
             if let Some(old) = self.settled.remove(position) {
                 self.entries.remove(&old);
                 if self.evicted.insert(old.clone()) {
@@ -345,7 +349,6 @@ impl TargetPrompts {
                 }
             }
         }
-        Some(first)
     }
 
     pub(super) fn delivered(&mut self, id: &SessionOperationId) {
@@ -354,6 +357,7 @@ impl TargetPrompts {
         }) = self.entries.get_mut(id)
         {
             *fully_delivered = true;
+            self.trim_delivered();
         }
     }
 

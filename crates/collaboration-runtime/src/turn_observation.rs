@@ -109,6 +109,7 @@ impl<'hub> TurnObservation<'hub> {
                 continue;
             }
             resyncs_without_progress = 0;
+            self.epoch_reattaches = 0;
             self.after = event.sequence;
             if let Some(found) = inspect(&event.event) {
                 return Some(found);

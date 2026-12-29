@@ -45,7 +45,7 @@ fn invalid_raise_cancels_once_and_retains_cleanup_after_uncertain_exposure() {
 }
 
 #[test]
-fn five_failed_events_and_a_quiet_hour_do_not_lose_a_raise_or_stop() {
+fn transient_raise_and_stop_retry_at_capped_intervals_until_renewal() {
     let rig = TestRig::new(72);
     let link = rig.make_ready(1);
     let (wait, ask) = rig.make_ask(rig.binding.clone(), "renewal");
@@ -60,35 +60,32 @@ fn five_failed_events_and_a_quiet_hour_do_not_lose_a_raise_or_stop() {
             }
         };
         for event in 0..5 {
-            for (index, delay) in [5, 30, 0].into_iter().enumerate() {
+            for (index, delay) in [5, 30, 60, 60].into_iter().enumerate() {
                 let call = if stop {
                     rig.link.stops().last().unwrap().call.clone()
                 } else {
                     rig.link.raises().last().unwrap().call.clone()
                 };
                 let before = count();
-                assert_eq!(before, event * 3 + index + 1);
+                assert_eq!(before, event * 4 + index + 1);
                 rig.service
                     .on_attempt_settled(&wait, call, LinkAttemptDisposition::CentralFault);
                 rig.service.pump_due_calls();
                 assert_eq!(count(), before);
                 let now = *rig.link.now.lock().unwrap();
-                if delay > 0 {
-                    let due = now.after(Duration::from_secs(delay));
-                    assert_eq!(rig.service.next_retry_deadline(), Some(due));
-                    *rig.link.now.lock().unwrap() = due;
-                    rig.service.pump_due_calls();
-                } else {
-                    assert_eq!(rig.service.next_retry_deadline(), None);
-                    *rig.link.now.lock().unwrap() = now.after(Duration::from_secs(3600));
-                    rig.service.pump_due_calls();
+                let due = now.after(Duration::from_secs(delay));
+                assert_eq!(rig.service.next_retry_deadline(), Some(due));
+                if index == 3 {
                     rig.service.accepted_renewal(&99);
                     assert_eq!(count(), before);
                     rig.service.accepted_renewal(&link.connection);
+                } else {
+                    *rig.link.now.lock().unwrap() = due;
+                    rig.service.pump_due_calls();
                 }
             }
         }
-        assert_eq!(count(), 16);
+        assert_eq!(count(), 21);
         if stop {
             let calls = rig.link.stops();
             assert!(
@@ -98,7 +95,7 @@ fn five_failed_events_and_a_quiet_hour_do_not_lose_a_raise_or_stop() {
             );
             rig.service.on_attempt_settled(
                 &wait,
-                calls[15].call.clone(),
+                calls[20].call.clone(),
                 LinkAttemptDisposition::Answered(LinkCallAnswer::Stop(StopReply::NotVisible {})),
             );
         } else {
@@ -107,7 +104,7 @@ fn five_failed_events_and_a_quiet_hour_do_not_lose_a_raise_or_stop() {
             assert!(calls.windows(2).all(|pair| pair[0].call != pair[1].call));
             rig.service.on_attempt_settled(
                 &wait,
-                calls[15].call.clone(),
+                calls[20].call.clone(),
                 LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(RaiseReply::Receipt {
                     receipt: sample_receipt(&original),
                 })),

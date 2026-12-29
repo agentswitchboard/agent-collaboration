@@ -705,3 +705,19 @@ async fn saturated_queue_does_not_block_and_shutdown_cancels_a_slow_write() {
     }
     assert!(rig.sent().is_empty());
 }
+
+#[tokio::test]
+async fn waiting_hint_after_a_full_drain_slice_reaches_the_bound_session() {
+    let mut rig = Rig::new(false).await;
+    for _ in 0..300 {
+        rig.port.notify_inbox_read(&session(1), &[message(1)]);
+    }
+    rig.enqueue(1, direct(2));
+    // The worker has not been polled before this burst.
+    for _ in 0..4 {
+        rig.drive(0).await;
+    }
+    assert_eq!(rig.sent(), [RexNudgeKind::Inbox]);
+    rig.stop.cancel();
+    rig.worker.await;
+}
