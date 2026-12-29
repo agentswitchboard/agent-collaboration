@@ -52,13 +52,31 @@ for family in static test wasm wasm-release wire-contracts; do
     fi
     bash "$prune_script" --plan "$since" < "$fixture_root/migration.json" |
       jq -e --arg family "$family" --arg target "$target" --argjson reason "$expected_reason" --slurpfile legacy "$fixture_root/legacy.json" '
-        length == 1 and .[0].family == ("mbx-v1-" + $family + "-target")
+        length == 1 and .[0].family == ("mbx-" + $family + "-target")
         and .[0].keepKey == $target and ([.[].delete[].id] | sort) == [$legacy[0][].id]
         and .[0].reason == $reason' > /dev/null
   done
   bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/legacy.json" |
     jq -e 'length == 1 and .[0].reason == "No stable CI replacement available" and .[0].delete == []' > /dev/null
 done
+
+# Rotate only the families and payloads replaced by this run.
+jq -n '
+  def target($generation): "linux-x64-mbx-" + $generation + "-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa";
+  ["v1-static", "v1-test", "v1-wasm", "v2-static", "v2-test"]
+  | map(target(.), target(.) + "-source-times")
+  | to_entries | map({id: (.key + 1), key: .value, ref: "refs/heads/main",
+      createdAt: (if .value | contains("-v2-") then "2026-10-27T01:00:01Z" else "2026-10-26T01:00:00Z" end)})
+' | bash "$prune_script" --plan "$writers_started_at" |
+  jq -e '
+    def rotated($family; $old):
+      any(.[]; .family == $family and [.delete[].id] == [$old]
+        and .keepKey == (.delete[0].key | sub("-v1-"; "-v2-")));
+    length == 6
+    and rotated("mbx-static-target"; 1) and rotated("mbx-static-source-times"; 2)
+    and rotated("mbx-test-target"; 3) and rotated("mbx-test-source-times"; 4)
+    and any(.[]; .family == "mbx-wasm-target" and .keepKey == null and .delete == [])
+    and any(.[]; .family == "mbx-wasm-source-times" and .keepKey == null and .delete == [])' > /dev/null
 
 # Distinct prior targets give no basis for choosing one on a cache hit.
 jq '. + [.[-1] | .id = 11 | .key |= sub("111111111111"; "222222222222")]' "$fixture_root/migration.json" |
@@ -77,9 +95,9 @@ jq -n '
       createdAt: (if .key < 4 then "2026-10-26T01:00:00Z" else "2026-10-27T01:00:01Z" end)})
 ' | bash "$prune_script" --plan "$writers_started_at" |
   jq -e 'length == 3 and all(.[]; .keepKey | contains("rust-222222222222-"))
-    and any(.[]; .family == "mbx-v1-static-target" and [.delete[].id] == [1])
-    and any(.[]; .family == "mbx-v1-static-source-times" and [.delete[].id] == [2])
-    and any(.[]; .family == "mbx-v1-static-incremental" and ([.delete[].id] | sort) == [3,4])' > /dev/null
+    and any(.[]; .family == "mbx-static-target" and [.delete[].id] == [1])
+    and any(.[]; .family == "mbx-static-source-times" and [.delete[].id] == [2])
+    and any(.[]; .family == "mbx-static-incremental" and ([.delete[].id] | sort) == [3,4])' > /dev/null
 
 jq -n '
   ["static", "test", "wire-contracts", "wasm"]
@@ -148,21 +166,23 @@ jq '[.[] | select(.id == 103 or .id == 203)]
   | . + map(.id += 1 | .key |= sub("-wasm-"; "-wasm-release-"))' "$fixture_root/inventory.json" |
   bash "$prune_script" --plan "$writers_started_at" |
   jq -e 'length == 2
-    and any(.[]; .family == "mbx-v1-wasm-target" and [.delete[].id] == [103])
-    and any(.[]; .family == "mbx-v1-wasm-release-target" and [.delete[].id] == [104])' > /dev/null
+    and any(.[]; .family == "mbx-wasm-target" and [.delete[].id] == [103])
+    and any(.[]; .family == "mbx-wasm-release-target" and [.delete[].id] == [104])' > /dev/null
 
-# A Ubicloud builder leaves GitHub test entries alone while wire contracts rotate.
+# Historical wire-contracts keys remain separate from workspace tests.
 jq 'map(select(.id == 101 or .id == 102 or .id == 202))' "$fixture_root/inventory.json" |
   bash "$prune_script" --plan "$writers_started_at" |
   jq -e 'length == 2
-    and any(.[]; .family == "mbx-v1-test-target" and .keepKey == null
+    and any(.[]; .family == "mbx-test-target" and .keepKey == null
       and .reason == "No key saved in this run" and .delete == [])
-    and any(.[]; .family == "mbx-v1-wire-contracts-target" and [.delete[].id] == [102])' > /dev/null
+    and any(.[]; .family == "mbx-wire-contracts-target" and [.delete[].id] == [102])' > /dev/null
 
 jq '. + [.[] | select(.id == 203) | .id = 403 | .key |= sub("111111111111"; "222222222222")]' \
   "$fixture_root/inventory.json" > "$fixture_root/rust-ambiguous.json"
-expect_plan_failure "$fixture_root/rust-ambiguous.json" 'Multiple keys saved in this run for mbx-v1-wasm-target'
+expect_plan_failure "$fixture_root/rust-ambiguous.json" 'Multiple keys saved in this run for mbx-wasm-target'
 for key in linux-x64-mbx-unknown mbx-compiler-pages-v1-a \
+  linux-x64-mbx-v0-static-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa \
+  linux-x64-mbx-v01-test-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa \
   linux-x64-mbx-v1-unknown-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa \
   linux-x64-mbx-v1-test-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa-source-times-extra \
   v1-rust-wasm-unrecognized v0-rust-unknown-Linux-x64-bbbbbbbb-22222222 \
@@ -317,14 +337,14 @@ fi
 # (counting it would mark the old keys as saved and refuse the plan).
 consolidated_writers=(
   'Checks: Clippy, Lint and TS' 'Build workspace tests'
-  'Checks: SQLx'
-  'Wire contracts and command authority doctests'
   'Build Central Worker test bundles' 'Build production Central Worker WASM'
 )
 for deciding_writer in "${consolidated_writers[@]}"; do
   jq -n --arg deciding "$deciding_writer" '{createdAt: "2026-10-26T00:00:00Z", jobs: (
     [{name: "Prune superseded main caches", startedAt: "2026-10-27T02:00:00Z", conclusion: null},
      {name: "Variants: Layers, Cycles and TLS", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
+     {name: "Checks: SQLx", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
+     {name: "Wire contracts and command authority doctests", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: "Checks: Local E2E", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: "Test Rust workspace (1/4)", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: $deciding, startedAt: "2026-10-27T01:00:00Z", conclusion: "success"}]

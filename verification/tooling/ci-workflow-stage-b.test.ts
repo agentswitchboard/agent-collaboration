@@ -147,7 +147,7 @@ test("real gate accepts all selected job sets and requires full validation on me
   gate({ ...variants, CYCLES_RESULT: "skipped" }, 1);
   gate({ ...scoped, RUN_VARIANTS: "" }, 1);
 });
-test("cache warming requires the five common writers, exact flags and no consumers", () => {
+test("cache warming requires the five common jobs, exact flags and no consumers", () => {
   for (const key of ["RUN_TS", "RUN_RUST", "RUN_WORKER", "RUN_TESTS"])
     gate({ ...warm, [key]: "false" }, 1);
   for (const key of ["RUN_E2E", "RUN_VARIANTS", "RUN_WIRE", "RUN_QUOTA"])
@@ -192,12 +192,12 @@ test("cache warming requires the exact wire flag and job result for the selected
   }
 });
 
-function step(body: string, marker: string) {
+function step(body: string, marker: string): string {
   const matches = body.split("\n      - ").filter((part) => part.startsWith(marker));
   assert.equal(matches.length, 1, marker);
   const [selected] = matches;
   assert.ok(selected);
-  return selected;
+  return `${selected.trimEnd()}\n`;
 }
 
 test("plan and gate read the same runner and cache warming selects every wire package", () => {
@@ -218,37 +218,93 @@ test("plan and gate read the same runner and cache warming selects every wire pa
   }
 });
 
-test("SQLx owns the main SQLite shell and shards restore or build without saving", () => {
-  const main = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
-  const miss = "steps.sqlite_scan.outputs.cache-hit != 'true'";
-  const path = "path: ${{ runner.temp }}/session-sqlite-scan/sqlite3";
+const sqliteScanBuild =
+  'bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"';
+const rustPushToMain =
+  "needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'";
+
+for (const tool of [
+  {
+    name: "pinned SQLx tool",
+    reader: "checks-sqlx",
+    id: "sqlx_tools",
+    path: "|\n            tmp/rust-tools/bin/sqlx\n            tmp/rust-tools/bin/cargo-sqlx",
+    key: "${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}",
+    build: "scripts/tooling/bootstrap-tools.sh sqlx",
+  },
+  {
+    name: "the pinned SQLite scan-status shell",
+    reader: "test-shards",
+    id: "sqlite_scan",
+    path: "${{ runner.temp }}/session-sqlite-scan/sqlite3",
+    key: "${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5",
+    build: sqliteScanBuild,
+  },
+]) {
+  test(`Clippy warms the ${tool.id} cache consumed by ${tool.reader} only on main misses`, (): void => {
+    const writer = job("checks-clippy-ts");
+    const restore = step(job(tool.reader), `name: Restore ${tool.name}`);
+    const lookup = step(writer, `name: Look up ${tool.name}`);
+    const build = step(writer, `name: Build ${tool.name}`);
+    const save = step(writer, `name: Save ${tool.name}`);
+    const lookupId = `${tool.id}_lookup`;
+    const onMiss = `${rustPushToMain} && steps.${lookupId}.outputs.cache-hit != 'true'`;
+
+    assert.ok(
+      writer.indexOf(lookup) < writer.indexOf(build) &&
+        writer.indexOf(build) < writer.indexOf(save),
+    );
+    assert.ok(restore.includes(`\n        id: ${tool.id}\n`));
+    assert.doesNotMatch(restore, /if:|lookup-only:/u);
+    assert.ok(lookup.includes(`\n        id: ${lookupId}\n`));
+    assert.ok(lookup.includes(`\n        if: ${rustPushToMain}\n`));
+    const cacheInputs = `          path: ${tool.path}\n          key: ${tool.key}\n`;
+    for (const source of [restore, lookup]) {
+      assert.match(source, /^        uses: actions\/cache\/restore@v4$/mu);
+    }
+    assert.equal(restore.split("\n        with:\n")[1], cacheInputs);
+    assert.equal(
+      lookup.split("\n        with:\n")[1],
+      `          lookup-only: true\n${cacheInputs}`,
+    );
+    assert.ok(build.includes(`\n        if: ${onMiss}\n`));
+    assert.ok(build.includes(`\n        run: ${tool.build}\n`));
+    assert.ok(save.includes(`\n        if: ${onMiss}\n`));
+    assert.match(save, /^        uses: actions\/cache\/save@v4$/mu);
+    const primaryKey = "${{ steps." + lookupId + ".outputs.cache-primary-key }}";
+    assert.equal(
+      save.split("\n        with:\n")[1],
+      `          path: ${tool.path}\n          key: ${primaryKey}\n`,
+    );
+  });
+}
+
+test("SQLx checks metadata without saving tools or preparing the shard shell", (): void => {
   const sqlx = job("checks-sqlx");
+  assert.doesNotMatch(
+    sqlx,
+    /actions\/cache\/save|sqlite_scan|sqlite-scan|SQLite scan-status shell/u,
+  );
+  const metadata = step(sqlx, "name: Check SQLx query metadata against native migrations");
+  assert.match(
+    metadata,
+    /^          scripts\/tooling\/bootstrap-tools\.sh sqlx\n          node verification\/tooling\/prepare-sqlx\.ts --check$/mu,
+  );
+});
+
+test("shards build the SQLite shell on misses without saving it", (): void => {
   const shards = job("test-shards");
-  for (const body of [sqlx, shards]) {
-    const restore = step(body, "name: Restore the pinned SQLite scan-status shell");
-    assert.ok(restore.includes("uses: actions/cache/restore@v4"));
-    assert.ok(restore.includes("id: sqlite_scan"));
-    assert.ok(restore.includes(path));
-    assert.ok(
-      restore.includes("key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5"),
-    );
-    const build = step(body, "name: Build the pinned SQLite scan-status shell");
-    assert.ok(
-      build.includes(
-        'run: bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"',
-      ),
-    );
-    if (body === sqlx) assert.ok(restore.includes("if: " + main + "\n"));
-    else assert.doesNotMatch(restore, /if:/u);
-    assert.ok(build.includes("if: " + (body === sqlx ? main + " && " : "") + miss + "\n"));
-  }
-  const save = step(sqlx, "name: Save the pinned SQLite scan-status shell");
-  assert.ok(save.includes("if: " + main + " && " + miss + "\n"));
-  assert.ok(save.includes("uses: actions/cache/save@v4"));
-  assert.ok(save.includes(path));
-  assert.ok(save.includes("key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}"));
+  const build = step(shards, "name: Build the pinned SQLite scan-status shell");
+  assert.match(build, /^        if: steps\.sqlite_scan\.outputs\.cache-hit != 'true'$/mu);
+  assert.ok(build.includes(`\n        run: ${sqliteScanBuild}\n`));
   assert.ok(shards.includes("SESSION_SQLITE_SCAN_CLI=$RUNNER_TEMP/session-sqlite-scan/sqlite3"));
   assert.doesNotMatch(shards, /actions\/cache\/save|Save the pinned SQLite/u);
+});
+
+test("pruning waits for the plan, four writers and CI Gate", (): void => {
+  assert.deepEqual(job("prune-caches").match(/^    needs:.*$/gmu), [
+    "    needs: [plan, checks-clippy-ts, test-builder, wasm-test-builder, deploy-wasm, ci-gate]",
+  ]);
 });
 
 test("mbx leaves writable target outputs for tools that invoke Cargo directly", () => {
@@ -285,6 +341,10 @@ test("TUI preflight validates the Cargo runner even in check mode", () => {
   }
 });
 
+test("cache mode is never overridden through the runner environment", (): void => {
+  assert.equal(workflow.includes("ACTIONS_CACHE_MODE"), false);
+});
+
 test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
   const action = "uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2";
   assert.equal(workflow.split(action).length - 1, 9);
@@ -292,22 +352,16 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     workflow,
     /Swatinem\/rust-cache|CI_RUST_CACHE_|assert-tls-provider-graph\.ts .* -- mbx /u,
   );
-  const allowlist = `contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)`;
-  for (const [name, family, access, commands] of [
-    ["checks-clippy-ts", "static", "writer", { clippy: 4 }],
-    ["checks-sqlx", "static", "read", {}],
-    ["checks-local-e2e", "static", "read", { build: 3, "nextest run": 3 }],
-    ["variants-cycles", "static", "read", { check: 1, "nextest run": 3 }],
-    ["variants-bins-guard", "static", "read", { build: 3, "nextest run": 2 }],
-    ["test-builder", "test", "writer", { "nextest archive": 1 }],
-    [
-      "wire-contracts-doctests",
-      "wire-contracts",
-      "conditional",
-      { check: 2, "nextest run": 11, test: 5 },
-    ],
-    ["deploy-wasm", "wasm-release", "writer", { clippy: 2, check: 1 }],
-    ["wasm-test-builder", "wasm", "writer", { "nextest archive": 1 }],
+  for (const [name, generation, access, commands] of [
+    ["checks-clippy-ts", "v2-static", "writer", { clippy: 4 }],
+    ["checks-sqlx", "v2-static", "read", {}],
+    ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
+    ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
+    ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],
+    ["test-builder", "v2-test", "writer", { "nextest archive": 1 }],
+    ["wire-contracts-doctests", "v2-test", "read", { check: 2, "nextest run": 11, test: 5 }],
+    ["deploy-wasm", "v1-wasm-release", "writer", { clippy: 2, check: 1 }],
+    ["wasm-test-builder", "v1-wasm", "writer", { "nextest archive": 1 }],
   ] as const) {
     const body = job(name);
     const cache = body.split("\n      - ").find((part) => part.includes(action));
@@ -320,25 +374,16 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
       'compiler-warm: "false"',
     ])
       assert.ok(cache.includes(input), name + " " + input);
-    if (family === "static") assert.ok(body.includes('\n      CARGO_BUILD_JOBS: "4"\n'), name);
-    if (access === "conditional") {
-      const expression = cache.replaceAll(/\s+/gu, " ");
-      assert.ok(
-        expression.includes(
-          "env: ACTIONS_CACHE_MODE: >- ${{ " + allowlist + " && 'write' || 'read' }}",
-        ),
-      );
-      assert.ok(
-        expression.includes(
-          "cache-generation: >- ${{ " + allowlist + " && 'v1-wire-contracts' || 'v1-test' }}",
-        ),
-      );
-    } else {
-      assert.ok(cache.includes("cache-generation: v1-" + family + "\n"), name);
-      if (access === "read")
-        assert.ok(cache.includes("env:\n          ACTIONS_CACHE_MODE: read"), name);
-      else assert.doesNotMatch(body, /ACTIONS_CACHE_MODE/u);
-    }
+    if (generation === "v2-static")
+      assert.ok(body.includes('\n      CARGO_BUILD_JOBS: "4"\n'), name);
+    assert.deepEqual(
+      cache.match(/^ +cache-generation:.*$/gmu),
+      [`          cache-generation: ${generation}`],
+      name,
+    );
+    const modes = body.match(/^ +cache-mode:.*$/gmu) ?? [];
+    assert.deepEqual(modes, access === "read" ? ["    cache-mode: read"] : [], name);
+    if (access === "read") assert.doesNotMatch(body, /actions\/cache\/save/u);
     assert.doesNotMatch(body, /^ +(?:run: )?cargo (?:build|clippy|check|nextest|test) /mu);
     const counts: Record<string, number> = {};
     for (const [, command] of body.matchAll(/^ +mbx (nextest \w+|\w+) /gmu)) {
@@ -347,7 +392,6 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     }
     assert.deepEqual(counts, commands, name);
   }
-  assert.ok(job("checks-sqlx").includes("prepare-sqlx.ts --check"));
   for (const name of ["test-shards", "worker-shards"]) {
     assert.match(job(name), /cargo nextest run/u);
     assert.doesNotMatch(job(name), /mr-boxington-action|mbx nextest/u);

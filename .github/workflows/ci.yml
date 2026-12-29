@@ -144,7 +144,7 @@ jobs:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-static
+          cache-generation: v2-static
           incremental: "false"
           compiler-warm: "false"
       - name: Restore pinned Rust tools
@@ -315,6 +315,44 @@ jobs:
           mbx clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
       - name: Wait for background static checks
         wait-all:
+      - name: Look up pinned SQLx tool
+        id: sqlx_tools_lookup
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: |
+            tmp/rust-tools/bin/sqlx
+            tmp/rust-tools/bin/cargo-sqlx
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
+      - name: Build pinned SQLx tool
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools_lookup.outputs.cache-hit != 'true'
+        run: scripts/tooling/bootstrap-tools.sh sqlx
+      - name: Save pinned SQLx tool
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/sqlx
+            tmp/rust-tools/bin/cargo-sqlx
+          key: ${{ steps.sqlx_tools_lookup.outputs.cache-primary-key }}
+      - name: Look up the pinned SQLite scan-status shell
+        id: sqlite_scan_lookup
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5
+      - name: Build the pinned SQLite scan-status shell
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan_lookup.outputs.cache-hit != 'true'
+        run: bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"
+      - name: Save the pinned SQLite scan-status shell
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
+          key: ${{ steps.sqlite_scan_lookup.outputs.cache-primary-key }}
       - name: Measure pinned tool cache footprint
         if: needs.plan.outputs.run_rust == 'true'
         run: du -sb tmp/rust-tools
@@ -336,6 +374,7 @@ jobs:
 
   checks-sqlx:
     name: "Checks: SQLx"
+    cache-mode: read
     needs: plan
     if: needs.plan.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
@@ -367,13 +406,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        env:
-          ACTIONS_CACHE_MODE: read
         with:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-static
+          cache-generation: v2-static
           incremental: "false"
           compiler-warm: "false"
       - name: Restore pinned SQLx tool
@@ -417,33 +454,10 @@ jobs:
         run: |
           scripts/tooling/bootstrap-tools.sh sqlx
           node verification/tooling/prepare-sqlx.ts --check
-      - name: Save pinned SQLx tool
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/sqlx
-            tmp/rust-tools/bin/cargo-sqlx
-          key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
-      - name: Restore the pinned SQLite scan-status shell
-        id: sqlite_scan
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
-          key: ${{ runner.os }}-${{ runner.arch }}-sqlite-scan-3510300-acb1e6f5
-      - name: Build the pinned SQLite scan-status shell
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan.outputs.cache-hit != 'true'
-        run: bash scripts/tooling/build-sqlite-scan-shell.sh "$RUNNER_TEMP/session-sqlite-scan"
-      - name: Save the pinned SQLite scan-status shell
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlite_scan.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
-          key: ${{ steps.sqlite_scan.outputs.cache-primary-key }}
 
   checks-local-e2e:
     name: "Checks: Local E2E"
+    cache-mode: read
     needs: plan
     if: needs.plan.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
@@ -472,13 +486,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        env:
-          ACTIONS_CACHE_MODE: read
         with:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-static
+          cache-generation: v2-static
           incremental: "false"
           compiler-warm: "false"
       - name: Restore pinned Rust tools
@@ -559,6 +571,7 @@ jobs:
 
   variants-cycles:
     name: "Variants: Layers, Cycles and TLS"
+    cache-mode: read
     needs: plan
     if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
@@ -590,13 +603,11 @@ jobs:
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        env:
-          ACTIONS_CACHE_MODE: read
         with:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-static
+          cache-generation: v2-static
           incremental: "false"
           compiler-warm: "false"
       - name: Restore pinned Rust tools
@@ -692,6 +703,7 @@ jobs:
 
   variants-bins-guard:
     name: "Variants: Binaries, Native SQL and Quota"
+    cache-mode: read
     needs: plan
     if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
@@ -721,13 +733,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        env:
-          ACTIONS_CACHE_MODE: read
         with:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-static
+          cache-generation: v2-static
           incremental: "false"
           compiler-warm: "false"
       - name: Restore pinned Rust tools
@@ -884,7 +894,7 @@ jobs:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v1-test
+          cache-generation: v2-test
           incremental: "false"
           compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks
@@ -959,6 +969,7 @@ jobs:
   # Runs beside test-builder so the archive and Wave 2 shards never wait on it.
   wire-contracts-doctests:
     name: Wire contracts and command authority doctests
+    cache-mode: read
     needs: plan
     if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.run_wire_contracts == 'true'
     runs-on: ubuntu-latest
@@ -1011,23 +1022,11 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
       - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        env:
-          ACTIONS_CACHE_MODE: >-
-            ${{
-              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
-              && 'write'
-              || 'read'
-            }}
         with:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: >-
-            ${{
-              contains(fromJSON('["ubicloud-standard-2","ubicloud-standard-4","ubicloud-standard-8","ubicloud-standard-16"]'), vars.TEST_BUILDER_RUNNER)
-              && 'v1-wire-contracts'
-              || 'v1-test'
-            }}
+          cache-generation: v2-test
           incremental: "false"
           compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks
@@ -1808,7 +1807,7 @@ jobs:
     name: Prune superseded main caches
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
     # Wait for main cache writers and their post steps before pruning.
-    needs: [plan, checks-clippy-ts, checks-sqlx, test-builder, wire-contracts-doctests, wasm-test-builder, deploy-wasm, ci-gate]
+    needs: [plan, checks-clippy-ts, test-builder, wasm-test-builder, deploy-wasm, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
