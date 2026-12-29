@@ -34,13 +34,44 @@ const controlRequest = z.object({
 for await (const line of createInterface({ input: process.stdin })) {
   const message: unknown = JSON.parse(line);
   if (z.object({ type: z.literal("user") }).safeParse(message).success) {
+    const prefix = "--session-id=";
+    const outer = args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+    if (!outer) throw new Error("missing Claude session ID");
+    const transcript = "019abcde-f001-7a23-8b45-6789abcdef23";
     process.stdout.write(
       JSON.stringify({
         type: "conversation_reset",
         new_conversation_id: "019abcde-f001-7a23-8b45-6789abcdef21",
-        session_id: "019abcde-f001-7a23-8b45-6789abcdef20",
+        session_id: outer,
         uuid: "019abcde-f001-7a23-8b45-6789abcdef22",
         trigger: "clear",
+      }) + "\n",
+    );
+    process.stdout.write(
+      JSON.stringify({
+        type: "system",
+        subtype: "init",
+        session_id: transcript,
+        uuid: "019abcde-f001-7a23-8b45-6789abcdef24",
+      }) + "\n",
+    );
+    process.stdout.write(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        num_turns: 1,
+        result: "",
+        total_cost_usd: 0,
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+        modelUsage: {},
+        session_id: transcript,
+        uuid: "019abcde-f001-7a23-8b45-6789abcdef25",
       }) + "\n",
     );
     continue;

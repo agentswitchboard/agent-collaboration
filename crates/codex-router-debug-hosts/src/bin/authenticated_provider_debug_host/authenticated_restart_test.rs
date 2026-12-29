@@ -14,6 +14,23 @@ fn codex_readiness_uses_the_native_utc_timestamp_format() {
 }
 
 #[tokio::test]
+async fn resume_clears_a_dangling_codex_rendezvous() {
+    let clock = router_clock::ManualClock::new(Default::default());
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let link = directory.path().join("rendezvous");
+    std::os::unix::fs::symlink(directory.path().join("gone.sock"), &link).unwrap();
+
+    crate::clear_stale_codex_socket(&link, &clock)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        link.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[tokio::test]
 async fn resume_removes_only_the_stale_codex_rendezvous() {
     use std::os::unix::{fs::symlink, net::UnixListener};
     let clock = router_clock::ManualClock::new(Default::default());

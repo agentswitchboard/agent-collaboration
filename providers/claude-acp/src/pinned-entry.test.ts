@@ -210,7 +210,7 @@ await test("pinned adapter and SDK deliver settings and MCP headers on stdin and
   }
 });
 
-await test("shipped adapter forwards a reset from the pinned SDK query before returning the chunk", async (): Promise<void> => {
+await test("shipped adapter publishes only the initialized transcript before the clear turn settles", async (): Promise<void> => {
   await using root = await mkdtempDisposable(join(tmpdir(), "claude-reset-"));
   const child = startWrapper(root.path);
   const exit = once(child, "exit");
@@ -221,15 +221,21 @@ await test("shipped adapter forwards a reset from the pinned SDK query before re
   try {
     send(1, "initialize", { protocolVersion: 1, clientCapabilities: {} });
     let outer: string | undefined;
-    let observed = false;
+    const observed: string[] = [];
+    let settled = false;
     for await (const line of createInterface({ input: child.stdout })) {
       const frame = z.looseObject({ id: z.optional(z.number()) }).parse(JSON.parse(line));
       if (frame.id === 1) send(2, "session/new", { cwd: root.path, mcpServers: [] });
       if (frame.id === 2) {
         outer = z.object({ sessionId: z.string() }).parse(frame.result).sessionId;
-        send(3, "session/prompt", { sessionId: outer, prompt: [{ type: "text", text: "reset" }] });
+        send(3, "session/prompt", { sessionId: outer, prompt: [{ type: "text", text: "/clear" }] });
       }
-      if (frame.id === 3) assert.fail("turn settled before reset");
+      if (frame.id === 3) {
+        assert.equal(frame.error, undefined);
+        z.object({ stopReason: z.literal("end_turn") }).parse(frame.result);
+        settled = true;
+        break;
+      }
       if (frame.method === "session/update") {
         const reset = z
           .object({
@@ -237,18 +243,20 @@ await test("shipped adapter forwards a reset from the pinned SDK query before re
             update: z.object({
               sessionUpdate: z.literal("router_conversation_reset"),
               newSessionId: z.string(),
+              trigger: z.optional(z.unknown()),
             }),
           })
           .safeParse(frame.params);
         if (reset.success) {
           assert.equal(reset.data.sessionId, outer);
-          assert.equal(reset.data.update.newSessionId, "019abcde-f001-7a23-8b45-6789abcdef21");
-          observed = true;
-          break;
+          assert.notEqual(reset.data.update.newSessionId, "019abcde-f001-7a23-8b45-6789abcdef21");
+          assert.equal(reset.data.update.trigger, "clear");
+          observed.push(reset.data.update.newSessionId);
         }
       }
     }
-    assert.ok(observed);
+    assert.ok(settled);
+    assert.deepEqual(observed, ["019abcde-f001-7a23-8b45-6789abcdef23"]);
   } finally {
     child.stdin.end();
     await exit;

@@ -84,7 +84,9 @@ async fn agent_close_refusal_does_not_undo_a_saved_close() {
 }
 #[tokio::test]
 async fn whole_fork_registers_once_and_the_child_takes_a_prompt() {
-    Box::pin(run_driver(DriverScenario::Fork)).await
+    for transcript in [None, Some("post-clear")] {
+        Box::pin(run_driver(DriverScenario::Fork { transcript })).await;
+    }
 }
 #[tokio::test]
 async fn close_then_archive_preserves_read_only_history() {
@@ -169,6 +171,24 @@ async fn run_driver(scenario: DriverScenario) {
         &workspace_id,
     )
     .await;
+    if let DriverScenario::Fork {
+        transcript: Some(id),
+    }
+    | DriverScenario::Case(Scenario::SideQuestion {
+        transcript: Some(id),
+    }) = scenario
+    {
+        store
+            .lock()
+            .await
+            .record_provider_resume_session_id(
+                &parent_session,
+                &id.to_owned().try_into().unwrap(),
+                42,
+            )
+            .await
+            .unwrap();
+    }
     let parent_record = async || {
         store
             .lock()
@@ -314,7 +334,7 @@ async fn run_driver(scenario: DriverScenario) {
     };
     let frames = || daily_driver_fixture::frames(&capture_path);
     match scenario {
-        DriverScenario::Fork | DriverScenario::ForkWithoutModes { .. } => {
+        DriverScenario::Fork { .. } | DriverScenario::ForkWithoutModes { .. } => {
             let request = command(Action::ForkSession { cut_item_id: None });
             let outsider = principal("019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap());
             assert!(matches!(

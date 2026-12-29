@@ -138,20 +138,27 @@ async fn clear_stale_codex_socket(
         Err(error) => return Err(error.into()),
     };
     let owner = rustix::process::geteuid().as_raw();
-    let endpoint = socket.metadata()?;
-    if entry.uid() != owner || endpoint.uid() != owner || !endpoint.file_type().is_socket() {
+    if entry.uid() != owner {
         return Err("expected an owned Codex socket".into());
     }
-    match router_clock::timeout(
-        clock,
-        Duration::from_millis(250),
-        tokio::net::UnixStream::connect(socket),
-    )
-    .await?
-    {
-        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+    match socket.metadata() {
+        // The daemon can remove its socket while leaving our rendezvous link behind.
+        Err(error) if entry.is_symlink() && error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
-        Ok(_) => return Err("Codex socket is still live".into()),
+        Ok(endpoint) if endpoint.uid() == owner && endpoint.file_type().is_socket() => {
+            match router_clock::timeout(
+                clock,
+                Duration::from_millis(250),
+                tokio::net::UnixStream::connect(socket),
+            )
+            .await?
+            {
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => return Err("Codex socket is still live".into()),
+            }
+        }
+        Ok(_) => return Err("expected an owned Codex socket".into()),
     }
     let current = socket.symlink_metadata()?;
     if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {

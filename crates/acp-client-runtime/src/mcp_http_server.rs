@@ -119,7 +119,7 @@ impl RouterMcpServers {
         Self(servers)
     }
 
-    /// Per-session MCP servers in the agent's schema dialect, with optional Hop 1 bearer proof:
+    /// Per-session MCP servers in the agent's schema dialect, with optional Hop 1 bearer proof.
     pub(crate) fn for_session(
         &self,
         supports_mcp_http: bool,
