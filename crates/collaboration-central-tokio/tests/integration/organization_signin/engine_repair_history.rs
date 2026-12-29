@@ -185,7 +185,7 @@ impl RepairModel {
         } else if health {
             assert_eq!(answer["result"], "health");
             let kinds = answer["kinds"].as_array().unwrap();
-            assert_eq!(kinds.len(), 9);
+            assert_eq!(kinds.len(), 11);
             for kind in kinds {
                 assert_eq!(
                     kind["retired"],

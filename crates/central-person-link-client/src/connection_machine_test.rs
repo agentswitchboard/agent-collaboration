@@ -193,6 +193,7 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
         PersonCall::ListSessions(_) => ListPersonSessionsRpc::reply(Envelope {
             target,
             body: PersonSessionPage {
+                unreadable_records: None,
                 sessions: Vec::new(),
                 next: None,
             },

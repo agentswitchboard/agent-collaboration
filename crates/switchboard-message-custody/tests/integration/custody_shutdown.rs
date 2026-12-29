@@ -394,7 +394,7 @@ async fn stop_reaps_remote_tool_waits_and_preserves_the_lost_reply_outcome() {
         SubmissionPayload::Mail(CentralMailRequest {
             request_id: request.clone(),
             operation: CentralMailOperation::SetNoticeCadence {
-                cadence: NoticeCadence::M15,
+                cadence: NoticeCadence::M10,
             },
         }),
     );
@@ -427,7 +427,7 @@ async fn stop_cancels_remote_tools_while_an_admitted_outbox_insert_is_held() {
         SubmissionPayload::Mail(CentralMailRequest {
             request_id: remote_request.request.clone(),
             operation: CentralMailOperation::SetNoticeCadence {
-                cadence: NoticeCadence::M15,
+                cadence: NoticeCadence::M10,
             },
         }),
     );

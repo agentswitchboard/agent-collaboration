@@ -163,3 +163,20 @@ async fn a_second_read_by_a_parent_leaves_the_next_destination_unread() {
         again.err()
     );
 }
+
+#[tokio::test]
+async fn a_parent_sees_the_other_request_when_one_stored_digest_is_corrupt() {
+    let fixture = NativeSessionApprovalFixture::open().await;
+    fixture.raise(1).await;
+    fixture.raise(2).await;
+    fixture.store.alter_fixture("UPDATE approval_lifecycle_requests SET contents_digest='damaged' WHERE approval_row_id=(SELECT min(approval_row_id) FROM approval_lifecycle_requests)").await;
+    let (listed, _) = apply_session(&fixture, None, async |store, admitted| {
+        store.list_for_session(admitted, None).await
+    })
+    .await;
+    let (proof, (reply, _)) = listed.unwrap();
+    let ListApprovalsForSessionReply::Page { items, next } =
+        reply.take_fixture_reply(&proof).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(next.is_none());
+}

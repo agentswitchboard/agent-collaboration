@@ -69,6 +69,7 @@ pub(crate) fn schedule_summary(
 
 fn missed_reason(reason: MissedReason) -> wire::MissedReason {
     match reason {
+        MissedReason::CentralBusy => wire::MissedReason::CentralBusy,
         MissedReason::MacOffline => wire::MissedReason::MacOffline,
         MissedReason::SessionBusy => wire::MissedReason::SessionBusy,
         MissedReason::InternalFault => wire::MissedReason::InternalFault,

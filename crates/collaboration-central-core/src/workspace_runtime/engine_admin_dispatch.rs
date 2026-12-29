@@ -12,6 +12,8 @@ use fleet_wakes::wake_finish_store;
 /// Every kind health lists, zeros included. `engine_source` rows are the due-list
 /// control subjects; each notice window and workspace drain is its own subject.
 const ENGINE_KINDS: &[(&str, EngineKindName)] = &[
+    ("s4a_wake", EngineKindName::S4aWake),
+    ("s4a_wake_delivery", EngineKindName::S4aWakeDelivery),
     ("wake_timer", EngineKindName::WakeTimer),
     ("automation_timer", EngineKindName::AutomationTimer),
     ("direct_message", EngineKindName::DirectMessage),
@@ -62,7 +64,9 @@ pub(crate) async fn finish_registered_discard<H: CentralStore, S: WorkspaceStore
                 )
                 .await
         }
-        EngineKindName::DirectMessage
+        EngineKindName::S4aWake
+        | EngineKindName::S4aWakeDelivery
+        | EngineKindName::DirectMessage
         | EngineKindName::SystemMessageExpiry
         | EngineKindName::WorkspaceDrain
         | EngineKindName::S4bSchedule

@@ -31,6 +31,7 @@ fn reason(index: u8) -> StartFailureReason {
         1 => StartFailureReason::SessionBusy,
         2 => StartFailureReason::SessionBlocked,
         4 => StartFailureReason::InternalFault,
+        5 => StartFailureReason::CentralBusy,
         _ => StartFailureReason::SessionGone,
     }
 }
@@ -318,7 +319,7 @@ fn draw_run_event(
         },
         2 => ScheduleRunEvent::StartRejected {
             attempt,
-            reason: reason(case.draw(gs::integers::<u8>().max_value(4))),
+            reason: reason(case.draw(gs::integers::<u8>().max_value(5))),
         },
         3 => ScheduleRunEvent::RetryDue {
             mark,
@@ -564,6 +565,7 @@ fn expected_retry(
 fn expected_missed_reason(reason: StartFailureReason) -> MissedReason {
     match reason {
         StartFailureReason::MacOffline => MissedReason::MacOffline,
+        StartFailureReason::CentralBusy => MissedReason::CentralBusy,
         StartFailureReason::SessionBusy => MissedReason::SessionBusy,
         StartFailureReason::InternalFault => MissedReason::InternalFault,
         StartFailureReason::SessionBlocked => MissedReason::SessionBlocked,

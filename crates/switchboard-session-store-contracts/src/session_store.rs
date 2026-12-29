@@ -257,6 +257,16 @@ pub trait SessionStoreGuard: Send {
 
 /// Each read takes the same lock as a writer for the duration of that call.
 pub trait SessionStoreReadPort: Send + Sync {
+    fn list_sessions_with_unreadable_count<'call>(
+        &'call self,
+        endpoint: &'call EndpointRef,
+    ) -> StoreFuture<'call, (Vec<ProviderSessionRecord>, u32)> {
+        Box::pin(async move {
+            self.list_sessions(endpoint)
+                .await
+                .map(|records| (records, 0))
+        })
+    }
     fn archived_session<'a>(
         &'a self,
         _id: &'a SessionId,

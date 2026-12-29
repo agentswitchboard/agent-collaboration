@@ -238,7 +238,7 @@ async fn thread_and_inbox_read_marks_cover_the_posts_they_reach() {
 
     // Act
     let rows = read_inbox(&mut connection, None).await;
-    let read: Vec<(PostId, bool)> = decode_inbox_rows(&workspace, &rows)
+    let read: Vec<(PostId, bool)> = decode_inbox_rows(&mut Default::default(), &workspace, &rows)
         .unwrap()
         .into_iter()
         .map(|post| (post.post_id, post.read))
@@ -494,4 +494,52 @@ async fn inbox_keeps_author_failures_separate_from_reader_and_alarm_failures() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_damaged_post_leaves_other_inbox_posts_visible_and_reports_one_skip() {
+    let mut db = addressed_board().await;
+    sqlx::query("UPDATE workspace_posts SET body='' WHERE post_id=?")
+        .bind(inbox_post(5))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let store = InboxStore {
+        posts: read_inbox(&mut db, None).await,
+        after: None,
+        reads: Arc::default(),
+        failure: None,
+    };
+    let reports = Arc::new(AtomicUsize::new(0));
+    let sink = reports.clone();
+    let runtime = fleet_runtime::FleetRuntime::open(
+        WORKSPACE.to_owned().try_into().unwrap(),
+        Arc::new(store.clone()),
+        store.clone(),
+        Arc::new(store.clone()),
+        Arc::new(fleet_runtime::ClockIds::new(store)),
+        Arc::default(),
+        Arc::new(move |event| {
+            if let fleet_contracts::CentralObservation::UnreadableStoredRows {
+                list: fleet_contracts::StoredList::Inbox,
+                skipped,
+            } = event
+            {
+                sink.fetch_add(skipped.count(), Ordering::Relaxed);
+            }
+        }),
+    );
+    let page = super::read_person_inbox_page(
+        &runtime,
+        &READER.parse().unwrap(),
+        vec![WORKSPACE.parse().unwrap()],
+        None,
+        10,
+        &serde_json::from_value(serde_json::json!(READER)).unwrap(),
+        runtime.organization(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.len(), 4);
+    assert_eq!(reports.load(Ordering::Relaxed), 1);
 }

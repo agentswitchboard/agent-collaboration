@@ -120,7 +120,16 @@ async fn walk_rows(rows: &[(bool, &str)], limit: u16) -> Vec<usize> {
         let size = usize::from(limit);
         let more = fetched.len() > size;
         fetched.truncate(size);
-        let page = fill_reply_frame(fetched, more, &correlation(), &organization()).unwrap();
+        let count = u32::try_from(skipped.count()).unwrap();
+        let page = fill_reply_frame(
+            fetched,
+            more,
+            (count > 0).then_some(count),
+            &correlation(),
+            &organization(),
+        )
+        .unwrap();
+        assert_eq!(page.unreadable_records.unwrap_or_default(), count);
         let end = (visited.len() + size).min(expected.len());
         let ids: Vec<_> = page
             .sessions

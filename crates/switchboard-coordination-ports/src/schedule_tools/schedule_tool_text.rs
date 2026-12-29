@@ -320,6 +320,7 @@ fn run_state_text(state: ScheduleRunStateKind) -> &'static str {
 /// be a try's result, or to hold at every try.
 fn missed_text(reason: MissedReason) -> &'static str {
     match reason {
+        MissedReason::CentralBusy => "Central busy",
         MissedReason::MacOffline => "Mac offline",
         MissedReason::SessionBusy => "session busy",
         MissedReason::InternalFault => "internal fault on the Mac",

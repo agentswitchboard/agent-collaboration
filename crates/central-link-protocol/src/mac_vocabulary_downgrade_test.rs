@@ -47,7 +47,7 @@ mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
-const TOTAL_VARIANTS: usize = 87;
+const TOTAL_VARIANTS: usize = 89;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -585,7 +585,7 @@ fn stored_schema_diffs_are_covered_by_samples() {
 #[test]
 fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V5_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_V5_DOWNGRADE_VARIANT..87 {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(adapt_link_frame_for_number(&frame, 5), None, "{label}");
         let older = adapt_link_frame_for_number(&frame, 4).unwrap();

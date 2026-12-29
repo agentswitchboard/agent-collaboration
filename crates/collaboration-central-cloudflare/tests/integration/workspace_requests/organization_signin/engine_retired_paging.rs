@@ -63,7 +63,7 @@ async fn seed_retired_attempt(engine: &EngineOrg, attempt: &str, kind: &str) {
 async fn retired_paging_reports_an_unknown_kind_after_a_hidden_chunk() {
     let engine = EngineOrg::new().await;
     seed_retired_attempts(&engine, ["engine_probe", "owed_reply", "unrecognized_kind"]).await;
-    assert!(engine.retired_result(None, 1).await.is_err());
+    assert_eq!(engine.retired(None, 1).await["items"], json!([]));
     engine.close().await;
 }
 
@@ -118,11 +118,9 @@ async fn retired_paging_bounds_every_read_and_resumes_from_empty_pages() {
     assert!(
         matches!(take_page_reads(&engine, true).await.as_deref(), Some([count]) if *count <= 4)
     );
-    assert!(
-        engine
-            .retired_result(page["next"].as_str(), 1)
-            .await
-            .is_err()
+    assert_eq!(
+        engine.retired(page["next"].as_str(), 1).await["items"],
+        json!([])
     );
     assert!(
         matches!(take_page_reads(&engine, false).await.as_deref(), Some([count]) if *count <= 4)
@@ -139,7 +137,7 @@ async fn retired_paging_rejects_noncanonical_v7_storage_keys() {
         "urn:uuid:019f0000-0000-7000-8000-000000000102",
     ] {
         seed_retired_attempt(&engine, attempt, "wake_timer").await;
-        statuses.push(engine.retired_result(None, 1).await.is_err());
+        statuses.push(engine.retired(None, 1).await["items"] == json!([]));
         engine
             .raw(
                 "DELETE FROM engine_work_attempts WHERE attempt_id=?1",
@@ -166,6 +164,9 @@ async fn retired_paging_rejects_a_corrupt_projected_failure_count() {
         )
         .await;
 
-    assert!(engine.retired_result(None, 1).await.is_err());
+    seed_retired_attempt(&engine, SECOND, "wake_timer").await;
+    let page = engine.retired(None, 2).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["attemptId"], SECOND);
     engine.close().await;
 }

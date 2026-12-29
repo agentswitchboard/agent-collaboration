@@ -33,6 +33,15 @@ pub fn encode_central_egress(
 ) -> Result<CentralEgress, ProtocolError> {
     let adapted = crate::mac_vocabulary::adapt_for_reader(frame, reader)?;
     let text = encode_text(adapted.as_ref(), FrameDirection::ToRouter)?;
+    // Older Macs only know the previous spelling of the default. Restrict the
+    // translation to the closed acknowledgement, never message text.
+    let text = if matches!(reader,EgressReader::Mac(version) if version.number()<6)
+        && is_default_cadence_ack(adapted.as_ref())
+    {
+        text.replacen("\"cadence\":\"m10\"", "\"cadence\":\"m15\"", 1)
+    } else {
+        text
+    };
     let bytes = text.len();
     if bytes <= LINK_MAX_EGRESS_TEXT_BYTES {
         return Ok(CentralEgress {
@@ -121,3 +130,25 @@ impl ReplyPayload {
 #[cfg(test)]
 #[path = "central_egress_test.rs"]
 mod tests;
+
+fn is_default_cadence_ack(frame: &LinkFrame) -> bool {
+    use workspace_model::central_mail::{CentralMailAnswer, CentralMailResult, NoticeCadence};
+    let payload = match frame {
+        LinkFrame::Data(DataFrame::Reply { result, .. }) => result.as_ref(),
+        LinkFrame::Data(DataFrame::RequestStatusReply { result, .. }) => {
+            let RequestStatusAnswer::Answered(payload) = result.as_ref() else {
+                return false;
+            };
+            payload
+        }
+        _ => return false,
+    };
+    matches!(
+        payload,
+        ReplyPayload::Mail(CentralMailResult::Done(
+            CentralMailAnswer::NoticeCadenceSet {
+                cadence: NoticeCadence::M10
+            }
+        ))
+    )
+}

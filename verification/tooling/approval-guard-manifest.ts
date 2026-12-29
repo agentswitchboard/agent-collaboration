@@ -394,7 +394,7 @@ export const approvalGuardSiteInventory: Readonly<Record<string, number>> = {
   // D120 retired held calls: G13, G18, G21, G22, G23, G40, G47 and G64 lost their family sites.
   G13: 1,
   G14: 2,
-  G15: 14,
+  // #745 (3394b156e) retired all 14 G15 count predicates and the run cap.
   G16: 2,
   G17: 1,
   G18: 1,
@@ -502,9 +502,7 @@ export function inventoryMismatches(
 /** The guard ids the manifest does not yet cover. */
 export function missingGuardIds(manifest: GuardManifest): string[] {
   const present = new Set(manifest.guards.map((guard) => guard.id));
-  return Array.from({ length: approvalGuardGroupCount }, (_, index) =>
-    guardGroupId(index + 1),
-  ).filter((id) => !present.has(id));
+  return Object.keys(approvalGuardSiteInventory).filter((id) => !present.has(id));
 }
 
 /**

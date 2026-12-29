@@ -73,11 +73,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .machine_login_service()
             .organization_machines(request.after.as_ref(), request.limit.into(), filter, &scope)
             .await?;
-        let machines = page
-            .machines
-            .into_iter()
-            .map(project_machine)
-            .collect::<Result<_, _>>()?;
+        let mut skipped = page.skipped;
+        let mut machines = Vec::new();
+        for machine in page.machines {
+            let id = machine.machine_id.to_string();
+            if let Some(view) = skipped.readable(&id, project_machine(machine))? {
+                machines.push(view);
+            }
+        }
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::Machines,
+                    skipped,
+                });
+        }
         // The limit bounds machines, not their allowances: a page stops early
         // when the next machine would take its reply past the link's frame.
         // The per-machine allowance bound keeps every valid machine within

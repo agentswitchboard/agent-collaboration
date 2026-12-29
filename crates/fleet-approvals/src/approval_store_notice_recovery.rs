@@ -102,8 +102,22 @@ where
         let mut cursor = None;
         let mut expired = BTreeSet::new();
         for cells in &rows.rows {
-            let notice = NoticeRow::read_named(&rows, cells)?;
-            let raw_id = notice.approval_destination_id.stored_text()?;
+            let raw_id = fleet_runtime_ports::stored_values::string(
+                &rows,
+                cells,
+                "approval_destination_id",
+            )?;
+            let notice = match NoticeRow::read_named(&rows, cells) {
+                Ok(notice) => notice,
+                Err(error) => {
+                    fold_notice_recovery_step(
+                        &mut cursor,
+                        raw_id,
+                        RecoveryStep::Inspect(NoticeRowInspection::RowFailure(error.into())),
+                    )?;
+                    continue;
+                }
+            };
             let inspected =
                 inspect_notice_recovery_row(self.transaction, machine, at, &notice).await;
             match fold_notice_recovery_step(&mut cursor, raw_id, RecoveryStep::Inspect(inspected))?
@@ -172,7 +186,7 @@ fn fold_notice_recovery_step(
         NoticeRowInspection::RowFailure(ApprovalApplyFailure::Store(StoreFailure::Corrupt {
             reason,
         })) => {
-            tracing::warn!(approval_destination_id = %raw_id, ?reason, "skipping corrupt approval notice row during recovery");
+            tracing::warn!(approval_destination_id = %fleet_runtime_ports::log_safe_identifier(raw_id), ?reason, message = "skipping corrupt approval notice row during recovery");
             Ok(NoticeRowAction::Skip)
         }
         NoticeRowInspection::RowFailure(other) => Err(other),

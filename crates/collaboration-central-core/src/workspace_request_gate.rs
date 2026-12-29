@@ -189,19 +189,46 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         change_id: runtime.execution.mint()?,
         now,
     };
-    let rows = WorkspaceRows::decode(
-        runtime
-            .execution
-            .read_workspace(
-                workspace,
-                crate::workspace_read_queries::read_statement(
-                    workspace,
-                    &actor,
-                    &request.operation,
-                )?,
-            )
-            .await?,
-    )?;
+    let outcome = runtime
+        .execution
+        .read_workspace(
+            workspace,
+            crate::workspace_read_queries::read_statement(workspace, &actor, &request.operation)?,
+        )
+        .await?;
+    let display = match &request.operation {
+        m::WorkspaceOperation::List { query, .. } => match query {
+            m::ListQuery::Areas { .. } => Some(fleet_contracts::StoredList::Areas),
+            m::ListQuery::Projects { .. } => Some(fleet_contracts::StoredList::Projects),
+            m::ListQuery::Threads { .. } => Some(fleet_contracts::StoredList::Threads),
+            m::ListQuery::Posts { .. } | m::ListQuery::SearchPosts { .. } => {
+                Some(fleet_contracts::StoredList::Posts)
+            }
+            m::ListQuery::WorkLog { .. } => Some(fleet_contracts::StoredList::WorkLog),
+            _ => None,
+        },
+        m::WorkspaceOperation::Inbox { .. } => Some(fleet_contracts::StoredList::Inbox),
+        _ => None,
+    };
+    let rows =
+        if let Some(list) = display {
+            let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+            let mut rows = WorkspaceRows::decode_display(outcome, &mut skipped)?;
+            let available = crate::workspace_item_reads::current_items(&rows, &context.actor)
+                .into_iter()
+                .map(|item| item.item_ref())
+                .collect::<std::collections::BTreeSet<_>>();
+            rows.listed
+                .retain(|listed| available.contains(&listed.item));
+            if skipped.count() > 0 {
+                runtime.execution.observe(
+                    fleet_contracts::CentralObservation::UnreadableStoredRows { list, skipped },
+                );
+            }
+            rows
+        } else {
+            WorkspaceRows::decode(outcome)?
+        };
     if !request.operation.is_write() {
         let admitted = enrich(
             runtime,

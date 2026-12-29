@@ -132,6 +132,8 @@ impl<'de> Deserialize<'de> for PersonSessionCursor {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_records: Option<u32>,
     pub sessions: Vec<PersonSessionSummary>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub next: Option<PersonSessionCursor>,
@@ -225,7 +227,11 @@ impl PersonSessionPage {
         } else {
             None
         };
-        let page = Self { sessions, next };
+        let page = Self {
+            sessions,
+            next,
+            unreadable_records: None,
+        };
         if encoded_len(&page)? > budget_bytes {
             return Err(PersonSessionPageBudgetError::Unencodable);
         }

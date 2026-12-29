@@ -162,6 +162,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             let page = self
                 .list_organization_workspaces(after.as_ref(), request.limit.into())
                 .await?;
+            let skipped = page.skipped;
+            if skipped.count() > 0 {
+                self.execution
+                    .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                        list: fleet_contracts::StoredList::Workspaces,
+                        skipped,
+                    });
+            }
             return Ok(OrganizationWorkspacePage {
                 next: page.next.map(project_workspace_id).transpose()?,
                 workspaces: page
@@ -172,14 +180,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             });
         }
         let limit = usize::from(u16::from(request.limit));
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
         let mut workspaces = Vec::new();
         for workspace_id in joined.after(request.after.as_ref()).take(limit + 1) {
             // Membership references the directory, so a joined workspace exists.
-            let workspace = self
+            let projected = self
                 .find_organization_workspace(workspace_id)
-                .await?
-                .ok_or_else(|| corrupt("workspace_members.workspace_id"))?;
-            workspaces.push(entry(project_workspace(workspace)?));
+                .await
+                .and_then(|row| row.ok_or_else(|| corrupt("workspace_members.workspace_id")))
+                .and_then(project_workspace);
+            if let Some(workspace) = skipped.readable(workspace_id.as_str(), projected)? {
+                workspaces.push(entry(workspace));
+            }
+        }
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::Workspaces,
+                    skipped,
+                });
         }
         let has_more = workspaces.len() > limit;
         workspaces.truncate(limit);

@@ -166,6 +166,9 @@ fn a_pending_approval_is_due_from_its_expiry_instant() {
 }
 
 async fn approval_store() -> crate::mcp_control_plane::SqliteCentral {
+    seeded_approval_store(false).await
+}
+async fn seeded_approval_store(damage: bool) -> crate::mcp_control_plane::SqliteCentral {
     use central_engine_test_support::sqlite::{database, key};
     let mut db = database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
     for (index, name) in [(0, "alpha"), (1, "beta")] {
@@ -179,6 +182,13 @@ async fn approval_store() -> crate::mcp_control_plane::SqliteCentral {
                 .bind(EXPIRES).bind(admission_detail("null")).bind(CREATED).bind(CREATED)
                 .execute(&mut db).await.unwrap();
         }
+    }
+    if damage {
+        sqlx::query("UPDATE durable_action_approvals SET detail_json='{}' WHERE approval_id=?")
+            .bind(key(100))
+            .execute(&mut db)
+            .await
+            .unwrap();
     }
     crate::mcp_control_plane::SqliteCentral::from_connection(db)
 }
@@ -210,9 +220,14 @@ async fn every_reader_joins_the_directory_name_for_its_own_workspace() {
         assert_eq!(open, std::slice::from_ref(&row));
         expected.push(row);
     }
-    assert_eq!(read_owner_pending(&host, &owner).await.unwrap(), expected);
     assert_eq!(
-        read_owner_page(&host, &owner, None, None, None, 10)
+        read_owner_pending(&mut Default::default(), &host, &owner)
+            .await
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
+        read_owner_page(&mut Default::default(), &host, &owner, None, None, None, 10)
             .await
             .unwrap(),
         expected
@@ -261,4 +276,42 @@ fn a_session_point_read_only_reveals_the_requested_owners_record() {
     .run();
     eprintln!("point read {reach:?}");
     reach.assert_all_reached();
+}
+
+#[test]
+fn late_grants_preserve_the_full_ten_minutes_for_both_session_operations() {
+    for full in [false, true] {
+        let mut fields = approved();
+        if full {
+            fields.extend([
+                ("kind", text("session_full_access")),
+                ("detail_json", text(&full_access_detail(""))),
+            ]);
+        }
+        let mut row = decode(&fields).unwrap();
+        let minute = chrono::Duration::minutes(1);
+        row.decided_at = Some(row.expires_at - minute * 2);
+        assert!(row.grant_is_usable_at(row.expires_at + minute * 5));
+        assert!(!row.grant_is_usable_at(row.expires_at + minute * 8));
+        row.status = SessionApprovalStatus::Approved { consumed: true };
+        assert!(!row.grant_is_usable_at(row.expires_at + minute * 5));
+    }
+}
+
+#[tokio::test]
+async fn damaged_owner_approval_is_skipped_only_on_display() {
+    use central_engine_test_support::sqlite::key;
+    let host = seeded_approval_store(true).await;
+    let owner = key(30).parse().unwrap();
+    let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+    let page = super::read_owner_page(&mut skipped, &host, &owner, None, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(skipped.count(), 1);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].workspace_name.as_str(), "beta");
+    assert!(matches!(
+        super::read_session_approval(&host, &key(100).parse().unwrap()).await,
+        Err(central_storage::StoreFailure::Corrupt { .. })
+    ));
 }

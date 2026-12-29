@@ -188,18 +188,27 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         list_turn: ListTurn,
     ) -> Result<(), StoreFailure> {
         let host = self.execution.statement_host();
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
         let any_due = match list_turn {
             ListTurn::Held => true,
-            ListTurn::NotHeld => read_owner_pending(host, owner)
+            ListTurn::NotHeld => read_owner_pending(&mut skipped, host, owner)
                 .await?
                 .iter()
                 .any(|row| row.is_due(now)),
         };
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::Approvals,
+                    skipped,
+                });
+        }
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
         let ExpiryPass::Expire(_expiry_turn) = self.expiry_pass(list_turn, any_due).await else {
             return Ok(());
         };
         let mut statements = Vec::new();
-        for row in read_owner_pending(host, owner).await? {
+        for row in read_owner_pending(&mut skipped, host, owner).await? {
             if row.status != SessionApprovalStatus::Pending {
                 return Err(corrupt("durable_action_approvals.state"));
             }
@@ -208,6 +217,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             {
                 statements.extend(expired);
             }
+        }
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::Approvals,
+                    skipped,
+                });
         }
         if statements.is_empty() {
             return Ok(());

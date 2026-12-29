@@ -42,7 +42,7 @@ pub(super) async fn exercise_non_utc_and_terminal_rows(f: &Fixture) {
             &f.caller,
             46101,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,
@@ -70,7 +70,7 @@ pub(super) async fn exercise_non_utc_and_terminal_rows(f: &Fixture) {
             &f.caller,
             46103,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,

@@ -247,7 +247,7 @@ async fn real_central_accepts_and_receipts_same_mac_delivery_and_refuses_an_unkn
             SubmissionPayload::Mail(CentralMailRequest {
                 request_id: "019f0000-0000-7000-8000-000000000051".parse().unwrap(),
                 operation: CentralMailOperation::SetNoticeCadence {
-                    cadence: NoticeCadence::M15,
+                    cadence: NoticeCadence::M10,
                 },
             }),
         )

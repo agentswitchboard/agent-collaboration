@@ -139,6 +139,8 @@ fn engine_intent_digest(
 
 fn engine_kind(kind: EngineKindName) -> EngineRepairKind {
     match kind {
+        EngineKindName::S4aWake => EngineRepairKind::S4aWake,
+        EngineKindName::S4aWakeDelivery => EngineRepairKind::S4aWakeDelivery,
         EngineKindName::WakeTimer => EngineRepairKind::WakeTimer,
         EngineKindName::AutomationTimer => EngineRepairKind::AutomationTimer,
         EngineKindName::DirectMessage => EngineRepairKind::DirectMessage,
@@ -173,6 +175,7 @@ fn engine_reply(result: EngineAdminResult) -> Result<Reply, StoreFailure> {
             kinds,
             alarm,
             alarm_missing,
+            has_retired_wake_deliveries,
         } => Reply::Health {
             kinds: kinds
                 .into_iter()
@@ -191,6 +194,7 @@ fn engine_reply(result: EngineAdminResult) -> Result<Reply, StoreFailure> {
                 .collect::<Result<_, StoreFailure>>()?,
             alarm_at_millis: alarm.map(wire_millis).transpose()?,
             alarm_missing,
+            has_retired_wake_deliveries,
         },
         EngineAdminResult::EngineRetired { items, next } => Reply::Retired {
             items: items

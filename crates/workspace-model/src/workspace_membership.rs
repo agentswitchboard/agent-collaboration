@@ -25,3 +25,19 @@ pub use stored_codes::{
 };
 pub use stored_membership::{MembershipColumn, StoredMembershipColumns, ValidatedMembership};
 pub use workspace_role::{WorkspacePermission, WorkspacePermissionSet, WorkspaceRole};
+
+/// Minimum time to use a session grant after the person decides.
+pub const GRANTED_APPROVAL_MIN_CONSUME_WINDOW_SECONDS: i64 = 600;
+
+/// The exclusive expiry of an approved, unused grant. A pending request keeps its original deadline.
+#[must_use]
+pub fn approved_usable_until(
+    expires_at: crate::Timestamp,
+    decided_at: crate::Timestamp,
+) -> crate::Timestamp {
+    decided_at
+        .checked_add_signed(chrono::Duration::seconds(
+            GRANTED_APPROVAL_MIN_CONSUME_WINDOW_SECONDS,
+        ))
+        .map_or(expires_at, |deadline| deadline.max(expires_at))
+}

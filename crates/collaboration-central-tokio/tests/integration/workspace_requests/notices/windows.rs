@@ -4,7 +4,7 @@ use std::time::Duration;
 use workspace_model::central_mail::{MessageBody, MessageSender, NoticeItem};
 
 #[tokio::test]
-async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes() {
+async fn first_activity_deadline_collates_three_ordered_posts_at_ten_minutes() {
     let f = Fixture::new().await;
     let area = f.area(7250).await;
     let thread = f.thread(7251, area).await;
@@ -34,7 +34,7 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
     let first_time = f.clock.utc_now();
     let mut expected = Vec::new();
     let mut initial_deadline = None;
-    for (request, advance) in [(7252, 0), (7253, 300), (7254, 420)] {
+    for (request, advance) in [(7252, 0), (7253, 300), (7254, 120)] {
         if advance != 0 {
             f.advance(Duration::from_secs(advance)).await;
         }
@@ -79,7 +79,7 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
         assert_eq!(start.timestamp_millis(), first_time.timestamp_millis());
         assert_eq!(
             due.timestamp(),
-            (start.timestamp().div_euclid(900) + 1) * 900
+            (start.timestamp().div_euclid(600) + 1) * 600
         );
         if let Some(original) = &initial_deadline {
             assert_eq!(&window.rows[0][1], original);
@@ -101,7 +101,7 @@ async fn first_activity_deadline_collates_three_ordered_posts_at_fifteen_minutes
         .pause_points()
         .hold_central(PausePoint::AfterTimerCommit);
     f.clock
-        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(900)))
+        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(600)))
         .await;
     f.advance(Duration::from_secs(180)).await;
     let fired = hold_until_notice_fired(runtime.runtime(), fired, &recipient, &thread).await;

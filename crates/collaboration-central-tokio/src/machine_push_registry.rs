@@ -354,7 +354,7 @@ impl MachinePushRegistry {
         request: MacCall,
         address: MacCallAddress,
         deadline: ClockInstant,
-    ) -> Result<PendingMacCall, CallFailure> {
+    ) -> Result<PendingMacCall, fleet_rpc::ScheduleCallFailure> {
         let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let machine = address.machine_id();
         let socket = sockets
@@ -368,7 +368,7 @@ impl MachinePushRegistry {
             .ok_or(CallFailure::NeverReached)?;
         socket
             .calls
-            .enqueue(correlation, deadline, request, address)
+            .enqueue_schedule(correlation, deadline, request, address)
     }
 
     pub(crate) fn target_enrollment_for_create(

@@ -7,15 +7,31 @@ use central_tool_port::{
 };
 
 use super::done;
+use central_tool_port::{ActorView, Identity};
+use workspace_ids::ActorIdentityId;
+
+fn actor_display_text(actors: &[ActorView], id: &ActorIdentityId) -> String {
+    match actors
+        .iter()
+        .find(|actor| &actor.actor_identity_id == id)
+        .map(|actor| &actor.identity)
+    {
+        Some(Identity::AgentSession { session }) => {
+            format!("Session {} on {}", session.session_id, session.machine_id)
+        }
+        Some(Identity::Person { person_id }) => format!("Person {person_id}"),
+        None => "Unknown actor".to_owned(),
+    }
+}
 
 /// Every variant is listed, so a new one fails to compile until it is worded; items whose
 /// tools have not landed keep the generic line.
-pub(super) fn item_view_text(item: &ItemView) -> String {
+pub(super) fn item_view_text(item: &ItemView, actors: &[ActorView]) -> String {
     match item {
-        ItemView::Thread { thread, me, .. } => thread_text(thread, me.as_ref()),
-        ItemView::Project(project) => project_text(project),
-        ItemView::Post(post) => post_text(post),
-        ItemView::WorkLogEntry(entry) => work_log_entry_text(entry),
+        ItemView::Thread { thread, me, .. } => thread_text(thread, me.as_ref(), actors),
+        ItemView::Project(project) => project_text(project, actors),
+        ItemView::Post(post) => post_text(post, actors),
+        ItemView::WorkLogEntry(entry) => work_log_entry_text(entry, actors),
         ItemView::Workspace(workspace) => workspace_text(workspace),
         ItemView::Area(area) => area_text(area),
         ItemView::Initiative(_)
@@ -32,7 +48,7 @@ pub(super) fn item_view_text(item: &ItemView) -> String {
 }
 
 /// The thread, then the caller's own standing when Central reports one.
-fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>) -> String {
+fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>, actors: &[ActorView]) -> String {
     let state = match thread.state {
         ThreadState::Open => "open",
         ThreadState::Resolved => "resolved",
@@ -42,7 +58,10 @@ fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>) -> String {
         format!("State: {state}"),
         format!("Thread ID: {}", thread.thread_id),
         format!("Area ID: {}", thread.area_id),
-        format!("Created by: {}", thread.creator),
+        format!(
+            "Created by: {}",
+            actor_display_text(actors, &thread.creator)
+        ),
     ];
     if let Some(me) = me {
         let role = match me.role {
@@ -64,30 +83,30 @@ fn thread_text(thread: &Thread, me: Option<&ThreadReaderView>) -> String {
 }
 
 /// The project's facts; its description, which may span lines, comes last.
-fn project_text(project: &Project) -> String {
+fn project_text(project: &Project, actors: &[ActorView]) -> String {
     [
         format!("Project: {}", project.title.as_str()),
         format!("Status: {}", work_status(project.status)),
         format!("Project ID: {}", project.project_id),
         format!("Area ID: {}", project.area_id),
-        format!("Lead: {}", project.lead),
+        format!("Lead: {}", actor_display_text(actors, &project.lead)),
         format!("Description: {}", project.description.as_str()),
     ]
     .join("\n")
 }
 
 /// The post's facts; its text, which may span lines, comes last.
-fn post_text(post: &Post) -> String {
+fn post_text(post: &Post, actors: &[ActorView]) -> String {
     let mut lines = vec![
         format!("Post ID: {}", post.post_id),
         format!("Thread ID: {}", post.thread_id),
-        format!("Author: {}", post.author),
+        format!("Author: {}", actor_display_text(actors, &post.author)),
     ];
     if !post.addressees.is_empty() {
         let addressees = post
             .addressees
             .iter()
-            .map(addressee_text)
+            .map(|entry| addressee_text(entry, actors))
             .collect::<Vec<_>>()
             .join("; ");
         lines.push(format!("Addressed to: {addressees}"));
@@ -129,7 +148,7 @@ fn workspace_text(workspace: &Workspace) -> String {
 }
 
 /// The entry's facts; its text, which may span lines, comes last.
-fn work_log_entry_text(entry: &WorkLogEntry) -> String {
+fn work_log_entry_text(entry: &WorkLogEntry, actors: &[ActorView]) -> String {
     let tags = if entry.tags.is_empty() {
         "none".to_owned()
     } else {
@@ -152,7 +171,7 @@ fn work_log_entry_text(entry: &WorkLogEntry) -> String {
     let mut lines = vec![
         format!("Work log entry ID: {}", entry.entry_id),
         format!("Project ID: {}", entry.project_id),
-        format!("Author: {}", entry.author),
+        format!("Author: {}", actor_display_text(actors, &entry.author)),
         format!("Category: {category}"),
         format!("Standing: {standing}"),
     ];
@@ -164,9 +183,9 @@ fn work_log_entry_text(entry: &WorkLogEntry) -> String {
     lines.join("\n")
 }
 
-fn addressee_text(addressee: &Addressee) -> String {
+fn addressee_text(addressee: &Addressee, actors: &[ActorView]) -> String {
     match addressee {
-        Addressee::Actor { actor_identity_id } => format!("actor {actor_identity_id}"),
+        Addressee::Actor { actor_identity_id } => actor_display_text(actors, actor_identity_id),
         Addressee::ProjectRole { project_id, role } => {
             let role = match role {
                 ProjectRole::Lead => "lead",
@@ -198,9 +217,13 @@ const fn work_status(status: WorkStatus) -> &'static str {
 }
 
 /// One page of a list: how many items it holds, each item's text, then how to continue.
-pub(super) fn page_text(items: &[ItemView], next_cursor: Option<&ListCursor>) -> String {
+pub(super) fn page_text(
+    items: &[ItemView],
+    next_cursor: Option<&ListCursor>,
+    actors: &[ActorView],
+) -> String {
     let mut blocks = vec![format!("Items on this page: {}", items.len())];
-    blocks.extend(items.iter().map(item_view_text));
+    blocks.extend(items.iter().map(|item| item_view_text(item, actors)));
     blocks.push(next_cursor.map_or_else(
         || "No more items".to_owned(),
         |cursor| {
@@ -216,6 +239,7 @@ pub(super) fn page_text(items: &[ItemView], next_cursor: Option<&ListCursor>) ->
 /// One page of unread changes: how many, each change with the item as it is now, then where
 /// the caller has read through and how to continue.
 pub(super) fn inbox_text(
+    actors: &[ActorView],
     entries: &[InboxEntry],
     next_after: Option<ChangePosition>,
     read_through: ChangePosition,
@@ -226,9 +250,9 @@ pub(super) fn inbox_text(
         format!(
             "Change {}: {} {kind} {id} by {}\n{}",
             entry.position.get(),
-            change_event_text(&entry.change.event),
-            entry.change.actor,
-            item_view_text(&entry.item)
+            change_event_text(&entry.change.event, actors),
+            actor_display_text(actors, &entry.change.actor),
+            item_view_text(&entry.item, actors)
         )
     }));
     blocks.push(format!(
@@ -254,7 +278,7 @@ pub(super) fn marked_text(scope: &ReadScope, through: ChangePosition) -> String 
 }
 
 /// Every change kind Central reports is worded, so a new one fails to compile until it is.
-fn change_event_text(event: &ChangeEvent) -> String {
+fn change_event_text(event: &ChangeEvent, actors: &[ActorView]) -> String {
     match event {
         ChangeEvent::Created => "created".to_owned(),
         ChangeEvent::Updated => "updated".to_owned(),
@@ -262,23 +286,45 @@ fn change_event_text(event: &ChangeEvent) -> String {
         ChangeEvent::Posted => "posted to".to_owned(),
         ChangeEvent::Resolved => "resolved".to_owned(),
         ChangeEvent::StateChanged => "changed the state of".to_owned(),
-        ChangeEvent::Joined { member } => format!("{member} joined"),
-        ChangeEvent::Left { member } => format!("{member} left"),
+        ChangeEvent::Joined { member } => format!("{} joined", actor_display_text(actors, member)),
+        ChangeEvent::Left { member } => format!("{} left", actor_display_text(actors, member)),
         ChangeEvent::NotificationsOff { member } => {
-            format!("{member} turned notifications off for")
+            format!(
+                "{} turned notifications off for",
+                actor_display_text(actors, member)
+            )
         }
-        ChangeEvent::NotificationsOn { member } => format!("{member} turned notifications on for"),
+        ChangeEvent::NotificationsOn { member } => format!(
+            "{} turned notifications on for",
+            actor_display_text(actors, member)
+        ),
         ChangeEvent::ProjectRoleGranted { holder, role } => {
-            format!("{holder} was granted {} on", project_role(*role))
+            format!(
+                "{} was granted {} on",
+                actor_display_text(actors, holder),
+                project_role(*role)
+            )
         }
         ChangeEvent::ProjectRoleEnded { holder, role } => {
-            format!("{holder} no longer holds {} on", project_role(*role))
+            format!(
+                "{} no longer holds {} on",
+                actor_display_text(actors, holder),
+                project_role(*role)
+            )
         }
         ChangeEvent::DeliverableRoleGranted { holder, role } => {
-            format!("{holder} was granted {} on", deliverable_role(*role))
+            format!(
+                "{} was granted {} on",
+                actor_display_text(actors, holder),
+                deliverable_role(*role)
+            )
         }
         ChangeEvent::DeliverableRoleEnded { holder, role } => {
-            format!("{holder} no longer holds {} on", deliverable_role(*role))
+            format!(
+                "{} no longer holds {} on",
+                actor_display_text(actors, holder),
+                deliverable_role(*role)
+            )
         }
     }
 }

@@ -59,7 +59,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 self.expire_due_session_approvals(caller.person(), now, list_turn)
                     .await?;
                 let limit = u16::from(limit);
+                let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
                 let mut page = read_owner_page(
+                    &mut skipped,
                     self.execution.statement_host(),
                     caller.person(),
                     workspace_id.as_ref(),
@@ -68,6 +70,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     limit,
                 )
                 .await?;
+                if skipped.count() > 0 {
+                    self.execution.observe(
+                        fleet_contracts::CentralObservation::UnreadableStoredRows {
+                            list: fleet_contracts::StoredList::Approvals,
+                            skipped,
+                        },
+                    );
+                }
                 let has_more = page.len() > usize::from(limit);
                 page.truncate(usize::from(limit));
                 let next = page

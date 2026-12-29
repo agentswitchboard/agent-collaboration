@@ -100,7 +100,7 @@ async fn first_activity_fixes_window_and_addressed_posts_join_the_session_batch(
     assert_eq!(start.timestamp_millis(), first_time.timestamp_millis());
     assert_eq!(
         due.timestamp(),
-        (start.timestamp().div_euclid(900) + 1) * 900
+        (start.timestamp().div_euclid(600) + 1) * 600
     );
     assert_eq!(first.rows[0][2], SqlValue::Integer(1.try_into().unwrap()));
     f.advance(std::time::Duration::from_secs(60)).await;
@@ -197,7 +197,7 @@ async fn concurrent_drains_hold_workspace_turn_and_do_not_duplicate_notice() {
     ));
     let drained = second.await.unwrap();
     assert_eq!(drained.notices_queued, 0);
-    f.advance(std::time::Duration::from_secs(900)).await;
+    f.advance(std::time::Duration::from_secs(600)).await;
     runtime.after_event().await.unwrap();
     let rows = runtime.runtime().statement_host().read(Statement { sql: "SELECT COUNT(*) FROM mail_messages WHERE recipient_actor=? AND source_thread_id=? AND message_kind='notice'", args: vec![text(&actor), text(&thread)] }).await.unwrap();
     assert_eq!(
@@ -412,7 +412,7 @@ async fn session_cadence_sets_nondefault_window_deadline() {
         })
         .await
         .unwrap();
-    assert_eq!(defaults.rows, vec![vec![text("m15")]]);
+    assert_eq!(defaults.rows, vec![vec![text("m10")]]);
     let changed = f
         .host
         .request_central(

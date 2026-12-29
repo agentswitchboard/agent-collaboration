@@ -63,3 +63,12 @@ fn engine_repair_replies_preserve_milliseconds_and_only_known_failure_classes() 
         from_value::<Reply>(json!({"result":"refused","reason":{"kind":"requestReused"}})).is_err()
     );
 }
+
+#[test]
+fn retired_deliveries_are_distinct_from_attempt_counts() {
+    for kind in ["s4aWake", "s4aWakeDelivery"] {
+        let body = json!({"result":"health","kinds":[{"kind":kind,"failing":0,"retired":0,"oldestFirstFailedAtMillis":null,"lastFailure":null}],"alarmAtMillis":null,"alarmMissing":false,"hasRetiredWakeDeliveries":true});
+        let reply: Reply = from_value(body.clone()).unwrap();
+        assert_eq!(to_value(reply).unwrap(), body);
+    }
+}

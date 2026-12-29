@@ -215,11 +215,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             if row.status == SessionApprovalStatus::Pending && waiting_pending.is_none() {
                 waiting_pending = Some(row);
             } else if row.kind() == SessionApprovalKind::SessionAdmission
-                && matches!(
-                    row.status,
-                    SessionApprovalStatus::Approved { consumed: false }
-                )
-                && now < row.expires_at
+                && row.grant_is_usable_at(now)
                 && row.decided_by.as_ref() == Some(owner)
                 && reusable_approved.is_none()
             {
@@ -303,8 +299,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
             SessionApprovalStatus::Approved { consumed: false } => {}
         }
-        // An approval is usable only inside its one 24-hour window.
-        if now >= row.expires_at {
+        if !row.grant_is_usable_at(now) {
             return Ok(refused(Refusal::ApprovalExpired {}));
         }
         // The approval covers one operation in one workspace: the session must

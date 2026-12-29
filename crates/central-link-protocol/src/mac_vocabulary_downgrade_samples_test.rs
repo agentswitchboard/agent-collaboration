@@ -45,7 +45,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "dueAt": ts,
         "startedAt": null,
         "finishedAt": ts,
-        "missedReason": if variant>=77 {"internalFault"} else {"sessionClosed"},
+        "missedReason": if variant==87 {"centralBusy"} else if variant>=77 {"internalFault"} else {"sessionClosed"},
         "failureSummary": null,
         "updatedAt": ts
     });
@@ -266,8 +266,10 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        52 | 78 => (
-            if variant == 78 {
+        52 | 78 | 87 => (
+            if variant == 87 {
+                "v6:central_busy"
+            } else if variant == 78 {
                 "v5:internal_fault_shown"
             } else {
                 "downgrade:missed_reason_in_run_shown"
@@ -484,6 +486,12 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 "subject":{"kind":"deliveryReconcile","operationId":id,"wakeId":null,"deliveryId":other,"listFilter":null,"page":null},
                 "result":{"kind":"answered","value":{"kind":"deliveryReconciled","deliveryId":other,"operationId":id,"evidence":{"kind":"notDelivered"},"state":"notDelivered","failureReason":"machineNotConnected"}}
                 }),
+            ),
+        ),
+        88 => (
+            "v6:cadence",
+            decode_frame(
+                json!({"kind":"reply","correlationId":id,"result":{"kind":"mail","reply":{"kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}}}}),
             ),
         ),
         other => panic!("unexpected downgrade variant index {other}"),

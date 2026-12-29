@@ -215,7 +215,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
         &self,
         organization: OrganizationId,
         start: StartScheduleRun,
-    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, CallFailure>> {
+    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, fleet_rpc::ScheduleCallFailure>> {
         Box::pin(SendFuture::new(async move {
             let machine_id = start.machine_id.clone();
             let run_id = start.run_id.clone();
@@ -229,7 +229,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
             };
             let unreachable = |reason| {
                 warn(reason);
-                CallFailure::NeverReached
+                fleet_rpc::ScheduleCallFailure::Transport(CallFailure::NeverReached)
             };
             let runtime = self
                 .runtime
@@ -292,7 +292,22 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                 let tag =
                     socket_tag(state, &socket).ok_or_else(|| unreachable("socket_tag_missing"))?;
                 self.pending
-                    .begin_mac_call(clock, &socket, tag, Box::new(request), address, deadline)
+                    .begin_approval_mac_call(
+                        clock,
+                        &socket,
+                        tag,
+                        Box::new(request),
+                        address,
+                        deadline,
+                    )
+                    .map_err(|failure| match failure {
+                        super::workspace_pending_mac_calls::BeginMacCallError::CapacityFull => {
+                            fleet_rpc::ScheduleCallFailure::CentralBusy
+                        }
+                        super::workspace_pending_mac_calls::BeginMacCallError::Failed(error) => {
+                            error.into()
+                        }
+                    })
                     .inspect_err(|_| warn("begin_mac_call_failed"))
             };
             let WrittenMacCall { pending, answer } =
@@ -311,15 +326,19 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                     .map(|receipt| receipt.admission)
                     .map_err(|_| {
                         warn("invalid_receipt");
-                        CallFailure::AnswerLost
+                        fleet_rpc::ScheduleCallFailure::Transport(CallFailure::AnswerLost)
                     }),
                 Either::Left(_) => {
                     warn("reply_timeout");
-                    Err(CallFailure::AnswerLost)
+                    Err(fleet_rpc::ScheduleCallFailure::Transport(
+                        CallFailure::AnswerLost,
+                    ))
                 }
                 Either::Right(_) => {
                     warn("reply_unavailable");
-                    Err(CallFailure::AnswerLost)
+                    Err(fleet_rpc::ScheduleCallFailure::Transport(
+                        CallFailure::AnswerLost,
+                    ))
                 }
             };
             drop(pending);

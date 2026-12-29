@@ -37,89 +37,122 @@ pub struct WorkspaceRows {
 }
 impl WorkspaceRows {
     pub fn decode(outcome: ReadOutcome) -> Result<Self, StoreFailure> {
+        Self::decode_rows(outcome, None)
+    }
+    /// Only list and inbox projections may omit a damaged item. Membership and read marks remain strict.
+    pub fn decode_display(
+        outcome: ReadOutcome,
+        skipped: &mut fleet_runtime_ports::SkippedStoredRows,
+    ) -> Result<Self, StoreFailure> {
+        Self::decode_rows(outcome, Some(skipped))
+    }
+    fn decode_rows(
+        outcome: ReadOutcome,
+        mut skipped: Option<&mut fleet_runtime_ports::SkippedStoredRows>,
+    ) -> Result<Self, StoreFailure> {
         let mut rows = Self::default();
         for row in &outcome.rows {
             let kind = string(&outcome, row, "row_kind")?;
-            let payload = string(&outcome, row, "payload")?;
-            match kind {
-                "area" => rows.areas.push(json(payload, "workspace_areas")?),
-                "project" => rows.projects.push(json(payload, "workspace_projects")?),
-                "initiative" => rows
-                    .initiatives
-                    .push(json(payload, "workspace_initiatives")?),
-                "deliverable" => rows
-                    .deliverables
-                    .push(json(payload, "workspace_deliverables")?),
-                "projectRole" => rows
-                    .project_roles
-                    .push(json(payload, "workspace_project_roles.role")?),
-                "deliverableRole" => rows
-                    .deliverable_roles
-                    .push(json(payload, "workspace_deliverable_roles.role")?),
-                "dependency" => rows
-                    .dependencies
-                    .push(json(payload, "workspace_deliverable_dependencies")?),
-                "issue" => rows.issues.push(json(payload, "workspace_issues")?),
-                "thread" => rows.threads.push(json(payload, "workspace_threads")?),
-                "member" => rows
-                    .members
-                    .push(json(payload, "workspace_thread_members")?),
-                "post" => rows.posts.push(crate::workspace_json_records::decode(
-                    payload,
-                    "workspace_posts",
-                    &[("addressees", "workspace_posts.addressees")],
-                )?),
-                "entry" => rows
-                    .entries
-                    .push(json(payload, "workspace_work_log_entries")?),
-                "backlog" => {
-                    let item: workspace_model::BacklogItem =
-                        json(payload, "workspace_backlog_items")?;
-                    match (item.status, item.closing_note.as_deref()) {
-                        (workspace_model::BacklogStatus::Open, None) => {}
-                        (workspace_model::BacklogStatus::Closed, Some(note)) => {
-                            let note = workspace_model::Description::try_from(note.to_owned())
-                                .map_err(|_| corrupt("workspace_backlog_items.closing_note"))?;
-                            if note.as_str().trim().is_empty() {
-                                return Err(corrupt("workspace_backlog_items.closing_note"));
+            let result = (|| -> Result<(), StoreFailure> {
+                let payload = string(&outcome, row, "payload")?;
+                match kind {
+                    "area" => rows.areas.push(json(payload, "workspace_areas")?),
+                    "project" => rows.projects.push(json(payload, "workspace_projects")?),
+                    "initiative" => rows
+                        .initiatives
+                        .push(json(payload, "workspace_initiatives")?),
+                    "deliverable" => rows
+                        .deliverables
+                        .push(json(payload, "workspace_deliverables")?),
+                    "projectRole" => rows
+                        .project_roles
+                        .push(json(payload, "workspace_project_roles.role")?),
+                    "deliverableRole" => rows
+                        .deliverable_roles
+                        .push(json(payload, "workspace_deliverable_roles.role")?),
+                    "dependency" => rows
+                        .dependencies
+                        .push(json(payload, "workspace_deliverable_dependencies")?),
+                    "issue" => rows.issues.push(json(payload, "workspace_issues")?),
+                    "thread" => rows.threads.push(json(payload, "workspace_threads")?),
+                    "member" => rows
+                        .members
+                        .push(json(payload, "workspace_thread_members")?),
+                    "post" => rows.posts.push(crate::workspace_json_records::decode(
+                        payload,
+                        "workspace_posts",
+                        &[("addressees", "workspace_posts.addressees")],
+                    )?),
+                    "entry" => rows
+                        .entries
+                        .push(json(payload, "workspace_work_log_entries")?),
+                    "backlog" => {
+                        let item: workspace_model::BacklogItem =
+                            json(payload, "workspace_backlog_items")?;
+                        match (item.status, item.closing_note.as_deref()) {
+                            (workspace_model::BacklogStatus::Open, None) => {}
+                            (workspace_model::BacklogStatus::Closed, Some(note)) => {
+                                let note = workspace_model::Description::try_from(note.to_owned())
+                                    .map_err(|_| corrupt("workspace_backlog_items.closing_note"))?;
+                                if note.as_str().trim().is_empty() {
+                                    return Err(corrupt("workspace_backlog_items.closing_note"));
+                                }
                             }
+                            _ => return Err(corrupt("workspace_backlog_items.closing_note")),
                         }
-                        _ => return Err(corrupt("workspace_backlog_items.closing_note")),
+                        rows.backlog.push(item);
                     }
-                    rows.backlog.push(item);
-                }
-                "reference" => rows.references.push(crate::workspace_json_records::decode(
-                    payload,
-                    "workspace_item_references",
-                    &[("details", "workspace_item_references.details")],
-                )?),
-                "link" => rows.links.push(crate::workspace_json_records::decode(
-                    payload,
-                    "workspace_links",
-                    &[("details", "workspace_links.details")],
-                )?),
-                "mark" => rows.marks.push(crate::workspace_json_records::decode(
-                    payload,
-                    "workspace_read_marks",
-                    &[("scope", "workspace_read_marks.scope")],
-                )?),
-                "change" => rows.changes.push(json(payload, "workspace_changes")?),
-                "highWater" => rows.high_water = json(payload, "position")?,
-                "createdPosition" => {
-                    let listed: ListedItem = json(payload, "createdPosition")?;
-                    if listed.position == workspace_model::ChangePosition::ZERO {
-                        return Err(corrupt("created position"));
+                    "reference" => rows.references.push(crate::workspace_json_records::decode(
+                        payload,
+                        "workspace_item_references",
+                        &[("details", "workspace_item_references.details")],
+                    )?),
+                    "link" => rows.links.push(crate::workspace_json_records::decode(
+                        payload,
+                        "workspace_links",
+                        &[("details", "workspace_links.details")],
+                    )?),
+                    "mark" => rows.marks.push(crate::workspace_json_records::decode(
+                        payload,
+                        "workspace_read_marks",
+                        &[("scope", "workspace_read_marks.scope")],
+                    )?),
+                    "change" => {
+                        let item: crate::workspace_change_records::StoredChange =
+                            json(payload, "workspace_changes")?;
+                        if skipped.is_some() {
+                            item.change()?;
+                        }
+                        rows.changes.push(item);
                     }
-                    rows.created_positions.insert(listed.item, listed.position);
+                    "highWater" => rows.high_water = json(payload, "position")?,
+                    "createdPosition" => {
+                        let listed: ListedItem = json(payload, "createdPosition")?;
+                        if listed.position == workspace_model::ChangePosition::ZERO {
+                            return Err(corrupt("created position"));
+                        }
+                        rows.created_positions.insert(listed.item, listed.position);
+                    }
+                    "listed" => rows.listed.push(json(payload, "listed")?),
+                    _ => {
+                        return Err(StoreFailure::Corrupt {
+                            reason: CorruptReason::UnknownKind {
+                                column: "row_kind".to_owned(),
+                            },
+                        });
+                    }
                 }
-                "listed" => rows.listed.push(json(payload, "listed")?),
-                _ => {
-                    return Err(StoreFailure::Corrupt {
-                        reason: CorruptReason::UnknownKind {
-                            column: "row_kind".to_owned(),
-                        },
-                    });
-                }
+                Ok(())
+            })();
+            if let Some(report) = skipped.as_deref_mut()
+                && matches!(
+                    kind,
+                    "area" | "project" | "thread" | "post" | "entry" | "listed" | "change"
+                )
+            {
+                report.readable("-", result)?;
+            } else {
+                result?;
             }
         }
         for change in &rows.changes {
@@ -145,3 +178,7 @@ impl WorkspaceRows {
             .ok_or_else(|| corrupt("created position"))
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_row_codec_test.rs"]
+mod tests;

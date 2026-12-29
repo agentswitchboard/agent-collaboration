@@ -22,7 +22,7 @@ async fn post_drain_skips_queued_notice_scan_and_ignores_unrelated_corrupt_notic
     created(f.call(8502, post(&thread, vec![])).await);
     let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
     let store = runtime.runtime().statement_host();
-    f.advance(Duration::from_secs(900)).await;
+    f.advance(Duration::from_secs(600)).await;
     runtime.after_event().await.unwrap();
     corruption::execute(&f, "UPDATE mail_messages SET body='not-json' WHERE recipient_actor=? AND state='queued' AND message_kind='notice'", vec![text(&recipient)]).await;
     let damaged = || Statement {

@@ -42,31 +42,31 @@ fn every_change_kind() -> Vec<(Value, String)> {
             json!({"kind":"stateChanged"}),
             "changed the state of".to_owned(),
         ),
-        (member("joined"), format!("{MEMBER} joined")),
-        (member("left"), format!("{MEMBER} left")),
+        (member("joined"), "Unknown actor joined".to_owned()),
+        (member("left"), "Unknown actor left".to_owned()),
         (
             member("notificationsOff"),
-            format!("{MEMBER} turned notifications off for"),
+            "Unknown actor turned notifications off for".to_owned(),
         ),
         (
             member("notificationsOn"),
-            format!("{MEMBER} turned notifications on for"),
+            "Unknown actor turned notifications on for".to_owned(),
         ),
         (
             role("projectRoleGranted", "lead"),
-            format!("{MEMBER} was granted lead on"),
+            "Unknown actor was granted lead on".to_owned(),
         ),
         (
             role("projectRoleEnded", "advisor"),
-            format!("{MEMBER} no longer holds advisor on"),
+            "Unknown actor no longer holds advisor on".to_owned(),
         ),
         (
             role("deliverableRoleGranted", "verifier"),
-            format!("{MEMBER} was granted verifier on"),
+            "Unknown actor was granted verifier on".to_owned(),
         ),
         (
             role("deliverableRoleEnded", "reviewer"),
-            format!("{MEMBER} no longer holds reviewer on"),
+            "Unknown actor no longer holds reviewer on".to_owned(),
         ),
     ]
     .into_iter()
@@ -113,7 +113,7 @@ fn every_change_kind_central_keeps_is_listed_and_worded() {
     );
     for (index, (_, wording)) in kinds.iter().enumerate() {
         let line = format!(
-            "Change {}: {wording} thread {THREAD} by {ACTOR}\nThread: Release",
+            "Change {}: {wording} thread {THREAD} by Unknown actor\nThread: Release",
             index + 1
         );
         assert!(

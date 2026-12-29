@@ -116,7 +116,7 @@ async fn first_activity_fixes_window_and_addressed_posts_join_the_session_batch(
     assert_eq!(start.timestamp_millis(), first_time.timestamp_millis());
     assert_eq!(
         due.timestamp(),
-        (start.timestamp().div_euclid(900) + 1) * 900
+        (start.timestamp().div_euclid(600) + 1) * 600
     );
     assert_eq!(first.rows[0][2], SqlValue::Integer(1.try_into().unwrap()));
     f.clock.0.fetch_add(300_000, Ordering::SeqCst);
@@ -124,7 +124,7 @@ async fn first_activity_fixes_window_and_addressed_posts_join_the_session_batch(
     let second = runtime.statement_host().read(read_window()).await.unwrap();
     assert_eq!(&second.rows[0][..2], &first.rows[0][..2]);
     assert_eq!(second.rows[0][2], SqlValue::Integer(2.try_into().unwrap()));
-    f.clock.0.fetch_add(420_000, Ordering::SeqCst);
+    f.clock.0.fetch_add(120_000, Ordering::SeqCst);
     f.caller = fresh_auth(&f.host, &f.caller);
     expected.push(posted_notice_item(&f, 7106, &thread, &author, vec![]).await);
     let third = runtime.statement_host().read(read_window()).await.unwrap();
@@ -288,7 +288,7 @@ async fn session_cadence_sets_nondefault_window_deadline() {
         })
         .await
         .unwrap();
-    assert_eq!(defaults.rows, vec![vec![text("m15")]]);
+    assert_eq!(defaults.rows, vec![vec![text("m10")]]);
     let changed = f
         .host
         .request_central(

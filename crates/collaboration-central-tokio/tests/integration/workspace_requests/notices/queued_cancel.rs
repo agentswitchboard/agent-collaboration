@@ -18,7 +18,7 @@ async fn leaving_cancels_the_fired_collated_notice_and_retains_direct_message() 
     else {
         panic!("post")
     };
-    // Put the direct cutoff after this notice's 15-minute mark.
+    // Put the direct cutoff after this notice's 10-minute mark.
     f.advance(Duration::from_secs(1)).await;
     let sent = f
         .host
@@ -48,9 +48,9 @@ async fn leaving_cancels_the_fired_collated_notice_and_retains_direct_message() 
         .pause_points()
         .hold_central(PausePoint::AfterTimerCommit);
     f.clock
-        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(900)))
+        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(600)))
         .await;
-    f.advance(Duration::from_secs(899)).await;
+    f.advance(Duration::from_secs(599)).await;
     let fired = hold_until_notice_fired(runtime.runtime(), fired, &recipient, &thread).await;
     let rows = runtime.runtime().statement_host().read(Statement {
         sql: "SELECT message_id,state,sender,body FROM mail_messages WHERE recipient_actor=? AND source_thread_id=? AND message_kind='notice'",
@@ -177,7 +177,7 @@ async fn indexed_cancellation_isolates_unrelated_corrupt_notice_and_cleans_side_
     }
     let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
     let store = runtime.runtime().statement_host();
-    f.advance(Duration::from_secs(900)).await;
+    f.advance(Duration::from_secs(600)).await;
     runtime.after_event().await.unwrap();
     let notices = store.read(Statement {
         sql: "SELECT recipient_actor,message_id,source_thread_id,delivery_window_ends_at FROM mail_messages WHERE message_kind='notice' AND state='queued'",

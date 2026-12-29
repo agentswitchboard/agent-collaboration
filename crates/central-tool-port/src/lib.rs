@@ -28,8 +28,8 @@ pub use tool_port::{
 pub use central_link_protocol::{ReplyPayload, RequestScope};
 pub use workspace_ids::{AdmittedLocalSession, RequestId};
 pub use workspace_model::{
-    ActorRef, Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole,
-    Description, InboxEntry, ItemRef, ItemView, ListCursor, ListQuery, MemberRole,
+    ActorRef, ActorView, Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole,
+    Description, Identity, InboxEntry, ItemRef, ItemView, ListCursor, ListQuery, MemberRole,
     NotificationSetting, Post, Project, ProjectRole, ReadScope, RefusalReason, RequiredDescription,
     ResourceName, Thread, ThreadReaderView, ThreadState, Timestamp, WorkLogCategory, WorkLogEntry,
     WorkLogStanding, WorkStatus, Workspace, WorkspaceAnswer, WorkspaceOperation, WorkspaceReply,

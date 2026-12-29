@@ -143,7 +143,12 @@ fn check_delivery(
             Some(Ok(StartScheduleRunAdmission::Accepted))
         );
     } else {
-        assert_eq!(first_poll, Some(Err(CallFailure::NeverReached)));
+        assert_eq!(
+            first_poll,
+            Some(Err(fleet_rpc::ScheduleCallFailure::Transport(
+                CallFailure::NeverReached
+            )))
+        );
     }
     assert_eq!(connected, expected.is_some());
     for socket in &mut sockets {

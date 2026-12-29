@@ -141,6 +141,18 @@ impl SessionApprovalRow {
         self.status == SessionApprovalStatus::Pending && now >= self.expires_at
     }
 
+    pub fn grant_is_usable_at(&self, now: Timestamp) -> bool {
+        matches!(
+            self.status,
+            SessionApprovalStatus::Approved { consumed: false }
+        ) && self.decided_at.is_some_and(|decision| {
+            now < workspace_model::workspace_membership::approved_usable_until(
+                self.expires_at,
+                decision,
+            )
+        })
+    }
+
     pub fn kind(&self) -> SessionApprovalKind {
         self.subject.kind()
     }
@@ -254,10 +266,12 @@ pub(crate) async fn read_open_for(
 
 /// Every pending approval raised for one owner.
 pub(crate) async fn read_owner_pending(
+    skipped: &mut fleet_runtime_ports::SkippedStoredRows,
     host: &impl CentralStore,
     owner: &PersonId,
 ) -> Result<Vec<SessionApprovalRow>, StoreFailure> {
-    read(
+    read_display(
+        skipped,
         host,
         select_session_approvals!(
             " AND d.requester_person_id=? AND d.state='pending' ORDER BY d.approval_id"
@@ -270,6 +284,7 @@ pub(crate) async fn read_owner_pending(
 /// One page of the owner's approvals after `after`, optionally in one
 /// workspace and of one kind, reading one row ahead.
 pub(crate) async fn read_owner_page(
+    skipped: &mut fleet_runtime_ports::SkippedStoredRows,
     host: &impl CentralStore,
     owner: &PersonId,
     workspace: Option<&WorkspaceId>,
@@ -283,7 +298,7 @@ pub(crate) async fn read_owner_page(
     );
     let workspace = text(workspace.map_or("", WorkspaceId::as_str));
     let kind = text(kind.map_or("", |kind| stored_kind(kind).as_stored()));
-    read(
+    read_display(skipped,
         host,
         select_session_approvals!(
             " AND d.requester_person_id=? AND (?='' OR d.workspace_id=?) AND (?='' OR d.kind=?) AND d.approval_id>? ORDER BY d.approval_id LIMIT ?"
@@ -504,3 +519,13 @@ pub(crate) fn plan_change(next: &SessionApprovalRow) -> Result<GuardedStatement,
 #[cfg(test)]
 #[path = "session_approval_store_test.rs"]
 mod tests;
+
+async fn read_display(
+    skipped: &mut fleet_runtime_ports::SkippedStoredRows,
+    host: &impl CentralStore,
+    sql: &'static str,
+    args: Vec<SqlValue>,
+) -> Result<Vec<SessionApprovalRow>, StoreFailure> {
+    let rows = host.read(Statement { sql, args }).await?;
+    skipped.display_rows(&rows, "approval_id", |row| decode_row(&rows, row))
+}

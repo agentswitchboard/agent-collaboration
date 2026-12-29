@@ -100,9 +100,9 @@ impl WorkspaceStoreObject {
         }
     }
 }
-
 impl DurableObject for WorkspaceStoreObject {
     fn new(state: State, env: Env) -> Self {
+        crate::worker_tracing::install();
         Self {
             state,
             env,

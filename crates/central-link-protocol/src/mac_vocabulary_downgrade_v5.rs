@@ -4,7 +4,7 @@ use super::{
     WakeAnswer, WakeOperationStatus, WakeResult,
 };
 
-pub(super) fn adapt(frame: &DataFrame) -> Option<DataFrame> {
+pub(super) fn adapt(frame: &DataFrame, vocabulary: u16) -> Option<DataFrame> {
     let DataFrame::CentralCallReply { result, .. } = frame else {
         return None;
     };
@@ -19,7 +19,8 @@ pub(super) fn adapt(frame: &DataFrame) -> Option<DataFrame> {
         return None;
     };
     if let TypedCallResult::Answered { reply } = result.as_mut() {
-        if let CentralCallReply::WakeCommand(envelope) = reply
+        if vocabulary < 5
+            && let CentralCallReply::WakeCommand(envelope) = reply
             && let WakeResult::Answered(answer) = &mut envelope.body.result
         {
             strip_wake(answer);
@@ -27,7 +28,7 @@ pub(super) fn adapt(frame: &DataFrame) -> Option<DataFrame> {
         if let CentralCallReply::ScheduleCommand(envelope) = reply
             && let ScheduleResult::Answered(answer) = &mut envelope.body.result
         {
-            downgrade_schedule(answer);
+            downgrade_schedule(answer, vocabulary);
         }
     }
     (&updated != frame).then_some(updated)
@@ -70,7 +71,7 @@ fn strip_wake(answer: &mut WakeAnswer) {
     }
 }
 
-fn downgrade_schedule(answer: &mut ScheduleAnswer) {
+fn downgrade_schedule(answer: &mut ScheduleAnswer, vocabulary: u16) {
     let runs = match answer {
         ScheduleAnswer::RunsListed { runs, .. } => runs.as_mut_slice(),
         ScheduleAnswer::RunShown { run, .. } => std::slice::from_mut(run.as_mut()),
@@ -83,7 +84,12 @@ fn downgrade_schedule(answer: &mut ScheduleAnswer) {
         | ScheduleAnswer::Enabled { .. } => return,
     };
     for run in runs {
-        if run.missed_reason() == Some(MissedReason::InternalFault) {
+        if run.missed_reason() == Some(MissedReason::CentralBusy) {
+            *run = run
+                .clone()
+                .map_missed_reason(|_| MissedReason::InternalFault);
+        }
+        if vocabulary < 5 && run.missed_reason() == Some(MissedReason::InternalFault) {
             *run = run.clone().map_missed_reason(|_| MissedReason::SessionBusy);
         }
     }

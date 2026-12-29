@@ -4,6 +4,16 @@ use fleet_runtime_ports::SkippedStoredRows;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoredList {
+    Areas,
+    Projects,
+    Threads,
+    Posts,
+    Inbox,
+    WorkLog,
+    Workspaces,
+    Machines,
+    Approvals,
+    RetiredAttempts,
     PersonSessions,
     EndedSessionsSince,
     RegisteredSessions,

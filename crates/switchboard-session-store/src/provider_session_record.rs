@@ -367,6 +367,14 @@ impl ProviderOperationStore {
         &mut self,
         endpoint: &EndpointRef,
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
+        self.list_sessions_with_unreadable_count(endpoint)
+            .await
+            .map(|(records, _)| records)
+    }
+    pub(crate) async fn list_sessions_with_unreadable_count(
+        &mut self,
+        endpoint: &EndpointRef,
+    ) -> Result<(Vec<ProviderSessionRecord>, u32), ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
         let rows = sqlx::query_file_as!(
@@ -379,7 +387,7 @@ impl ProviderOperationStore {
         .await?;
         let mut sessions = Vec::new();
         let mut skipped_ids = Vec::new();
-        let mut count = 0usize;
+        let mut count = 0u32;
         for row in rows {
             let stored_id = row.target_session_id.clone();
             match row.decode(endpoint, self.registration_read_scope.as_ref()) {
@@ -389,7 +397,7 @@ impl ProviderOperationStore {
                     ProviderOperationStoreError::InvalidRecord
                     | ProviderOperationStoreError::InvalidIdentity,
                 ) => {
-                    count += 1;
+                    count = count.saturating_add(1);
                     if skipped_ids.len() < 20 {
                         skipped_ids.push(stored_id);
                     }
@@ -400,7 +408,7 @@ impl ProviderOperationStore {
         if count > 0 {
             tracing::error!(agent_program = ?target_endpoint_id, count, ?skipped_ids, "skipping unreadable provider sessions");
         }
-        Ok(sessions)
+        Ok((sessions, count))
     }
 }
 

@@ -416,6 +416,7 @@ fn run_state_word(state: ScheduleRunStateKind) -> &'static str {
 
 fn missed_word(reason: MissedReason) -> &'static str {
     match reason {
+        MissedReason::CentralBusy => "centralBusy",
         MissedReason::MacOffline => "macOffline",
         MissedReason::SessionBusy => "sessionBusy",
         MissedReason::InternalFault => "internalFault",
@@ -469,6 +470,7 @@ fn every_closed_word_matches_the_schedules_page() {
         words(serde_json::to_value(state).unwrap(), run_state_word(state));
     }
     for reason in [
+        MissedReason::CentralBusy,
         MissedReason::MacOffline,
         MissedReason::SessionBusy,
         MissedReason::InternalFault,

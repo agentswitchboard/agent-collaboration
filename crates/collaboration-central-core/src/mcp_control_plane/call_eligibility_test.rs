@@ -519,3 +519,35 @@ async fn a_reused_key_conflicts_on_another_tool_or_account_and_never_crosses_wor
         "principals never share a key"
     );
 }
+
+#[tokio::test]
+async fn a_grant_at_minute_59_can_be_used_until_minute_69_exclusive() {
+    for second in [3601, 3900, 4139, 4140] {
+        let world = org_world().await;
+        let session = world.session_caller();
+        let started = start(&world, &session, "linear__create_issue", key(), 10).await;
+        let call = pending(&started.reply);
+        assert!(matches!(
+            approve(&world, &call.approval, QUINN, 10 + 59 * 60_000).await,
+            McpPersonReply::Approval { .. }
+        ));
+        let reply = world
+            .plane()
+            .poll_decision(&call.operation, &call.token, at(10 + second * 1000))
+            .await
+            .unwrap();
+        if second == 4140 {
+            assert_eq!(
+                reply,
+                McpPortalReply::NotDispatched {
+                    operation_id: call.operation,
+                    reason: McpNotDispatchedReason::Expired
+                }
+            );
+        } else {
+            assert!(
+                matches!(reply,McpPortalReply::Armed{dispatch} if dispatch.operation_id==call.operation)
+            );
+        }
+    }
+}

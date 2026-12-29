@@ -179,7 +179,14 @@ fn write_text(reply: Reply, stdout: &mut impl Write) -> std::io::Result<()> {
             kinds,
             alarm_at_millis,
             alarm_missing,
+            has_retired_wake_deliveries,
         } => {
+            if has_retired_wake_deliveries {
+                writeln!(
+                    stdout,
+                    "Some wake deliveries were skipped after their retry."
+                )?;
+            }
             match alarm_at_millis {
                 Some(at) => writeln!(stdout, "Alarm at {} ms since Unix epoch.", at.0)?,
                 None if alarm_missing => writeln!(stdout, "Alarm missing for pending work.")?,

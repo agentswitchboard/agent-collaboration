@@ -2,6 +2,8 @@
 // Test-only module: clippy's test allowances (clippy.toml) apply to its helpers.
 #![cfg(test)]
 use super::engine_admin_support::*;
+#[path = "wake_delivery_health.rs"]
+mod wake_delivery_health;
 use super::support::text;
 use collaboration_central_core::EngineAttemptAction;
 use fleet_runtime::PausePoint;
@@ -74,6 +76,8 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
     assert_eq!(
         kinds,
         [
+            "s4a_wake",
+            "s4a_wake_delivery",
             "wake_timer",
             "automation_timer",
             "direct_message",
@@ -110,6 +114,7 @@ async fn health_lists_every_kind_and_the_retired_list_pages_in_attempt_order() {
         );
     }
     assert_eq!(health["alarmMissing"], false);
+    assert!(health.get("hasRetiredWakeDeliveries").is_none());
 
     let mut seen = Vec::new();
     let mut after: Option<String> = None;

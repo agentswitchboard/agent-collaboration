@@ -277,7 +277,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await
             {
                 Err(fleet_mail::DirectReadFailure::Corrupt { reason }) => {
-                    tracing::warn!(?reason, "releasing corrupt direct claim");
+                    tracing::warn!(?reason, message = "releasing corrupt direct claim");
                     None
                 }
                 other => other?,
@@ -331,7 +331,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await
         {
             Err(fleet_mail::DirectReadFailure::Corrupt { reason }) => {
-                tracing::warn!(?reason, "skipping corrupt mail offer");
+                tracing::warn!(?reason, message = "skipping corrupt mail offer");
                 None
             }
             other => other?,
@@ -342,11 +342,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     Ok(true) => {}
                     Ok(false) => return Ok(WindowedDeliveryDecision::Ineligible),
                     Err(MailAdmissionFailure::Corrupt(reason)) => {
-                        tracing::warn!(?reason, "skipping corrupt mail admission");
+                        tracing::warn!(?reason, message = "skipping corrupt mail admission");
                         return Ok(WindowedDeliveryDecision::Ineligible);
                     }
                     Err(MailAdmissionFailure::RemoteWorkspaceUnavailable) => {
-                        tracing::warn!("remote mail source unavailable");
+                        tracing::warn!(message = "remote mail source unavailable");
                         return Ok(WindowedDeliveryDecision::RemoteWorkspaceUnavailable);
                     }
                     Err(MailAdmissionFailure::CentralUnavailable(error)) => return Err(error),

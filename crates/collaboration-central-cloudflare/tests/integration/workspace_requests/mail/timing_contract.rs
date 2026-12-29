@@ -97,12 +97,12 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
             &target_caller,
             40000,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,
         Result::Done(Answer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         })
     );
     let mark = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(300) + 1) * 300, 0)
@@ -289,7 +289,7 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
             &second_caller,
             39997,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,
@@ -456,7 +456,7 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
     );
     // Two policy writes then old replay: central ledger keeps the newer cadence.
     let first_policy = Op::SetNoticeCadence {
-        cadence: m::NoticeCadence::M15,
+        cadence: m::NoticeCadence::M10,
     };
     request(f, &target_caller, 40040, first_policy.clone()).await;
     request(
@@ -471,7 +471,7 @@ pub(super) async fn exercise_timing_contract(f: &mut Fixture) {
     assert!(matches!(
         request(f, &target_caller, 40040, first_policy).await,
         Result::Done(Answer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         })
     ));
     let refused = call(

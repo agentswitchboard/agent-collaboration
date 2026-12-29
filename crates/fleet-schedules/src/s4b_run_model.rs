@@ -47,6 +47,7 @@ impl ScheduleRunId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StartFailureReason {
+    CentralBusy,
     MacOffline,
     SessionBusy,
     InternalFault,
@@ -59,6 +60,7 @@ pub enum StartFailureReason {
 #[serde(rename_all = "camelCase")]
 pub enum MissedReason {
     SessionClosed,
+    CentralBusy,
     MacOffline,
     SessionBusy,
     InternalFault,
@@ -74,6 +76,7 @@ pub enum MissedReason {
 impl From<StartFailureReason> for MissedReason {
     fn from(reason: StartFailureReason) -> Self {
         match reason {
+            StartFailureReason::CentralBusy => Self::CentralBusy,
             StartFailureReason::MacOffline => Self::MacOffline,
             StartFailureReason::SessionBusy => Self::SessionBusy,
             StartFailureReason::InternalFault => Self::InternalFault,

@@ -338,8 +338,8 @@
         {
           "site": "missing route",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
-          "find": "                let Some(route) = route else {",
-          "replace": "                let Some(route) = route.or(Some(ApprovalRouting::Owner)) else {",
+          "find": "        let Some(routing) = route else {",
+          "replace": "        let Some(routing) = route.or(Some(ApprovalRouting::Owner)) else {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_routes::a_requester_without_a_route_is_refused_before_its_liveness_is_read",
@@ -348,8 +348,8 @@
         {
           "site": "requester liveness",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
-          "find": "                let Some(workspace) = self\n                    .sessions\n                    .live_session_workspace(self.transaction, &requester)\n                    .await?\n                else {\n                    return Ok(unavailable_requester());\n                };\n",
-          "replace": "                let workspace: WorkspaceId = \"019ac19f-aa00-7000-8000-00000000a1f0\"\n                    .parse()\n                    .map_err(|_| corrupt(\"fixture_sessions.workspace_id\"))?;\n",
+          "find": "        let Some(workspace) = self\n            .sessions\n            .live_session_workspace(self.transaction, &requester)\n            .await?\n        else {\n            return Ok(unavailable_requester());\n        };\n",
+          "replace": "        let workspace: WorkspaceId = \"019ac19f-aa00-7000-8000-00000000a1f0\"\n            .parse()\n            .map_err(|_| corrupt(\"fixture_sessions.workspace_id\"))?;\n",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::public_raise_installs_the_recorded_parent_and_unknown_session_writes_nothing",
@@ -390,7 +390,7 @@
         {
           "site": "store self-parent",
           "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
-          "find": "                if let ApprovalRouting::Delegate { admitted_parent } = &route\n                    && admitted_parent.session_id == requester.session_id\n                {\n                    return Err(ApprovalApplyFailure::Lifecycle(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n",
+          "find": "        if let ApprovalRouting::Delegate { admitted_parent } = &routing\n            && admitted_parent.session_id == requester.session_id\n        {\n            return Err(ApprovalApplyFailure::Lifecycle(\n                ApprovalRefusal::InvalidInitialRoute,\n            ));\n        }\n",
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
@@ -406,152 +406,6 @@
           "testTarget": "integration",
           "testSelector": "review::delegate_starts_with_only_its_exact_parent_and_only_first_raise_notifies",
           "expectedFailureSignal": "a requester routed to itself as parent was not refused as an invalid route"
-        }
-      ]
-    },
-    {
-      "id": "G15",
-      "title": "outstanding bound and selected population",
-      "removals": [
-        {
-          "site": "reducer bound",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "            if admission.outstanding >= MAX_OUTSTANDING_PER_RUN {\n                return reply(\n                    state,\n                    ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {}),\n                );\n            }\n",
-          "replace": "",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "scope::capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay",
-          "expectedFailureSignal": "the reducer admitted a raise over the outstanding bound"
-        },
-        {
-          "site": "count waiting arm organization",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND",
-          "replace": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE (organization_id = ?1 OR 1) AND",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_waiting_arm_skips_another_organizations_waiting_request",
-          "expectedFailureSignal": "the waiting arm counted another organization's waiting request"
-        },
-        {
-          "site": "count waiting arm machine",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND",
-          "replace": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND (machine_id = ?2 OR 1) AND",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_waiting_arm_skips_another_machines_waiting_request",
-          "expectedFailureSignal": "the waiting arm counted another machine's waiting request"
-        },
-        {
-          "site": "count waiting arm enrollment",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n",
-          "replace": "FROM (\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND (enrollment_id = ?3 OR 1)\n",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_waiting_arm_skips_another_enrollments_waiting_request",
-          "expectedFailureSignal": "the waiting arm counted another enrollment's waiting request"
-        },
-        {
-          "site": "count waiting arm run",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "AND router_run_id = ?4 AND record_state = 'waiting'",
-          "replace": "AND (router_run_id = ?4 OR 1) AND record_state = 'waiting'",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_waiting_arm_skips_another_runs_waiting_request",
-          "expectedFailureSignal": "the waiting arm counted another run's waiting request"
-        },
-        {
-          "site": "count waiting arm state",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "AND record_state = 'waiting'",
-          "replace": "AND (record_state = 'waiting' OR 1)",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_waiting_arm_skips_a_received_ending",
-          "expectedFailureSignal": "the waiting arm counted an ending its holder already received"
-        },
-        {
-          "site": "count owed arm organization",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND",
-          "replace": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE (organization_id = ?1 OR 1) AND",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_another_organizations_owed_ending",
-          "expectedFailureSignal": "the owed arm counted another organization's owed ending"
-        },
-        {
-          "site": "count owed arm machine",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND",
-          "replace": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND (machine_id = ?2 OR 1) AND",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_another_machines_owed_ending",
-          "expectedFailureSignal": "the owed arm counted another machine's owed ending"
-        },
-        {
-          "site": "count owed arm enrollment",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n",
-          "replace": "UNION ALL\n    SELECT 1 FROM approval_lifecycle_requests\n    WHERE organization_id = ?1 AND machine_id = ?2 AND (enrollment_id = ?3 OR 1)\n",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_another_enrollments_owed_ending",
-          "expectedFailureSignal": "the owed arm counted another enrollment's owed ending"
-        },
-        {
-          "site": "count owed arm run",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "AND router_run_id = ?4 AND record_state = 'ended'",
-          "replace": "AND (router_run_id = ?4 OR 1) AND record_state = 'ended'",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_another_runs_owed_ending",
-          "expectedFailureSignal": "the owed arm counted another run's owed ending"
-        },
-        {
-          "site": "count owed arm state",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "AND record_state = 'ended' AND delivery_state = 'owed'",
-          "replace": "AND ((record_state = 'ended' AND delivery_state = 'owed') OR 1)",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_a_received_ending",
-          "expectedFailureSignal": "the owed arm counted an ending its holder already received"
-        },
-        {
-          "site": "count owed arm cutoff",
-          "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_count.sql",
-          "find": "AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))",
-          "replace": "AND ((ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)) OR 1)",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_sql_capacity::count_owed_arm_skips_an_owed_ending_past_its_cutoff",
-          "expectedFailureSignal": "the owed arm counted an owed ending past its cutoff"
-        },
-        {
-          "site": "decoded count bound",
-          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
-          "find": "        .filter(|count| *count <= MAX_OUTSTANDING_PER_RUN)\n        .ok_or_else(|| corrupt(\"approval_requests.outstanding\"))",
-          "replace": "        .filter(|_count| true)\n        .ok_or_else(|| corrupt(\"approval_requests.outstanding\"))",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reads::more_outstanding_requests_than_a_run_can_hold_are_corrupt",
-          "expectedFailureSignal": "a run holding more outstanding requests than its bound was counted"
-        },
-        {
-          "site": "outstanding scan limit",
-          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
-          "find": "    portable_integer(limit + 1, \"approval_requests.outstanding_limit\")",
-          "replace": "    portable_integer(limit - 1, \"approval_requests.outstanding_limit\")",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "approval_store_atomicity::retirement_at_capacity_commits_the_fence_endings_and_retention_due_work_together",
-          "expectedFailureSignal": "a raise over the outstanding bound was not refused"
         }
       ]
     },
@@ -952,7 +806,7 @@
           "sealedBy": [
             {
               "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
-              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                pending.ending_offers.extend(recovered.ending_offers);"
+              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                ending_offers.extend(recovered.ending_offers);"
             },
             {
               "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
@@ -960,7 +814,7 @@
             },
             {
               "file": "crates/fleet-approvals/src/approval_applying_store.rs",
-              "find": "            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),"
+              "find": "            Err(TransitionError::Stale) => {\n                return Ok((ApprovalTransitionOutput::with_reply(None), false));\n            }"
             }
           ],
           "rationale": "Recovery applies Reoffer to each selected row, and reoffer returns Stale for a waiting request before its deadline. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
@@ -973,7 +827,7 @@
           "sealedBy": [
             {
               "file": "crates/fleet-approvals/src/approval_store_holder_commands.rs",
-              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                pending.ending_offers.extend(recovered.ending_offers);"
+              "find": "                        ApprovalEvent::Reoffer,\n                        at,\n                    )\n                    .await?;\n                ending_offers.extend(recovered.ending_offers);"
             },
             {
               "file": "crates/fleet-approvals/src/approval_lifecycle_delivery.rs",
@@ -985,7 +839,7 @@
             },
             {
               "file": "crates/fleet-approvals/src/approval_applying_store.rs",
-              "find": "            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),"
+              "find": "            Err(TransitionError::Stale) => {\n                return Ok((ApprovalTransitionOutput::with_reply(None), false));\n            }"
             }
           ],
           "rationale": "Reoffer offers an ended request only while its delivery is owed and returns Stale for any other ending. The applying store turns Stale into no write, no reply and no offer, exactly as if the row had been skipped."
@@ -1013,8 +867,8 @@
         {
           "site": "recoverable rows enrollment",
           "file": "crates/fleet-approvals/src/queries/read_recoverable_approval_rows.sql",
-          "find": "AND requests.enrollment_id = ?3 AND",
-          "replace": "AND (requests.enrollment_id = ?3 OR 1) AND",
+          "find": "AND requests.enrollment_id = ?3",
+          "replace": "AND (requests.enrollment_id = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_capacity::recovery_skips_another_enrollments_due_request",
@@ -1114,7 +968,7 @@
             },
             {
               "file": "crates/fleet-signin/src/approval_person_admission.rs",
-              "find": "    let identity = ApprovalPersonAdmission {\n        person: person.clone(),\n        organization: organization.clone(),\n    };"
+              "find": "    let identity = ApprovalPersonAdmission {\n        person: person.clone(),\n        organization: organization.clone(),\n        target_machine_id: attachment.target_machine_id().cloned(),\n    };"
             },
             {
               "directory": "crates/fleet-signin/src",
@@ -1142,8 +996,8 @@
         {
           "site": "people request lookup SQL",
           "file": "crates/fleet-approvals/src/queries/read_people_approval_request.sql",
-          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_people_lookup\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'people'",
-          "replace": "FROM approval_request_destinations AS destination\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'people' OR 1)",
+          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_people_lookup\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'people'",
+          "replace": "FROM approval_request_destinations AS destination\nCROSS JOIN approval_lifecycle_requests AS requests ON requests.approval_row_id = destination.approval_row_id\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'people' OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_review_cases::missing_healthy_and_malformed_hidden_targets_are_indistinguishable",
@@ -1418,8 +1272,8 @@
         {
           "site": "parent lookup kind",
           "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
-          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_session_reads\nCROSS JOIN approval_lifecycle_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'parent_session'",
-          "replace": "FROM approval_request_destinations AS destination\nCROSS JOIN approval_lifecycle_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'parent_session' OR 1)",
+          "find": "FROM approval_request_destinations AS destination INDEXED BY approval_destinations_parent_session_id\nLEFT JOIN actor_machine_sessions AS parent_session ON parent_session.central_session_id = destination.session_id\nCROSS JOIN approval_lifecycle_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND destination.destination_kind = 'parent_session'",
+          "replace": "FROM approval_request_destinations AS destination\nLEFT JOIN actor_machine_sessions AS parent_session ON parent_session.central_session_id = destination.session_id\nCROSS JOIN approval_lifecycle_requests AS requests\nWHERE destination.organization_id = ?1\n  AND destination.request_id = ?2\n  AND (destination.destination_kind = 'parent_session' OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::parent_lookup_skips_a_people_destination_naming_the_session",
@@ -1428,8 +1282,8 @@
         {
           "site": "parent lookup machine",
           "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
-          "find": "AND destination.session_machine_id = ?3",
-          "replace": "AND (destination.session_machine_id = ?3 OR 1)",
+          "find": "AND COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?3",
+          "replace": "AND (COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::parent_lookup_skips_a_destination_on_another_machine",
@@ -1438,8 +1292,8 @@
         {
           "site": "parent lookup enrollment",
           "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
-          "find": "AND destination.session_enrollment_id = ?4",
-          "replace": "AND (destination.session_enrollment_id = ?4 OR 1)",
+          "find": "AND COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?4",
+          "replace": "AND (COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?4 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::parent_lookup_skips_a_destination_under_another_enrollment",
@@ -1474,8 +1328,8 @@
         {
           "site": "a person is required only before the deadline",
           "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
-          "find": "            && at < saved.window.deadline()\n            && requires_person(",
-          "replace": "            && true\n            && requires_person(",
+          "find": "            && at < saved.window.deadline()",
+          "replace": "            && true",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead",
@@ -1484,7 +1338,7 @@
         {
           "site": "waiting request needs person",
           "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
-          "find": "        if let ApprovalState::Waiting { saved } = &record.state\n            && at < saved.window.deadline()\n            && requires_person(&saved.raise.offer_view(), &input.value)\n        {\n            return Ok(SessionDecisionApply::PersonRequired);\n        }\n",
+          "find": "            if requires_person(&offer, &input.value) {\n                return Ok(SessionDecisionApply::PersonRequired);\n            }\n",
           "replace": "",
           "package": "collaboration-central-tokio",
           "testTarget": "integration",
@@ -2062,7 +1916,7 @@
       "removals": [
         {
           "site": "expired page cutoff",
-          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
           "find": "    {\n        return Err(corrupt(\"approval_requests.expired_page\"));\n    }",
           "replace": "    {\n    }",
           "package": "fleet-approvals",
@@ -2072,7 +1926,7 @@
         },
         {
           "site": "visible page limit",
-          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
           "find": "    if result.rows.len() > limit {\n        return Err(corrupt(\"approval_requests.selection_limit\"));\n    }\n",
           "replace": "",
           "package": "fleet-approvals",
@@ -2082,7 +1936,7 @@
         },
         {
           "site": "visible page past cutoff",
-          "file": "crates/fleet-approvals/src/approval_store_reads.rs",
+          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
           "find": "            ApprovalVisibility::PastCutoff(_) => {\n                return Err(corrupt(\"approval_requests.visible_page\"));\n            }",
           "replace": "            ApprovalVisibility::PastCutoff(_) => {}",
           "package": "fleet-approvals",
@@ -2207,20 +2061,20 @@
           "expectedFailureSignal": "a first read marked a People destination that names the session"
         },
         {
-          "site": "mark read machine",
-          "file": "crates/fleet-approvals/src/queries/mark_approval_destination_read.sql",
-          "find": "AND session_machine_id = ?4",
-          "replace": "AND (session_machine_id = ?4 OR 1)",
+          "site": "mark read machine before the update",
+          "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
+          "find": "AND COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?3",
+          "replace": "AND (COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::first_read_leaves_a_destination_on_another_machine_unread",
           "expectedFailureSignal": "a first read marked a destination naming the session on another machine"
         },
         {
-          "site": "mark read enrollment",
-          "file": "crates/fleet-approvals/src/queries/mark_approval_destination_read.sql",
-          "find": "AND session_enrollment_id = ?5",
-          "replace": "AND (session_enrollment_id = ?5 OR 1)",
+          "site": "mark read enrollment before the update",
+          "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
+          "find": "AND COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?4",
+          "replace": "AND (COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?4 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::first_read_leaves_a_destination_under_another_enrollment_unread",
@@ -2229,8 +2083,8 @@
         {
           "site": "mark read session",
           "file": "crates/fleet-approvals/src/queries/mark_approval_destination_read.sql",
-          "find": "AND session_id = ?6",
-          "replace": "AND (session_id = ?6 OR 1)",
+          "find": "AND session_id = ?4",
+          "replace": "AND (session_id = ?4 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_lookups::first_read_leaves_another_sessions_destination_unread",
@@ -2578,7 +2432,7 @@
           "kind": "sealed",
           "site": "retirement output check",
           "file": "crates/fleet-approvals/src/approval_store_run_commands.rs",
-          "find": "            if !applied.ending_offers.is_empty() || applied.reply.is_some() {\n                return Err(corrupt(\"approval_store.retirement_output\").into());\n            }\n",
+          "find": "                if !applied.ending_offers.is_empty() || applied.reply.is_some() {\n                    return Err(corrupt(\"approval_store.retirement_output\").into());\n                }\n",
           "sealedBy": [
             {
               "directory": "crates/fleet-approvals/src",
@@ -2645,8 +2499,8 @@
         {
           "site": "outstanding rows waiting",
           "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_rows.sql",
-          "find": "AND (record_state = 'waiting' OR (",
-          "replace": "AND (0 OR (",
+          "find": "AND (record_state = 'waiting' OR (record_state = 'ended'",
+          "replace": "AND (0 OR (record_state = 'ended'",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_holder_rows::retirement_selects_the_runs_waiting_request",
@@ -2655,8 +2509,8 @@
         {
           "site": "outstanding rows owed",
           "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_rows.sql",
-          "find": "(record_state = 'ended' AND delivery_state = 'owed'\n",
-          "replace": "(((record_state = 'ended' AND delivery_state = 'owed') OR 1)\n",
+          "find": "(record_state = 'ended' AND delivery_state = 'owed')",
+          "replace": "((record_state = 'ended' AND delivery_state = 'owed') OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_holder_rows::retirement_skips_a_received_ending",
@@ -2665,8 +2519,8 @@
         {
           "site": "outstanding rows cutoff",
           "file": "crates/fleet-approvals/src/queries/read_outstanding_approval_rows.sql",
-          "find": "AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))",
-          "replace": "AND ((ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)) OR 1)",
+          "find": "(ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))",
+          "replace": "((ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)) OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_holder_rows::retirement_skips_an_owed_ending_past_its_cutoff",
@@ -3283,7 +3137,7 @@
         {
           "site": "mint a row only on change",
           "file": "crates/fleet-approvals/src/approval_applying_store.rs",
-          "find": "        let new_row_id = if prior != &next && row_id.is_none() {",
+          "find": "        let new_row_id = if changed && row_id.is_none() {",
           "replace": "        let new_row_id = if row_id.is_none() {",
           "package": "fleet-approvals",
           "testTarget": "integration",
@@ -4012,8 +3866,8 @@
         {
           "site": "session page machine",
           "file": "crates/fleet-approvals/src/queries/read_session_approval_page.sql",
-          "find": "AND destination.session_machine_id = ?2",
-          "replace": "AND (destination.session_machine_id = ?2 OR 1)",
+          "find": "AND COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?2",
+          "replace": "AND (COALESCE(parent_session.current_machine_id, destination.session_machine_id) = ?2 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_pages::session_page_skips_a_destination_on_another_machine",
@@ -4022,8 +3876,8 @@
         {
           "site": "session page enrollment",
           "file": "crates/fleet-approvals/src/queries/read_session_approval_page.sql",
-          "find": "AND destination.session_enrollment_id = ?3",
-          "replace": "AND (destination.session_enrollment_id = ?3 OR 1)",
+          "find": "AND COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?3",
+          "replace": "AND (COALESCE(parent_session.current_enrollment_id, destination.session_enrollment_id) = ?3 OR 1)",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_pages::session_page_skips_a_destination_under_another_enrollment",

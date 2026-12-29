@@ -48,8 +48,20 @@ async fn start_schedule_run_frame_at_stamps_remaining_reply_budget_after_queue_d
     let address = MacCallAddress::from(&request);
     let deadline = clock.monotonic_now().after(Duration::from_secs(5));
     let correlation = FreshCorrelationId::mint_at(clock.utc_now().timestamp_millis());
+    let slots = sender
+        .calls
+        .capacity
+        .clone()
+        .try_acquire_many_owned(u32::try_from(sender.calls.capacity.available_permits()).unwrap())
+        .unwrap();
+    assert!(matches!(
+        sender.enqueue_schedule(correlation, deadline, request.clone(), address.clone()),
+        Err(fleet_rpc::ScheduleCallFailure::CentralBusy)
+    ));
+    drop(slots);
+    let correlation = FreshCorrelationId::mint_at(clock.utc_now().timestamp_millis());
     let _pending = sender
-        .enqueue(correlation, deadline, request, address)
+        .enqueue_schedule(correlation, deadline, request, address)
         .unwrap();
 
     // Simulate a 3.5-second outbound delay before the socket writes the frame.

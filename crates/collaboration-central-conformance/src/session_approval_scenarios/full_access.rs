@@ -14,7 +14,7 @@ use super::{
 /// `session_full_access`: used once for exactly its target by the Mac that
 /// raised it; a replay, another target, an unapproved approval, another of the
 /// owner's enrolled Macs, or an owner no longer a member is refused, and the
-/// approval lives exactly 24 hours on Central's clock. `other_machine` is a
+/// pending approval lives exactly 24 hours on Central's clock. `other_machine` is a
 /// second Mac the same owner enrolled, allowed to use [`SESSION_WORKSPACE`];
 /// `advance` moves Central's one clock; `reconnect` answers a welcomed link
 /// for the same Mac and enrollment under a newly granted token.
@@ -155,10 +155,7 @@ pub async fn check_session_full_access(
         SessionActionApprovalReply::Consumed { .. }
     ));
 
-    // The 24-hour window on Central's clock. One millisecond before it both
-    // approvals still wait and one is approved; at 24 hours the pending one
-    // has expired and the approved one can no longer be used. The link's
-    // token lapses meanwhile, so the Mac reads over a freshly granted link.
+    // Pending requests expire after 24 hours. A late grant has ten minutes for consumption.
     let edge = create_target("create-op-4")?;
     let approved =
         pending(machine(socket, organization, full_access(edge.clone(), 0xf1_0e)?).await?)?;
@@ -186,18 +183,39 @@ pub async fn check_session_full_access(
         )
         .await?,
     )?;
-    // An admission approved at the last millisecond cannot register at 24 hours.
+    // Preserve the last-millisecond success cases and check the late window separately.
+    let after_chat = "after-the-original-deadline";
+    let after = pending(machine(socket, organization, admission(after_chat, 0xf1_30)?).await?)?;
+    let after_target = create_target("late-full-access")?;
+    let after_access = pending(
+        machine(
+            socket,
+            organization,
+            full_access(after_target.clone(), 0xf1_31)?,
+        )
+        .await?,
+    )?;
     let late_chat = "expiry-chat";
     let late = pending(machine(socket, organization, admission(late_chat, 0xf1_12)?).await?)?;
     advance(std::time::Duration::from_millis(
-        u64::try_from(SESSION_APPROVAL_LIFETIME_SECONDS)? * 1000 - 1,
+        u64::try_from(SESSION_APPROVAL_LIFETIME_SECONDS)? * 1000 - 120_000,
     ))
     .await?;
-    let still = owner_view(&person, &people.owner, &waiting.approval_id).await?;
-    assert_eq!(still.state, JoinRequestState::Pending);
     for (id, op) in [
         (&approved.approval_id, 0xf1_10),
         (&late.approval_id, 0xf1_13),
+        (&after.approval_id, 0xf132),
+        (&after_access.approval_id, 0xf1_33),
+    ] {
+        assert!(matches!(
+            person(&people.owner, true, decide(id, op)?).await?,
+            PersonSessionApprovalReply::Decided { .. }
+        ));
+    }
+    advance(std::time::Duration::from_millis(119_999)).await?;
+    let still = owner_view(&person, &people.owner, &waiting.approval_id).await?;
+    assert_eq!(still.state, JoinRequestState::Pending);
+    for (id, op) in [
         (&usable_chat.approval_id, 0xf1_24),
         (&usable_access.approval_id, 0xf1_25),
     ] {
@@ -227,6 +245,38 @@ pub async fn check_session_full_access(
         SessionActionApprovalReply::Consumed { .. }
     ));
     advance(std::time::Duration::from_millis(1)).await?;
+    assert_eq!(
+        owner_view(&person, &people.owner, &waiting.approval_id)
+            .await?
+            .state,
+        JoinRequestState::Expired
+    );
+    advance(std::time::Duration::from_secs(300)).await?;
+    let mut fresh = reconnect().await?;
+    assert!(
+        matches!(machine(&mut fresh,organization,admission(after_chat,0xf1_34)?).await?,SessionActionApprovalReply::Status{approval} if approval.approval_id==after.approval_id)
+    );
+    let used = call::<RegisterFleetSessionRpc>(
+        &mut fresh,
+        organization,
+        admitted_register(after_chat, &after.approval_id)?,
+    )
+    .await?;
+    assert!(matches!(
+        answer::<RegisterFleetSessionRpc>(used, organization)?,
+        RegisterFleetSessionReply::Registered { .. }
+    ));
+    assert!(matches!(
+        machine(
+            &mut fresh,
+            organization,
+            consume(&after_access.approval_id, after_target, 0xf1_35)?
+        )
+        .await?,
+        SessionActionApprovalReply::Consumed { .. }
+    ));
+    advance(std::time::Duration::from_secs(180)).await?;
+    let mut fresh = reconnect().await?;
     let registered = call::<RegisterFleetSessionRpc>(
         &mut fresh,
         organization,

@@ -76,7 +76,7 @@ fn work_trail_show_submits_one_list_of_the_project_s_work_log_with_the_generated
         assert_eq!(
             output.text,
             format!(
-                "Items on this page: 1\n\nWork log entry ID: {ENTRY}\nProject ID: {project}\nAuthor: {ACTOR}\nCategory: decision by an agent\nStanding: current\nTags: decision\nText: Chose the shared port\n\nNo more items"
+                "Items on this page: 1\n\nWork log entry ID: {ENTRY}\nProject ID: {project}\nAuthor: Unknown actor\nCategory: decision by an agent\nStanding: current\nTags: decision\nText: Chose the shared port\n\nNo more items"
             )
         );
     } else {

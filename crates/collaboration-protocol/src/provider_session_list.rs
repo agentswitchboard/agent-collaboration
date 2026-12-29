@@ -171,6 +171,8 @@ pub struct ProviderSessionListResult {
     pub native_coverage: Option<crate::NativeClaudeInventoryCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_records: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_records: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 1024))]
     pub next_cursor: Option<String>,

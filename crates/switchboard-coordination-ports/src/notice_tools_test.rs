@@ -5,7 +5,7 @@ use super::{
     LinkToolArguments, NoticeCadence, NoticeCadenceSetArguments, RemovedField, notice_cadence_words,
 };
 
-const CADENCES: [NoticeCadence; 3] = [NoticeCadence::M15, NoticeCadence::M25, NoticeCadence::M55];
+const CADENCES: [NoticeCadence; 3] = [NoticeCadence::M10, NoticeCadence::M25, NoticeCadence::M55];
 
 fn draw_cadence(case: &hegel::TestCase) -> NoticeCadence {
     CADENCES[case.draw(gs::integers::<usize>().min_value(0).max_value(2))]
@@ -60,7 +60,7 @@ fn every_cadence_and_request_id_decodes_to_the_same_arguments_and_back(case: heg
 fn a_cadence_outside_the_three_is_refused(case: hegel::TestCase) {
     // Arrange
     let text = case.draw(gs::text().min_size(0).max_size(8));
-    if ["m15", "m25", "m55"].contains(&text.as_str()) {
+    if ["m10", "m15", "m25", "m55"].contains(&text.as_str()) {
         return;
     }
 
@@ -73,15 +73,15 @@ fn a_cadence_outside_the_three_is_refused(case: hegel::TestCase) {
 
 #[test]
 fn a_missing_caller_an_unknown_field_or_a_uuidv4_request_id_is_refused() {
-    let mut no_caller = input("m15", None);
+    let mut no_caller = input("m10", None);
     no_caller.as_object_mut().unwrap().remove("callerSessionId");
-    let mut unknown = input("m15", None);
+    let mut unknown = input("m10", None);
     unknown["workspaceId"] = json!("019f0000-0000-7000-8000-000000000001");
     for refused in [
         no_caller,
         unknown,
-        input("m15", Some("00000000-0000-4000-8000-000000000002")),
-        input("M15", None),
+        input("m10", Some("00000000-0000-4000-8000-000000000002")),
+        input("M10", None),
     ] {
         assert!(
             serde_json::from_value::<NoticeCadenceSetArguments>(refused.clone()).is_err(),
@@ -122,7 +122,7 @@ fn the_advertised_schema_names_exactly_three_cadences_and_requires_the_caller() 
     assert_eq!(required, ["callerSessionId", "cadence"]);
     assert_eq!(schema["additionalProperties"], json!(false));
     let text = schema.to_string();
-    for cadence in ["m15", "m25", "m55"] {
+    for cadence in ["m10", "m25", "m55"] {
         assert!(text.contains(cadence), "{cadence} in {text}");
     }
 }

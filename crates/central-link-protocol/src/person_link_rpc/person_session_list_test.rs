@@ -65,6 +65,7 @@ fn page_and_summary_round_trip_and_name_every_field() {
     ended.session_state = PersonSessionState::Ended;
     ended.settled_at = Some("2030-03-17T17:00:01.000Z".to_owned().try_into().unwrap());
     let page = PersonSessionPage {
+        unreadable_records: None,
         sessions: vec![ended, session(2, 8, None)],
         next: Some(session(2, 8, None).cursor()),
     };
@@ -117,6 +118,7 @@ fn a_page_that_fits_whole_sets_next_only_when_the_store_has_more() {
     assert_eq!(
         empty,
         PersonSessionPage {
+            unreadable_records: None,
             sessions: Vec::new(),
             next: None
         }
@@ -151,5 +153,25 @@ fn a_session_too_large_for_any_page_is_refused_rather_than_skipped() {
             central_session_id: large.central_session_id,
             bytes,
         })
+    );
+}
+
+#[test]
+fn unreadable_count_is_absent_on_clean_pages_and_round_trips_on_partial_pages() {
+    let mut page = PersonSessionPage {
+        sessions: vec![],
+        next: None,
+        unreadable_records: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&page).unwrap(),
+        r#"{"sessions":[],"next":null}"#
+    );
+    page.unreadable_records = Some(1);
+    let value = serde_json::to_value(&page).unwrap();
+    assert_eq!(value["unreadableRecords"], 1);
+    assert_eq!(
+        serde_json::from_value::<PersonSessionPage>(value).unwrap(),
+        page
     );
 }

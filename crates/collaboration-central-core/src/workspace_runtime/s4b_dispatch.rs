@@ -63,7 +63,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     .dispatch_run_start(self.execution.organization().clone(), request)
                     .await
             }
-            Err(_) => Err(fleet_rpc::CallFailure::NeverReached),
+            Err(_) => return (recorded_run, true),
         };
         // A recovery may have reached the Mac on an earlier send. Only a proved
         // non-send of the first offer authorizes retrying across a move, while a
@@ -79,17 +79,22 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     }
                 })
             }
-            Err(fleet_rpc::CallFailure::NeverReached) if !start.recovery => {
+            Err(fleet_rpc::ScheduleCallFailure::CentralBusy) if !start.recovery => {
                 Some(StartDispatchFailure::UnsentFirstOffer {
-                    reason: StartFailureReason::MacOffline,
+                    reason: StartFailureReason::CentralBusy,
                     dispatched_attachment,
                 })
             }
+            Err(fleet_rpc::ScheduleCallFailure::Transport(
+                fleet_rpc::CallFailure::NeverReached,
+            )) if !start.recovery => Some(StartDispatchFailure::UnsentFirstOffer {
+                reason: StartFailureReason::MacOffline,
+                dispatched_attachment,
+            }),
             Ok(StartScheduleRunAdmission::Accepted)
             | Err(
-                fleet_rpc::CallFailure::NeverReached
-                | fleet_rpc::CallFailure::VocabularyTooOld
-                | fleet_rpc::CallFailure::AnswerLost,
+                fleet_rpc::ScheduleCallFailure::CentralBusy
+                | fleet_rpc::ScheduleCallFailure::Transport(_),
             ) => None,
         };
         if let Some(failure) = rejection {

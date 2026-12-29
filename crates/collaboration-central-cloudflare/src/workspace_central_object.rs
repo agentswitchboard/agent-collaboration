@@ -284,6 +284,7 @@ impl CentralObject {
 }
 impl DurableObject for CentralObject {
     fn new(state: State, env: Env) -> Self {
+        crate::worker_tracing::install();
         if let Ok(heartbeat) = worker::WebSocketRequestResponsePair::new("ping", "pong") {
             state.set_websocket_auto_response(&heartbeat);
         }

@@ -401,7 +401,7 @@ async fn o1_shared_thread_discovery_across_100_1000_10000_unshared_threads_and_p
     let now_ts =
         chrono::DateTime::from_timestamp_millis(fixture.clock.0.load(Ordering::SeqCst)).unwrap();
     let due_ts =
-        chrono::DateTime::from_timestamp((now_ts.timestamp().div_euclid(900) + 1) * 900, 0)
+        chrono::DateTime::from_timestamp((now_ts.timestamp().div_euclid(600) + 1) * 600, 0)
             .unwrap();
     let now_str = now_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let due_str = due_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);

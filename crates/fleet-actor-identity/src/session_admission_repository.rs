@@ -39,6 +39,7 @@ pub(crate) struct StoredAdmissionApproval {
     pub(crate) state: JoinRequestState,
     /// The deciding person, set exactly when approved or declined.
     pub(crate) decided_by: Option<PersonId>,
+    pub(crate) decided_at: Option<EngineTime>,
     pub(crate) expires_at: EngineTime,
     pub(crate) detail: SessionAdmissionDetail,
     /// The exact stored text, so the use can only replace what was read.
@@ -93,7 +94,8 @@ impl AdmissionApprovalRow {
         parse::<Timestamp>(&self.created_at, "durable_action_approvals.created_at")?;
         parse::<Timestamp>(&self.updated_at, "durable_action_approvals.updated_at")?;
         // The decision time is a real timestamp too.
-        self.decided_at
+        let decided_at = self
+            .decided_at
             .as_deref()
             .map(|value| parse::<Timestamp>(value, "durable_action_approvals.decided_at"))
             .transpose()?;
@@ -131,6 +133,7 @@ impl AdmissionApprovalRow {
                 .as_deref()
                 .map(|value| parse(value, "durable_action_approvals.decided_by_person_id"))
                 .transpose()?,
+            decided_at,
             expires_at: decode_time(self.expires_at)?,
             detail,
             stored_detail: self.detail_json,

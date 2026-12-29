@@ -244,13 +244,11 @@ async fn an_enrolled_machine_without_its_live_enrollment_is_corrupt_not_its_last
         }
 
         // Act
-        let result = page(&store).await;
-
-        // Assert
-        assert!(
-            matches!(result, Err(StoreFailure::Corrupt { .. })),
-            "generation {generation}: {result:?}"
-        );
+        let good = store.enrolled(8).await;
+        let result = page(&store).await.unwrap();
+        assert_eq!(result.skipped.count(), 1);
+        assert_eq!(result.machines.len(), 1);
+        assert_eq!(result.machines[0].machine_id.as_str(), good);
     }
 }
 

@@ -51,8 +51,8 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
-    if vocabulary < 5 {
-        adapted = below_five::adapt(frame);
+    if vocabulary < 6 {
+        adapted = below_five::adapt(frame, vocabulary);
     }
     if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
         let current = adapted.as_ref().unwrap_or(frame);
@@ -570,7 +570,8 @@ fn downgrade_schedule_answer_v0(answer: &ScheduleAnswer) -> Option<ScheduleAnswe
 fn downgrade_missed_reason_v0(reason: MissedReason) -> Option<MissedReason> {
     match reason {
         MissedReason::SessionClosed => Some(MissedReason::SessionGone),
-        MissedReason::MacOffline
+        MissedReason::CentralBusy
+        | MissedReason::MacOffline
         | MissedReason::InternalFault
         | MissedReason::SessionBusy
         | MissedReason::SessionBlocked

@@ -43,7 +43,7 @@ pub trait S4bScheduleTransactions: Send + Sync {
         &self,
         organization: OrganizationId,
         start: StartScheduleRun,
-    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, fleet_rpc::CallFailure>>;
+    ) -> BoxFuture<'_, Result<StartScheduleRunAdmission, fleet_rpc::ScheduleCallFailure>>;
     fn record_start_dispatch_failed(
         &self,
         work: FailedScheduleStart,

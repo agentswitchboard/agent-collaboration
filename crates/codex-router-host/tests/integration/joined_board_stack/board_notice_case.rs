@@ -341,7 +341,7 @@ async fn run_cadence_case(machine: Option<workspace_ids::MachineId>, schedule: R
         .await;
     let landed_at = stack.clock.utc_now();
     let chosen = due_after(landed_at, NoticeCadence::M55);
-    let default = due_after(landed_at, NoticeCadence::M15);
+    let default = due_after(landed_at, NoticeCadence::M10);
     // Step the shared clock a minute at a time past the default's due time, then past the
     // chosen one, until Central has recorded this Mac's Delivered receipt.
     let mut mark = (landed_at.timestamp() / 60 + 1) * 60;

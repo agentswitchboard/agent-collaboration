@@ -52,7 +52,7 @@ async fn only_the_original_sender_can_read_direct_message_status() {
             CentralMailRequest {
                 request_id: id(1551),
                 operation: CentralMailOperation::SetNoticeCadence {
-                    cadence: m::NoticeCadence::M15,
+                    cadence: m::NoticeCadence::M10,
                 },
             },
         )

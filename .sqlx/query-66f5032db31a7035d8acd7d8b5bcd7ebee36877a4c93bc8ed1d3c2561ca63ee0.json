@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at)\nVALUES (?, 'session', 'm10', ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "66f5032db31a7035d8acd7d8b5bcd7ebee36877a4c93bc8ed1d3c2561ca63ee0"
+}

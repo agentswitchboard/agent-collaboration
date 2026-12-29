@@ -199,6 +199,7 @@ pub enum StartFailureReason {
 #[serde(rename_all = "camelCase")]
 pub enum MissedReason {
     SessionClosed,
+    CentralBusy,
     MacOffline,
     SessionBusy,
     InternalFault,

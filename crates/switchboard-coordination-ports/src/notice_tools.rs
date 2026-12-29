@@ -10,9 +10,9 @@ use central_tool_port::{LinkToolArguments, RemovedField};
 pub use workspace_ids::{RequestId, SessionId};
 pub use workspace_model::central_mail::NoticeCadence;
 
-pub const NOTICE_CADENCE_SET_DESCRIPTION: &str = "Set how often Central writes board notices into your session, across every workspace: m15 (every 15 minutes, the default), m25 or m55. Central keeps the setting. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+pub const NOTICE_CADENCE_SET_DESCRIPTION: &str = "Set how often Central writes board notices into your session, across every workspace: m10 (every 10 minutes, the default), m25 or m55. Central keeps the setting. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 pub const NOTICE_CLI_HELP: &str =
-    "  notice cadence-set --cadence m15|m25|m55 [--request-id UUID] [--json]\n";
+    "  notice cadence-set --cadence m10|m25|m55 [--request-id UUID] [--json]\n";
 
 /// The inputs this tool refuses by name rather than as unknown fields.
 const NOTICE_CADENCE_SET_REMOVED_INPUTS: &[(&str, RemovedField)] = &[
@@ -25,7 +25,7 @@ const NOTICE_CADENCE_SET_REMOVED_INPUTS: &[(&str, RemovedField)] = &[
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoticeCadenceSetArguments {
     pub caller_session_id: SessionId,
-    /// m15, m25 or m55: every 15, 25 or 55 minutes.
+    /// m10, m25 or m55: every 10, 25 or 55 minutes.
     pub cadence: NoticeCadence,
     /// The caller's own write ID, for a safe resend.
     #[serde(default)]
@@ -41,7 +41,7 @@ impl LinkToolArguments for NoticeCadenceSetArguments {
 #[must_use]
 pub const fn notice_cadence_words(cadence: NoticeCadence) -> (&'static str, &'static str) {
     match cadence {
-        NoticeCadence::M15 => ("m15", "every 15 minutes"),
+        NoticeCadence::M10 => ("m10", "every 10 minutes"),
         NoticeCadence::M25 => ("m25", "every 25 minutes"),
         NoticeCadence::M55 => ("m55", "every 55 minutes"),
     }

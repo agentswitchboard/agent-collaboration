@@ -92,7 +92,7 @@ fn page_through(all: &[PersonSessionSummary], limit: usize) -> Vec<PersonSession
     loop {
         let fetched: Vec<_> = all.iter().skip(start).take(limit).cloned().collect();
         let more = all.len() > start + limit;
-        let page = fill_reply_frame(fetched, more, &correlation(), &organization()).unwrap();
+        let page = fill_reply_frame(fetched, more, None, &correlation(), &organization()).unwrap();
         assert!(
             !page.sessions.is_empty() || all.len() == start,
             "a page must move forward"
@@ -134,6 +134,7 @@ fn a_full_page_of_largest_sessions_splits_under_the_whole_reply_frame() {
     // Arrange
     let all: Vec<_> = (0..250).map(largest).collect();
     let unbounded = PersonSessionPage {
+        unreadable_records: None,
         sessions: all.iter().take(100).cloned().collect(),
         next: None,
     };
@@ -173,6 +174,7 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     // session by exactly one byte per character, so the last session is sized
     // to put the body there.
     let empty = PersonSessionPage {
+        unreadable_records: None,
         sessions: Vec::new(),
         next: None,
     };
@@ -183,6 +185,7 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     let body = |sessions: &[PersonSessionSummary]| {
         let next = sessions.last().map(PersonSessionSummary::cursor);
         serde_json::to_vec(&PersonSessionPage {
+            unreadable_records: None,
             sessions: sessions.to_vec(),
             next,
         })
@@ -209,7 +212,8 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     // Act
     let body_only =
         PersonSessionPage::fill_within(all.clone(), true, LINK_MAX_EGRESS_TEXT_BYTES).unwrap();
-    let whole_frame = fill_reply_frame(all.clone(), true, &correlation(), &organization()).unwrap();
+    let whole_frame =
+        fill_reply_frame(all.clone(), true, None, &correlation(), &organization()).unwrap();
 
     // Assert: the body-only page carries every session yet its frame is over
     // the limit and is replaced by a fault; the whole-frame page is not.

@@ -187,3 +187,17 @@ fn non_text_sql_cells_fail_at_the_existing_column_decode_boundary() {
         }
     }
 }
+
+#[test]
+fn directory_page_reports_damaged_workspaces_and_keeps_readable_neighbors() {
+    let mut rows = stored_row();
+    let good = rows.rows[0].clone();
+    replace_cell(&mut rows, "state", text("damaged"));
+    rows.rows.push(good);
+    let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+    let page = skipped
+        .display_rows(&rows, "workspace_id", |row| super::decode_row(&rows, row))
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(skipped.count(), 1);
+}

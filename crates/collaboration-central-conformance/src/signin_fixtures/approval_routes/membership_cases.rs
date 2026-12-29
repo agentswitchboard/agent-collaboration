@@ -263,7 +263,11 @@ async fn missing_provenance(
     )
     .await?;
     let before = stored_rows(host).await?;
-    assert_lost_reply(list("all", None).send(host, owner).await?)?;
+    let (items, next) = page(list("all", None).send(host, owner).await?)?;
+    require(
+        items.is_empty() && next.is_none(),
+        &json!({"expected":"no visible item from missing provenance"}),
+    )?;
     assert_lost_reply(read(&request).send(host, owner).await?)?;
     assert_lost_reply(
         decide(&request, &id(100), &AnswerClass::Once.answer())

@@ -135,10 +135,12 @@ async fn read_ids(
 ) -> Result<Vec<PostId>, StoreFailure> {
     let cursor = after.map(|n| inbox_post(n).parse().unwrap());
     let rows = read_inbox(db, cursor.as_ref()).await;
-    Ok(decode_inbox_rows(&WORKSPACE.parse().unwrap(), &rows)?
-        .into_iter()
-        .map(|post| post.post_id)
-        .collect())
+    Ok(
+        decode_inbox_rows(&mut Default::default(), &WORKSPACE.parse().unwrap(), &rows)?
+            .into_iter()
+            .map(|post| post.post_id)
+            .collect(),
+    )
 }
 
 #[tokio::test]

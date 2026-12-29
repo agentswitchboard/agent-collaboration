@@ -1,3 +1,4 @@
+import { countOccurrences, sealCheckFailure } from "./approval-guard-seal-checks.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -269,7 +270,7 @@ test("Sol probe: --all refuses the checked-in manifest with one G95 site deleted
   const all = selectGuards(checkedIn, { kind: "all" });
 
   // Assert
-  assert.equal(all.length, approvalGuardGroupCount);
+  assert.equal(all.length, Object.keys(approvalGuardSiteInventory).length);
   assert.equal(
     all.reduce((sum, guard) => sum + guard.removals.length, 0),
     inventorySiteCount(approvalGuardSiteInventory),
@@ -755,4 +756,26 @@ test("a discovery filter narrows the run and is refused outside discovery", (con
     () => parseArguments(["--guard", "G01", "--discover-filter", "test(/x/)"]),
     /--discover-filter needs --discover/,
   );
+});
+
+test("every active approval witness targets a unique current guard", () => {
+  const manifest = loadGuardManifest(
+    fileURLToPath(new URL("./approval-guard-witnesses.json", import.meta.url)),
+  );
+  const failures: string[] = [];
+  for (const guard of selectGuards(manifest, { kind: "all" })) {
+    for (const site of guard.removals) {
+      const source = readFileSync(
+        fileURLToPath(new URL("../../" + site.file, import.meta.url)),
+        "utf8",
+      );
+      const count = countOccurrences(source, site.find);
+      for (const check of "sealedBy" in site ? site.sealedBy : []) {
+        const problem = sealCheckFailure(fileURLToPath(new URL("../../", import.meta.url)), check);
+        if (problem !== undefined) failures.push(guard.id + " " + site.site + " " + problem);
+      }
+      if (count !== 1) failures.push(guard.id + " " + site.site + " occurrences=" + count);
+    }
+  }
+  assert.deepEqual(failures, []);
 });

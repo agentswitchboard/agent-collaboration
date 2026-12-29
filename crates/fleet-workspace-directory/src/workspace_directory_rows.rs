@@ -91,6 +91,7 @@ impl StoredWorkspaceRow {
 }
 
 pub struct WorkspaceDirectoryPage {
+    pub skipped: fleet_runtime_ports::SkippedStoredRows,
     pub workspaces: Vec<WorkspaceView>,
     pub next: Option<message_board::WorkspaceId>,
 }
@@ -129,18 +130,21 @@ impl<'store, Host: CentralStore> CentralWorkspaceDirectory<'store, Host> {
                 args: vec![text(cursor), SqlValue::Integer(read_limit)],
             })
             .await?;
-        let mut workspaces = rows
-            .rows
-            .iter()
-            .map(|row| self.workspace_view(decode_row(&rows, row)?))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+        let mut workspaces = skipped.display_rows(&rows, "workspace_id", |row| {
+            self.workspace_view(decode_row(&rows, row)?)
+        })?;
         let has_more = workspaces.len() > usize::from(limit);
         workspaces.truncate(usize::from(limit));
         let next = workspaces
             .last()
             .filter(|_| has_more)
             .map(|workspace| workspace.workspace_id.clone());
-        Ok(WorkspaceDirectoryPage { workspaces, next })
+        Ok(WorkspaceDirectoryPage {
+            workspaces,
+            next,
+            skipped,
+        })
     }
 }
 

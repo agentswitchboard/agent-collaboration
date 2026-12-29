@@ -175,7 +175,7 @@ async fn a_real_socket_offer_keeps_its_arrival_while_queued_behind_a_held_lookup
             SubmissionPayload::Mail(CentralMailRequest {
                 request_id: "019f0000-0000-7000-8000-000000000151".parse().unwrap(),
                 operation: CentralMailOperation::SetNoticeCadence {
-                    cadence: NoticeCadence::M15,
+                    cadence: NoticeCadence::M10,
                 },
             }),
         )

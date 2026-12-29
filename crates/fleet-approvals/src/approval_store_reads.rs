@@ -506,46 +506,10 @@ async fn read_visible_approval(
     }
 }
 
-async fn read_visible_page(
-    transaction: &mut impl ApprovalStoreTransaction,
-    observe_expired: Option<Statement>,
-    select_visible: Statement,
-    at: EngineTime,
-    limit: usize,
-    scope: Option<&ApprovalWorkspaceScope>,
-) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
-    if let Some(statement) = observe_expired
-        && let expired = transaction.read_approval_statement(statement).await?
-        && let Some(row) = only_row(&expired)?
-        && matches!(
-            checked_lookup(&expired, row, scope)?
-                .observe(transaction, at)
-                .await?,
-            ApprovalVisibility::BeforeCutoff(_)
-        )
-    {
-        return Err(corrupt("approval_requests.expired_page"));
-    }
-    let result = transaction.read_approval_statement(select_visible).await?;
-    if result.rows.len() > limit {
-        return Err(corrupt("approval_requests.selection_limit"));
-    }
-    let mut records = Vec::with_capacity(result.rows.len());
-    for cells in &result.rows {
-        match checked_lookup(&result, cells, scope)?
-            .observe(transaction, at)
-            .await?
-        {
-            ApprovalVisibility::BeforeCutoff(lookup) => {
-                records.push(load_admitted_request(transaction, lookup).await?)
-            }
-            ApprovalVisibility::PastCutoff(_) => {
-                return Err(corrupt("approval_requests.visible_page"));
-            }
-        }
-    }
-    Ok(records)
-}
+#[path = "approval_visible_page.rs"]
+mod visible_page;
+use visible_page::read_visible_page;
+
 async fn load_admitted_request(
     transaction: &mut impl ApprovalStoreTransaction,
     approval: BeforeApprovalCutoff,

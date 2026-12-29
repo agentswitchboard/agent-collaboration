@@ -8,7 +8,7 @@ pub(super) async fn exercise_continued_activity(
     advance_to(f, "2030-01-01T02:01:00Z".parse().unwrap());
     let mut recipients = Vec::new();
     for (index, cadence) in [
-        m::NoticeCadence::M15,
+        m::NoticeCadence::M10,
         m::NoticeCadence::M25,
         m::NoticeCadence::M55,
         m::NoticeCadence::M25,
@@ -64,13 +64,17 @@ pub(super) async fn exercise_continued_activity(
     // Literal slot offsets and UTC marks are independent of production's mapping.
     let slots: [&[(i64, &str)]; 4] = [
         &[
-            (14, "02:15"),
+            (9, "02:10"),
+            (19, "02:20"),
             (29, "02:30"),
-            (44, "02:45"),
+            (39, "02:40"),
+            (49, "02:50"),
             (59, "03:00"),
-            (74, "03:15"),
+            (69, "03:10"),
+            (79, "03:20"),
             (89, "03:30"),
-            (104, "03:45"),
+            (99, "03:40"),
+            (109, "03:50"),
         ],
         &[
             (4, "02:05"),

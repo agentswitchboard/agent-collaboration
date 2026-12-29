@@ -138,51 +138,53 @@ fn an_accepted_turn_runs_until_its_timeout_counted_from_acceptance() {
 
 #[test]
 fn a_rejected_start_retries_three_times_then_is_missed_with_its_reason() {
-    // Arrange
-    let (mut run, _) = dispatched(MacConnection::Connected);
-    let mut now = at("2026-12-02T10:00:00Z");
-    let mut sent = 1;
+    for (reason, expected) in [
+        (StartFailureReason::CentralBusy, MissedReason::CentralBusy),
+        (StartFailureReason::SessionBusy, MissedReason::SessionBusy),
+    ] {
+        // Arrange
+        let (mut run, _) = dispatched(MacConnection::Connected);
+        let mut now = at("2026-12-02T10:00:00Z");
+        let mut sent = 1;
 
-    // Act: every try is rejected because the session is busy.
-    while let ScheduleRunState::Starting { attempt } = run.state {
-        let (rejected, _) = checked_step::<ScheduleRunMachine>(
-            &run,
-            ScheduleRunEvent::StartRejected {
-                attempt,
-                reason: StartFailureReason::SessionBusy,
-            },
-            now,
-            1,
-        )
-        .unwrap();
-        run = rejected;
-        if let ScheduleRunState::Retrying { next_retry_at, .. } = run.state {
-            now = next_retry_at;
-            let (started, _) = checked_step::<ScheduleRunMachine>(
+        // Act: every try is rejected with the same reason.
+        while let ScheduleRunState::Starting { attempt } = run.state {
+            let (rejected, _) = checked_step::<ScheduleRunMachine>(
                 &run,
-                ScheduleRunEvent::RetryDue {
-                    mark: next_retry_at,
-                    mac: MacConnection::Connected,
-                },
+                ScheduleRunEvent::StartRejected { attempt, reason },
                 now,
-                2,
+                1,
             )
             .unwrap();
-            run = started;
-            sent += 1;
+            run = rejected;
+            if let ScheduleRunState::Retrying { next_retry_at, .. } = run.state {
+                now = next_retry_at;
+                let (started, _) = checked_step::<ScheduleRunMachine>(
+                    &run,
+                    ScheduleRunEvent::RetryDue {
+                        mark: next_retry_at,
+                        mac: MacConnection::Connected,
+                    },
+                    now,
+                    2,
+                )
+                .unwrap();
+                run = started;
+                sent += 1;
+            }
         }
-    }
 
-    // Assert: the mark and three retries, fifteen minutes in all.
-    assert_eq!(sent, 4);
-    assert_eq!(
-        run.state,
-        ScheduleRunState::Missed {
-            missed_at: at("2026-12-02T10:15:00Z"),
-            reason: MissedReason::SessionBusy,
-        }
-    );
-    assert_eq!(run.retry_count, StartAttempt::LAST);
+        // Assert: the mark and three retries, fifteen minutes in all.
+        assert_eq!(sent, 4);
+        assert_eq!(
+            run.state,
+            ScheduleRunState::Missed {
+                missed_at: at("2026-12-02T10:15:00Z"),
+                reason: expected,
+            }
+        );
+        assert_eq!(run.retry_count, StartAttempt::LAST);
+    }
 }
 
 #[test]
