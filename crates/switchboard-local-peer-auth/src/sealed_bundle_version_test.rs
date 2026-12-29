@@ -38,6 +38,7 @@ struct FixtureDir {
 fn fixture_dir(_tag: &str) -> FixtureDir {
     let directory = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
     let root = directory.path().to_owned();

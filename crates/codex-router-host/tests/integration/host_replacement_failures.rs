@@ -540,7 +540,10 @@ struct TestDirectory {
 impl TestDirectory {
     fn new(_name: &str) -> std::io::Result<Self> {
         Ok(Self {
-            path: tempfile::tempdir_in("/tmp")?,
+            path: tempfile::Builder::new()
+                .prefix("host-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir_in("/tmp")?,
         })
     }
 

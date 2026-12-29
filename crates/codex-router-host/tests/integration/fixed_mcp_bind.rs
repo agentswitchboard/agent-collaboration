@@ -2,7 +2,11 @@ use codex_router_host::{CollaborationRuntime, CollaborationRuntimeInputs};
 
 #[tokio::test]
 async fn collaboration_runtime_binds_a_fixed_mcp_port_once() {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = directory.path().to_owned();
     let reservation = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .unwrap_or_else(|error| panic!("reserve mcp port: {error}"));

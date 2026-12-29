@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 async fn owned_listener_is_private_and_shutdown_removes_only_its_socket() {
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let directory = private_root.path().to_owned();
@@ -51,6 +52,7 @@ async fn dropping_old_listener_preserves_replacement_at_same_path() {
     // Arrange
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let directory = private_root.path().to_owned();

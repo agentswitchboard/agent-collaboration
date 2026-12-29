@@ -16,6 +16,7 @@ async fn host_without_provider_faces_does_not_require_owner_lookup()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let runtime = CollaborationRuntime::start(CollaborationRuntimeInputs {
@@ -44,6 +45,7 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
     // Arrange
     let root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
@@ -121,6 +123,7 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
 async fn post_bind_manifest_failure_releases_mcp_port() {
     let root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
@@ -154,6 +157,7 @@ async fn post_bind_manifest_failure_releases_mcp_port() {
 async fn host_composes_discovery_and_retires_only_owned_communication_sockets() {
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();
@@ -487,6 +491,7 @@ async fn serve_empty_loaded_list(stream: tokio::net::UnixStream) {
 async fn occupied_mcp_port_is_a_visible_startup_failure_without_fallback() {
     let root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))

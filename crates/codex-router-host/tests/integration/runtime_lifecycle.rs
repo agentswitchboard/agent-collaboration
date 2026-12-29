@@ -533,6 +533,7 @@ impl TestDirectory {
         Ok(Self {
             path: tempfile::Builder::new()
                 .prefix("sock-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .tempdir_in("/tmp")?,
         })
     }

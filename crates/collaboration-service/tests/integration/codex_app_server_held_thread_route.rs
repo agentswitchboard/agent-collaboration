@@ -122,6 +122,7 @@ async fn exercise_held_empty_thread(
     }
     let directory = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let root = directory.path().to_owned();
     let scratch_scope = "session-00000000-0000-4000-8000-000000000099";

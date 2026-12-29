@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 async fn stable_frontend_reconnects_only_to_the_admitted_successor() {
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();

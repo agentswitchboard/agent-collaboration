@@ -326,7 +326,10 @@ extendedKeyUsage=codeSigning
     }
     #[test]
     fn matching_oids_and_team_without_apple_anchor_are_rejected() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let root = directory.path().to_owned();
         let path = root.join("fixture");
         std::fs::copy("/usr/bin/true", &path).unwrap();

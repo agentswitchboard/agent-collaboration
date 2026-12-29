@@ -13,8 +13,11 @@ async fn acp_listener_cleans_its_owned_socket_after_shutdown() {
     use std::collections::BTreeMap;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     // Arrange: schema-admitted fixture generation; initialize does not start native work.
-    let private_root =
-        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();
     let mut defs = serde_json::Map::new();
     for name in [

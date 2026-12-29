@@ -15,7 +15,10 @@ mod tests {
 
     #[tokio::test]
     async fn stored_inventory_keeps_a_short_title_distinct_from_a_display_name() {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = root.path().join("native-home");
         std::fs::create_dir(&home).unwrap();
@@ -100,7 +103,11 @@ mod tests {
     #[tokio::test]
     async fn paged_stored_discovery_preserves_catalogue_and_frame_budget() {
         // Arrange: real read-only native catalogue without a native socket.
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = directory.path().to_owned();
         let home = root.join("native-home");
         std::fs::create_dir(&home).unwrap();
@@ -299,7 +306,11 @@ mod tests {
     #[tokio::test]
     async fn stored_listing_applies_repo_scope_source_and_query_and_omits_unknown_effort() {
         // Arrange: a live checkout, its work fork under a different origin, and a subagent.
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = directory.path().to_owned();
         let home = root.join("native-home");
         std::fs::create_dir(&home).unwrap();

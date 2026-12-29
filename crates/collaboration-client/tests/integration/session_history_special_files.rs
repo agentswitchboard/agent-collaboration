@@ -13,7 +13,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn history_rejects_fifo_without_waiting_for_a_writer() -> TestResult {
-    let fixture = tempfile::tempdir()?;
+    let fixture = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()?;
     let sessions = fixture.path().join("codex-home/sessions");
     std::fs::create_dir_all(&sessions)?;
     if !Command::new("mkfifo")

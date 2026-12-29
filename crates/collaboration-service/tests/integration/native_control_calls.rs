@@ -19,6 +19,7 @@ async fn sdk_inspection_and_exact_interrupt_use_native_backend_with_generation_g
     // Arrange: an isolated API and backend socket plus explicitly fixture-only schemas.
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();
@@ -376,6 +377,7 @@ async fn sdk_inspection_and_exact_interrupt_use_native_backend_with_generation_g
 async fn inspect_control_response_preserves_native_fake_rejection_message() {
     let private_root = tempfile::Builder::new()
         .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();

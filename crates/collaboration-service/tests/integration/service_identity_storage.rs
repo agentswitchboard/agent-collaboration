@@ -5,7 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 
 #[expect(clippy::expect_used, reason = "Fail malformed fixed fixtures.")]
 fn private_identity_root() -> tempfile::TempDir {
-    let directory = tempfile::tempdir().expect("identity fixture directory");
+    let directory = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .expect("identity fixture directory");
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private identity fixture permissions");
     assert!(directory.path().is_absolute());
@@ -14,7 +17,11 @@ fn private_identity_root() -> tempfile::TempDir {
 
 #[test]
 fn persistent_identity_survives_restart_and_corruption_never_reinitializes_it() {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = directory.path().to_owned();
     let first = load_service_identity(&root).unwrap_or_else(|e| panic!("create: {e}"));
     let again = load_service_identity(&root).unwrap_or_else(|e| panic!("read: {e}"));
