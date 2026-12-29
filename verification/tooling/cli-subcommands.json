@@ -46,6 +46,7 @@
     "quota",
     "serve",
     "session",
+    "setup",
     "token",
     "version"
   ]

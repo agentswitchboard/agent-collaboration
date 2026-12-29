@@ -20,23 +20,65 @@ const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
 // these same checked queries, including their projection and ordering.
 macro_rules! indexed_inbox_rows {
     (board_notice_handoffs) => {
-        select_inbox_rows!(
-            "message_json",
-            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
-                   COALESCE(
-                       json_extract(delivery_state_json, '$.handoff.kind')
-                           NOT IN ('completed', 'notRequired', 'direct', 'wake', 'pending'),
-                       1
-                   )
-                   OR (
-                       json_extract(delivery_state_json, '$.handoff.kind') = 'pending'
-                       AND CASE WHEN json_valid(message_json)
-                           THEN COALESCE(json_extract(message_json, '$.body.kind') = 'notice', 1)
-                           ELSE 1 END
-                   )
-               ELSE 1 END) = 1
-               ORDER BY created_at, message_id"#,
+        select_inbox_rows!("message_json",r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+    CASE json_extract(delivery_state_json, '$.handoff.kind')
+        WHEN 'pending' THEN CASE WHEN json_valid(message_json)
+            THEN COALESCE(json_extract(message_json, '$.body.kind') = 'notice', 1)
+            ELSE 1 END
+        WHEN 'boardNotice' THEN CASE WHEN json_valid(message_json) THEN
+            json_extract(delivery_state_json, '$.family') IS NOT 'system'
+            OR json_extract(delivery_state_json, '$.decision.kind') IS NOT 'accepted'
+            OR json_extract(message_json, '$.body.kind') IS NOT 'notice'
+            OR COALESCE(json_array_length(message_json, '$.body.items'), 0) = 0
+            OR COALESCE(json_extract(delivery_state_json, '$.handoff.state.kind')
+                NOT IN ('notKnown', 'expired'), 1)
+            ELSE 1 END
+        WHEN 'completed' THEN 0 WHEN 'notRequired' THEN 0
+        WHEN 'direct' THEN 0 WHEN 'wake' THEN 0
+        ELSE 1 END
+    ELSE 1 END) = 1
+            ORDER BY created_at, message_id"#,)
+    };
+    (board_notice_headers, $through:expr) => {
+        sqlx::query!(
+            r#"SELECT CAST(message_id AS BLOB) AS "message_id!: Vec<u8>", created_at, updated_at,
+              CAST(expires_at AS INTEGER) AS "expires_at?: i64",
+              CAST(NULL AS BLOB) AS "message_json?: Vec<u8>",
+              CAST(delivery_state_json AS BLOB) AS "delivery_state_json!: Vec<u8>",
+              (typeof(message_id) = 'text') AS "key_is_text!: bool",
+              CASE WHEN typeof(created_at) <> 'integer' THEN 1
+                   WHEN typeof(updated_at) <> 'integer' THEN 2
+                   WHEN typeof(expires_at) NOT IN ('integer','null') THEN 3
+                   ELSE 0 END AS "integer_fault!: i64",
+              CASE WHEN json_valid(message_json) THEN json_extract(message_json, '$.target.machineId') END AS "machine?: String",
+              CASE WHEN json_valid(message_json) THEN json_extract(message_json, '$.target.sessionId') END AS "session?: String",
+              CASE WHEN json_valid(message_json) THEN
+        json_extract(message_json, '$.body.kind') = 'notice'
+        AND json_extract(message_json, '$.messageId') = message_id
+        AND json_array_length(message_json, '$.body.items') > 0
+    ELSE 0 END AS "valid_notice?: bool"
+            FROM inbox_messages INDEXED BY inbox_messages_board_notice_handoffs
+            WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+    CASE json_extract(delivery_state_json, '$.handoff.kind')
+        WHEN 'pending' THEN CASE WHEN json_valid(message_json)
+            THEN COALESCE(json_extract(message_json, '$.body.kind') = 'notice', 1)
+            ELSE 1 END
+        WHEN 'boardNotice' THEN CASE WHEN json_valid(message_json) THEN
+            json_extract(delivery_state_json, '$.family') IS NOT 'system'
+            OR json_extract(delivery_state_json, '$.decision.kind') IS NOT 'accepted'
+            OR json_extract(message_json, '$.body.kind') IS NOT 'notice'
+            OR COALESCE(json_array_length(message_json, '$.body.items'), 0) = 0
+            OR COALESCE(json_extract(delivery_state_json, '$.handoff.state.kind')
+                NOT IN ('notKnown', 'expired'), 1)
+            ELSE 1 END
+        WHEN 'completed' THEN 0 WHEN 'notRequired' THEN 0
+        WHEN 'direct' THEN 0 WHEN 'wake' THEN 0
+        ELSE 1 END
+    ELSE 1 END) = 1 AND created_at <= ? ORDER BY created_at, message_id"#, $through
         )
+    };
+    (board_notice_ids,$ids:expr) => {
+        select_inbox_rows!("message_json","WHERE message_id IN (SELECT value FROM json_each(?))",$ids,)
     };
     (pending_handoffs) => {
         select_inbox_rows!(
@@ -176,7 +218,7 @@ macro_rules! indexed_inbox_rows {
                                  NOT IN ('waiting', 'writing', 'notKnown', 'refused', 'seen'), 1)
                          WHEN 'boardNotice' THEN COALESCE(
                              json_extract(delivery_state_json, '$.handoff.state.kind')
-                                 NOT IN ('writing', 'notKnown'), 1)
+                                 NOT IN ('writing', 'notKnown', 'expired'), 1)
                          WHEN 'pending' THEN 0
                          WHEN 'completed' THEN 0
                          WHEN 'notRequired' THEN 0

@@ -93,21 +93,9 @@ pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
 }
 
 #[cfg(test)]
-fn default_router_root_from_environment(
-    home: Option<OsString>,
-    debug_router_root: Option<OsString>,
-    use_home_default: Option<OsString>,
-    use_debug_defaults: bool,
-) -> Result<PathBuf, CliError> {
-    cli_context::default_router_root_from_environment_option(
-        home,
-        debug_router_root,
-        use_home_default,
-        use_debug_defaults,
-    )
-    .ok_or(CliError::HomeDirectoryUnavailable)
-}
+use cli_context::default_router_root_from_environment;
 mod cli_argument_parsing;
+mod setup_command;
 pub(crate) use cli_argument_parsing::ArgumentParser;
 use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};
 
@@ -138,18 +126,7 @@ pub fn run() -> i32 {
     if let Err(exit_code) = install_tls_provider_or_refuse_start() {
         return exit_code;
     }
-    let _telemetry_guard = telemetry::init_from_env(telemetry::TelemetryMode::EnvironmentOnly);
-    let run_span = telemetry::run_span();
-    let _run_span_guard = run_span.enter();
-    let context = CliContext::from_process();
-    let args = std::env::args_os();
-    let mut stdout = std::io::stdout();
-    let mut stderr = std::io::stderr();
-    if let Err(error) = run_with_io(args, &context, &mut stdout, &mut stderr) {
-        let _ = writeln!(stderr, "{error}");
-        return 2;
-    }
-    0
+    run_sync_process_args(std::env::args_os().collect())
 }
 
 /// Runs the process CLI with native async command support.
@@ -223,28 +200,8 @@ pub async fn run_async() -> i32 {
     0
 }
 
-/// Runs the compiled quota-reset PTY harness entry without environment telemetry.
-///
-/// The installed `codex-router` binary does not reference this feature-gated entry point.
 #[cfg(feature = "quota-reset-test-harness")]
-#[doc(hidden)]
-pub async fn run_quota_reset_test_harness() -> i32 {
-    if let Err(exit_code) = install_tls_provider_or_refuse_start() {
-        return exit_code;
-    }
-    let args = std::env::args_os();
-    let context = CliContext::new(Vec::new());
-    let mut stdout = std::io::stdout();
-    let mut stderr = std::io::stderr();
-    if let Err(error) =
-        quota_reset::run_quota_reset_test_harness_with_io(args, &context, &mut stdout, &mut stderr)
-            .await
-    {
-        let _ = writeln!(stderr, "{error}");
-        return 2;
-    }
-    0
-}
+pub use quota_reset::run_quota_reset_test_harness;
 
 fn run_sync_process_args(args: Vec<OsString>) -> i32 {
     let _telemetry_guard = telemetry::init_from_env(telemetry::TelemetryMode::EnvironmentOnly);
@@ -586,6 +543,7 @@ where
                 writeln!(stdout, "wrote: {}", written_path.display()).map_err(CliError::Stdout)?;
             }
         }
+        CliCommand::Setup(command) => command.run(context, stdout).map_err(CliError::Setup)?,
         CliCommand::Account(command) => account::run_account_command(stdout, command)?,
         CliCommand::Quota(_) => return Err(QuotaCommandError::AsyncDispatchRequired.into()),
         CliCommand::Live(command) => live::run_live_command(stdout, command)?,

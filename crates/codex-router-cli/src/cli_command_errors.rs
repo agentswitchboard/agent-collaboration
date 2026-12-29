@@ -14,6 +14,8 @@ use thiserror::Error;
 /// CLI execution failure.
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error("Harness setup failed: {0}")]
+    Setup(std::io::Error),
     #[error(transparent)]
     HarnessAccount(#[from] crate::harness_account_command::HarnessAccountCommandError),
     /// Another rustls provider was installed before this process's post-quantum

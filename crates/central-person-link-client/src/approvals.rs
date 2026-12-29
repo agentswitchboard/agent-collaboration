@@ -4,9 +4,9 @@ pub use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalInvalidReason, ApprovalListFilter, ApprovalListReply,
     ApprovalReadReply, ApprovalRequestId, ApprovalSummaryEnding, ApprovalSummaryState, Attachment,
     AttachmentKind, CentralSessionId, DecidedBy, InvalidAnswer, Location, OfferedOption,
-    OfferedOptionId, OptionEffect, OptionLifetime, ProposedChange, RequestKind, RequestSummary,
-    RequestView, RetainedOptionStorage, ToolInput, ToolKind, ToolRequestOffer,
-    TransientOptionStorage,
+    OfferedOptionId, OptionEffect, OptionLifetime, ProposedChange, QuestionAnswer, QuestionField,
+    RequestKind, RequestSummary, RequestView, RetainedOptionStorage, ToolInput, ToolKind,
+    ToolRequestOffer, TransientOptionStorage,
 };
 pub use central_link_protocol::LinkCallRefusal;
 pub use central_link_protocol::owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest};

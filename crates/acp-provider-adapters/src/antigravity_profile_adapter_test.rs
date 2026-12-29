@@ -261,7 +261,15 @@ fn acp_rejects_ambiguous_or_unrepresentable_paths() {
 fn login_status_and_usage_keep_the_minimal_profile_environment() {
     let cli = fixture_cli();
     let profile = Path::new("/fixture");
+    for (remote, expected) in [
+        (true, vec!["login", "--no-browser"]),
+        (false, vec!["login"]),
+    ] {
+        let login = cli.login_with_mode(profile, remote).unwrap();
+        assert_eq!(login.get_args().collect::<Vec<_>>(), expected);
+    }
     for command in [
+        cli.login_with_mode(profile, true).unwrap(),
         cli.login(profile).unwrap(),
         cli.command(profile, &["login", "--status"]).unwrap(),
         cli.command(profile, &["usage", "--json"]).unwrap(),

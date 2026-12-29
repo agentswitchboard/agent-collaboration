@@ -6887,6 +6887,7 @@ version = "0.1.282"
 dependencies = [
  "codex-router-test-support",
  "router-clock",
+ "serde",
  "serde_json",
  "switchboard-harness-baseline",
  "tempfile",

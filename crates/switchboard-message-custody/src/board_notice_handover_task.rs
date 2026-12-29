@@ -14,7 +14,7 @@
 
 use runtime_primitives::SyncTime;
 use switchboard_machine_core_store::{
-    BoardNoticeHandoff, BoardNoticeHandoffRow, HandoffCommit, NoticeAttemptId,
+    BoardNoticeHandoff, BoardNoticeHandoffRow, BoardNoticeTargetRow, HandoffCommit, NoticeAttemptId,
 };
 use workspace_ids::SessionRef;
 
@@ -96,11 +96,11 @@ impl HandoverRunner {
     pub(super) async fn board_pass(
         &mut self,
         report: ReportFailure<'_>,
-    ) -> PassSessions<BoardNoticeHandoffRow> {
+    ) -> PassSessions<BoardNoticeTargetRow> {
         self.settle_unsettled_non_writes(report).await;
         let mut inbox = self.inbox.lock().await;
         let directory = inbox.recipient_directory();
-        let rows = match inbox.board_notice_handoffs().await {
+        let waiting = match inbox.waiting_board_targets().await {
             Ok(rows) => rows,
             Err(error) => {
                 report(error.into());
@@ -108,9 +108,6 @@ impl HandoverRunner {
             }
         };
         drop(inbox);
-        let waiting = rows
-            .into_iter()
-            .filter(|row| row.handoff == BoardNoticeHandoff::Waiting);
         let sessions = in_pass_order(
             group_by_recipient(waiting, |row| &row.target),
             &mut self.board_pass_start,
@@ -124,7 +121,7 @@ impl HandoverRunner {
     /// Offers each session in `pass` its waiting board notices once before `end`.
     pub(super) async fn run_board_pass(
         &mut self,
-        pass: PassSessions<BoardNoticeHandoffRow>,
+        pass: PassSessions<BoardNoticeTargetRow>,
         end: SyncTime,
         report: ReportFailure<'_>,
     ) {
@@ -156,7 +153,7 @@ impl HandoverRunner {
         &mut self,
         directory: &dyn RecipientSessionDirectory,
         target: &SessionRef,
-        rows: Vec<BoardNoticeHandoffRow>,
+        targets: Vec<BoardNoticeTargetRow>,
         pass: PassSlot,
     ) -> Result<RecipientTurn, HandoverError> {
         let latest = self.clock.wall_deadline(pass.end);
@@ -189,7 +186,48 @@ impl HandoverRunner {
         if self.clock.monotonic_now() >= visit_deadline || self.stop.borrow().stopped {
             return Ok(RecipientTurn::Continue);
         }
-        let attempt = NoticeAttemptId::mint(self.clock.utc_now());
+        let arrivals: std::collections::BTreeMap<_, _> = targets
+            .into_iter()
+            .map(|row| (row.message_id, row.created_at_ms))
+            .collect();
+        let ids: Vec<_> = arrivals.keys().cloned().collect();
+        let rows: Vec<_> = self
+            .inbox
+            .lock()
+            .await
+            .board_notices_by_id(&ids)
+            .await?
+            .into_iter()
+            .filter(|row| row.handoff == BoardNoticeHandoff::Waiting && &row.target == target)
+            .collect();
+        if rows.is_empty()
+            || self.clock.monotonic_now() >= visit_deadline
+            || self.stop.borrow().stopped
+        {
+            return Ok(RecipientTurn::Continue);
+        }
+        // Readiness may have crossed the cutoff since the pass snapshot.
+        let now = self.clock.utc_now();
+        let cutoff = now
+            .timestamp_millis()
+            .saturating_sub(switchboard_machine_core_store::BOARD_NOTICE_EXPIRY_MILLIS);
+        let (expired, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+            arrivals
+                .get(&row.message_id)
+                .is_some_and(|at| *at <= cutoff)
+        });
+        if !expired.is_empty() {
+            let (changes, _) = board_notice_changes_for(&expired, BoardNoticeEvent::Expire)?;
+            self.inbox
+                .lock()
+                .await
+                .settle_board_notice_handoffs(target, &changes)
+                .await?;
+        }
+        if rows.is_empty() {
+            return Ok(RecipientTurn::Continue);
+        }
+        let attempt = NoticeAttemptId::mint(now);
         let (claims, offer) = board_notice_changes_for(&rows, BoardNoticeEvent::Claim { attempt })?;
         if !offer
             || self

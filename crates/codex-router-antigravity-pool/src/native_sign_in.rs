@@ -22,7 +22,13 @@ impl<'a> NativeSignIn<'a> {
     }
 
     pub fn login(&self, home: &Path) -> Result<Command, PoolError> {
-        self.cli.login(home).map_err(|_| PoolError::Unavailable)
+        self.login_with_mode(home, false)
+    }
+
+    pub fn login_with_mode(&self, home: &Path, no_browser: bool) -> Result<Command, PoolError> {
+        self.cli
+            .login_with_mode(home, no_browser)
+            .map_err(|_| PoolError::Unavailable)
     }
 
     pub async fn status(&self, home: &Path) -> Result<Option<EnrolledPrincipal>, PoolError> {

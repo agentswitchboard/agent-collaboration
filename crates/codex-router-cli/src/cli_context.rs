@@ -166,6 +166,7 @@ pub(crate) const HELP_TEXT: &str = "\
 codex-router
 
 commands:
+  setup show|apply|undo          Configure plain HTTP Router tools and allow rules
   serve                         Run the local Codex account router
   account disable --account <name>  Stop routing to an account
   account enable --account <name>   Resume routing to an account
@@ -195,3 +196,19 @@ commands:
 
 Collaboration: run agent-collaboration --help.
 ";
+
+#[cfg(test)]
+pub(crate) fn default_router_root_from_environment(
+    home: Option<OsString>,
+    debug_router_root: Option<OsString>,
+    use_home_default: Option<OsString>,
+    use_debug_defaults: bool,
+) -> Result<PathBuf, super::CliError> {
+    default_router_root_from_environment_option(
+        home,
+        debug_router_root,
+        use_home_default,
+        use_debug_defaults,
+    )
+    .ok_or(super::CliError::HomeDirectoryUnavailable)
+}

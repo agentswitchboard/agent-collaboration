@@ -36,6 +36,7 @@ fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> Vec<BoardNoticeEve
     let mut events = vec![
         BoardNoticeEvent::Claim { attempt: active },
         BoardNoticeEvent::RecoverWriting,
+        BoardNoticeEvent::Expire,
     ];
     for outcome in outcomes() {
         for attempt in [active, stale] {
@@ -50,6 +51,7 @@ fn the_declared_board_notice_handover_table_matches_the_reducer() {
     let current = attempt(1);
     let cases = [
         BoardNoticeHandoff::Waiting,
+        BoardNoticeHandoff::Expired,
         BoardNoticeHandoff::Writing { attempt: current },
         BoardNoticeHandoff::NotKnown,
         BoardNoticeHandoff::Handed,

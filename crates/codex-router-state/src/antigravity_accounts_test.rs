@@ -71,3 +71,19 @@ async fn principal_uniqueness_and_recovery_fence_survive_reopen() {
     ));
     assert!(store.read_auth_fence(id).await.is_err());
 }
+
+#[test]
+fn temporary_profiles_cannot_be_enrolled_but_remain_readable() {
+    for path in ["/private/tmp", "/private/tmp/home", "/tmp", "/tmp/home"] {
+        let home = std::path::Path::new(path);
+        assert_eq!(
+            AntigravityProfileHome::parse(home).is_err(),
+            path.starts_with("/private/") || cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            AntigravityProfileHome::from_stored(home).unwrap().path(),
+            home
+        );
+    }
+    assert!(AntigravityProfileHome::parse(std::path::Path::new("/private/tmp-safe")).is_ok());
+}

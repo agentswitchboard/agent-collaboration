@@ -227,6 +227,16 @@ impl Fixture {
         SyncTime::from_unix_millis((now / 60_000 + 1) * 60_000)
     }
 
+    async fn stored_step(&self) -> BoardNoticeHandoff {
+        let mut store = InboxStore::new(MachineLocalStore::open(&self.database).await.unwrap());
+        let scan = store
+            .load_board_notice_handoffs_by_ids(&[NOTICE.parse().unwrap()])
+            .await
+            .unwrap();
+        assert!(scan.corrupt_rows.is_empty());
+        scan.healthy[0].handoff
+    }
+
     async fn steps(&self) -> Vec<BoardNoticeHandoff> {
         self.inbox
             .lock()
@@ -348,7 +358,8 @@ async fn a_restart_before_the_return_commits_records_the_claim_as_not_known() {
     // Assert: the claim is never offered again after the restart.
     assert!(recovery_failures.is_empty(), "{recovery_failures:?}");
     assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(fixture.steps().await, [BoardNoticeHandoff::NotKnown]);
+    assert_eq!(fixture.stored_step().await, BoardNoticeHandoff::NotKnown);
+    assert!(fixture.steps().await.is_empty());
     assert_eq!(fixture.offered.lock().unwrap().len(), 1);
 }
 
@@ -440,4 +451,86 @@ async fn a_failed_settlement_of_a_write_that_happened_is_never_returned() {
         [BoardNoticeHandoff::Writing { .. }]
     ));
     assert_eq!(fixture.offered.lock().unwrap().len(), 1);
+}
+struct ClosedSession;
+
+impl ManagedNoticePort for ClosedSession {
+    fn ready<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        Box::pin(ready(Err(NoticeDeferred::NotOpen)))
+    }
+}
+
+#[tokio::test]
+async fn a_closed_session_keeps_a_notice_until_exactly_one_day_then_never_receives_it() {
+    let fixture = Fixture::start().await;
+    let mut runner = fixture.runner(vec![]);
+    runner.port = Arc::new(ClosedSession);
+    fixture
+        .clock
+        .advance(Duration::from_millis(86_399_999))
+        .unwrap();
+    assert!(fixture.pass(&mut runner).await.is_empty());
+    assert_eq!(fixture.stored_step().await, BoardNoticeHandoff::Waiting);
+    fixture.clock.advance(Duration::from_millis(1)).unwrap();
+    // A readiness probe on this pass would fail the script.
+    let mut reopened = fixture.runner(vec![]);
+    assert!(fixture.pass(&mut reopened).await.is_empty());
+    assert_eq!(fixture.stored_step().await, BoardNoticeHandoff::Expired);
+    fixture.next_minute();
+    assert!(fixture.pass(&mut reopened).await.is_empty());
+    assert!(fixture.offered.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_ready_session_can_receive_just_before_expiry() {
+    let fixture = Fixture::start().await;
+    fixture
+        .clock
+        .advance(Duration::from_millis(86_399_999))
+        .unwrap();
+    let mut runner = fixture.runner(vec![NoticeWriteOutcome::Written {
+        taken_at: fixture.clock.utc_now(),
+    }]);
+    assert!(fixture.pass(&mut runner).await.is_empty());
+    assert_eq!(fixture.stored_step().await, BoardNoticeHandoff::Handed);
+    assert_eq!(fixture.offered.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_closed_session_does_not_decode_items_until_ready() {
+    let fixture = Fixture::start().await;
+    let output = std::process::Command::new("sqlite3")
+        .arg(&fixture.database)
+        .arg("UPDATE inbox_messages SET message_json=json_set(message_json,'$.body.items[0]',42)")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut closed = fixture.runner(vec![]);
+    closed.port = Arc::new(ClosedSession);
+    assert!(fixture.pass(&mut closed).await.is_empty());
+    assert!(fixture.inbox.lock().await.take_operator_events().is_empty());
+    let mut open = fixture.runner(vec![not_written()]);
+    assert!(fixture.pass(&mut open).await.is_empty());
+    assert_eq!(fixture.inbox.lock().await.take_operator_events().len(), 1);
+    assert!(fixture.offered.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_pass_cannot_claim_a_notice_that_expired_during_lookup() {
+    let fixture = Fixture::start().await;
+    let mut runner = fixture.runner(vec![not_written()]);
+    fixture
+        .clock
+        .advance(Duration::from_millis(86_399_999))
+        .unwrap();
+    let pass = runner.board_pass(&mut |error| panic!("{error}")).await;
+    fixture.clock.advance(Duration::from_millis(1)).unwrap();
+    runner
+        .run_board_pass(pass, fixture.following(), &mut |error| panic!("{error}"))
+        .await;
+    assert_eq!(fixture.stored_step().await, BoardNoticeHandoff::Expired);
+    assert!(fixture.offered.lock().unwrap().is_empty());
 }

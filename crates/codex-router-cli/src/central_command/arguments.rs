@@ -5,7 +5,7 @@ use super::workspace_members::{
 use central_person_link_client::{
     approvals::{
         Answer, ApprovalListFilter, ApprovalRequestId, CentralSessionId, OfferedOptionId,
-        OwnerDecisionRequest, RequestId, WorkLogEntryId,
+        OwnerDecisionRequest, QuestionAnswer, RequestId, WorkLogEntryId,
     },
     machines::{MachineAllowanceState, MachineId, OrganizationMachineStateFilter, WorkspaceId},
     workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
@@ -396,14 +396,28 @@ pub(crate) struct ApprovalDecisionArguments {
     pub output: ApprovalOutput,
     pub request_id: ApprovalRequestId,
     pub operation_id: Option<RequestId>,
-    /// The provider approval option the person chooses.
-    pub option_id: OfferedOptionId,
+    pub choice: ApprovalAnswerChoice,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ApprovalAnswerChoice {
+    Option(OfferedOptionId),
+    QuestionJson { raw: String, answer: QuestionAnswer },
+    DeclineQuestion,
 }
 
 impl ApprovalDecisionArguments {
     pub(super) fn answer(&self) -> Answer {
-        Answer::Approval {
-            option_id: self.option_id.clone(),
+        match &self.choice {
+            ApprovalAnswerChoice::Option(option_id) => Answer::Approval {
+                option_id: option_id.clone(),
+            },
+            ApprovalAnswerChoice::QuestionJson { answer, .. } => Answer::Question {
+                answer: answer.clone(),
+            },
+            ApprovalAnswerChoice::DeclineQuestion => Answer::Question {
+                answer: QuestionAnswer::declined(),
+            },
         }
     }
 }
@@ -439,14 +453,20 @@ enum ApprovalAction {
         output: ApprovalOutput,
         entry_id: WorkLogEntryId,
     },
-    /// Answer a provider approval with one of its offered options.
+    /// Choose an approval option, answer a form, or decline a question.
+    #[command(group(clap::ArgGroup::new("answer").required(true).multiple(false).args(["option_id","question_json","decline_question"])))]
     Decide {
         #[command(flatten)]
         output: ApprovalOutput,
         request_id: ApprovalRequestId,
         /// Select one of the provider approval's offered option IDs.
         #[arg(long = "option", value_parser = parse_option, value_name = "OPTION_ID")]
-        option_id: OfferedOptionId,
+        option_id: Option<OfferedOptionId>,
+        /// A typed question answer, including the field IDs shown by read.
+        #[arg(long, value_name = "JSON")]
+        question_json: Option<String>,
+        #[arg(long)]
+        decline_question: bool,
         /// Reuse this operation ID to recover a decide whose outcome is unknown.
         #[arg(long = "operation", value_name = "OPERATION_ID")]
         operation_id: Option<RequestId>,
@@ -482,12 +502,33 @@ impl ApprovalAction {
                 output,
                 request_id,
                 option_id,
+                question_json,
+                decline_question,
                 operation_id,
             } => ApprovalCommand::Decide(ApprovalDecisionArguments {
                 output,
                 request_id,
                 operation_id,
-                option_id,
+                choice: match (option_id, question_json, decline_question) {
+                    (Some(id), None, false) => ApprovalAnswerChoice::Option(id),
+                    (None, Some(raw), false) => {
+                        let answer: QuestionAnswer = serde_json::from_str(&raw).map_err(|_| {
+                            super::CentralCommandError::Arguments(
+                                "Invalid --question-json answer".into(),
+                            )
+                        })?;
+                        answer.check_new_size().map_err(|error| {
+                            super::CentralCommandError::Arguments(error.to_string())
+                        })?;
+                        ApprovalAnswerChoice::QuestionJson { raw, answer }
+                    }
+                    (None, None, true) => ApprovalAnswerChoice::DeclineQuestion,
+                    _ => {
+                        return Err(super::CentralCommandError::Arguments(
+                            "Choose exactly one answer".into(),
+                        ));
+                    }
+                },
             }),
         })
     }

@@ -3,7 +3,7 @@
 //! A board notice follows the direct notice's single-writer order: every waiting notice for one
 //! session is claimed together, offered as one notice, and its outcome recorded. A write that
 //! may have happened is never offered again, and one that definitely did not happen waits for
-//! the next mark: a board notice has no delivery cutoff.
+//! the next mark until 24 hours after arrival.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -27,6 +27,7 @@ impl StateTag for BoardNoticeStep {
             BoardNoticeHandoff::Writing { .. } => "Writing",
             BoardNoticeHandoff::NotKnown => "NotKnown",
             BoardNoticeHandoff::Handed => "Handed",
+            BoardNoticeHandoff::Expired => "Expired",
         }
     }
 
@@ -34,7 +35,9 @@ impl StateTag for BoardNoticeStep {
     /// again.
     fn is_terminal(&self) -> bool {
         match self.0 {
-            BoardNoticeHandoff::Handed | BoardNoticeHandoff::NotKnown => true,
+            BoardNoticeHandoff::Expired
+            | BoardNoticeHandoff::Handed
+            | BoardNoticeHandoff::NotKnown => true,
             BoardNoticeHandoff::Waiting | BoardNoticeHandoff::Writing { .. } => false,
         }
     }
@@ -43,13 +46,16 @@ impl StateTag for BoardNoticeStep {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardNoticeEvent {
     /// The target session is ready at a mark.
-    Claim { attempt: NoticeAttemptId },
+    Claim {
+        attempt: NoticeAttemptId,
+    },
     WriteFinished {
         attempt: NoticeAttemptId,
         outcome: NoticeWriteOutcome,
     },
     /// Custody restarted while a write was outstanding.
     RecoverWriting,
+    Expire,
 }
 
 impl EventTag for BoardNoticeEvent {
@@ -57,6 +63,7 @@ impl EventTag for BoardNoticeEvent {
         match self {
             Self::Claim { .. } => "Claim",
             Self::WriteFinished { .. } => "WriteFinished",
+            Self::Expire => "Expire",
             Self::RecoverWriting => "RecoverWriting",
         }
     }
@@ -87,10 +94,11 @@ impl StateMachine for BoardNoticeMachine {
     type Error = BoardNoticeRefusal;
 
     fn transition(state: &BoardNoticeStep, event: BoardNoticeEvent) -> StateMachineResult<Self> {
-        use BoardNoticeEvent::{Claim, RecoverWriting, WriteFinished};
-        use BoardNoticeHandoff::{Handed, NotKnown, Waiting, Writing};
+        use BoardNoticeEvent::{Claim, Expire, RecoverWriting, WriteFinished};
+        use BoardNoticeHandoff::{Expired, Handed, NotKnown, Waiting, Writing};
 
         let (next, effects) = match (state.0, event) {
+            (Waiting, Expire) => (Expired, vec![]),
             (Waiting, Claim { attempt }) => (
                 Writing { attempt },
                 vec![BoardNoticeEffect::OfferBoardNotice],
@@ -112,11 +120,11 @@ impl StateMachine for BoardNoticeMachine {
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
-            (Waiting | NotKnown | Handed, WriteFinished { .. }) => {
+            (Waiting | NotKnown | Handed | Expired, WriteFinished { .. }) => {
                 return Err(TransitionError::Stale);
             }
-            (Writing { .. } | NotKnown | Handed, Claim { .. })
-            | (Waiting | NotKnown | Handed, RecoverWriting) => {
+            (Writing { .. } | NotKnown | Handed | Expired, Claim { .. } | Expire)
+            | (Waiting | NotKnown | Handed | Expired, RecoverWriting) => {
                 return Err(TransitionError::NotAllowed {
                     state: state.state_tag(),
                     event: event.event_tag(),
@@ -128,6 +136,7 @@ impl StateMachine for BoardNoticeMachine {
 
     fn transitions() -> &'static [Transition] {
         const TRANSITIONS: &[Transition] = &[
+            edge("Waiting", "Expire", "Expired", true),
             edge("Waiting", "Claim", "Writing", false),
             edge("Writing", "WriteFinished", "Handed", true),
             edge("Writing", "WriteFinished", "Waiting", false),

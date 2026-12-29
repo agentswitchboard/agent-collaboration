@@ -39,6 +39,7 @@ pub(super) enum BoardNoticeWrite {
     },
     /// The writer may have taken the notice; it is never offered again.
     NotKnown,
+    Expired,
 }
 
 /// Where a kept board notice is in its handover to the target session.
@@ -48,6 +49,7 @@ pub enum BoardNoticeHandoff {
     Writing { attempt: NoticeAttemptId },
     NotKnown,
     Handed,
+    Expired,
 }
 
 impl BoardNoticeHandoff {
@@ -59,6 +61,9 @@ impl BoardNoticeHandoff {
             },
             Self::NotKnown => HandoffState::BoardNotice {
                 state: BoardNoticeWrite::NotKnown,
+            },
+            Self::Expired => HandoffState::BoardNotice {
+                state: BoardNoticeWrite::Expired,
             },
             Self::Handed => HandoffState::Completed,
         }
@@ -109,6 +114,9 @@ impl StoredDelivery {
             HandoffState::BoardNotice {
                 state: BoardNoticeWrite::NotKnown,
             } => Some(BoardNoticeHandoff::NotKnown),
+            HandoffState::BoardNotice {
+                state: BoardNoticeWrite::Expired,
+            } => Some(BoardNoticeHandoff::Expired),
             HandoffState::NotRequired | HandoffState::Direct { .. } | HandoffState::Wake { .. } => {
                 None
             }
@@ -130,7 +138,130 @@ impl StoredDelivery {
     }
 }
 
+pub const BOARD_NOTICE_EXPIRY_MILLIS: i64 = 24 * 60 * 60 * 1_000;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoardNoticeTargetRow {
+    pub created_at_ms: i64,
+    pub message_id: MessageId,
+    pub target: SessionRef,
+}
+
+async fn waiting_headers(
+    connection: &mut sqlx::SqliteConnection,
+    through: i64,
+) -> Result<StoreScan<Vec<(super::DeliveryHeader, SessionRef)>>, InboxStoreError> {
+    use crate::RowCorruptionReason::{InconsistentState, InvalidIdentifier};
+    let rows = indexed_inbox_rows!(board_notice_headers, through)
+        .fetch_all(connection)
+        .await?;
+    let scan: StoreScan<Vec<_>> = rows
+        .into_iter()
+        .map(|row| {
+            let inbox = InboxRow {
+                message_id: row.message_id,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                expires_at: row.expires_at,
+                message_json: row.message_json,
+                has_message: row.valid_notice == Some(true),
+                delivery_state_json: row.delivery_state_json,
+                key_is_text: row.key_is_text,
+                integer_fault: row.integer_fault,
+            };
+            let header = inbox.decode_header()?;
+            if !inbox.has_message
+                || header.state.family != InboxOfferFamily::System
+                || header.state.decision != InboxDecision::Accepted
+            {
+                return Err(inbox.fault("message_json", InconsistentState));
+            }
+            let target = SessionRef {
+                machine_id: row
+                    .machine
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| inbox.fault("target.machineId", InvalidIdentifier))?,
+                session_id: row
+                    .session
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| inbox.fault("target.sessionId", InvalidIdentifier))?,
+            };
+            Ok((header, target))
+        })
+        .collect();
+    Ok(scan.map_healthy(|mut rows| {
+        rows.retain(|(header, _)| header.state.handoff == HandoffState::Pending);
+        rows
+    }))
+}
+
 impl InboxStore {
+    /// Serialize against claims. A write already in progress must settle by its own rules.
+    pub async fn expire_stale_board_notices(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<StoreScan<u64>, InboxStoreError> {
+        let now_ms = now.timestamp_millis();
+        let cutoff = now_ms.saturating_sub(BOARD_NOTICE_EXPIRY_MILLIS);
+        let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
+        let scan = waiting_headers(&mut transaction, cutoff).await?;
+        let mut expired = 0;
+        for (mut header, _) in scan.healthy {
+            header.state.handoff = BoardNoticeHandoff::Expired.stored();
+            let state = serde_json::to_string(&header.state)?;
+            let updated = sqlx::query!(
+                "UPDATE inbox_messages SET delivery_state_json = ?, updated_at = ? WHERE message_id = ?",
+                state,
+                now_ms,
+                header.message_id.as_str(),
+            )
+            .execute(&mut *transaction)
+            .await?;
+            expired += updated.rows_affected();
+        }
+        transaction.commit().await?;
+        Ok(StoreScan {
+            healthy: expired,
+            corrupt_rows: scan.corrupt_rows,
+        })
+    }
+
+    pub async fn scan_board_notice_targets(
+        &mut self,
+    ) -> Result<StoreScan<Vec<BoardNoticeTargetRow>>, InboxStoreError> {
+        Ok(waiting_headers(&mut self.store.connection, i64::MAX)
+            .await?
+            .map_healthy(|rows| {
+                rows.into_iter()
+                    .map(|(header, target)| BoardNoticeTargetRow {
+                        created_at_ms: header.created_at,
+                        message_id: header.message_id,
+                        target,
+                    })
+                    .collect()
+            }))
+    }
+
+    /// Load only a ready recipient's notices, retaining arrival order across the primary-key seeks.
+    pub async fn load_board_notice_handoffs_by_ids(
+        &mut self,
+        ids: &[MessageId],
+    ) -> Result<StoreScan<Vec<BoardNoticeHandoffRow>>, InboxStoreError> {
+        let keys = serde_json::to_string(ids)?;
+        let mut rows = indexed_inbox_rows!(board_notice_ids, keys)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        rows.sort_unstable_by(|a, b| {
+            (a.created_at, &a.message_id).cmp(&(b.created_at, &b.message_id))
+        });
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_board_notice_handoff)
+                .collect()
+        }))
+    }
+
     /// Kept board notices that have not finished their handover, in arrival order. A damaged
     /// row is reported in the scan and left out; every healthy notice is still returned.
     pub async fn scan_board_notice_handoffs(

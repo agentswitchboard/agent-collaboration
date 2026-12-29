@@ -17,7 +17,7 @@ use uuid::{NoContext, Timestamp, Uuid};
 
 use super::{
     CentralCommandError,
-    arguments::{ApprovalCommand, ApprovalDecisionArguments},
+    arguments::{ApprovalAnswerChoice, ApprovalCommand, ApprovalDecisionArguments},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -298,7 +298,13 @@ fn retry_command(
     operation_id: &RequestId,
 ) -> String {
     let target = quote_target(resolved_target);
-    let choice = format!("--option {}", arguments.option_id.get());
+    let choice = match &arguments.choice {
+        ApprovalAnswerChoice::Option(id) => format!("--option {}", id.get()),
+        ApprovalAnswerChoice::QuestionJson { raw, .. } => {
+            format!("--question-json {}", crate::token::quote_posix(raw))
+        }
+        ApprovalAnswerChoice::DeclineQuestion => "--decline-question".to_owned(),
+    };
     let json = if arguments.output.json { " --json" } else { "" };
     format!(
         "codex-router central approvals decide --target={target} {} {choice} --operation {operation_id}{json}",
@@ -461,11 +467,15 @@ fn write_request(stdout: &mut impl Write, view: &RequestView) -> std::io::Result
     if let Some(offer) = view.provider_question_offer() {
         writeln!(stdout, "{}", offer.prompt().as_str().escape_debug())?;
         for field in offer.fields().as_slice() {
-            writeln!(stdout, "Field {}", field.field_id().get())?;
+            write_question_field(stdout, field)?;
         }
     }
     Ok(())
 }
+
+#[path = "approval_questions.rs"]
+mod approval_questions;
+use approval_questions::write_question_field;
 
 fn write_offered_options(
     stdout: &mut impl Write,

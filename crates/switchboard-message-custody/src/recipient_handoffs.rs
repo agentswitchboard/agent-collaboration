@@ -75,6 +75,26 @@ impl RecipientInbox {
         Ok(inbox_scan(scan, &mut self.operator_events))
     }
 
+    pub(crate) async fn waiting_board_targets(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::BoardNoticeTargetRow>, InboxCustodyError> {
+        let expired = self
+            .store
+            .expire_stale_board_notices(self.clock.utc_now())
+            .await?;
+        inbox_scan(expired, &mut self.operator_events);
+        let scan = self.store.scan_board_notice_targets().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    pub(crate) async fn board_notices_by_id(
+        &mut self,
+        ids: &[workspace_ids::MessageId],
+    ) -> Result<Vec<switchboard_machine_core_store::BoardNoticeHandoffRow>, InboxCustodyError> {
+        let scan = self.store.load_board_notice_handoffs_by_ids(ids).await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
     /// Commits one session's board-notice steps together or not at all, as a claim needs.
     pub(crate) async fn commit_board_notice_handoffs(
         &mut self,
