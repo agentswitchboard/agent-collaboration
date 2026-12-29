@@ -12,7 +12,7 @@ use super::{
 mod operator_stop;
 
 #[path = "runtime_start_entrypoints.rs"]
-mod runtime_start_entrypoints;
+pub(crate) mod runtime_start_entrypoints;
 impl CollaborationRuntime {
     #[expect(
         clippy::too_many_arguments,
@@ -29,6 +29,7 @@ impl CollaborationRuntime {
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
         enforce_mcp_session_auth: bool,
+        own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
         stop_now: &CancellationToken,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
@@ -76,7 +77,11 @@ impl CollaborationRuntime {
             .map(|prepared| prepared.authority().clone());
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
-        let exposure = prepared_exposure.zip(collaboration_api.proxied_address());
+        let exposure = prepared_exposure.zip(
+            collaboration_api
+                .proxied_address()
+                .zip(collaboration_api.proxied_readiness_proof()),
+        );
         let mcp_selectors = collaboration_api.mcp_selectors();
         let mcp_tokens = std::sync::Arc::new(
             collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -99,10 +104,12 @@ impl CollaborationRuntime {
         )
         .await
         .map_err(io::Error::other)?;
-        session_log
+        let startup_repair = session_log
             .run_startup_recovery()
             .await
             .map_err(io::Error::other)?;
+        let (helper_turn_notifier, helper_turn_inbox) =
+            collaboration_runtime::helper_turn_notifier::HelperTurnNotifier::channel();
         // The writer outlives every listener and provider session: it stops last (lifecycle).
         let draft_journal = session_log.attach_draft_journal(
             switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
@@ -175,6 +182,11 @@ impl CollaborationRuntime {
         let provider_retirements = startup.retirements;
         let external_provider_supervisor = startup.supervisor;
         let provider_session_hub = startup.hub;
+        if let Some(hub) = &provider_session_hub {
+            hub.install_turn_fact_observer(std::sync::Arc::new(
+                crate::helper_turn_notifier_wiring::HubTurnFactBridge(helper_turn_notifier.clone()),
+            ));
+        }
 
         let provider_endpoints = startup
             .endpoints
@@ -260,6 +272,7 @@ impl CollaborationRuntime {
         let provider_cache_warms = crate::provider_cache_warm::compose_provider_cache_warms(
             startup.cache_warm_endpoints,
             gate.clone(),
+            Some(helper_turn_notifier.clone()),
             message_roots.is_some(),
             external_provider_supervisor.as_ref(),
             provider_store.as_ref(),
@@ -338,7 +351,14 @@ impl CollaborationRuntime {
             std::sync::Arc::clone(&open_scratch_scopes)
                 as std::sync::Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
         )?
-        .with_connection_budget(permits);
+        .with_codex_turn_observer(std::sync::Arc::new(
+            crate::helper_turn_notifier_wiring::CodexPromptTurnBridge::new(
+                helper_turn_notifier.clone(),
+                worker_clock.clone(),
+            ),
+        ))
+        .with_connection_budget(permits)
+        .with_own_program_policy(own_program_policy.clone());
         if !provider_face_endpoints.is_empty() && external_provider_supervisor.is_some() {
             owner_human_id =
                 crate::owner_identity_resolution::resolve_face_owner_human_id(owner_human_id).await;
@@ -359,6 +379,7 @@ impl CollaborationRuntime {
                     clock: &worker_clock,
                     service_directory: &inputs.directory,
                     codex_home: &inputs.codex_home,
+                    own_program_policy: &own_program_policy,
                 },
             )?;
         #[cfg(any(test, feature = "runtime-test-support"))]
@@ -367,7 +388,8 @@ impl CollaborationRuntime {
             native_backend,
             unmaterialized_threads.clone(),
             worker_clock.clone(),
-        );
+        )
+        .with_helper_turn_notifier(helper_turn_notifier.clone());
         let schedule_executor = super::message_startup::schedule_executor(
             provider_store.as_ref(),
             external_provider_supervisor.as_ref(),
@@ -422,6 +444,9 @@ impl CollaborationRuntime {
                 owner_human_id: owner_human_id.clone(),
                 provider_hub: command_hub,
                 provider_delivery: provider_delivery_route.clone(),
+                helper_turn_notifier,
+                helper_turn_inbox,
+                repaired_turns: startup_repair.closed_turns,
                 shutdown: shutdown.clone(),
             },
         )
@@ -540,6 +565,8 @@ impl CollaborationRuntime {
             rex_binding: message_services.rex_binding,
             interactive_admission,
             provider_cache_warms,
+            helper_turn_notifier: message_services.helper_turn_notifier,
+            helper_turn_notifier_task: message_services.helper_turn_task,
             provider_delivery_route,
             session_commands,
             session_delivery_router,
@@ -562,9 +589,14 @@ impl CollaborationRuntime {
             collaboration_api,
             tailscale_exposure: None,
         };
-        if let Some((prepared, backend)) = exposure {
+        if let Some((prepared, (backend, readiness_proof))) = exposure {
             match prepared
-                .start(backend, &runtime.service_id, &runtime.service_epoch)
+                .start(
+                    backend,
+                    &readiness_proof,
+                    &runtime.service_id,
+                    &runtime.service_epoch,
+                )
                 .await
             {
                 Ok(exposure) => {

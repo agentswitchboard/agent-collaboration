@@ -47,7 +47,7 @@ async fn turn_commands_keep_steer_and_interrupt_arrival_order()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -193,7 +193,7 @@ async fn settings_update_settles_before_dependent_turn_on_the_same_socket()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context).await
+        serve_test_app_server_connection(stream, context).await
     });
     let (mut client, _) = client_async(
         "ws://localhost/rpc",

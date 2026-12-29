@@ -514,12 +514,12 @@ async fn closing_during_load_logs_and_drops_and_run_replaced_after_load_delivers
         .await;
     close_parent_session(&stack, &parent, CLOSE_OP_2).await;
     stack.mac_a.notice_pauses.before_wake_load.release();
+    // The wake has ended when it says so; only then does "no prompt" mean anything.
+    let given_up = logs
+        .line_with(&["approval wake given up", dropped_req.as_str()])
+        .await;
+    assert!(given_up.contains("WARN"), "{given_up}");
     assert!(tap.none_waiting().await, "closed session must not prompt");
-    let captured = logs.text();
-    assert!(
-        captured.contains("approval wake given up") && captured.contains(dropped_req.as_str()),
-        "expected warning log naming {dropped_req}: {captured}"
-    );
 
     // Subcase B: reopen, pause right after load (before handoff), replace run with a fresh
     // run G3, release handoff -> replacement run G3 receives the prompt.

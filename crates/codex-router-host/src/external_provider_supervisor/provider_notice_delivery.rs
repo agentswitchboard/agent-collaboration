@@ -61,6 +61,7 @@ impl NoticeTakeGate for ClaimedNoticeGate {
 pub struct ManagedAcpNoticeAdapter {
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
 }
 
 impl ManagedAcpNoticeAdapter {
@@ -68,7 +69,17 @@ impl ManagedAcpNoticeAdapter {
         Self {
             supervisor,
             machine,
+            helper_turn_notifier: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_helper_turn_notifier(
+        mut self,
+        notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    ) -> Self {
+        self.helper_turn_notifier = notifier;
+        self
     }
 }
 
@@ -112,6 +123,7 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
                 },
                 clock: self.supervisor.clock(),
                 snapshots,
+                helper_turn_notifier: self.helper_turn_notifier.clone(),
             }) as Box<dyn ManagedNoticeRun>)
         })
     }
@@ -124,6 +136,7 @@ struct OwnedManagedNotice {
     run: NoticeRun,
     clock: Arc<dyn router_clock::RuntimeClock>,
     snapshots: tokio::sync::watch::Receiver<SessionSnapshot>,
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
 }
 
 impl ManagedNoticeRun for OwnedManagedNotice {
@@ -158,6 +171,10 @@ impl ManagedNoticeRun for OwnedManagedNotice {
             ) else {
                 return NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake);
             };
+            let quiet_outcome_notice = notice.write_outcomes().is_some_and(|summary| {
+                summary.accepted() > 0 && summary.entries().next().is_none()
+            });
+            let quiet_input_id = input_id.clone();
             let request = ProviderPromptContentsRequest {
                 operation_id,
                 input_id,
@@ -174,35 +191,52 @@ impl ManagedNoticeRun for OwnedManagedNotice {
                 self.clock,
                 self.snapshots,
             );
+            if quiet_outcome_notice && let Some(notifier) = &self.helper_turn_notifier {
+                notifier.register_quiet_input(quiet_input_id.clone());
+            }
             let accepted = self
                 .supervisor
                 .submit_on_observed_run(request, self.run, Some(take.clone()), None)
                 .await;
-            if let Some(taken_at) = take.taken_at() {
-                return taken_notice_outcome(self.run.placement, &accepted, taken_at);
-            }
-            match accepted {
-                Ok(InputAcceptance::Unsent { .. }) => {
-                    NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake)
+            let outcome = if let Some(taken_at) = take.taken_at() {
+                taken_notice_outcome(self.run.placement, &accepted, taken_at)
+            } else {
+                match accepted {
+                    Ok(InputAcceptance::Unsent { .. }) => {
+                        NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake)
+                    }
+                    Err(error) if error.effect == ProviderOperationEffect::None => {
+                        let reason = if error.kind == ConversationOperationFailureKind::CannotSteer
+                        {
+                            CannotSteer
+                        } else {
+                            RejectedBeforeTake
+                        };
+                        NoticeWriteOutcome::DefinitelyNotWritten(reason)
+                    }
+                    Ok(
+                        InputAcceptance::Started
+                        | InputAcceptance::Unknown
+                        | InputAcceptance::QueuePlanChanged
+                        | InputAcceptance::Queued
+                        | InputAcceptance::ProviderStarted
+                        | InputAcceptance::Steered { .. },
+                    )
+                    | Err(_) => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
                 }
-                Err(error) if error.effect == ProviderOperationEffect::None => {
-                    let reason = if error.kind == ConversationOperationFailureKind::CannotSteer {
-                        CannotSteer
-                    } else {
-                        RejectedBeforeTake
-                    };
-                    NoticeWriteOutcome::DefinitelyNotWritten(reason)
-                }
-                Ok(
-                    InputAcceptance::Started
-                    | InputAcceptance::Unknown
-                    | InputAcceptance::QueuePlanChanged
-                    | InputAcceptance::Queued
-                    | InputAcceptance::ProviderStarted
-                    | InputAcceptance::Steered { .. },
+            };
+            if quiet_outcome_notice
+                && matches!(
+                    outcome,
+                    NoticeWriteOutcome::DefinitelyNotWritten(_)
+                        | NoticeWriteOutcome::SteerNotInjected
+                        | NoticeWriteOutcome::SteerRefused
                 )
-                | Err(_) => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
+                && let Some(notifier) = &self.helper_turn_notifier
+            {
+                notifier.forget_quiet_input(quiet_input_id);
             }
+            outcome
         })
     }
 }
@@ -222,11 +256,15 @@ fn taken_notice_outcome<Failure>(
         Ok(InputAcceptance::Steered { .. } | InputAcceptance::ProviderStarted) => {
             NoticeWriteOutcome::Written { taken_at }
         }
-        // Nothing was written, and a later notice can be: the agent wants a new prompt, or
-        // waits for the answer to one of its own asks.
+        // Nothing was written, and a later notice can be: the agent wants a new prompt, waits
+        // for the answer to one of its own asks, or the session log is behind.
         Ok(InputAcceptance::Unsent {
             reason:
-                Some(RevokeReason::ProviderSteerNeedsPrompt | RevokeReason::ProviderWaitsForAnswer),
+                Some(
+                    RevokeReason::ProviderSteerNeedsPrompt
+                    | RevokeReason::ProviderWaitsForAnswer
+                    | RevokeReason::RecordingBehind(_),
+                ),
         }) => NoticeWriteOutcome::SteerNotInjected,
         Ok(InputAcceptance::Unsent {
             reason: Some(RevokeReason::ProviderSteerRefused),
@@ -252,7 +290,6 @@ fn taken_notice_outcome<Failure>(
                         | RevokeReason::Cancelled
                         | RevokeReason::Closed
                         | RevokeReason::EnqueueExpired
-                        | RevokeReason::RecordingBehind(_)
                         | RevokeReason::ConnectionLost
                         | RevokeReason::TurnEnded
                         | RevokeReason::NamedSteerTurnChanged { .. }

@@ -650,7 +650,8 @@ async function serveReactiveSettings(peer: ReactivePeer): Promise<void> {
           const held = heldOpen;
           heldOpen = undefined;
           peer.reply(held, { stopReason: "cancelled" });
-        } else methodNotFound(peer, request);
+        }
+        // A cancel is a notification: one that ends no held turn gets no answer.
         break;
       case "_session/steering":
         if (!peer.behaviours.has("advertise-steering")) methodNotFound(peer, request);

@@ -2,7 +2,10 @@
 //! into a new turn's admission. The writer owns one [`HealthState`] and reports each force's
 //! start and outcome to it; session owners ask through the writer.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
@@ -63,6 +66,14 @@ pub enum RecordingBehindReason {
     Unavailable,
 }
 
+/// Why a session's recording is behind, and for how long.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordingBehind {
+    pub reason: RecordingBehindReason,
+    /// `None` during startup repair, which has no session of its own to measure.
+    pub behind_for: Option<Duration>,
+}
+
 impl From<SessionLogTrouble> for RecordingBehindReason {
     fn from(trouble: SessionLogTrouble) -> Self {
         match trouble {
@@ -105,6 +116,12 @@ struct UnansweredWork {
 #[derive(Default)]
 pub(crate) struct HealthState {
     store_trouble: Option<RecordingBehindReason>,
+    /// Sessions whose waiting prompts this start could not pause (T-0077). Nothing takes one out
+    /// while this Router runs: a later save in the session says nothing about the pause, and a
+    /// turn there would let a prompt of the earlier run start by itself.
+    held_until_restart: BTreeSet<SessionLogKey>,
+    /// When the first save that met `store_trouble` began.
+    store_trouble_since: Option<ClockInstant>,
     /// Each session's work in the writer, queued or in a force, not yet answered: how many
     /// requests carry work whose oldest change was taken at each instant. Answered work, saved
     /// or not, leaves it; a session with none here has nothing unsaved for `Overdue` to wait on.
@@ -121,33 +138,59 @@ impl HealthState {
             .is_some_and(|since| now.saturating_duration_since(since) > FORCE_STALL_ALLOWANCE)
     }
 
-    /// A ready log's health for `session` at `now`: the file's trouble first, then a force
-    /// stalled past A19's allowance, then the session's own failed work or age limit.
+    /// A ready log's health for `session` at `now`: the file's trouble first, then a hold from
+    /// the start, then a force stalled past A19's allowance, then the session's own failed work
+    /// or age limit.
     pub(crate) fn of_session(
         &self,
         session: &SessionLogKey,
         now: ClockInstant,
         budget: RecordingBudget,
     ) -> RecordingHealth {
+        self.behind(session, now, budget)
+            .map_or(RecordingHealth::Current, |behind| {
+                RecordingHealth::Behind(behind.reason)
+            })
+    }
+
+    pub(crate) fn behind(
+        &self,
+        session: &SessionLogKey,
+        now: ClockInstant,
+        budget: RecordingBudget,
+    ) -> Option<RecordingBehind> {
+        let behind = |reason, since: Option<ClockInstant>| {
+            Some(RecordingBehind {
+                reason,
+                behind_for: since.map(|since| now.saturating_duration_since(since)),
+            })
+        };
         if let Some(trouble) = self.store_trouble {
-            return RecordingHealth::Behind(trouble);
+            return behind(trouble, self.store_trouble_since);
+        }
+        if self.held_until_restart.contains(session) {
+            return behind(RecordingBehindReason::Damaged, None);
         }
         if self.force_is_stalled(now) {
-            return RecordingHealth::Behind(RecordingBehindReason::Stalled);
+            return behind(RecordingBehindReason::Stalled, self.force_in_flight_since);
         }
-        let Some(work) = self.unanswered_work.get(session) else {
-            return RecordingHealth::Current;
-        };
-        if let Some(reason) = work.values().find_map(|entry| entry.trouble) {
-            return RecordingHealth::Behind(reason);
-        }
-        let oldest_unanswered = work.keys().next();
-        if oldest_unanswered
-            .is_some_and(|oldest| now.saturating_duration_since(*oldest) > budget.behind_after)
+        let work = self.unanswered_work.get(session)?;
+        if let Some((since, reason)) = work
+            .iter()
+            .find_map(|(since, entry)| entry.trouble.map(|reason| (*since, reason)))
         {
-            return RecordingHealth::Behind(RecordingBehindReason::Overdue);
+            return behind(reason, Some(since));
         }
-        RecordingHealth::Current
+        let oldest = *work.keys().next()?;
+        if now.saturating_duration_since(oldest) > budget.behind_after {
+            return behind(RecordingBehindReason::Overdue, Some(oldest));
+        }
+        None
+    }
+
+    /// Holds `sessions` back from new turns for as long as this Router runs.
+    pub(crate) fn hold_until_restart(&mut self, sessions: &BTreeSet<SessionLogKey>) {
+        self.held_until_restart.extend(sessions.iter().cloned());
     }
 
     /// Every save handed to the writer is answered and no force is in flight.
@@ -211,10 +254,11 @@ impl HealthState {
         &mut self,
         trouble: Option<RecordingBehindReason>,
     ) -> Option<RecordingBehindReason> {
-        self.force_in_flight_since = None;
+        let began = self.force_in_flight_since.take();
         match trouble {
             None | Some(RecordingBehindReason::Busy | RecordingBehindReason::Full) => {
                 self.store_trouble = trouble;
+                self.store_trouble_since = trouble.and(self.store_trouble_since.take().or(began));
                 None
             }
             cause => cause,
@@ -238,6 +282,7 @@ impl HealthState {
         // New reservations may have arrived during the lock attempt.
         if self.can_probe() {
             self.store_trouble = None;
+            self.store_trouble_since = None;
         }
     }
 }

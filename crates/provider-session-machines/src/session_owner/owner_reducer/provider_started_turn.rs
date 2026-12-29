@@ -61,6 +61,7 @@ impl OwnerTransition {
         }
         let input = OwnerInput { turn, ..input };
         self.next.ports.provider_started_turn = Some(input.clone());
+        self.own_turn_gives_way();
         self.effects.push(OwnerEffect::CallbackMembership(
             TurnMembership::ObservedEligible { run, turn },
         ));
@@ -82,7 +83,7 @@ impl OwnerTransition {
                 SentOutcome::Applied,
                 Some(TurnOutcome::Ended {
                     stop_reason: session_event_model::StopReason::Unknown(
-                        "provider_started_next_turn".to_owned(),
+                        session_event_model::StopReason::PROVIDER_STARTED_NEXT_TURN.to_owned(),
                     ),
                     local_cause: None,
                 }),
@@ -215,6 +216,9 @@ impl OwnerTransition {
         turn: TurnId,
         outcome: TurnOutcome,
     ) -> OwnerResult {
+        if self.own_turn_ended(run, turn, outcome.clone()) {
+            return Ok(());
+        }
         let input = self
             .next
             .ports

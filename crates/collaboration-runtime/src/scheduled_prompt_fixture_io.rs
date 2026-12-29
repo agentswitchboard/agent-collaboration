@@ -58,21 +58,18 @@ impl Server {
         self.reply(&start, json!({"turn":{"id":TURN}})).await;
     }
 
-    pub(super) async fn cancelled(&mut self) {
+    pub(super) async fn unanswered(&mut self, message: &str) {
         assert_eq!(
             self.receive().await,
-            json!({"id":0,"result":{"decision":"cancel"}})
+            json!({"id":0,"error":{"code":-32000,"message":message}})
         );
-        let interrupt = self.request("turn/interrupt").await;
-        assert_eq!(
-            interrupt["params"],
-            json!({"threadId":THREAD,"turnId":TURN})
-        );
-        self.reply(&interrupt, json!({})).await;
     }
 }
 
 impl Fixture {
+    pub(super) fn approvals(&self) -> NativeApprovalPeer {
+        NativeApprovalPeer::attach(self.runner.holder.approvals(), self.clock.clone())
+    }
     pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("n");

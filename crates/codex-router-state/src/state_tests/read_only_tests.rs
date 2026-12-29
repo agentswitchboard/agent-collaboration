@@ -1,5 +1,88 @@
 use super::*;
 
+/// How long a connection of the store waits for a lock, as SQLite itself says it.
+async fn lock_wait_ms(store: &AsyncSqliteStateStore) -> i64 {
+    sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&store.pool)
+        .await
+        .expect("SQLite tells its wait")
+}
+
+/// A current store in a journal mode in which a writer locks out every reader, as a checkpoint or
+/// the last close does it for a moment in the usual mode.
+async fn store_that_can_be_locked(database_path: &Path) {
+    let store = AsyncSqliteStateStore::open(database_path)
+        .await
+        .expect("state store should create the current schema");
+    store.close().await.expect("state store should close");
+    set_journal_mode(database_path, "DELETE");
+}
+
+fn hold_the_lock(database_path: &Path) -> Connection {
+    let holder = Connection::open(database_path).expect("the holder opens");
+    holder
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("the holder has the lock");
+    holder
+}
+
+#[tokio::test]
+async fn a_read_only_open_waits_for_a_lock_as_the_other_opens_do() {
+    let temp_dir = TestTempDir::new("read_only_waits_for_a_lock");
+    let database_path = temp_dir.path().join("state.sqlite");
+    store_that_can_be_locked(&database_path).await;
+    let holder = hold_the_lock(&database_path);
+
+    // Many connections that do not wait are refused, one after the other, while it opens.
+    let path = database_path.clone();
+    let opening = tokio::spawn(async move { AsyncSqliteStateStore::open_read_only(&path).await });
+    for _ in 0..200 {
+        let other = Connection::open(&database_path).expect("another connection opens");
+        other
+            .execute_batch("PRAGMA busy_timeout = 0")
+            .expect("it does not wait");
+        let version = other.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+        assert!(version.is_err(), "the lock is held");
+        tokio::task::yield_now().await;
+    }
+    assert!(!opening.is_finished(), "refused: {:?}", opening.await);
+    holder.execute_batch("COMMIT").expect("the lock is free");
+    let read_only = opening.await.expect("no panic").expect("the store opens");
+
+    read_only.list_accounts().await.expect("a read works");
+    let read_only_wait = lock_wait_ms(&read_only).await;
+    read_only.close().await.expect("reader should close");
+    let writable = AsyncSqliteStateStore::open(&database_path)
+        .await
+        .expect("writable store opens");
+    assert_eq!(read_only_wait, lock_wait_ms(&writable).await);
+}
+
+#[tokio::test]
+async fn a_read_for_a_model_request_is_refused_at_once_while_a_lock_is_held() {
+    let temp_dir = TestTempDir::new("model_request_read_does_not_wait");
+    let database_path = temp_dir.path().join("state.sqlite");
+    store_that_can_be_locked(&database_path).await;
+    let store = AsyncSqliteStateStore::open_read_only_for_model_requests(&database_path)
+        .await
+        .expect("the store opens");
+
+    let holder = hold_the_lock(&database_path);
+    let refused = store.list_accounts().await.expect_err("the lock is held");
+    holder.execute_batch("COMMIT").expect("the lock is free");
+
+    assert!(
+        refused.to_string().contains("database is locked"),
+        "{refused}"
+    );
+    store.list_accounts().await.expect("the next read works");
+    assert_eq!(lock_wait_ms(&store).await, 0);
+    // The pool replaces its connection from time to time.
+    let connection = store.pool.acquire().await.expect("its connection");
+    connection.close().await.expect("the connection ends");
+    assert_eq!(lock_wait_ms(&store).await, 0, "a later connection");
+}
+
 #[tokio::test]
 async fn async_read_only_store_reads_without_allowing_writes() {
     let temp_dir = TestTempDir::new("async_read_only_store");

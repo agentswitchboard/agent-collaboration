@@ -96,6 +96,20 @@ pub(crate) fn provider_operation_result(
             stop_reason: None,
             detail: ConversationSettlementDetail::ProviderSteered { turn_approver },
         }),
+        (
+            ProviderSettlementKind::Prompt,
+            ConversationOperationWaitOutput::Available {
+                settlement:
+                    ConversationOperationSettlement::SteerStartedTurn {
+                        target: settled_target,
+                        turn_id,
+                    },
+            },
+        ) if settled_target == target => Some(ConversationSettlement {
+            target: settled_target,
+            stop_reason: None,
+            detail: ConversationSettlementDetail::ProviderSteerStartedTurn { turn_id },
+        }),
         (_, ConversationOperationWaitOutput::Pending) => None,
         _ => {
             return Err(operation_settlement_failure(
@@ -119,27 +133,24 @@ pub(crate) fn provider_operation_result(
             waited.operation.effect,
         ));
     }
-    // Still waiting in the session's line, not running: say queued (D1 R12).
-    if matches!(
-        waited.operation.queue_state,
-        Some(collaboration_protocol::ConversationOperationQueueState::RouterQueued)
-    ) {
-        return Ok(ConversationOperationResult::queued(operation_id, target));
-    }
-    Ok(ConversationOperationResult::Pending {
-        operation_id,
-        target,
-    })
+    Ok(still_open(&waited.operation, operation_id, target))
 }
 
-/// The operation is waiting in its session's line, not running.
-pub(super) fn router_queued(
+/// Still waiting in the session's line, not running: says queued, and why (D1 R12).
+pub(super) fn still_open(
     snapshot: &collaboration_protocol::ConversationOperationSnapshot,
-) -> bool {
-    matches!(
-        snapshot.queue_state,
-        Some(collaboration_protocol::ConversationOperationQueueState::RouterQueued)
-    )
+    operation_id: OperationId,
+    target: SessionRef,
+) -> ConversationOperationResult {
+    match &snapshot.queue_state {
+        Some(collaboration_protocol::ConversationOperationQueueState::RouterQueued { waiting }) => {
+            ConversationOperationResult::queued(operation_id, target, waiting.as_ref())
+        }
+        _ => ConversationOperationResult::Pending {
+            operation_id,
+            target,
+        },
+    }
 }
 
 pub(super) fn provider_stop_reason(reason: ProviderPromptStopReason) -> ConversationStopReason {
@@ -186,3 +197,7 @@ fn operation_settlement_failure(
         availability: None,
     }))
 }
+
+#[cfg(test)]
+#[path = "provider_prompt_result_test.rs"]
+mod provider_prompt_result_test;

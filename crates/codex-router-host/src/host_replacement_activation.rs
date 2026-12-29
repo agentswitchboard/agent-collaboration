@@ -81,10 +81,7 @@ pub(crate) fn activate_host_replacement(
                 }
             }
         }
-        let _ = progress
-            .send(OperatorFrame::Progress(HostProgress::ReExecuting))
-            .await;
-        crate::record_debug_readiness_timing("reExecutingQueued", activation_started_at);
+        crate::record_debug_readiness_timing("teardownComplete", activation_started_at);
         HostReplacementCompletion {
             app_server,
             router,

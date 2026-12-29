@@ -71,6 +71,14 @@ impl HostSessionCommandPort {
         Ok(target)
     }
 
+    /// Whether `turn_id` names a turn the agent runs by itself.
+    fn is_own_turn(&self, target: &SessionRef, turn_id: &str) -> bool {
+        self.supervisor
+            .owner_session_snapshot(target)
+            .and_then(|snapshot| snapshot.own_turn?.running_turn())
+            .is_some_and(|turn| turn.0.to_string() == turn_id)
+    }
+
     fn sample_steer_target(
         &self,
         command: &SteerSessionCommand,

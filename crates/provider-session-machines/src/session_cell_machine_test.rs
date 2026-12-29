@@ -282,7 +282,7 @@ fn drawn_event(case: &hegel::TestCase, minted: &mut u128) -> SessionCellEvent {
     let sequence = u64::from(case.draw(gs::integers::<u8>().max_value(4)));
     let generation =
         SessionGeneration::from_number(u64::from(case.draw(gs::integers::<u8>().max_value(4))));
-    match case.draw(gs::integers::<u8>().max_value(25)) {
+    match case.draw(gs::integers::<u8>().max_value(26)) {
         0 => V::CreateAdmitted,
         1 => V::LoadRequested {
             via: RestoreVia::Load,
@@ -337,6 +337,10 @@ fn drawn_event(case: &hegel::TestCase, minted: &mut u128) -> SessionCellEvent {
                 turn: turn(*minted),
             }
         }
+        25 => V::Withheld {
+            sequence,
+            turn: turn(*minted),
+        },
         _ => V::CancelTurn,
     }
 }

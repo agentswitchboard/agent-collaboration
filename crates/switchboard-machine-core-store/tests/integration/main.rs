@@ -115,6 +115,7 @@ async fn opening_legacy_machine_local_rescues_enrollment_into_0600_credentials_a
     creds.close().await.expect("close creds");
 }
 
+mod outbox_notify_sender_upgrade;
 mod pending_session_admissions;
 mod unseen_messages_upgrade;
 mod workspace_defaults;

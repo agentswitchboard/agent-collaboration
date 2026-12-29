@@ -82,11 +82,14 @@ pub enum CollaborationApiListener {
         address: SocketAddr,
     },
     /// Localhost TCP that only a private proxy (Tailscale Serve) forwards other devices' calls
-    /// to, under `proxy_authority`. It believes only credentials.
+    /// to, under `proxy_authority`. It answers only the Host's own readiness check (with its
+    /// in-memory `readiness_proof`) and a person's SwitchboardTicket when allowed; session
+    /// tokens, local owner proofs, and unauthenticated calls are refused.
     ProxiedLoopbackTcp {
         allow_switchboard_ticket: bool,
         address: SocketAddr,
         proxy_authority: crate::ProxyAuthority,
+        readiness_proof: Option<crate::ReadinessProof>,
     },
     /// The owner-only Unix socket, for the CLIs; no browser origin is accepted.
     UnixSocket,
@@ -166,6 +169,10 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(config.shutdown.child_token());
     let daemon = matches!(listener, CollaborationApiListener::DaemonMcpUnixSocket);
+    let proxied = matches!(
+        listener,
+        CollaborationApiListener::ProxiedLoopbackTcp { .. }
+    );
     let allow_ticket = !matches!(
         listener,
         CollaborationApiListener::LoopbackTcp {
@@ -177,13 +184,15 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         }
     );
     let trust = ListenerTrust::of(&listener);
-    let proxy_authority = match &listener {
+    let (proxy_authority, readiness_proof) = match &listener {
         CollaborationApiListener::ProxiedLoopbackTcp {
-            proxy_authority, ..
-        } => Some(proxy_authority.clone()),
+            proxy_authority,
+            readiness_proof,
+            ..
+        } => (Some(proxy_authority.clone()), readiness_proof.clone()),
         CollaborationApiListener::LoopbackTcp { .. }
         | CollaborationApiListener::UnixSocket
-        | CollaborationApiListener::DaemonMcpUnixSocket => None,
+        | CollaborationApiListener::DaemonMcpUnixSocket => (None, None),
     };
     service_config = match listener {
         CollaborationApiListener::LoopbackTcp { address, .. }
@@ -260,7 +269,9 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         .layer(middleware::from_fn_with_state(
             CallerCredentials {
                 daemon,
+                proxied,
                 allow_ticket,
+                readiness_proof,
                 agent_tokens: config.mcp_token_authenticator.clone(),
                 read_admission: config
                     .session_read
@@ -483,7 +494,9 @@ fn overloaded_http_response() -> Response {
 #[derive(Clone)]
 struct CallerCredentials {
     daemon: bool,
+    proxied: bool,
     allow_ticket: bool,
+    readiness_proof: Option<crate::ReadinessProof>,
     agent_tokens: Option<Arc<dyn SessionMcpTokenAuthenticator>>,
     read_admission: Option<crate::SessionReadAdmission>,
 }
@@ -493,42 +506,132 @@ struct CallerCredentials {
 /// a duplicated header, or a scheme the listener does not take fails closed with HTTP
 /// `401 Unauthorized`. A Hop 1 token whose creation has not settled can discover tools;
 /// agent tool dispatch waits until the token is bound or revoked. A refused read credential
-/// receives the session tools' typed refusal. Absent headers proceed as `Unproven`.
+/// receives the session tools' typed refusal. Absent headers proceed as `Unproven` on
+/// local listeners, and are refused with `401 Unauthorized` on `ProxiedLoopbackTcp` and
+/// `DaemonMcpUnixSocket`.
 async fn authenticate_mcp_caller(
     State(credentials): State<CallerCredentials>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    if credentials.proxied
+        && request
+            .headers()
+            .contains_key(crate::readiness_proof::READINESS_PROOF_HEADER)
+    {
+        return authenticate_proxied_readiness_request(
+            credentials.readiness_proof.as_ref(),
+            request,
+            next,
+        )
+        .await;
+    }
     if crate::session_read_admission::check_listener_credentials(
         request.headers(),
         credentials.daemon,
+        credentials.proxied,
         credentials.allow_ticket,
     )
     .is_err()
     {
         return unauthorized_http_response();
     }
+    let agent_tokens = (!credentials.proxied)
+        .then_some(credentials.agent_tokens.as_ref())
+        .flatten();
     let Ok(caller) = crate::session_read_admission::verify_request_credentials(
         request.headers(),
-        credentials.agent_tokens.as_ref(),
+        agent_tokens,
         credentials.read_admission.as_ref(),
     )
     .await
     else {
         return unauthorized_http_response();
     };
-    if credentials.daemon
-        && !matches!(
-            &caller,
-            crate::session_read_admission::VerifiedHttpCaller::Reader(
-                crate::session_read_admission::ReadCaller::PersonReadTicket(_)
-            )
-        )
+    if (credentials.daemon || credentials.proxied) && !caller_has_proven_person_read_ticket(&caller)
     {
         return unauthorized_http_response();
     }
     request.extensions_mut().insert(caller);
     next.run(request).await
+}
+
+/// Returns whether the HTTP layer verified a valid person workspace read ticket.
+/// Shared by `DaemonMcpUnixSocket` and `ProxiedLoopbackTcp` so refused, expired,
+/// or unavailable credentials never reach MCP `initialize`, `tools/list`, or tools.
+const fn caller_has_proven_person_read_ticket(
+    caller: &crate::session_read_admission::VerifiedHttpCaller,
+) -> bool {
+    matches!(
+        caller,
+        crate::session_read_admission::VerifiedHttpCaller::Reader(
+            crate::session_read_admission::ReadCaller::PersonReadTicket(_)
+        )
+    )
+}
+
+/// Admits the Host's own readiness check on `ProxiedLoopbackTcp` only when the single
+/// `x-switchboard-readiness-proof` header matches the in-memory proof, no other auth
+/// header is present, the path is `POST /mcp/session`, and the JSON-RPC body is strictly
+/// `tools/list` or `tools/call` for `endpoints_list`.
+async fn authenticate_proxied_readiness_request(
+    expected_proof: Option<&crate::ReadinessProof>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(expected) = expected_proof else {
+        return unauthorized_http_response();
+    };
+    if request.method() != axum::http::Method::POST
+        || request.uri().path() != McpEndpoint::Session.path()
+    {
+        return unauthorized_http_response();
+    }
+    if request
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION)
+        || request
+            .headers()
+            .contains_key(crate::session_read_admission::LOCAL_OWNER_PROOF_HEADER)
+    {
+        return unauthorized_http_response();
+    }
+    let mut values = request
+        .headers()
+        .get_all(crate::readiness_proof::READINESS_PROOF_HEADER)
+        .iter();
+    let presented = match (values.next(), values.next()) {
+        (Some(value), None) => match value.to_str() {
+            Ok(text) => text,
+            Err(_) => return unauthorized_http_response(),
+        },
+        _ => return unauthorized_http_response(),
+    };
+    if !expected.matches(presented) {
+        return unauthorized_http_response();
+    }
+    let (mut parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await else {
+        return unauthorized_http_response();
+    };
+    let is_readiness_query = match serde_json::from_slice::<ClientJsonRpcMessage>(&bytes) {
+        Ok(ClientJsonRpcMessage::Request(rpc)) => match rpc.request {
+            ClientRequest::ListToolsRequest(_) => true,
+            ClientRequest::CallToolRequest(call) => call.params.name.as_ref() == "endpoints_list",
+            _ => false,
+        },
+        _ => false,
+    };
+    if !is_readiness_query {
+        return unauthorized_http_response();
+    }
+    parts
+        .extensions
+        .insert(crate::session_read_admission::VerifiedHttpCaller::Agent(
+            collaboration_contracts::McpAuthenticatedCaller::Unproven,
+        ));
+    next.run(Request::from_parts(parts, Body::from(bytes)))
+        .await
 }
 
 fn unauthorized_http_response() -> Response {

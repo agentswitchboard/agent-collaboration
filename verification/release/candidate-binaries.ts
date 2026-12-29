@@ -98,12 +98,28 @@ function builtExecutables(output: string): Map<string, string> {
 const cargoManifest = z.object({
   workspace: z.object({ package: z.object({ version: versionSchema }) }),
 });
-export function checkout(directory: string, run: RunCommand): { commit: string; dirty: boolean } {
-  const git = (...args: string[]): string => checked("git", run(directory, "git", args)).trim();
+export function changedPaths(status: string): string[] {
+  return status
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.slice(3));
+}
+
+function checkoutStatus(directory: string, run: RunCommand) {
+  const status = checked(
+    "git status",
+    run(directory, "git", ["status", "--porcelain", "--untracked-files=all"]),
+  );
   return {
-    dirty: git("status", "--porcelain", "--untracked-files=all") !== "",
-    commit: commitSchema.parse(git("rev-parse", "HEAD")),
+    dirty: status !== "",
+    status,
+    commit: commitSchema.parse(checked("git", run(directory, "git", ["rev-parse", "HEAD"])).trim()),
   };
+}
+
+export function checkout(directory: string, run: RunCommand): { commit: string; dirty: boolean } {
+  const { dirty, commit } = checkoutStatus(directory, run);
+  return { dirty, commit };
 }
 
 export function workspaceVersion(routerDir: string): string {
@@ -163,9 +179,12 @@ export function prepareCandidateBuild(input: PrepareInput): BuildReceipt {
   );
   const routerBinaryPath = realpathSync(router);
   const cliBinaryPath = realpathSync(cli);
-  const after = checkout(routerDir, run);
+  const after = checkoutStatus(routerDir, run);
   if (before.commit !== after.commit) throw new Error("Router commit changed during build");
-  if (after.dirty && !allowDirty) throw new Error("Dirty Router checkout after build");
+  if (after.dirty && !allowDirty)
+    throw new Error(
+      `Dirty Router checkout after build (changed: ${changedPaths(after.status).join(", ")})`,
+    );
   return buildReceiptSchema.parse({
     schemaVersion: 1,
     routerCommit: before.commit,

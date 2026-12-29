@@ -35,6 +35,15 @@ impl Limits {
         refill_interval: Duration::from_millis(250),
         deadline: Duration::from_secs(5),
     };
+
+    /// The socket of the terminal client's daemon. A picture of 4 MB comes in 256 pieces, one
+    /// connection each. Only this user can open the socket, and every connection is authenticated.
+    pub(crate) const DAEMON: Self = Self {
+        connections: 32,
+        burst: 32,
+        refill_interval: Duration::from_millis(5),
+        deadline: Duration::from_secs(5),
+    };
 }
 
 pub(crate) struct AcceptRateLimiter {
@@ -62,15 +71,7 @@ impl AcceptRateLimiter {
     }
 
     pub(crate) fn daemon_bucket(clock: Arc<dyn RuntimeClock>) -> Self {
-        Self::new(
-            clock,
-            Limits {
-                connections: 32,
-                burst: 32,
-                refill_interval: Duration::from_millis(125),
-                deadline: Duration::from_secs(5),
-            },
-        )
+        Self::new(clock, Limits::DAEMON)
     }
 
     pub(crate) fn last_activity(&self) -> ClockInstant {

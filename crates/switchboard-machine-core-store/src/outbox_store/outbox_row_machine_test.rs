@@ -77,6 +77,7 @@ fn row(item_state: OutboxItemState) -> OutboxRowState {
         flush_at_ms: MARK,
         deadline_ms: DEADLINE,
         updated_at_ms: MARK,
+        notify_sender: true,
         phase,
     }
 }

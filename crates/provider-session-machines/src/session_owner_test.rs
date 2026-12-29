@@ -1,6 +1,10 @@
 use super::*;
 use uuid::Uuid;
 
+#[path = "session_owner/own_turn_property_test.rs"]
+mod own_turn_property;
+#[path = "session_owner/owner_admission_table_test.rs"]
+mod owner_admission_table;
 #[path = "session_owner/owner_ports_test.rs"]
 mod owner_contract;
 #[path = "session_owner/owner_followup_test.rs"]
@@ -11,6 +15,8 @@ mod owner_history;
 mod owner_notice;
 #[path = "session_owner/owner_property_test.rs"]
 mod owner_property;
+#[path = "session_owner/owner_recording_wait_test.rs"]
+mod owner_recording_wait;
 #[path = "session_owner/owner_steer_property_test.rs"]
 mod owner_steer_property;
 #[path = "session_owner/owner_typed_item_test.rs"]

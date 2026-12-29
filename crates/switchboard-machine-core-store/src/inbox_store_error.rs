@@ -13,7 +13,7 @@ pub enum InboxStoreError {
     InvalidTimestamp { field: &'static str },
     #[error("the retained payload does not match its offered inbox family")]
     OfferFamilyMismatch,
-    #[error("direct inbox expiry must follow arrival by at most fifteen minutes")]
+    #[error("direct inbox expiry must follow arrival by at most seven days")]
     InvalidExpiry,
     #[error("inbox storage unavailable")]
     Database(#[from] sqlx::Error),

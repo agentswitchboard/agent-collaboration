@@ -319,6 +319,7 @@ fn prompt_activity_history(
             effect,
             OwnerEffect::Store(_) | OwnerEffect::Authorize { .. } | OwnerEffect::PromptTaken(_)
         )));
+        assert!(effects.contains(&OwnerEffect::InputQueued(input.clone())));
         assert!(
             reader
                 .owner
@@ -334,10 +335,8 @@ fn prompt_activity_history(
     reader.assert_views(false, SessionTurn::Idle, SessionState::Idle);
     let key = offered.unwrap_or_else(|| {
         assert!(idle.iter().any(|effect| match effect {
-            OwnerEffect::Store(SessionStoreRequest::MarkQueuedDispatch(marked)) =>
-                admission == PromptAdmission::Queue && marked == &input,
-            OwnerEffect::Store(SessionStoreRequest::MarkDispatch(marked)) =>
-                admission != PromptAdmission::Queue && marked.input == input,
+            // It waited and was told so, whatever its admission.
+            OwnerEffect::Store(SessionStoreRequest::MarkQueuedDispatch(marked)) => marked == &input,
             _ => false,
         }));
         let key = exact_offer(

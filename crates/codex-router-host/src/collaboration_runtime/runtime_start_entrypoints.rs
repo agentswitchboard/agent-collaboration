@@ -30,6 +30,36 @@ pub(super) fn native_digest(
     })
 }
 
+#[cfg(any(test, feature = "runtime-test-support"))]
+pub(crate) fn runtime_test_own_program_policy() -> switchboard_local_peer_auth::OwnProgramPolicy {
+    #[cfg(all(target_os = "macos", any(debug_assertions, test)))]
+    {
+        let mut pins = Vec::new();
+        for program in [
+            switchboard_local_peer_auth::OwnProgram::Router,
+            switchboard_local_peer_auth::OwnProgram::Gateway,
+        ] {
+            if let Ok(pin) =
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(program)
+            {
+                pins.push(pin);
+            }
+        }
+        #[cfg(debug_assertions)]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(pins)
+        }
+    }
+    #[cfg(not(all(target_os = "macos", any(debug_assertions, test))))]
+    {
+        switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+    }
+}
+
 impl CollaborationRuntime {
     /// Binds both private listeners before spawning tasks. No native process is started.
     pub async fn start(inputs: CollaborationRuntimeInputs) -> io::Result<Self> {
@@ -39,6 +69,19 @@ impl CollaborationRuntime {
     pub async fn start_with_external_providers(
         inputs: CollaborationRuntimeInputs,
         provider_launches: Vec<crate::ExternalProviderStartup>,
+    ) -> io::Result<Self> {
+        Self::start_with_external_providers_and_policy(
+            inputs,
+            provider_launches,
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
+        )
+        .await
+    }
+
+    pub async fn start_with_external_providers_and_policy(
+        inputs: CollaborationRuntimeInputs,
+        provider_launches: Vec<crate::ExternalProviderStartup>,
+        own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     ) -> io::Result<Self> {
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
             None,
@@ -53,6 +96,7 @@ impl CollaborationRuntime {
             None,
             None,
             true,
+            own_program_policy,
             &CancellationToken::new(),
         ))
         .await
@@ -76,6 +120,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            runtime_test_own_program_policy(),
             &CancellationToken::new(),
         ))
         .await
@@ -122,6 +167,7 @@ impl CollaborationRuntime {
             host_inputs.message_roots,
             host_inputs.antigravity_conversations_directory,
             true,
+            host_inputs.own_program_policy,
             stop_now,
         ))
         .await?;
@@ -172,6 +218,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            runtime_test_own_program_policy(),
             &CancellationToken::new(),
         ))
         .await
@@ -198,6 +245,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            runtime_test_own_program_policy(),
             &CancellationToken::new(),
         ))
         .await
@@ -239,6 +287,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            runtime_test_own_program_policy(),
             &CancellationToken::new(),
         ))
         .await

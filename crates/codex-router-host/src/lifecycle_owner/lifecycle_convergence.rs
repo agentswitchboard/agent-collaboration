@@ -11,6 +11,7 @@ use super::{
 
 pub(super) struct ShutdownContext<'a> {
     pub(super) activation: &'a mut Option<request_admission::ActiveHostReplacement>,
+    pub(super) active_router_restore: &'a mut Option<super::update_activation::ActiveRouterRestore>,
     pub(super) active_update: &'a mut Option<request_admission::ActiveUpdate>,
     pub(super) pending_identity: &'a mut Option<codex_native_integration::ExecutableIdentityTask>,
     pub(super) retained_updater: &'a mut Option<ProcessGroupChild>,
@@ -24,6 +25,7 @@ pub(super) struct ShutdownContext<'a> {
 pub(super) async fn settle_for_shutdown(context: ShutdownContext<'_>) -> Result<(), HostError> {
     settle_host_replacement_for_shutdown(context.activation, context.app_server, context.router)
         .await;
+    settle_router_restore_for_shutdown(context.active_router_restore, context.router).await;
     settle_active_update_for_shutdown(
         context.active_update,
         context.pending_identity,
@@ -217,6 +219,15 @@ pub(super) async fn wait_for_host_replacement(
     }
 }
 
+pub(super) async fn wait_for_router_restore(
+    active_restore: &mut Option<super::update_activation::ActiveRouterRestore>,
+) -> super::update_activation::RouterRestoreOutcome {
+    match active_restore.as_mut() {
+        Some(active) => active.future.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
 pub(super) async fn wait_for_pending_identity(
     pending_identity: &mut Option<codex_native_integration::ExecutableIdentityTask>,
 ) -> Result<
@@ -321,11 +332,30 @@ pub(super) async fn settle_host_replacement_for_shutdown(
     *router = completion.router;
 }
 
+pub(super) async fn settle_router_restore_for_shutdown(
+    active_restore: &mut Option<super::update_activation::ActiveRouterRestore>,
+    router: &mut Option<RouterChild>,
+) {
+    let Some(mut active) = active_restore.take() else {
+        return;
+    };
+    active.cancel.cancel();
+    match active.future.as_mut().await {
+        super::update_activation::RouterRestoreOutcome::Ready { child, .. }
+        | super::update_activation::RouterRestoreOutcome::Cancelled { child } => {
+            if child.is_some() {
+                *router = child;
+            }
+        }
+        super::update_activation::RouterRestoreOutcome::Failed { .. } => {}
+    }
+}
+
 pub(crate) async fn flush_pre_exec_telemetry(telemetry: Option<Arc<dyn PreExecTelemetry>>) {
     let Some(telemetry) = telemetry else {
         return;
     };
-    let task = tokio::task::spawn_blocking(move || telemetry.flush_and_shutdown());
+    let task = tokio::task::spawn_blocking(move || telemetry.flush());
     match tokio::time::timeout(std::time::Duration::from_secs(2), task).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) | Err(_) => {

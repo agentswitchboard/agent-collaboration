@@ -80,8 +80,29 @@ export function settingArguments(settings: StartSettings): string[] {
   ];
 }
 
-function finishedTurn(answer: unknown): FinishedTurn {
-  const prompt = promptAnswerSchema.parse(answer);
+const unfinishedSchema = z.object({
+  kind: z.enum(["pending", "running"]),
+  operationId: z.string().optional(),
+});
+const promptWrapper = z.object({ prompt: z.unknown() });
+export function finishedTurn(answer: unknown): FinishedTurn {
+  const wrapped = promptWrapper.safeParse(answer);
+  const raw = wrapped.success ? wrapped.data.prompt : answer;
+  const unfinished = unfinishedSchema.safeParse(raw);
+  if (unfinished.success) {
+    const { kind, operationId } = unfinished.data;
+    throw new Error(
+      `the turn did not finish in time (${kind}${operationId ? `, operation ${operationId}` : ""})`,
+    );
+  }
+  const parsed = promptAnswerSchema.safeParse(answer);
+  if (!parsed.success) {
+    const kind = z.object({ kind: z.string() }).safeParse(raw);
+    const reason =
+      reasonsIn(answer).join("; ") || (kind.success ? kind.data.kind : "unknown answer");
+    throw new Error(`unexpected turn answer: ${reason}`);
+  }
+  const prompt = parsed.data;
   const { stopReason, detail } = prompt.settlement;
   // The programs' protocol says "endTurn"; Codex's own says "completed".
   if (stopReason !== "endTurn" && stopReason !== "completed") {
@@ -98,31 +119,32 @@ export async function startAndAsk(
   request: string,
   timeoutSeconds = 240,
 ): Promise<FinishedTurn> {
-  const started = cli.call(
-    [
-      "conversation",
-      "prompt",
-      "--new",
-      "--endpoint",
-      program.endpoint,
-      ...settingArguments(settings),
-      "--access",
-      access,
-      "--cwd",
-      cli.target.folder,
-      "--text",
-      request,
-      "--timeout-seconds",
-      String(timeoutSeconds),
-    ],
-    timeoutSeconds + 20,
-  );
+  let answer: unknown;
   try {
-    return finishedTurn(await started);
+    answer = await cli.call(
+      [
+        "conversation",
+        "prompt",
+        "--new",
+        "--endpoint",
+        program.endpoint,
+        ...settingArguments(settings),
+        "--access",
+        access,
+        "--cwd",
+        cli.target.folder,
+        "--text",
+        request,
+        "--timeout-seconds",
+        String(timeoutSeconds),
+      ],
+      timeoutSeconds + 20,
+    );
+    return finishedTurn(answer);
   } catch (error) {
     // The session may exist although its first turn failed; it must not stay behind.
     const session =
-      error instanceof RouterRefusal ? findSession(error.answer) : findSession(await started);
+      error instanceof RouterRefusal ? findSession(error.answer) : findSession(answer);
     if (session !== undefined) await closeSession(cli, session).catch(() => undefined);
     throw error;
   }
@@ -190,8 +212,24 @@ export async function startOnOtherMac(
   return createdSchema.parse(answer).target;
 }
 
-export async function closeSession(cli: RouterCli, session: SessionRef): Promise<void> {
-  await cli.call(["conversation", "close", "--target", JSON.stringify(session)]);
+export function closeSessionArguments(session: SessionRef, targetMachineId?: string): string[] {
+  return targetMachineId === undefined
+    ? ["conversation", "close", "--target", JSON.stringify(session)]
+    : [
+        "conversation",
+        "close",
+        "--target-machine-id",
+        targetMachineId,
+        "--target",
+        session.sessionId,
+      ];
+}
+export async function closeSession(
+  cli: RouterCli,
+  session: SessionRef,
+  targetMachineId?: string,
+): Promise<void> {
+  await cli.call(closeSessionArguments(session, targetMachineId));
 }
 
 export async function sendMessage(cli: RouterCli, to: SessionAddress, body: string): Promise<void> {

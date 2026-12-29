@@ -96,6 +96,7 @@ impl CustodyLink {
         caller: Caller,
         request: RequestId,
         payload: OutboxQueuedWrite,
+        notify_sender: bool,
     ) -> PreparedSubmission {
         let observed_at = self.clock.monotonic_now();
         let now = match admitted {
@@ -111,6 +112,7 @@ impl CustodyLink {
             request,
             payload,
             mark,
+            notify_sender,
         )
         .await
         .into_reply();

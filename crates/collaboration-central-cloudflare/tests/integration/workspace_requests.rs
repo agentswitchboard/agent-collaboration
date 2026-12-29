@@ -480,6 +480,7 @@ mod corruption_and_restart;
 mod role_and_graph_races;
 
 mod migrations_and_loss;
+mod thread_post_join;
 mod turns_and_ledger;
 
 mod contract_additions;

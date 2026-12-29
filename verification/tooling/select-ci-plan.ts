@@ -294,7 +294,7 @@ function collectReverseClosure(
 function collectForwardClosure(
   roots: readonly string[],
   graph: WorkspaceGraph,
-  includesEdge: (kind: "dev" | "build" | null | undefined) => boolean,
+  includesEdge: (kind: "dev" | "build" | null | undefined, parent: string) => boolean,
 ): Set<string> {
   const closure = new Set<string>();
   const queue = [...roots];
@@ -305,7 +305,11 @@ function collectForwardClosure(
     if (pkg === undefined) continue;
     closure.add(current);
     for (const dep of pkg.dependencies) {
-      if (includesEdge(dep.kind) && graph.memberByName.has(dep.name) && !closure.has(dep.name)) {
+      if (
+        includesEdge(dep.kind, current) &&
+        graph.memberByName.has(dep.name) &&
+        !closure.has(dep.name)
+      ) {
         queue.push(dep.name);
       }
     }
@@ -358,7 +362,12 @@ export function deriveCiPlanFromInputs(input: {
   }
 
   const affected = collectReverseClosure(editedPackages, buildReverseDependencyMap(graph));
-  const workerBundleClosure = collectForwardClosure(workerBundleRootPackages, graph, () => true);
+  // Only the roots run their own tests. Their test helpers still need normal and build inputs.
+  const workerBundleClosure = collectForwardClosure(
+    workerBundleRootPackages,
+    graph,
+    (kind, parent) => productionEdge(kind) || workerBundleRootPackages.includes(parent),
+  );
   const workerTriggers: WorkerTrigger[] = [];
   if (classified.workerToolingTouched) workerTriggers.push("worker_tooling");
   if ([...editedPackages].some((name) => workerBundleClosure.has(name))) {

@@ -76,7 +76,7 @@ enum ThreadCommand {
     Post(PostArguments),
     /// Create one thread in an area, with its first post; you become a participant.
     Create(CreateArguments),
-    /// Join one thread as a participant (who may post) or an observer.
+    /// Join one thread as a participant or an observer. Posting to an open thread joins it too.
     Join(JoinArguments),
 }
 

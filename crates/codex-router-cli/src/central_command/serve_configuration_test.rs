@@ -79,3 +79,84 @@ fn a_serve_root_is_private_and_exclusively_owned() {
     std::fs::set_permissions(&root, PermissionsExt::from_mode(0o750)).unwrap();
     assert!(lock_root(&root).is_err());
 }
+
+const KEK_DOCUMENT: &str = r#"[{"kek_id":"0195c1e0-0000-7000-8000-000000000001","generation":1,"key_b64url":"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU","role":"write"}]"#;
+
+/// A configuration that names one key file in its own private folder.
+fn configuration_with_key_file(
+    directory: &std::path::Path,
+    document: &str,
+    mode: u32,
+) -> std::path::PathBuf {
+    let keys = directory.join("keys");
+    std::fs::create_dir(&keys).unwrap();
+    std::fs::set_permissions(&keys, PermissionsExt::from_mode(0o700)).unwrap();
+    let key_file = keys.join("kek.json");
+    std::fs::write(&key_file, document).unwrap();
+    std::fs::set_permissions(&key_file, PermissionsExt::from_mode(mode)).unwrap();
+    let path = directory.join("central.jsonc");
+    let text = CONFIG
+        .replace(
+            "/tmp/central-fixture",
+            directory.join("central").to_str().unwrap(),
+        )
+        .replace(
+            "\"signIn\":",
+            &format!("\"ticketSigningKekFile\": {key_file:?}, \"signIn\":"),
+        );
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn the_ticket_signing_key_file_is_optional_and_read_when_named() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("central.jsonc");
+    std::fs::write(&path, CONFIG).unwrap();
+    let without = ServeConfiguration::read(&path).unwrap();
+    assert!(without.ticket_keys().unwrap().is_none());
+
+    let path = configuration_with_key_file(directory.path(), KEK_DOCUMENT, 0o600);
+    let with = ServeConfiguration::read(&path).unwrap();
+    assert_eq!(with.ticket_keys().unwrap().unwrap().write_generation(), 1);
+}
+
+#[tokio::test]
+async fn central_serve_does_not_start_on_a_key_file_it_cannot_trust() {
+    use crate::central_command::{
+        CentralCommand, CentralCommandError, arguments::ServeArguments, run_central_command,
+    };
+    use collaboration_central_tokio::KekFileError;
+
+    for (document, mode, expected) in [
+        (KEK_DOCUMENT, 0o644, "0600"),
+        ("[]", 0o600, "at least one entry"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = configuration_with_key_file(directory.path(), document, mode);
+        let mut stdout = Vec::new();
+
+        let refusal = run_central_command(
+            CentralCommand::Serve(ServeArguments { config }),
+            false,
+            &mut stdout,
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+
+        let CentralCommandError::TicketSigningKey(
+            error @ (KekFileError::UnsafeFile(_) | KekFileError::InvalidDocument { .. }),
+        ) = refusal
+        else {
+            panic!("expected the key file's refusal, got {refusal:?}");
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(!error.to_string().contains("VVVV"), "the key is not shown");
+        assert!(stdout.is_empty(), "it never said that it listens");
+        assert!(
+            !directory.path().join("central").exists(),
+            "nothing was opened"
+        );
+    }
+}

@@ -275,18 +275,33 @@ pub(crate) async fn mail_call(
         }),
     )
     .await?;
-    let LinkFrame::Data(DataFrame::Reply {
-        correlation_id,
-        result,
-    }) = receive_frame(socket).await?
-    else {
-        return Err("expected the sender's mail reply".into());
+    let (correlation_id, result) = loop {
+        match receive_frame(socket).await? {
+            LinkFrame::Data(DataFrame::Reply {
+                correlation_id,
+                result,
+            }) => break (correlation_id, result),
+            // Earlier sends may owe this sender their still-waiting notice meanwhile.
+            // A link that names no vocabulary hears it in the older word.
+            LinkFrame::Data(DataFrame::Deliver { message, .. })
+                if is_delivery_outcome(&message) => {}
+            other => return Err(format!("expected the sender's mail reply, got {other:?}").into()),
+        }
     };
     assert_eq!(correlation_id, correlation);
     let ReplyPayload::Mail(reply) = *result else {
         return Err("expected a Central mail reply".into());
     };
     Ok(reply)
+}
+
+fn is_delivery_outcome(message: &central_link_protocol::DeliveryMessage) -> bool {
+    use workspace_model::central_mail::MessageBody;
+    matches!(
+        message,
+        central_link_protocol::DeliveryMessage::System(record)
+            if matches!(record.body, MessageBody::DeliveryOutcome { .. })
+    )
 }
 
 pub async fn assert_welcome(socket: &mut WebSocket) -> Result<()> {
@@ -509,6 +524,7 @@ pub fn retained_answer_read(request: &workspace_ids::RequestId) -> central_stora
     }
 }
 
+/// Fill every claim with sends whose window ends fifteen minutes after `now`.
 pub async fn fill_early_mail_claims(
     target: &mut WebSocket,
     source: &mut WebSocket,
@@ -517,9 +533,10 @@ pub async fn fill_early_mail_claims(
     recipient: &workspace_ids::SessionRef,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
+    let sent_at = now - chrono::TimeDelta::days(7) + chrono::TimeDelta::minutes(15);
     for index in 0..u32::try_from(central_link_protocol::SOCKET_DIRECT_MAIL_LIMIT)? {
         let offered =
-            queue_direct_mail(source, sender, proof, recipient, 0x33000 + index, now).await?;
+            queue_direct_mail(source, sender, proof, recipient, 0x33000 + index, sent_at).await?;
         let actual = offered_message(target).await?;
         if actual != offered {
             return Err(format!("expected claimed message {offered}, observed {actual}").into());

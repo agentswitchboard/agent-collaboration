@@ -282,7 +282,12 @@ async fn connect_native(
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept native caller");
-        serve_router_session_app_server_connection(stream, context)
+        collaboration_runtime::serve_router_session_app_server_connection_with_policy(
+            stream,
+            context,
+            crate::collaboration_runtime::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(),
+            Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new()),
+        )
             .await
             .expect("serve native caller");
     });

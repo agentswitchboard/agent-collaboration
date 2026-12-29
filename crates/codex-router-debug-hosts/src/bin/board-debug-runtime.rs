@@ -68,7 +68,28 @@ async fn run_board_runtime() -> Result<(), Box<dyn Error>> {
         peer_registry_directory: Some(directory.join("absent-peer-registry")),
         remote_control_server_name: None,
     };
-    let mut runtime = CollaborationRuntime::start(inputs).await?;
+    let own_program_policy = {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        {
+            let mut pins = Vec::new();
+            if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            ) {
+                pins.push(self_pin);
+            }
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+        }
+        #[cfg(not(all(target_os = "macos", debug_assertions)))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    };
+    let mut runtime = CollaborationRuntime::start_with_external_providers_and_policy(
+        inputs,
+        Vec::new(),
+        own_program_policy,
+    )
+    .await?;
     let manifest: ServiceManifest =
         serde_json::from_slice(&std::fs::read(directory.join("service.json"))?)?;
     let mut shutdown_signals = match shutdown_signals::ShutdownSignals::register_handlers() {

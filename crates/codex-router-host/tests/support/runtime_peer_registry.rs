@@ -146,6 +146,7 @@ fn host_config(root: &Path, router: std::net::SocketAddr) -> HostConfig {
         deadlines: HostDeadlines::production(),
     })
     .with_collaboration_directory(root.join("api"), root.join("codex-home"))
+    .with_own_program_policy(crate::operator_client::test_own_program_policy())
 }
 
 struct PeerObserver {

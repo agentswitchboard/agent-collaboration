@@ -8,6 +8,7 @@
 mod acp_busy_host;
 mod antigravity_mcp;
 mod antigravity_placements;
+mod own_turn_placements;
 mod queued_placements;
 mod steering_placements;
 

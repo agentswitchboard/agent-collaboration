@@ -1,8 +1,8 @@
 //! DEL-04. Run the same journey on MCP alone and with the compiled CLI as first writer.
 use collaboration_client::{
     central_tool_port::{
-        ChangeEvent, ItemRef, ItemView, LinkRefusal, MessageWriteRefusal, RefusalReason,
-        ReplyPayload, RequestStatus, WorkspaceAnswer, WorkspaceResult,
+        ChangeEvent, ItemRef, ItemView, LinkRefusal, RefusalReason, ReplyPayload, RequestStatus,
+        WorkspaceAnswer, WorkspaceResult,
     },
     switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult},
 };
@@ -70,7 +70,7 @@ impl Board {
         mcp_workspace_call(&self.stack, caller, tool, params, false).await
     }
 
-    async fn post(&mut self, index: u8, thread: &str, body: &str, member: bool) -> u64 {
+    async fn post(&mut self, index: u8, thread: &str, body: &str) -> u64 {
         let args = ["thread", "post", thread, "--body", body];
         let params = json!({"threadId":thread,"body":body});
         let sent = self
@@ -85,28 +85,13 @@ impl Board {
         };
         assert_eq!(request_id, request(self.case, index));
         let mark = SyncTime::from_unix_millis(flush_at.timestamp_millis());
-        if member {
-            assert_eq!(
-                self.stack.flush_until_answered(mark).await.answered.len(),
-                1
-            );
-        } else {
-            assert!(self.stack.flush_at(mark).await.issues.is_empty());
-        }
+        assert_eq!(
+            self.stack.flush_until_answered(mark).await.answered.len(),
+            1
+        );
         let args = ["request", "status", request_id.as_str()];
         let params = json!({"requestId":request_id});
         let result = self.read(NEIGHBOUR, &args, "request_status", params).await;
-        if !member {
-            assert_eq!(
-                status(&result),
-                &RequestStatus::Refused {
-                    reason: MessageWriteRefusal::CentralWorkspace(RefusalReason::NotMember {
-                        thread_id: thread.parse().unwrap()
-                    })
-                }
-            );
-            return 0;
-        }
         let RequestStatus::Answered {
             reply: ReplyPayload::Workspace(reply),
         } = status(&result)
@@ -191,7 +176,6 @@ async fn journey(case: u8) {
     let threads =
         assert_mirrored_write_parity(&board.stack, [first, second], ("created", "thread")).await;
     let [a, b] = &threads;
-    board.post(12, a, "Too early", false).await;
     let join = |thread: &str| json!({"threadId":thread,"role":"participant"});
     let first = board
         .first(
@@ -207,8 +191,8 @@ async fn journey(case: u8) {
         assert_mirrored_write_parity(&board.stack, [first, second], ("updated", "thread")).await,
         threads
     );
-    let p1 = board.post(15, a, BODY, true).await;
-    let p2 = board.post(16, b, BODY, true).await;
+    let p1 = board.post(15, a, BODY).await;
+    let p2 = board.post(16, b, BODY).await;
     for thread in &threads {
         let args = ["thread", "show", thread];
         let params = json!({"threadId":thread});
@@ -285,7 +269,7 @@ async fn check_inbox(board: &mut Board, a: &str, b: &str, p1: u64, p2: u64) {
     );
     board.inbox(Some(b), &[], p2).await;
     board.inbox(None, &[], 0).await;
-    let newer = board.post(21, a, "Newer", true).await;
+    let newer = board.post(21, a, "Newer").await;
     assert!(newer > p2);
     let latest = [(newer, posted)];
     board.inbox(Some(a), &latest, p1).await;

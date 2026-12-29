@@ -52,6 +52,15 @@ against real SQLite files:
   stalled. A save that only waited in the queue is not stalled once its own
   force begins: a stall is measured from when the force began.
 
+- `damaged_rows`: one damaged stored row costs its own session one save or its
+  next turn. In a group that waits together the failing save leaves nothing
+  behind, its header and registration included, and the others are saved once.
+  A session whose waiting prompts a start could not pause starts no turn until
+  the next start, whatever it saves meanwhile. A busy or full file still holds
+  everyone, also beside a bad row.
+- `damaged_groups_property`: drawn mixes of good and failing requests, with a
+  reach count for each kind.
+
 `hub_stand` is the shared fixture for the hub checks.
 
 `v34_live_drafts` drives live message and tool output through two manual-clock

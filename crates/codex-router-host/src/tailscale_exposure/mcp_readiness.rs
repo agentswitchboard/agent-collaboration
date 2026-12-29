@@ -1,6 +1,6 @@
 //! Read-only health of the bound loopback MCP under its private proxy authority.
 
-use collaboration_mcp::ProxyAuthority;
+use collaboration_mcp::{ProxyAuthority, READINESS_PROOF_HEADER, ReadinessProof};
 use collaboration_protocol::{EndpointInventory, UuidIdentity};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
@@ -48,6 +48,7 @@ struct EndpointAnswer {
 pub(super) async fn verify(
     backend: SocketAddr,
     proxy_authority: &ProxyAuthority,
+    readiness_proof: &ReadinessProof,
     service_id: &UuidIdentity,
     service_epoch: &UuidIdentity,
 ) -> io::Result<()> {
@@ -67,6 +68,11 @@ pub(super) async fn verify(
     headers.insert(
         reqwest::header::HOST,
         reqwest::header::HeaderValue::from_str(&proxy_authority.authority())
+            .map_err(io::Error::other)?,
+    );
+    headers.insert(
+        reqwest::header::HeaderName::from_static(READINESS_PROOF_HEADER),
+        reqwest::header::HeaderValue::from_str(readiness_proof.header_value())
             .map_err(io::Error::other)?,
     );
     tokio::time::timeout(Duration::from_secs(75), async {

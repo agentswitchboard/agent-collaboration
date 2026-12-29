@@ -83,6 +83,11 @@ pub trait OutboxStorage: Send {
         caller: &'call Caller,
         request: &'call RequestId,
     ) -> OutboxFuture<'call, Option<StoredSenderOutcome>>;
+    fn should_notify_sender<'call>(
+        &'call mut self,
+        caller: &'call Caller,
+        request: &'call RequestId,
+    ) -> OutboxFuture<'call, bool>;
     /// Operator read of the durable claims custody must reconcile.
     fn sent_without_answer(&mut self) -> OutboxFuture<'_, StoreScan<Vec<UnansweredOutboxClaim>>>;
     #[cfg(test)]
@@ -274,6 +279,17 @@ impl OutboxStorage for MachineLocalOutbox {
         Box::pin(async move {
             MacOutbox::new(&mut *self.store.lock().await)
                 .sender_outcome(caller, request)
+                .await
+        })
+    }
+    fn should_notify_sender<'call>(
+        &'call mut self,
+        caller: &'call Caller,
+        request: &'call RequestId,
+    ) -> OutboxFuture<'call, bool> {
+        Box::pin(async move {
+            MacOutbox::new(&mut *self.store.lock().await)
+                .should_notify_sender(caller, request)
                 .await
         })
     }

@@ -4,6 +4,7 @@
 //! real `TokioWorkspaceHost` Central + real DEL-13 WS link + real `ProviderSessionRegistration`
 //! + real `switchboard-approval-custody` + real `acp-client-runtime` with scripted ACP agent.
 
+mod codex_approval;
 #[path = "joined_approval_stack/fixture.rs"]
 mod fixture;
 #[path = "joined_approval_stack/form_rules_cases.rs"]

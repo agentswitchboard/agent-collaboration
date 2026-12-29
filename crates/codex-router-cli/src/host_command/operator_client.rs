@@ -185,31 +185,39 @@ async fn connect_operator_socket(socket: &Path) -> Result<UnixStream, OperatorCl
         })
 }
 
-async fn exchange_operator_frames(
-    mut stream: UnixStream,
-    request: OperatorRequest,
-    mut on_frame: impl FnMut(&OperatorFrame),
-) -> Result<Vec<OperatorFrame>, OperatorClientError> {
-    let request_bytes = encode_operator_request(&request)?;
-    stream
-        .write_all(&request_bytes)
-        .await
-        .map_err(OperatorClientError::Write)?;
-    stream
-        .shutdown()
-        .await
-        .map_err(OperatorClientError::Write)?;
+pub(super) async fn send_operator_request_bytes(
+    stream: &mut UnixStream,
+    request: &OperatorRequest,
+) -> Result<Option<std::io::Error>, OperatorProtocolError> {
+    let request_bytes = encode_operator_request(request)?;
+    let write_error = match stream.write_all(&request_bytes).await {
+        Ok(()) => stream.shutdown().await.err(),
+        Err(error) => Some(error),
+    };
+    Ok(write_error)
+}
 
+pub(super) async fn read_operator_frames(
+    stream: &mut UnixStream,
+    write_error: Option<std::io::Error>,
+    stop_on_terminal: bool,
+    mut on_frame: impl FnMut(&OperatorFrame),
+) -> Result<(Vec<OperatorFrame>, bool), OperatorClientError> {
     let mut frames = Vec::new();
     let mut terminal_seen = false;
     let mut response_bytes = 0usize;
     let mut reader = BufReader::new(stream);
     loop {
         let mut response_line = Vec::new();
-        let read = reader
-            .read_until(b'\n', &mut response_line)
-            .await
-            .map_err(OperatorClientError::Read)?;
+        let read = match reader.read_until(b'\n', &mut response_line).await {
+            Ok(read) => read,
+            Err(read_error) => {
+                if let Some(error) = write_error {
+                    return Err(OperatorClientError::Write(error));
+                }
+                return Err(OperatorClientError::Read(read_error));
+            }
+        };
         if read == 0 {
             break;
         }
@@ -225,20 +233,46 @@ async fn exchange_operator_frames(
         if terminal_seen {
             return Err(OperatorClientError::FramesAfterTerminal);
         }
-        let frame = decode_operator_frame(&response_line)?;
+        let frame = match decode_operator_frame(&response_line) {
+            Ok(frame) => frame,
+            Err(protocol_error) => {
+                if let Some(error) = write_error {
+                    return Err(OperatorClientError::Write(error));
+                }
+                return Err(OperatorClientError::Protocol(protocol_error));
+            }
+        };
         terminal_seen = matches!(frame, OperatorFrame::Terminal(_));
         on_frame(&frame);
         frames.push(frame);
+        if terminal_seen && stop_on_terminal {
+            break;
+        }
     }
-    if replacement_started_without_terminal(&frames)
+    if terminal_seen {
+        return Ok((frames, true));
+    }
+    if let Some(error) = write_error {
+        return Err(OperatorClientError::Write(error));
+    }
+    Ok((frames, false))
+}
+
+async fn exchange_operator_frames(
+    mut stream: UnixStream,
+    request: OperatorRequest,
+    on_frame: impl FnMut(&OperatorFrame),
+) -> Result<Vec<OperatorFrame>, OperatorClientError> {
+    let write_error = send_operator_request_bytes(&mut stream, &request).await?;
+    let (frames, terminal_seen) =
+        read_operator_frames(&mut stream, write_error, false, on_frame).await?;
+    if terminal_seen
+        || replacement_started_without_terminal(&frames)
         || updated_app_server_started_without_terminal(&request, &frames)
     {
         return Ok(frames);
     }
-    if !terminal_seen {
-        return Err(OperatorClientError::MissingTerminal);
-    }
-    Ok(frames)
+    Err(OperatorClientError::MissingTerminal)
 }
 
 #[cfg(test)]

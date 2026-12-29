@@ -458,7 +458,10 @@ impl LifecycleHost {
     pub(super) async fn until_router_queued(&self, operation_id: &OperationId) {
         loop {
             if let Ok(snapshot) = self.show(operation_id).await
-                && snapshot.queue_state == Some(ConversationOperationQueueState::RouterQueued)
+                && matches!(
+                    snapshot.queue_state,
+                    Some(ConversationOperationQueueState::RouterQueued { .. })
+                )
             {
                 return;
             }

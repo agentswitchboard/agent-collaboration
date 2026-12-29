@@ -1,7 +1,7 @@
 //! Per-ACP-connection session bindings and prompt actors; native state stays in Codex.
 use crate::{
-    AcpOutputSender, AcpSchemaCatalog, AcpSessionBinding, PromptCommand, PromptTaskInputs,
-    run_prompt_task, translate_prompt_content,
+    AcpOutputSender, AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnObserver, PromptCommand,
+    PromptTaskInputs, run_prompt_task_with_observer, translate_prompt_content,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
@@ -22,6 +22,10 @@ pub enum HeldBindingCheckout {
 
 /// Host-owned bindings survive an ACP frontend connection until the first turn starts.
 pub trait UnmaterializedBindingStore: Send + Sync {
+    fn codex_approvals(&self) -> Option<crate::CodexApprovals> {
+        None
+    }
+
     fn session_presence(&self) -> Option<crate::CodexSessionPresence> {
         None
     }
@@ -56,6 +60,7 @@ pub struct AcpSessionRegistry {
     output: AcpOutputSender,
     retired: CancellationToken,
     holder: Arc<dyn UnmaterializedBindingStore>,
+    turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
 }
 impl AcpSessionRegistry {
     #[must_use]
@@ -71,7 +76,17 @@ impl AcpSessionRegistry {
             output,
             retired,
             holder,
+            turn_observer: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_turn_observer(
+        mut self,
+        turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
+    ) -> Self {
+        self.turn_observer = turn_observer;
+        self
     }
     pub fn insert(
         &mut self,
@@ -117,22 +132,27 @@ impl AcpSessionRegistry {
             SessionSlot::Detached => return Err(SessionRegistryError::NotLoaded),
             SessionSlot::Ready(_) => {}
         }
-        let SessionSlot::Ready(session) = std::mem::replace(slot, SessionSlot::Detached) else {
+        let SessionSlot::Ready(mut session) = std::mem::replace(slot, SessionSlot::Detached) else {
             return Err(SessionRegistryError::NotLoaded);
         };
+        session.approvals = self.holder.codex_approvals();
         let (sender, commands) = mpsc::channel(64);
         *slot = SessionSlot::Busy(sender);
         let output = self.output.clone();
         let retired = self.retired.clone();
+        let turn_observer = self.turn_observer.clone();
         let prompt_task = async move {
-            let binding = run_prompt_task(PromptTaskInputs {
-                session: *session,
-                request_id,
-                params,
-                commands,
-                output,
-                retired,
-            })
+            let binding = run_prompt_task_with_observer(
+                PromptTaskInputs {
+                    session: *session,
+                    request_id,
+                    params,
+                    commands,
+                    output,
+                    retired,
+                },
+                turn_observer,
+            )
             .await;
             (id, binding)
         };

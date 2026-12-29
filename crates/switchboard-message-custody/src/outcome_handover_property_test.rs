@@ -51,16 +51,18 @@ enum Settled {
     CentralRefused,
     EndedNotSent,
     EndedNotConfirmed,
+    StillWaiting,
     DeliveryNotConfirmed,
     DeliveredSeenNotConfirmed,
     DeliveryRefused,
 }
 
-const SETTLED: [Settled; 7] = [
+const SETTLED: [Settled; 8] = [
     Settled::Accepted,
     Settled::CentralRefused,
     Settled::EndedNotSent,
     Settled::EndedNotConfirmed,
+    Settled::StillWaiting,
     Settled::DeliveryNotConfirmed,
     Settled::DeliveredSeenNotConfirmed,
     Settled::DeliveryRefused,
@@ -86,11 +88,12 @@ const ANSWERS: [Answer; 6] = [
     Answer::ProvenNotWritten,
 ];
 
-const REACH: [&str; 15] = [
+const REACH: [&str; 16] = [
     "accepted offered",
     "central refusal offered",
     "ended not sent offered",
     "ended not confirmed offered",
+    "still waiting offered",
     "delivery not confirmed offered",
     "delivered seen not confirmed offered",
     "delivery refused offered",
@@ -147,13 +150,16 @@ fn settled_report(caller: &SessionRef, write: u8, settled: Settled) -> FlushRepo
     let answer = |reply| FlushedWriteAnswer {
         request: request(write),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply,
+        notify_sender: true,
     };
     let ended = |reason| EndedWrite {
         caller: Caller::Session(caller.clone()),
         request_id: request(write),
         target: OutboxWriteTarget::Session { to: session(9) },
         reason,
+        notify_sender: true,
     };
     let delivery = |outcome| AppliedSenderNotice {
         caller: Caller::Session(caller.clone()),
@@ -164,6 +170,7 @@ fn settled_report(caller: &SessionRef, write: u8, settled: Settled) -> FlushRepo
             outcome,
             reported_at: chrono::DateTime::from_timestamp_millis(1_893_456_000_000).unwrap(),
         },
+        notify_sender: true,
     };
     let mut report = FlushReport::default();
     match settled {
@@ -189,6 +196,14 @@ fn settled_report(caller: &SessionRef, write: u8, settled: Settled) -> FlushRepo
         Settled::EndedNotConfirmed => report
             .ended
             .push(ended(OutboxCancellation::NotConfirmedWithin15Minutes)),
+        Settled::StillWaiting => {
+            report
+                .sender_notices
+                .push(delivery(MessageOutcome::StillWaiting {
+                    arrived_at: None,
+                    cutoff: "2030-01-08T00:00:10Z".parse().unwrap(),
+                }));
+        }
         Settled::DeliveryNotConfirmed => report
             .sender_notices
             .push(delivery(MessageOutcome::DeliveryNotConfirmed)),
@@ -224,6 +239,7 @@ enum Line {
     CentralRefused,
     EndedNotSent,
     EndedNotConfirmed,
+    StillWaiting,
     DeliveryNotConfirmed,
     DeliveredSeenNotConfirmed,
     DeliveryRefused,
@@ -235,7 +251,8 @@ impl Line {
         match self {
             Self::CentralRefused => 0,
             Self::EndedNotSent | Self::EndedNotConfirmed => 1,
-            Self::DeliveryNotConfirmed
+            Self::StillWaiting
+            | Self::DeliveryNotConfirmed
             | Self::DeliveredSeenNotConfirmed
             | Self::DeliveryRefused => 2,
         }
@@ -252,6 +269,7 @@ impl Owed {
             Settled::CentralRefused => Line::CentralRefused,
             Settled::EndedNotSent => Line::EndedNotSent,
             Settled::EndedNotConfirmed => Line::EndedNotConfirmed,
+            Settled::StillWaiting => Line::StillWaiting,
             Settled::DeliveryNotConfirmed => Line::DeliveryNotConfirmed,
             Settled::DeliveredSeenNotConfirmed => Line::DeliveredSeenNotConfirmed,
             Settled::DeliveryRefused => Line::DeliveryRefused,
@@ -275,6 +293,9 @@ impl Owed {
                 Line::EndedNotConfirmed => {
                     format!("ended {request}: not confirmed, may have been delivered")
                 }
+                Line::StillWaiting => format!(
+                    "delivery {request}: still waiting (trying until 2030-01-08 00:00 UTC); its Mac is away"
+                ),
                 Line::DeliveryNotConfirmed => {
                     format!("delivery {request}: not delivered, cancelled")
                 }
@@ -301,6 +322,7 @@ impl Owed {
                 Line::CentralRefused => "central refusal offered",
                 Line::EndedNotSent => "ended not sent offered",
                 Line::EndedNotConfirmed => "ended not confirmed offered",
+                Line::StillWaiting => "still waiting offered",
                 Line::DeliveryNotConfirmed => "delivery not confirmed offered",
                 Line::DeliveredSeenNotConfirmed => "delivered seen not confirmed offered",
                 Line::DeliveryRefused => "delivery refused offered",

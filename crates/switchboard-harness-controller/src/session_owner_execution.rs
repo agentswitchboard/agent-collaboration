@@ -21,9 +21,9 @@ use provider_session_machines::{
         AuthorizedWork, CancelDrainStart, CancelDrainWait, CancelReservationRefusal,
         DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent, OwnerInput,
         PreparationStage, PublicationBatch, PublicationFact, RefusedWorkMove, ReplyAdmission,
-        ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionWireRequest,
-        SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin, TakeBackRefusal,
-        TurnDispatchMark, TurnMembership, WorkOfferRefusal,
+        ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionStoreRequest,
+        SessionWireRequest, SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin,
+        TakeBackRefusal, TurnDispatchMark, TurnMembership, WorkOfferRefusal,
     },
     session_setting_machine::SettingValueId,
 };
@@ -157,20 +157,7 @@ impl SessionOwnerExecution {
             AuthorizedWork::Prompt(input) => {
                 // The session log decides whether a new turn may start (R48, D41); a refused
                 // Prompt never reaches the harness. Steers, settings and stops are not asked.
-                use provider_session_machines::session_owner::PromptRecordingHold;
-                use switchboard_session_events::{NewTurnAdmission, RecordingBehindReason};
-                if let NewTurnAdmission::RefusedWhileBehind(reason) =
-                    self.publisher.new_turn_admission()
-                {
-                    let reason = match reason {
-                        RecordingBehindReason::Recovering => PromptRecordingHold::StartupRecovery,
-                        RecordingBehindReason::Overdue => PromptRecordingHold::OverdueRecords,
-                        RecordingBehindReason::Busy => PromptRecordingHold::FileBusy,
-                        RecordingBehindReason::Stalled => PromptRecordingHold::SaveStalled,
-                        RecordingBehindReason::Full => PromptRecordingHold::StorageFull,
-                        RecordingBehindReason::Damaged => PromptRecordingHold::FileDamaged,
-                        RecordingBehindReason::Unavailable => PromptRecordingHold::FileUnavailable,
-                    };
+                if let Some(reason) = self.publisher.recording_wait() {
                     return Ok(Some(OwnerEvent::PromptRecordingBlocked {
                         authorization,
                         reason,
@@ -337,6 +324,21 @@ impl SessionOwnerPorts for SessionOwnerExecution {
             OwnerEffect::Store(request) => {
                 #[cfg(any(test, feature = "test-support"))]
                 self.preparation_fixture.before_store_offer(&request);
+                // A queued prompt is not marked while it could not be sent (D41).
+                if let SessionStoreRequest::MarkQueuedDispatch(input) = &request
+                    && let Some(wait) = self.publisher.recording_wait()
+                {
+                    return self
+                        .storage
+                        .park_for_recording(
+                            owner,
+                            input.clone(),
+                            wait,
+                            self.publisher.until_recording_current(),
+                            completions,
+                        )
+                        .map(Some);
+                }
                 self.storage.execute(owner, request, completions)
             }
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {

@@ -340,6 +340,23 @@ fn only_debug_hosts_can_opt_into_these_fixture_edges() {
                 .package_features
                 .insert(super::LOCAL_CENTRAL.into(), activation.clone());
             assert_eq!(check(&metadata).is_ok(), owner == super::DEBUG_HOSTS);
+            metadata.packages[0]
+                .package_features
+                .insert(super::PREVIEW_HOST.into(), activation.clone());
+            assert_eq!(check(&metadata).is_ok(), owner == super::DEBUG_HOSTS);
+            for route in [
+                super::LOCAL_CENTRAL.to_owned(),
+                super::PREVIEW_HOST.to_owned(),
+                target.to_owned(),
+                format!("{target}/test-support"),
+                format!("{target}?/test-support"),
+            ] {
+                metadata.packages[0]
+                    .package_features
+                    .insert("alias".into(), vec![route]);
+                assert!(check(&metadata).is_err());
+                metadata.packages[0].package_features.remove("alias");
+            }
             for feature in ["default", "signin-test-support", "runtime-test-support"] {
                 metadata.packages[0]
                     .package_features

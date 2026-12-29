@@ -218,7 +218,8 @@ pub(in super::super) fn run_new_prompt(args: PromptArguments) -> i32 {
             create,
             prompt_operation_id: provider.then_some(prompt_operation_id),
             message,
-            prompt_effort: args.effort,
+            // A hosted program takes its effort from the create; only a Codex prompt has its own.
+            prompt_effort: args.effort.filter(|_| !provider),
         };
         let access = match crate::caller_token::caller_access(&directory) {
             Ok(access) => access,

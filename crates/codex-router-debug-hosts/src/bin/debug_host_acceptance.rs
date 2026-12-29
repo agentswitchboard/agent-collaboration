@@ -326,6 +326,7 @@ async fn probe(
             second: &second,
             cwd: &cwd,
             directory: &directory,
+            router_cli,
         },
     )
     .await?;

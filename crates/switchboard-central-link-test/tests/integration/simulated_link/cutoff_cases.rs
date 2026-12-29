@@ -48,6 +48,7 @@ fn an_untouched_first_batch_at_the_write_cutoff_ends_not_sent() {
                 },
             },
             flush_at_ms: mark.unix_millis(),
+            notify_sender: true,
         };
         assert_eq!(
             MacOutbox::new(&mut store)
@@ -145,6 +146,7 @@ fn held_second_reply_crosses_cutoff_without_changing_how_either_answer_is_read()
                     },
                 },
                 flush_at_ms: mark.unix_millis(),
+                notify_sender: true,
             };
             assert_eq!(
                 outgoing.insert(&write, created_at_ms).await.unwrap(),

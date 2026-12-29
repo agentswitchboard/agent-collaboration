@@ -2,6 +2,7 @@
 
 use crate::WorkspaceRuntime;
 use crate::workspace_request_reply::{reply, store_result};
+use crate::workspace_thread_post_join::ThreadPostJoin;
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
 use central_link_protocol::ReplyPayload;
 use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
@@ -224,13 +225,22 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         .reached(workspace, fleet_runtime::PausePoint::AfterReads)
         .await;
     let resolved = runtime.resolve_command(&request.operation, &actor).await?;
-    let decision = match &resolved {
-        Ok(command) => crate::workspace_rule_inputs::run_rule(&context, command, &rows),
-        Err(refusal) => Err(refusal.clone()),
+    let (decision, changes) = match &resolved {
+        Ok(command) => {
+            match ThreadPostJoin::needed_by(&runtime.execution, &context, command, &rows)? {
+                Some(join) => (join.plan(&context, command, &rows), ThreadPostJoin::CHANGES),
+                None => (
+                    crate::workspace_rule_inputs::run_rule(&context, command, &rows),
+                    1,
+                ),
+            }
+        }
+        Err(refusal) => (Err(refusal.clone()), 0),
     };
     let (mut batch, answer) = match decision {
         Ok(plan) => {
-            let position = m::ChangePosition::try_from(rows.high_water.get() + 1)
+            // The answer names the last change this batch writes.
+            let position = m::ChangePosition::try_from(rows.high_water.get() + changes)
                 .map_err(|_| corrupt("position"))?;
             let answer = match plan.answer {
                 m::RuleAnswer::Created { item } => m::WorkspaceAnswer::Created { item, position },

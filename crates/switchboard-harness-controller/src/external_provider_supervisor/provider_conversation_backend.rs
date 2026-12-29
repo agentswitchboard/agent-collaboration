@@ -359,20 +359,21 @@ impl ExternalProviderSupervisor {
                         .as_ref()
                         .and_then(|target| self.owner_session_snapshot(target))
                         .and_then(|owner| {
-                            owner.queue.into_iter().find(|entry| {
+                            let recording = owner.recording_wait_of(operation?);
+                            let mut line = owner.queue.into_iter();
+                            line.find(|entry| {
                                 !entry.started && Some(entry.input.operation) == operation
                             })
+                            .map(|entry| (entry.input, recording))
                         });
                     if let Some(prompt) = before_owner {
-                        snapshot.queue_state = Some(
-                            collaboration_protocol::ConversationOperationQueueState::RouterQueued,
-                        );
+                        snapshot.queue_state =
+                            Some(collaboration_protocol::ConversationOperationQueueState::QUEUED);
                         snapshot.input_id = Some(prompt.input_id.clone());
-                    } else if let Some(queued) = owner_queue {
-                        snapshot.queue_state = Some(
-                            collaboration_protocol::ConversationOperationQueueState::RouterQueued,
-                        );
-                        snapshot.input_id = Some(queued.input.input);
+                    } else if let Some((input, recording)) = owner_queue {
+                        snapshot.queue_state =
+                            Some(super::recording_wait_notice::queued(recording));
+                        snapshot.input_id = Some(input.input);
                     } else if let Some(queued) = self
                         .inner
                         .queued_operations
@@ -426,6 +427,7 @@ impl ExternalProviderSupervisor {
                 let deadline = clock
                     .monotonic_now()
                     .after(Duration::from_secs(timeout_seconds.into()));
+                let mut waits_since = None;
                 loop {
                     let changed = live.changed.notified();
                     if let Some(result) = live.result.lock().await.clone() {
@@ -440,10 +442,17 @@ impl ExternalProviderSupervisor {
                             output: ConversationOperationWaitOutput::Available { settlement },
                         });
                     }
-                    if router_clock::timeout_at(clock, deadline, changed)
-                        .await
-                        .is_err()
-                    {
+                    let still_waiting = tokio::select! {
+                        changed = router_clock::timeout_at(clock, deadline, changed) => {
+                            changed.is_err()
+                        }
+                        () = self.recording_wait_worth_telling(
+                            &operation_id,
+                            &live,
+                            &mut waits_since,
+                        ) => true,
+                    };
+                    if still_waiting {
                         // Through show, so a queued prompt says so (D1 R12).
                         let operation = self
                             .show(ConversationOperationShowRequest {

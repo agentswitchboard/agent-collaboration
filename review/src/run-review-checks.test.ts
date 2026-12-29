@@ -1,5 +1,9 @@
-// Keyless: every test here stays on static evidence or mechanical decision steps, so no
-// model request is made.
+// Judged requests use only a loopback server and a synthetic credential.
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { json } from "node:stream/consumers";
+import type { ReviewRunOutcome } from "./review-report.ts";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { describe, test } from "node:test";
@@ -47,6 +51,8 @@ describe("review configuration", () => {
 
     const admission = await check(configuration);
 
+    assert.equal(configuration.configuration.decision_model.model, "typesafe/jev-1.14");
+    assert.notEqual(configuration.configuration.decision_model.model, "jev-latest");
     assert.equal(admission.kind, "valid");
     if (admission.kind !== "valid") return;
     assert.equal(admission.summary.active_rule_count, 4);
@@ -115,6 +121,124 @@ describe("mechanical route", () => {
       piecesEvaluated: 1,
       modelRequests: 0,
     });
+  });
+});
+
+const hostFixture = "crates/codex-router-host/src/service_wiring.rs";
+const pinnedModel = "typesafe/jev-1.14";
+
+async function runLocalJudgment(retired: boolean): Promise<ReviewRunOutcome> {
+  const loaded = await loadConfigurationWithOneRequestBudget();
+  const model = retired ? "retired-model-control" : loaded.configuration.decision_model.model;
+  const received: unknown[] = [];
+  const server = createServer(async (request, response): Promise<void> => {
+    const body: unknown = await json(request);
+    const requested = body && typeof body === "object" && "model" in body ? body.model : undefined;
+    received.push(requested);
+    const allowed = requested === pinnedModel;
+    response.writeHead(allowed ? 200 : 404, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify(
+        allowed
+          ? {
+              model: "typesafe/jev-1.14-20261014",
+              answers: { other_work: { type: "noul", noul: 0.05 } },
+              usage: { input_tokens: 100, output_tokens: 10 },
+            }
+          : { error: { code: 404, message: "model-ignored-by-guardrail" } },
+      ),
+    );
+  });
+  const keys = ["OPENROUTER_API_KEY", "SUNSTACK_OPENROUTER_API_KEY"];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const endpoint = `http://127.0.0.1:${address.port}/v1/systemone`;
+    for (const key of keys) process.env[key] = "test-local-stub-key";
+    const outcome = await runLoadedReviewChecks({
+      configuration: {
+        ...loaded,
+        configuration: { ...loaded.configuration, decision_model: { model, endpoint } },
+      },
+      repositoryRoot: fixtureRoot,
+      absolutePaths: [resolve(fixtureRoot, hostFixture)],
+    });
+    assert.deepEqual(received, [model]);
+    return outcome;
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await server[Symbol.asyncDispose]();
+  }
+}
+
+describe("model endpoint outcomes (local stub)", () => {
+  test("the pinned model evaluates the Host fixture in one request", async (): Promise<void> => {
+    const outcome = await runLocalJudgment(false);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.report.piecesSelected, 1);
+    assert.equal(outcome.report.piecesEvaluated, 1);
+    assert.deepEqual(outcome.report.unchecked, []);
+    assert.equal(outcome.report.modelRequests, 1);
+  });
+
+  test("a blocked model leaves a provider failure and exits 1", async (): Promise<void> => {
+    const outcome = await runLocalJudgment(true);
+    assert.equal(outcome.kind, "incomplete");
+    assert.ok(outcome.gaps.includes("1 provider_failure"));
+    assert.equal(outcome.report.unchecked.length, 1);
+    assert.equal(outcome.report.unchecked[0]?.kind, "incomplete");
+    assert.equal(outcome.report.unchecked[0]?.reason, "provider_failure");
+
+    // Give the real command a clean one-file range without starting Git.
+    const hooks = registerHooks({
+      load(url, context, nextLoad) {
+        if (url !== new URL("./git-command.ts", import.meta.url).href)
+          return nextLoad(url, context);
+        return {
+          shortCircuit: true,
+          format: "module",
+          source: `
+            export function runGit(root, args) {
+              const stdout = args.includes("--show-toplevel") ? root :
+                args[0] === "diff" ? ${JSON.stringify(hostFixture)} :
+                args[0] === "rev-parse" ? args.at(-1) : "";
+              return { kind: "succeeded", stdout };
+            }
+            export function splitNulSeparated(value) { return value ? [value] : []; }
+          `,
+        };
+      },
+    });
+    try {
+      const { runReviewCommand, reviewExitCodes } = await import("./review-command.ts");
+      const errors: string[] = [];
+      const exit = await runReviewCommand({
+        workingDirectory: fixtureRoot,
+        commandArguments: ["--base", "base"],
+        runChecks: async (root, paths) => {
+          assert.equal(root, fixtureRoot);
+          assert.deepEqual(paths, [resolve(fixtureRoot, hostFixture)]);
+          return outcome;
+        },
+        output: {
+          line: () => {},
+          error: (message): void => {
+            errors.push(message);
+          },
+        },
+      });
+      assert.equal(exit, reviewExitCodes.notCompleted);
+      assert.equal(exit, 1);
+      assert.match(errors.join("\n"), /1 provider_failure/);
+    } finally {
+      hooks.deregister();
+    }
   });
 });
 

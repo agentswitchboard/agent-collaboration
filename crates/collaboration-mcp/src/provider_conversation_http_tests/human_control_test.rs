@@ -215,6 +215,43 @@ async fn human_composite_retains_created_target_when_prompt_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_prompt_effort_for_a_hosted_program_is_refused_before_a_session_is_created() {
+    // Arrange
+    let temporary = tempfile::tempdir().expect("service directory");
+    let backend = ScriptedProviderBackend::new();
+    let listener = start_listener(temporary.path(), &backend).await;
+
+    // Act
+    let response = call_tool(
+        &reqwest::Client::new(),
+        &listener,
+        2,
+        "conversation_create_and_prompt",
+        json!({
+            "create":{"operationId":CREATE_OPERATION,
+                "endpoint":{"serviceId":SERVICE_ID,"endpointId":"claude-code"},
+                "workingDirectory":temporary.path(),"generation":generation(),"access":"workspace-write",
+                "createdBy":{"kind":"human","humanId":"fixture-operator"},
+                "approver":{"kind":"human","humanId":"independent-approver"}},
+            "promptOperationId":PROMPT_OPERATION,"promptEffort":"low",
+            "message":{"kind":"humanUser","text":"hello"}
+        }),
+    )
+    .await;
+
+    // Assert: the refusal names the field, and the provider heard nothing.
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(
+        response["result"]["structuredContent"]
+            .to_string()
+            .contains("promptEffort"),
+        "{response}"
+    );
+    assert!(backend.calls().is_empty(), "{:?}", backend.calls());
+    listener.stop().await;
+}
+
+#[tokio::test]
 async fn human_prompt_preserves_requester_approver_generation_and_operation() {
     // Arrange: only the external provider is scripted; MCP and carrier decoding stay real.
     let temporary = tempfile::tempdir().expect("service directory");

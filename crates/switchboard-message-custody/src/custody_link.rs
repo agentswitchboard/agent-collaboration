@@ -227,7 +227,11 @@ impl CustodyLink {
             Err(refusal) => return PreparedSubmission::Complete(Submission::Refused(refusal)),
         };
         match route {
-            SubmissionRoute::Outbox { request, payload } => {
+            SubmissionRoute::Outbox {
+                request,
+                payload,
+                notify_sender,
+            } => {
                 if let Err(refusal) = self
                     .outbox_driver
                     .work
@@ -238,8 +242,14 @@ impl CustodyLink {
                         refusal,
                     )));
                 }
-                self.queue_outbox_write(self.admitted_connection(), caller, request, payload)
-                    .await
+                self.queue_outbox_write(
+                    self.admitted_connection(),
+                    caller,
+                    request,
+                    payload,
+                    notify_sender,
+                )
+                .await
             }
             SubmissionRoute::Immediate(payload) => {
                 let Some(registered) = self.registered_connection() else {

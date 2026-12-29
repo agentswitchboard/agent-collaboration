@@ -187,6 +187,10 @@ fn submission_that_may_have_crossed_the_provider_boundary_never_authorizes_a_ret
         SubmissionEvidence::Ambiguous
     );
     assert_eq!(
+        submission_evidence(ScheduledSubmission::RecordingBehind),
+        SubmissionEvidence::RecordingBehind
+    );
+    assert_eq!(
         submission_evidence(ScheduledSubmission::ProviderStarted),
         SubmissionEvidence::Started
     );

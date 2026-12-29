@@ -1,20 +1,74 @@
 use super::*;
 #[tokio::test]
-async fn router_opened_refuses_immediately_and_interrupts_only_its_turn() {
-    for status in ["missing", "notLoaded"] {
+async fn router_opened_prompts_only_answer_their_own_turn_and_continue() {
+    for status in ["missing", "notLoaded", "idle"] {
         let f = Fixture::new();
+        let mut peer = f.approvals();
         let (task, mut server) = f.started(status).await;
         let mut unrelated = approval();
         unrelated["params"]["turnId"] = json!(OTHER);
         unrelated["id"] = json!(1);
         server.send(unrelated).await;
         server.send(approval()).await;
-        tokio::select! {
-            () = f.clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(60))) => panic!("unexpected grace"),
-            () = server.cancelled() => {}
-        }
-        f.terminal(task,failed("The scheduled turn needed an approval that this build cannot answer without an attached Codex client.")).await;
+        let ask = peer.asks.recv().await.unwrap();
+        assert!(f.clock.active_waits().is_empty());
+        peer.decide(&ask, 1);
+        assert_eq!(
+            server.receive().await,
+            json!({"id":0,"result":{"decision":"accept"}})
+        );
+        server.send(completion("completed")).await;
+        f.terminal(task, Outcome::TurnFinished {}).await;
     }
+}
+
+/// Codex asks every client to refresh a sign-in, and an error from the Router would end it.
+#[tokio::test]
+async fn a_sign_in_refresh_during_a_scheduled_turn_is_left_to_the_other_clients() {
+    let f = Fixture::new();
+    let mut peer = f.approvals();
+    let (task, mut server) = f.started("idle").await;
+    server
+        .send(json!({"id":5,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}}))
+        .await;
+    server.send(completion("completed")).await;
+    f.terminal(task, Outcome::TurnFinished {}).await;
+    assert!(peer.asks.try_recv().is_err());
+    assert!(
+        !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
+        "nothing was written back"
+    );
+}
+
+#[tokio::test]
+async fn scheduled_observer_does_not_answer_the_original_prompt_owners_request() {
+    let f = Fixture::new();
+    let mut peer = f.approvals();
+    let registry = f.runner.holder.approvals();
+    let generation = f
+        .runner
+        .backend
+        .gate
+        .acquire()
+        .unwrap()
+        .generation()
+        .clone();
+    let mut owner = registry.accept_turn(&generation, THREAD, TURN).unwrap();
+    assert!(owner.handle_callback(&approval()).is_none());
+    let ask = peer.asks.recv().await.unwrap();
+    let (task, mut server) = f.started("idle").await;
+    server.send(approval()).await;
+    let mut changed = approval();
+    changed["params"]["command"] = json!("different");
+    server.send(changed).await;
+    server.unanswered("Codex request content changed").await;
+    assert!(peer.asks.try_recv().is_err());
+    peer.decide(&ask, 1);
+    let reply = owner.try_reply().unwrap();
+    assert_eq!(reply.id, json!(0));
+    assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
+    server.send(completion("completed")).await;
+    f.terminal(task, Outcome::TurnFinished {}).await;
 }
 
 #[tokio::test]

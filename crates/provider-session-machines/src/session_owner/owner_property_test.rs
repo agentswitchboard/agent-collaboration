@@ -638,6 +638,7 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
             OwnerEvent::Store(SessionStoreResult::QueuedDispatchBusy {
                 input: head.clone(),
                 attempt,
+                recording: None,
             }),
         );
         assert!(

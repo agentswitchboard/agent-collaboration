@@ -16,6 +16,7 @@ interface FixturePackage {
   readonly name: string;
   readonly dir: string;
   readonly dependencies?: readonly string[];
+  readonly buildDependencies?: readonly string[];
   readonly devDependencies?: readonly string[];
 }
 
@@ -25,7 +26,29 @@ const packages: readonly FixturePackage[] = [
     name: "collaboration-central-cloudflare",
     dir: "crates/collaboration-central-cloudflare",
     dependencies: ["collaboration-central-core"],
+    devDependencies: ["worker-test-support"],
   },
+  {
+    name: "collaboration-central-conformance",
+    dir: "crates/collaboration-central-conformance",
+    dependencies: ["worker-runtime"],
+  },
+  {
+    name: "worker-runtime",
+    dir: "crates/worker-runtime",
+    devDependencies: ["runtime-tests"],
+  },
+  {
+    name: "worker-test-support",
+    dir: "crates/worker-test-support",
+    dependencies: ["fixture-reader"],
+    buildDependencies: ["fixture-builder"],
+    devDependencies: ["support-tests"],
+  },
+  { name: "fixture-reader", dir: "crates/fixture-reader" },
+  { name: "fixture-builder", dir: "crates/fixture-builder" },
+  { name: "runtime-tests", dir: "crates/runtime-tests" },
+  { name: "support-tests", dir: "crates/support-tests" },
   {
     name: "collaboration-central-tokio",
     dir: "crates/collaboration-central-tokio",
@@ -78,6 +101,7 @@ const metadata: WorkspaceMetadata = {
       manifest_path: `${repositoryRoot}/${pkg.dir}/Cargo.toml`,
       dependencies: [
         ...(pkg.dependencies ?? []).map((name) => ({ name, kind: null })),
+        ...(pkg.buildDependencies ?? []).map((name) => ({ name, kind: "build" as const })),
         ...(pkg.devDependencies ?? []).map((name) => ({ name, kind: "dev" as const })),
       ],
     })),
@@ -412,6 +436,25 @@ test("Worker bundle dependencies run Worker conformance while main always runs f
   assert.equal(architecture.runWireContracts, false);
 });
 
+test("Worker roots include direct dev dependencies and their build and runtime inputs only", (): void => {
+  for (const name of [
+    "worker-runtime",
+    "worker-test-support",
+    "fixture-reader",
+    "fixture-builder",
+  ]) {
+    const selected = plan([`crates/${name}/src/lib.rs`]);
+    assert.equal(selected.runWorker, true, name);
+    assert.deepEqual(selected.workerTriggers, ["worker_bundle_dependency"], name);
+  }
+  for (const name of ["support-tests", "runtime-tests"]) {
+    const selected = plan([`crates/${name}/src/lib.rs`]);
+    assert.equal(selected.runWorker, false, name);
+    assert.deepEqual(selected.workerTriggers, [], name);
+    assert.ok(selected.testPackages.includes(name), name);
+  }
+});
+
 test("native Central host production inputs run both hosts' proofs; its test-only files do not", (): void => {
   const alarmOwner = plan(["crates/collaboration-central-tokio/src/workspace_alarm_owner.rs"]);
   assert.equal(alarmOwner.runWorker, true);
@@ -559,7 +602,7 @@ test("CI workflow Worker-lane guards retain runWorker through transitive imports
     ".github/workflows/ci.yml": [
       "name: Validate changes",
       "jobs:",
-      "  checks-sqlx-e2e:",
+      "  checks-sqlx:",
       "    steps:",
       "      - run: node verification/tooling/prepare-sqlx.ts --check",
       "  deploy-wasm:",
