@@ -187,6 +187,8 @@ pub(crate) fn created_session_resume_inputs(
 ) -> ProviderSessionResumeInputs {
     ProviderSessionResumeInputs {
         requested_mode,
+        requested_model: None,
+        requested_effort: None,
         work_roots: Some(named_work_roots),
         scratch_folder: scratch_folder
             .and_then(std::path::Path::to_str)

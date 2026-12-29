@@ -1,0 +1,39 @@
+[package]
+name = "claude-sdk-harness"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+approval-request-protocol.workspace = true
+collaboration-protocol = { path = "../collaboration-protocol" }
+provider-session-machines.workspace = true
+router-clock.workspace = true
+session-event-model = { path = "../session-event-model", version = "0.1.40" }
+switchboard-approval-ports.workspace = true
+switchboard-harness-contracts.workspace = true
+switchboard-harness-shared-mechanics.workspace = true
+switchboard-session-payloads.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+uuid.workspace = true
+url.workspace = true
+semver = "1"
+tracing.workspace = true
+
+[dev-dependencies]
+router-clock = {workspace = true, features = ["test-support"]}
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

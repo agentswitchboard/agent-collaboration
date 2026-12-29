@@ -97,6 +97,7 @@ fn opted_in_antigravity(
                 executable: None,
                 arguments: vec!["acp".to_owned()],
                 cache_warm: None,
+                sdk_path: None,
             },
             explicit_launches,
         )
@@ -129,6 +130,50 @@ pub(super) fn with_router_mcp_stdio_bridge(
         .collect()
 }
 
+pub(super) const SDK_PATH_ENV: &str = "SWITCHBOARD_CLAUDE_SDK_PATH";
+
+pub(super) fn claude_sdk_launch(
+    path: &Path,
+) -> Result<ExternalProviderLaunchBinding, HostCommandError> {
+    let value = path
+        .to_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            HostCommandError::RouterRoot("Claude SDK path must be a nonempty UTF-8 path".to_owned())
+        })?;
+    let mut binding = ExternalProviderLaunchBinding::claude(
+        PathBuf::from(ExternalProviderLaunchBinding::default_executable(
+            ProviderKind::ClaudeCode,
+        )),
+        Vec::new(),
+    )
+    .map_err(|reason| HostCommandError::RouterRoot(reason.to_owned()))?;
+    binding
+        .launch
+        .environment
+        .push((SDK_PATH_ENV.to_owned(), value.to_owned()));
+    Ok(binding)
+}
+
+/// Doctor and foreground startup resolve the same executable. Existing ACP
+/// arguments belong to the adapter and must never become Node options.
+pub(crate) fn configured_executable(
+    provider: ProviderKind,
+    entry: Option<&ProviderConfigurationEntry>,
+) -> PathBuf {
+    if let Some(entry) = entry
+        && !(provider == ProviderKind::ClaudeCode && entry.sdk_path.is_some())
+    {
+        if let Some(executable) = &entry.executable {
+            return executable.clone();
+        }
+        if provider == ProviderKind::ClaudeCode && !entry.arguments.is_empty() {
+            return PathBuf::from("claude-agent-acp");
+        }
+    }
+    PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
+}
+
 fn configured_provider(
     provider: ProviderKind,
     entry: &ProviderConfigurationEntry,
@@ -151,9 +196,15 @@ fn configured_provider(
                 .to_owned(),
         );
     }
-    let executable = entry.executable.clone().unwrap_or_else(|| {
-        PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
-    });
+    if provider == ProviderKind::ClaudeCode
+        && let Some(path) = entry.sdk_path.as_deref()
+    {
+        return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
+            claude_sdk_launch(path)?,
+            entry,
+        )));
+    }
+    let executable = configured_executable(provider, Some(entry));
     let binding = match ExternalProviderLaunchBinding::built_in(
         provider,
         executable,

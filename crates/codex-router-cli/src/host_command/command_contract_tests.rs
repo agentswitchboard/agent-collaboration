@@ -339,3 +339,32 @@ fn harness_accounts_v2_is_only_an_explicit_start_option() {
         assert!(HostCommand::parse(vec!["--harness-accounts-v2".into(), action.into()]).is_err());
     }
 }
+
+#[test]
+fn claude_sdk_path_is_start_only_and_cannot_be_mixed_with_acp() {
+    let parse = |args: &[&str]| HostCommand::parse(args.iter().map(OsString::from).collect());
+    let command = parse(&["--claude-sdk-path", "/opt/sdk path/sdk.mjs"]).unwrap();
+    let launches = external_provider_launches(&command).unwrap();
+    assert_eq!(
+        launches[0].launch.environment,
+        vec![(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+            "/opt/sdk path/sdk.mjs".into()
+        )]
+    );
+    assert!(
+        parse(&[
+            "--claude-sdk-path",
+            "/sdk",
+            "--claude-acp-executable",
+            "/acp"
+        ])
+        .is_err()
+    );
+    for args in [
+        ["status", "--claude-sdk-path", "/sdk"],
+        ["--claude-sdk-path", "/sdk", "restart"],
+    ] {
+        assert!(parse(&args).unwrap_err().contains("--claude-sdk-path"));
+    }
+}

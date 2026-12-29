@@ -78,7 +78,8 @@ fn default_file_selects_both_providers_without_flags() {
     let ExternalProviderStartup::Launch(claude) = &startups[0] else {
         panic!("Claude should launch")
     };
-    assert_eq!(claude.launch.executable, PathBuf::from("claude-agent-acp"));
+    assert_eq!(claude.launch.executable, PathBuf::from("node"));
+    assert!(claude.launch.arguments.is_empty());
     let ExternalProviderStartup::Launch(cursor) = &startups[1] else {
         panic!("Cursor should launch")
     };
@@ -393,4 +394,41 @@ fn claude_without_the_setting_carries_the_default_on_55_and_3_and_cursor_stays_o
         })
     );
     assert_eq!(cursor.cache_warm, None, "Cursor is off unless configured");
+}
+
+#[test]
+fn claude_sdk_path_from_settings_yields_to_one_start_flag() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.jsonc");
+    let bytes=br#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"arguments":[],"sdkPath":"/configured/sdk.mjs"},"cursor":{"enabled":true,"arguments":["acp"]}}}}"#;
+    std::fs::write(&path, bytes).unwrap();
+    let explicit = claude_sdk_launch(Path::new("/explicit/sdk.mjs")).unwrap();
+    for (overrides, expected) in [
+        (vec![], "/configured/sdk.mjs"),
+        (vec![explicit], "/explicit/sdk.mjs"),
+    ] {
+        let startups = configured_provider_startups(root.path(), &overrides).unwrap();
+        let ExternalProviderStartup::Launch(binding) = &startups[0] else {
+            panic!("expected a Claude launch")
+        };
+        assert_eq!(binding.launch.executable, Path::new("node"));
+        assert_eq!(
+            binding.launch.environment,
+            vec![(SDK_PATH_ENV.to_owned(), expected.to_owned())]
+        );
+        assert!(binding.launch.arguments.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn claude_adapter_arguments_without_executable_never_reach_node() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("settings.jsonc"),br#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"arguments":["--permission-mode","plan"]},"cursor":{"enabled":true,"arguments":["acp"]}}}}"#).unwrap();
+    let startups = configured_provider_startups(root.path(), &[]).unwrap();
+    let ExternalProviderStartup::Launch(binding) = &startups[0] else {
+        panic!("expected Claude adapter override")
+    };
+    assert_eq!(binding.launch.executable, Path::new("claude-agent-acp"));
+    assert_eq!(binding.launch.arguments, ["--permission-mode", "plan"]);
 }

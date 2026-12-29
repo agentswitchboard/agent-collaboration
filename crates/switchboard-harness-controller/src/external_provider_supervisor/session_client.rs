@@ -220,7 +220,8 @@ impl ExternalProviderSupervisor {
         let current = snapshot.as_ref().map_or_else(
             || SessionChoices {
                 mode: record.resume.requested_mode,
-                ..Default::default()
+                model: record.resume.requested_model,
+                effort: record.resume.requested_effort,
             },
             |s| {
                 let values = snapshot_settings(s);

@@ -105,7 +105,7 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     let absent_root = temp.path().join("absent-router-root");
     let bin_dir = temp.path().join("bin");
     fs::create_dir(&bin_dir).expect("create bin dir");
-    let fake_claude = bin_dir.join("claude-agent-acp");
+    let fake_claude = bin_dir.join("node");
     create_fake_executable(&fake_claude);
 
     let context = CliContext::new(vec![
@@ -155,7 +155,7 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert!(text.contains("(absent; using defaults)\n"), "{text}");
     assert!(
         text.contains(&format!(
-            "claude: enabled, executable=claude-agent-acp, found ({})\n",
+            "claude: enabled, executable=node, found ({})\n",
             fake_claude.display()
         )),
         "{text}"
@@ -172,6 +172,8 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
         text.contains("agent skills: cannot look: HOME is not set\n"),
         "{text}"
     );
+    assert!(text.contains("pnpm add -g @anthropic-ai/claude-agent-sdk@0.3.341"));
+    assert!(text.contains("Global claude: missing"));
     assert!(!text.contains("doctor-secret-canary"));
 
     let mut json_stdout = Vec::new();
@@ -197,6 +199,11 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert_eq!(payload["settings"]["status"]["state"], "absent");
     assert_eq!(payload["providers"][0]["provider"], "claude");
     assert_eq!(payload["providers"][0]["found"], true);
+    assert!(
+        payload["claude_sdk"]["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("Node"))
+    );
     assert_eq!(payload["providers"][1]["provider"], "cursor");
     assert_eq!(payload["providers"][1]["found"], false);
     assert_eq!(payload["providers"][2]["provider"], "antigravity");
@@ -231,6 +238,10 @@ async fn doctor_tells_for_each_program_how_its_skill_stands() {
             skill("cursor", ".cursor/skills", "notUsed"),
         ]})
     );
+}
+
+fn configure_acp(root: &Path) {
+    fs::write(root.join("settings.jsonc"),r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":"claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"arguments":["acp"]}}}}"#).unwrap();
 }
 
 /// A pnpm-style global install of `claude-agent-acp` at `version`: the package
@@ -274,7 +285,8 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         let temp = tempfile::tempdir().expect("temp dir");
         let bin = install_fake_claude_acp_package(temp.path(), version);
         let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
-        let absent_root = temp.path().join("absent-router-root");
+        configure_acp(temp.path());
+        let configured_root = temp.path().to_path_buf();
 
         let mut json_stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -283,7 +295,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
                 OsString::from("codex-router"),
                 OsString::from("doctor"),
                 OsString::from("--router-root"),
-                absent_root.clone().into_os_string(),
+                configured_root.clone().into_os_string(),
                 OsString::from("--json"),
             ],
             &context,
@@ -317,7 +329,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
                 OsString::from("codex-router"),
                 OsString::from("doctor"),
                 OsString::from("--router-root"),
-                absent_root.into_os_string(),
+                configured_root.into_os_string(),
             ],
             &context,
             &mut text_stdout,
@@ -353,7 +365,8 @@ async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_packa
     fs::create_dir(&bin).expect("create bin dir");
     create_fake_executable(&bin.join("claude-agent-acp"));
     let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
-    let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+    configure_acp(temp.path());
+    let report = collect_doctor_report(temp.path(), &context).await;
     let claude = &report.providers[0];
     assert!(claude.found);
     assert_eq!(claude.installed_version, None);
@@ -364,7 +377,7 @@ async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_packa
     }));
     // A missing adapter says only that it is missing.
     let missing = collect_doctor_report(
-        &temp.path().join("absent"),
+        temp.path(),
         &CliContext::new(vec![(
             "PATH".to_owned(),
             temp.path().join("empty").display().to_string(),
@@ -423,8 +436,9 @@ async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
         let bin = install_local_pnpm_claude_acp(temp.path(), "0.118.0", target);
         let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
 
+        configure_acp(temp.path());
         // Act
-        let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+        let report = collect_doctor_report(temp.path(), &context).await;
 
         // Assert
         let claude = &report.providers[0];

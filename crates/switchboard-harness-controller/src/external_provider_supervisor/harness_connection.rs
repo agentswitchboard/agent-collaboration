@@ -17,8 +17,19 @@ use crate::{
 pub use switchboard_harness_contracts::{ForkOpening, ForkReply};
 pub type ForkCustodyHook = Box<dyn FnOnce(String) -> RequestFuture<'static, bool> + Send>;
 
+/// The exact operation whose full-access authority the controller just checked.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ApprovedAccess {
+    Create(uuid::Uuid),
+    Elevate(session_event_model::InputId),
+}
+
 /// One harness connection, as the supervisor uses it.
 pub trait HarnessConnection: Send + Sync {
+    /// Retain the one-use authorization only while its caller is settling.
+    fn approved_access(&self, _operation: ApprovedAccess) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     fn run_ephemeral_side_question(
         &self,
         _opening: ForkOpening,

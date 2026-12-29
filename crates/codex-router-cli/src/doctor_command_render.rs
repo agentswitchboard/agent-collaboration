@@ -128,6 +128,31 @@ pub(super) fn write_text_report(
         }
         write_provider_version(stdout, provider)?;
     }
+    if let Some(sdk) = &report.claude_sdk {
+        writeln!(
+            stdout,
+            "Claude SDK: @anthropic-ai/claude-agent-sdk {} (requires >= 0.3.341)",
+            sdk.installed_version.as_deref().unwrap_or("unavailable")
+        )?;
+        writeln!(
+            stdout,
+            "  Node: {} (requires >= 22)",
+            sdk.node_version.as_deref().unwrap_or("unconfirmed")
+        )?;
+        if let Some(path) = &sdk.sdk_path {
+            writeln!(stdout, "  SDK module: {}", path.display())?;
+        }
+        match &sdk.global_claude {
+            Some(path) => writeln!(stdout, "  Global claude: {}", path.display())?,
+            None => writeln!(
+                stdout,
+                "  Global claude: missing. Install Claude Code on PATH."
+            )?,
+        }
+        if let Some(warning) = &sdk.warning {
+            writeln!(stdout, "  warning: {warning}")?;
+        }
+    }
     write_rex_chats(stdout, &report.rex)?;
     write_agent_skills(stdout, &report.agent_skills)
 }

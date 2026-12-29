@@ -348,35 +348,27 @@ impl ProviderOperationStore {
             StoredSessionKind::Ordinary {} => None,
         };
         let launch = encode_json(launch)?;
-        let inserted = sqlx::query!(
-            "INSERT INTO provider_session_records (
-                target_service_id,target_endpoint_id,target_session_id,
-                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
-                registration_phase,registration_attachment_json,registration_launch_json,parent_central_session_id
-             ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'launched',?,?,?
-             WHERE NOT EXISTS (
-                SELECT 1 FROM provider_session_records WHERE target_session_id=?
-             )",
-            service_id,
-            endpoint_id,
-            agent_session_id,
-            working_directory,
-            policy,
-            creator,
-            approver,
-            record.updated_at_ms,
-            resume.requested_mode,
-            resume.work_roots_json,
-            resume.scratch_folder,
-            record.antigravity_account_id.map(|id| id.to_string()),
-            attachment,
-            launch,
-            parent,
-            agent_session_id,
-        )
-        .execute_as_transaction(self)
-        .await?;
+        let inserted = sqlx::query(include_str!("queries/record_provider_launch.sql"))
+            .bind(service_id)
+            .bind(endpoint_id)
+            .bind(&agent_session_id)
+            .bind(working_directory)
+            .bind(policy)
+            .bind(creator)
+            .bind(approver)
+            .bind(record.updated_at_ms)
+            .bind(resume.requested_mode)
+            .bind(resume.requested_model)
+            .bind(resume.requested_effort)
+            .bind(resume.work_roots_json)
+            .bind(resume.scratch_folder)
+            .bind(record.antigravity_account_id.map(|id| id.to_string()))
+            .bind(attachment)
+            .bind(launch)
+            .bind(parent)
+            .bind(&agent_session_id)
+            .execute_as_transaction(self)
+            .await?;
         if inserted.rows_affected() == 0 {
             return Err(ProviderOperationStoreError::SessionIdCollision);
         }

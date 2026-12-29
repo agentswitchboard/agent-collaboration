@@ -1,0 +1,294 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+const frame = z.object({
+  method: z.string().optional(),
+  id: z.string().nullable().optional(),
+  ok: z.boolean().optional(),
+  result: z.record(z.string(), z.unknown()).optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  error: z.object({ code: z.string() }).optional(),
+});
+function connect(t: import("node:test").TestContext): {
+  child: ReturnType<typeof start>;
+  read: () => Promise<z.infer<typeof frame>>;
+  events: z.infer<typeof frame>[];
+  rpc: (method: string, params?: object) => Promise<z.infer<typeof frame>>;
+  until: (name: string) => Promise<z.infer<typeof frame>>;
+  uid: () => string;
+} {
+  const start = () =>
+    spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "await import(process.argv[2])",
+        new URL("../fake-sdk.ts", import.meta.url).href,
+        new URL("../../../crates/claude-sdk-harness/src/claude_sdk_bridge.mjs", import.meta.url)
+          .href,
+      ],
+      { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["pipe", "pipe", "inherit"] },
+    );
+  const child = start();
+  t.after(() => {
+    child.stdin.end();
+    child.kill();
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let count = 0;
+  const uid = (): string => "01900000-0000-7000-8000-" + String(++count).padStart(12, "0");
+  const read = async (): Promise<z.infer<typeof frame>> =>
+    frame.parse(JSON.parse(z.string().parse((await lines.next()).value)));
+  const events: z.infer<typeof frame>[] = [];
+  async function rpc(method: string, params: object = {}): Promise<z.infer<typeof frame>> {
+    const id = uid();
+    child.stdin.write(JSON.stringify({ type: "request", id, method, params }) + "\n");
+    for (;;) {
+      const f = await read();
+      if (f.id === id) return f;
+      events.push(f);
+    }
+  }
+  async function until(name: string): Promise<z.infer<typeof frame>> {
+    for (;;) {
+      const i = events.findIndex((f) => f.method === "session/" + name);
+      if (i >= 0) return frame.parse(events.splice(i, 1)[0]);
+      events.push(await read());
+    }
+  }
+  return { child, read, events, rpc, until, uid };
+}
+test("real bridge, ordered replay, steering, asks, drift and fork custody", async (t) => {
+  const { child, read, events, rpc, until, uid } = connect(t);
+  child.stdin.write("bad\n");
+  assert.equal((await read()).error?.code, "invalid_frame");
+  assert.ok((await rpc("initialize")).ok);
+  const sessionId = uid(),
+    s = { sessionId },
+    cwd = "/work";
+  for (const dir of ["/unsafe", "/early"])
+    assert.equal(
+      (await rpc("session/open", { ...s, cwd: dir, kind: "load" })).error?.code,
+      "unauthorized_full_access",
+    );
+  for (const kind of ["create", "resume"]) {
+    assert.ok((await rpc("session/open", { ...s, cwd, kind })).ok);
+    assert.ok((await rpc("session/close", s)).ok);
+  }
+  assert.ok((await rpc("session/open", { ...s, cwd, kind: "load" })).ok);
+  assert.ok(events.some((f) => f.method === "session/replay"));
+  const input = (text: string): object => ({
+    ...s,
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text", text }],
+  });
+  const steer = async (): Promise<unknown> =>
+    (await rpc("session/steer", input("now"))).result?.outcome;
+  assert.equal(await steer(), "needsPrompt");
+  await rpc("session/prompt", input("hold"));
+  await until("partial");
+  assert.equal(await steer(), "enqueued");
+  assert.deepEqual((await until("result")).params?.modelUsage, { sonnet: {} });
+  assert.equal(
+    z.object({ model: z.string() }).parse((await until("assistant")).params?.message).model,
+    "sonnet",
+  );
+  for (const [text, method] of [
+    ["ask", "approval_request"],
+    ["question", "question_request"],
+  ] as const) {
+    await rpc("session/prompt", input(text));
+    const requestId = (await until(method)).params?.requestId;
+    assert.equal(await steer(), "waitsForAnswer");
+    assert.equal(
+      (
+        await rpc("session/approval_response", {
+          requestId,
+          decision: { behavior: "allow", updatedInput: {} },
+        })
+      ).result?.delivered,
+      true,
+    );
+    assert.match(String((await until("result")).params?.result), /allow/);
+  }
+  await rpc("session/prompt", { ...input("compact"), isCompaction: true });
+  await until("compact");
+  await until("result");
+  for (const [kind, value] of Object.entries({
+    mode: "plan",
+    model: "sonnet",
+    fast: "on",
+    effort: "high",
+  })) {
+    const result = (await rpc("session/set_setting", { ...s, kind, value })).result;
+    assert.equal(result?.value, value);
+  }
+  for (const question of ["ok", "fail"]) {
+    assert.equal(
+      (
+        await rpc("session/side_question", {
+          parentSessionId: sessionId,
+          cwd,
+          question,
+          timeoutMs: 5000,
+        })
+      ).result?.isError,
+      question === "fail",
+    );
+    assert.equal(
+      (await until("ephemeral_fork_created")).params?.sessionId,
+      (await until("ephemeral_fork_deleted")).params?.sessionId,
+    );
+  }
+  assert.ok((await rpc("session/fork", { parentSessionId: sessionId, cwd })).ok);
+  for (const method of ["delete", "rename", "rewind", "interrupt", "close"])
+    assert.ok(
+      (
+        await rpc("session/" + method, {
+          ...s,
+          cwd,
+          title: "title",
+          userMessageId: uid(),
+          dryRun: true,
+        })
+      ).ok,
+    );
+});
+
+test("explicit safe mode overrides unsafe defaults, privilege needs a separate grant", async (t) => {
+  const { uid, rpc, until } = connect(t);
+  const sessionId = uid();
+  const open = { sessionId, cwd: "/unsafe", kind: "resume", permissionMode: "plan" };
+  assert.ok((await rpc("session/open", open)).ok);
+  const attempt = await rpc("session/set_setting", {
+    sessionId,
+    kind: "mode",
+    value: "bypassPermissions",
+  });
+  assert.equal(attempt.error?.code, "unauthorized_full_access");
+  await rpc("session/close", { sessionId });
+  assert.ok(
+    (
+      await rpc("session/open", {
+        ...open,
+        cwd: "/work",
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+      })
+    ).ok,
+  );
+  assert.ok(
+    (
+      await rpc("session/prompt", {
+        sessionId,
+        messageUuid: uid(),
+        contentBlocks: [{ type: "text", text: "ok" }],
+      })
+    ).ok,
+  );
+  assert.equal((await until("init_observed")).params?.permissionMode, "bypassPermissions");
+  assert.equal((await until("result")).params?.result, "done");
+});
+test("live unauthorized access closes the query for both notification paths", async (t) => {
+  const { uid, rpc, until } = connect(t);
+  for (const text of ["unsafe-init", "unsafe-status"]) {
+    const sessionId = uid();
+    assert.ok((await rpc("session/open", { sessionId, cwd: "/work", kind: "resume" })).ok);
+    const input = { sessionId, messageUuid: uid(), contentBlocks: [{ type: "text", text }] };
+    assert.ok((await rpc("session/prompt", input)).ok);
+    assert.equal((await until("unauthorized_full_access")).params?.sessionId, sessionId);
+    assert.equal((await rpc("session/prompt", input)).error?.code, "not_open");
+  }
+});
+test("invalid blocks are rejected before submission", async (t) => {
+  const { uid, rpc } = connect(t);
+  const response = await rpc("session/prompt", {
+    sessionId: uid(),
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text" }],
+  });
+  assert.equal(response.error?.code, "invalid_frame");
+});
+
+test("interrupt withdraws an ask and a late approval cannot answer it", async (t) => {
+  const { uid, rpc, until } = connect(t);
+  const sessionId = uid();
+  await rpc("session/open", { sessionId, cwd: "/work", kind: "create" });
+  await rpc("session/prompt", {
+    sessionId,
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text", text: "ask" }],
+  });
+  const requestId = (await until("approval_request")).params?.requestId;
+  await rpc("session/interrupt", { sessionId, cancelQueued: true });
+  assert.equal((await until("ask_withdrawn")).params?.requestId, requestId);
+  assert.equal(
+    (await rpc("session/approval_response", { requestId, decision: { behavior: "allow" } })).result
+      ?.delivered,
+    false,
+  );
+  assert.match(String((await until("result")).params?.result), /deny/);
+});
+
+test("missing machine policy and failed settings resolution refuse before opening", async (t) => {
+  const { uid, rpc } = connect(t);
+  for (const cwd of ["/policy-failed", "/settings-threw"]) {
+    const sessionId = uid();
+    const response = await rpc("session/open", { kind: "load", sessionId, cwd });
+    assert.equal(response.error?.code, "settings_unavailable");
+    assert.equal((await rpc("session/close", { sessionId })).error?.code, "not_open");
+  }
+});
+test("authoritative idle retires outstanding input and makes the next prompt possible", async (t) => {
+  const { uid, rpc, until } = connect(t);
+  const sessionId = uid(),
+    messageUuid = uid();
+  assert.ok((await rpc("session/open", { kind: "resume", sessionId, cwd: "/work" })).ok);
+  const input = { sessionId, messageUuid, contentBlocks: [{ type: "text", text: "orphan" }] };
+  assert.ok((await rpc("session/prompt", input)).ok);
+  for (const state of ["running", "requires_action", "idle"]) {
+    const event = await until("state_changed");
+    assert.equal(event.params?.state, state);
+    if (state === "idle") assert.deepEqual(event.params?.orphanedMessageUuids, [messageUuid]);
+  }
+  assert.equal(
+    (await rpc("session/steer", { ...input, messageUuid: uid() })).result?.outcome,
+    "needsPrompt",
+  );
+  assert.ok(
+    (
+      await rpc("session/prompt", {
+        sessionId,
+        messageUuid: uid(),
+        contentBlocks: [{ type: "text", text: "next" }],
+      })
+    ).ok,
+  );
+  assert.equal((await until("result")).params?.result, "done");
+});
+test("effort default clears the override and init reconciles the effective value", async (t) => {
+  const { uid, rpc, until } = connect(t);
+  const sessionId = uid();
+  const opened = await rpc("session/open", {
+    kind: "resume",
+    sessionId,
+    cwd: "/work",
+    model: "sonnet",
+    effort: "low",
+  });
+  assert.equal(opened.result?.model, "sonnet");
+  assert.equal(opened.result?.effort, "low");
+  const reset = await rpc("session/set_setting", { sessionId, kind: "effort", value: "default" });
+  assert.equal(reset.result?.value, "default");
+  assert.equal(reset.result?.applied, true);
+  await rpc("session/prompt", {
+    sessionId,
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text", text: "next" }],
+  });
+  assert.equal((await until("init_observed")).params?.effort, "high");
+});

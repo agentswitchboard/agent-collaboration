@@ -18,13 +18,15 @@ pub struct ProviderSessionRecord {
 }
 
 /// What a resumed session needs to rebuild the setup it was created with
-/// (D1 R18; owner Decision 3, option A): the mode it was asked to start in,
-/// the work roots its creator named, and its scratch folder. A session
+/// (D1 R18; owner Decision 3, option A): confirmed settings, the work roots
+/// its creator named, and its scratch folder. A session
 /// recorded before these were kept has none of them, and a resume keeps the
 /// fallback: no Router allowance, every request asks the approver.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSessionResumeInputs {
     pub requested_mode: Option<String>,
+    pub requested_model: Option<String>,
+    pub requested_effort: Option<String>,
     pub work_roots: Option<Vec<ProviderWorkingDirectory>>,
     pub scratch_folder: Option<ProviderWorkingDirectory>,
 }

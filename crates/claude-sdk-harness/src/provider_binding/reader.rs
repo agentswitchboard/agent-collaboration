@@ -1,0 +1,315 @@
+use super::{
+    BridgeError, DispatchAuthorization, DispatchResult, EventRefusal, HeldSession, MacWaitCause,
+    Method, Notice, Owner, PromptCompletion, ProviderSettingsUpdate, SessionEvent,
+    SessionLifecycleFact, SessionLifecyclePort, SessionObservation, StopReason, StreamTurn,
+    TransportRun, Value, WireOutcome, WorkReply, dispatch, locked,
+};
+use crate::protocol::{Notification, Reply};
+use session_event_model::{
+    OfferedCommand, ProviderOffers, ProviderSkill, ProviderSkillScope, SkillInvocationName,
+    SkillView,
+};
+use switchboard_harness_contracts::ObservedRunActivity;
+use switchboard_harness_shared_mechanics::CarrierReceiver;
+
+pub(super) fn skills(data: &Value) -> Option<ProviderOffers> {
+    let names = data.get("skills")?.as_array()?;
+    let commands = data
+        .get("commands")
+        .or_else(|| data.get("slashCommands"))
+        .and_then(Value::as_array);
+    let offered_commands: Vec<_> = commands
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let name = c.as_str().or_else(|| c.get("name")?.as_str())?;
+            Some(OfferedCommand {
+                name: name.into(),
+                description: c
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                input_hint: c
+                    .get("argumentHint")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from),
+            })
+        })
+        .collect();
+    let skills = names
+        .iter()
+        .filter_map(|n| {
+            let name = n.as_str()?;
+            let invocation_name = SkillInvocationName::new(name).ok()?;
+            let description = offered_commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.description.clone())
+                .unwrap_or_default();
+            Some(ProviderSkill {
+                invocation_name,
+                description,
+                scope: ProviderSkillScope::System,
+            })
+        })
+        .collect();
+    Some(ProviderOffers {
+        skills: SkillView::Available {
+            skills,
+            errors: vec![],
+        },
+        offered_commands,
+    })
+}
+
+fn complete(owner: &Owner, run: TransportRun, data: &Value) {
+    let mut state = locked(&owner.state);
+    let Some(route) = state.routes.get_mut(&run) else {
+        return;
+    };
+    let Some(key) = route
+        .pending
+        .iter()
+        .find(|(_, w)| {
+            matches!(w.method, Method::Prompt)
+                && (data.get("user_message_uuid") == w.params.get("messageUuid")
+                    || data["user_message_uuids"].as_array().is_some_and(|ids| {
+                        w.params
+                            .get("messageUuid")
+                            .is_some_and(|id| ids.contains(id))
+                    })
+                    || data.get("user_message_uuid").is_none()
+                        && data.get("user_message_uuids").is_none())
+        })
+        .map(|(k, _)| k.clone())
+    else {
+        return;
+    };
+    let Some(work) = route.pending.remove(&key) else {
+        return;
+    };
+    let outcome = if data["is_error"] == true {
+        WireOutcome::Unknown
+    } else {
+        let stop_reason = match data["stop_reason"].as_str() {
+            Some("max_tokens") => StopReason::MaxTokens,
+            Some("refusal") => StopReason::Refusal,
+            Some("cancelled") => StopReason::Cancelled,
+            Some("end_turn") | None => StopReason::EndTurn,
+            Some(s) => StopReason::Unknown(s.into()),
+        };
+        WireOutcome::Confirmed(PromptCompletion {
+            stop_reason,
+            local_cause: None,
+            response: data["result"].as_str().unwrap_or_default().into(),
+        })
+    };
+    work.reply
+        .send(WorkReply::Dispatch(DispatchResult::PromptFinished {
+            authorization: key,
+            outcome,
+        }));
+}
+fn admit(owner: &Owner, run: TransportRun, n: &Notification) -> bool {
+    let state = locked(&owner.state);
+    let Some(r) = state.routes.get(&run) else {
+        return false;
+    };
+    let scope = r
+        .scope
+        .as_ref()
+        .filter(|(t, _, _)| Some(t.turn) == state.ledger.current_turn(run))
+        .and_then(|(_, s, _)| s.clone());
+    let writer = r.writer.clone();
+    drop(state);
+    if let Some(attachment) = (owner.config.approvals)() {
+        return attachment.admit(run, scope, &writer, n);
+    }
+    let Some(request_id) = n.params.get("requestId").and_then(Value::as_str) else {
+        return false;
+    };
+    writer.submit(Method::ApprovalResponse,serde_json::json!({"requestId":request_id,"decision":{"behavior":"deny","message":"Approval custody unavailable"}})).is_ok()
+}
+async fn publish(
+    owner: &Owner,
+    run: TransportRun,
+    n: Notification,
+    session: &mut HeldSession,
+    events: &SessionLifecyclePort,
+) -> Result<(), EventRefusal> {
+    let generation = run.generation;
+    if n.method == Notice::StateChanged {
+        let activity = match n.params.get("state").and_then(Value::as_str) {
+            Some("idle") => ObservedRunActivity::Idle,
+            Some("running" | "requires_action") => ObservedRunActivity::Running,
+            _ => return Ok(()),
+        };
+        if activity == ObservedRunActivity::Idle {
+            // A delayed idle must never settle a new prompt dispatched after the previous result.
+            for id in n
+                .params
+                .get("orphanedMessageUuids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                complete(
+                    owner,
+                    run,
+                    &serde_json::json!({"is_error":true,"user_message_uuid":id}),
+                );
+            }
+        }
+        return events
+            .send(SessionLifecycleFact::ObservedActivity {
+                run: generation,
+                activity,
+            })
+            .await;
+    }
+    if matches!(n.method, Notice::Init | Notice::Commands)
+        && let Some(view) = skills(&n.params)
+    {
+        events
+            .send(SessionLifecycleFact::SkillView {
+                run: generation,
+                view,
+            })
+            .await?;
+    }
+    let update = {
+        let mut state = locked(&owner.state);
+        let r = state.routes.get_mut(&run).ok_or(EventRefusal::Retired)?;
+        r.settings.reconcile(&n).then(|| r.settings.catalogue())
+    };
+    let mut observations = session.projection.observe(&n);
+    if let Some(catalog) = update {
+        let settings = catalog.to_session_settings();
+        let record = catalog.into_record();
+        if let Some(mode) = &record.current_mode {
+            events
+                .send(SessionLifecycleFact::CatalogueObserved {
+                    run: generation,
+                    update: ProviderSettingsUpdate::CurrentMode(mode.clone()),
+                })
+                .await?;
+        }
+        events
+            .send(SessionLifecycleFact::CatalogueObserved {
+                run: generation,
+                update: ProviderSettingsUpdate::ConfigOptions {
+                    options: record.config_options.clone(),
+                    model_reasoning: Some(record.model_reasoning.clone()),
+                },
+            })
+            .await?;
+        observations.push(SessionObservation::Event(SessionEvent::SettingsChanged {
+            settings,
+        }));
+    }
+    if !observations.is_empty() {
+        events
+            .send(SessionLifecycleFact::StreamFlush {
+                run: generation,
+                turn: StreamTurn::AtIngress,
+                observations,
+            })
+            .await?;
+    }
+    if n.method == Notice::Result {
+        complete(owner, run, &n.params)
+    }
+    Ok(())
+}
+pub(super) fn settle_reply(
+    owner: &Owner,
+    run: TransportRun,
+    reply: switchboard_harness_shared_mechanics::StampedMessage<DispatchAuthorization, Reply>,
+) {
+    if let Some(route) = locked(&owner.state).routes.get_mut(&run) {
+        reply.process(|key, result| dispatch::settle(route, key, result));
+    }
+}
+pub(super) async fn observe(
+    owner: &Owner,
+    run: TransportRun,
+    session: &mut HeldSession,
+    events: &SessionLifecyclePort,
+    mut replies: CarrierReceiver<DispatchAuthorization, Reply>,
+) {
+    if let Some(view) = session.skills.take()
+        && events
+            .send(SessionLifecycleFact::SkillView {
+                run: run.generation,
+                view,
+            })
+            .await
+            .is_err()
+    {
+        return;
+    }
+    let unauthorized = loop {
+        let note = tokio::select! {
+            biased;
+            event = session.client.next_event() => event,
+            reply = replies.recv() => {
+                let Some(reply) = reply else { return };
+                settle_reply(owner, run, reply);
+                continue;
+            }
+        };
+        let Some(n) = note else { break false };
+        if n.method == Notice::Unauthorized {
+            break true;
+        }
+        if n.method == Notice::Ended {
+            break false;
+        }
+        if n.params.get("sessionId").and_then(Value::as_str)
+            != Some(session.settings.session_id.as_str())
+        {
+            continue;
+        }
+        if matches!(n.method, Notice::Question | Notice::Approval) {
+            if !admit(owner, run, &n) {
+                break false;
+            }
+            continue;
+        }
+        if n.method == Notice::Withdrawn {
+            if let Some(id) = n.params.get("requestId").and_then(Value::as_str)
+                && let Some(attachment) = (owner.config.approvals)()
+            {
+                attachment.end(run, Some(id), MacWaitCause::AgentAskWithdrawn);
+            }
+            continue;
+        }
+        if publish(owner, run, n, session, events).await.is_err() {
+            break false;
+        }
+    };
+    {
+        let mut state = locked(&owner.state);
+        state.ledger.retire_run(run);
+        if let Some(route) = state.routes.get_mut(&run) {
+            while let Some(key) = route.pending.keys().next().cloned() {
+                dispatch::settle(
+                    route,
+                    key,
+                    Err(if unauthorized {
+                        BridgeError::Unauthorized
+                    } else {
+                        BridgeError::OutcomeUnknown
+                    }),
+                );
+            }
+        }
+    }
+    let _ = events
+        .send(SessionLifecycleFact::RunObservationFailed {
+            run: run.generation,
+        })
+        .await;
+}

@@ -402,6 +402,8 @@ async fn load_fixture_binding(
                     mcp_session_auth: None,
                 },
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             },
             Box::new(Reply(reply)),
             Arc::new(AcceptEvents),

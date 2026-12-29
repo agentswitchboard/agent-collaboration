@@ -1,4 +1,4 @@
-//! The closed list of built-in ACP agents the Host can start (D82, R43): every
+//! The closed list of built-in agents the Host can start (D82, R43): every
 //! Host fact that differs between them, kept in one place. The ACP harness
 //! names none of them; the Host picks one of these by kind and hands its
 //! specifics to the harness as parameters. The canonical endpoint of each
@@ -36,12 +36,12 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
         ProviderKind::ClaudeCode => BuiltInProviderProfile {
             label: "Claude Code",
             fallback_runtime_name: "claude-code",
-            default_executable: "claude-agent-acp",
+            default_executable: "node",
             command_flags: ("--claude-acp-executable", "--claude-acp-arguments"),
             generation_ordinal: 1,
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule,
-            install_fix: "install claude-agent-acp or set the Claude executable in the settings.jsonc providers section or --claude-acp-executable",
+            install_fix: "install Node 22 or later, global Claude Code and @anthropic-ai/claude-agent-sdk@0.3.341, or set --claude-sdk-path for the SDK. For an explicit ACP launch, check --claude-acp-executable",
             // Claude's run-everything is its bypassPermissions mode, refused at create.
             full_access_flag: None,
         },

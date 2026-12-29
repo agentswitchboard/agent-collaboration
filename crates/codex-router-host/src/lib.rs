@@ -21,6 +21,11 @@ pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
 mod claude_launch_log;
+mod claude_sdk_runtime;
+pub use claude_sdk_harness::{
+    inspect_claude_sdk_installation, protocol::BridgeError as ClaudeSdkInspectionError,
+};
+pub use global_claude_executable::resolve_bound_claude_executable;
 mod claude_peer_notice_delivery;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
@@ -163,6 +168,7 @@ pub use router_settings::{
     router_settings_path,
 };
 mod codex_thread_loading;
+mod provider_executable;
 mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;

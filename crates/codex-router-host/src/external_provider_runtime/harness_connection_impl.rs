@@ -3,10 +3,7 @@
 use std::sync::Arc;
 use switchboard_session_payloads::side_question::SideQuestionReply;
 
-use acp_client_runtime::{
-    ExternalProviderRuntimeError, ProviderCapabilityReport,
-    approval_bridge::AcpApprovalCustodyAttachment,
-};
+use acp_client_runtime::{ExternalProviderRuntimeError, ProviderCapabilityReport};
 use collaboration_protocol::OperationId;
 use provider_session_machines::{ProviderSettingKind, session_owner::RequestFuture};
 use session_event_model::{
@@ -177,7 +174,10 @@ impl ExternalProviderRuntime {
 impl crate::external_provider_supervisor::harness_connection::HostConnection
     for ExternalProviderRuntime
 {
-    fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
-        self.client.attach_approval_custody(attachment);
+    fn attach_approval_custody(
+        &self,
+        attachment: crate::external_provider_supervisor::harness_connection::HostApprovalAttachment,
+    ) {
+        self.client.attach_approval_custody(attachment.acp);
     }
 }

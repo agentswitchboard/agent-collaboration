@@ -138,6 +138,8 @@ impl SessionOwnerExecution {
                     via,
                     setup,
                     requested_mode,
+                    requested_model: saved.resume.requested_model,
+                    requested_effort: saved.resume.requested_effort,
                 },
                 completion,
                 events,
@@ -228,6 +230,18 @@ impl SessionOwnerExecution {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn save_creation_selection(
+        &self,
+        address: OwnerAddress,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<
+        crate::session_store_lane::SessionStoreTicket,
+        crate::session_store_lane::SessionStoreOfferError,
+    > {
+        self.storage.save_creation_selection(address, model, effort)
     }
 
     pub(crate) fn configure_created(

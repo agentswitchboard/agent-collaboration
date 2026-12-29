@@ -214,6 +214,8 @@ async fn admit(
                         via: provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
                         setup: setup(),
                         requested_mode: None,
+                        requested_model: None,
+                        requested_effort: None,
                     },
                 ),
                 Request::Configure | Request::Mode | Request::FastOff => {

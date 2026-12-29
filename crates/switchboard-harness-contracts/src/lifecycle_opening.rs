@@ -148,6 +148,8 @@ pub enum OpenRequest {
         via: RestoreVia,
         setup: OpenSetup,
         requested_mode: Option<String>,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
     },
 }
 

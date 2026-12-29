@@ -56,6 +56,10 @@ pub enum SessionStoreWrite {
         record: Box<ProviderSessionRecord>,
     },
     SaveMode(String),
+    SaveSelection {
+        model: Option<String>,
+        effort: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -64,6 +68,7 @@ pub enum SessionStoreSettlement {
     Setup(Option<Box<ProviderSessionRecord>>),
     SetupClosed,
     ModeSaved,
+    SelectionSaved,
     Activated,
     MarkNeverWritten,
     HandedOver,
@@ -218,6 +223,7 @@ impl LaneRequest {
             ) => Some(operation),
             Self::Write(
                 SessionStoreWrite::SaveMode(_)
+                | SessionStoreWrite::SaveSelection { .. }
                 | SessionStoreWrite::ReconcileLateCancelledPrompt { .. },
             )
             | Self::ReadSetup

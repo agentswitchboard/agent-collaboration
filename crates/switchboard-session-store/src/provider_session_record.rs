@@ -16,9 +16,11 @@ use switchboard_session_store_contracts::{
 mod session_desired_state;
 use session_desired_state::decode_desired_state;
 
-/// The three resume inputs as their stored column values.
+/// The resume inputs as their stored column values.
 struct StoredResumeInputs {
     requested_mode: Option<String>,
+    requested_model: Option<String>,
+    requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
 }
@@ -35,6 +37,8 @@ impl StoredResumeInputs {
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
             requested_mode: resume.requested_mode.clone(),
+            requested_model: resume.requested_model.clone(),
+            requested_effort: resume.requested_effort.clone(),
             work_roots_json,
             scratch_folder: resume
                 .scratch_folder
@@ -62,6 +66,8 @@ impl StoredResumeInputs {
             .transpose()?;
         Ok(ProviderSessionResumeInputs {
             requested_mode: self.requested_mode,
+            requested_model: self.requested_model,
+            requested_effort: self.requested_effort,
             work_roots,
             scratch_folder,
         })
@@ -140,48 +146,27 @@ impl ProviderOperationStore {
         if updated.rows_affected() != 1 {
             return Err(ProviderOperationStoreError::TransitionConflict);
         }
-        let saved = sqlx::query!(
-            "INSERT INTO provider_session_records (
-                target_service_id,target_endpoint_id,target_session_id,
-                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
-            WHERE NOT EXISTS (
-                SELECT 1 FROM provider_session_records
-                WHERE target_session_id=? AND registration_phase IS NOT NULL
-                  AND NOT (target_service_id=? AND target_endpoint_id=?
-                      AND registration_phase='registered' AND ?)
-            )
-            ON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET
-                working_directory=excluded.working_directory,
-                requested_policy_json=excluded.requested_policy_json,
-                approver_json=excluded.approver_json,
-                updated_at_ms=excluded.updated_at_ms,
-                requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
-                work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
-                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
-                antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
-             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id
-               AND provider_session_records.desired_state='open' AND provider_session_records.closed_at_ms IS NULL",
-            target_service_id,
-            target_endpoint_id,
-            target_session_id,
-            working_directory,
-            requested_policy_json,
-            created_by_json,
-            approver_json,
-            record.updated_at_ms,
-            resume.requested_mode,
-            resume.work_roots_json,
-            resume.scratch_folder,
-            record.antigravity_account_id.map(|id|id.to_string()),
-            target_session_id,
-            target_service_id,
-            target_endpoint_id,
-            operation.operation_kind != ProviderOperationKind::ConversationCreate,
-        )
-        .execute(&mut *transaction)
-        .await?;
+        let saved = sqlx::query(include_str!("queries/settle_provider_session.sql"))
+            .bind(&target_service_id)
+            .bind(&target_endpoint_id)
+            .bind(&target_session_id)
+            .bind(working_directory)
+            .bind(requested_policy_json)
+            .bind(created_by_json)
+            .bind(approver_json)
+            .bind(record.updated_at_ms)
+            .bind(resume.requested_mode)
+            .bind(resume.requested_model)
+            .bind(resume.requested_effort)
+            .bind(resume.work_roots_json)
+            .bind(resume.scratch_folder)
+            .bind(record.antigravity_account_id.map(|id| id.to_string()))
+            .bind(&target_session_id)
+            .bind(&target_service_id)
+            .bind(&target_endpoint_id)
+            .bind(operation.operation_kind != ProviderOperationKind::ConversationCreate)
+            .execute(&mut *transaction)
+            .await?;
         if saved.rows_affected() != 1 {
             return Err(ProviderOperationStoreError::SessionIdCollision);
         }
@@ -205,42 +190,24 @@ impl ProviderOperationStore {
         let created_by_json = encode_json(&record.created_by)?;
         let approver_json = encode_json(&record.approver)?;
         let resume = StoredResumeInputs::encode(&record.resume)?;
-        let saved = sqlx::query!(
-            "INSERT INTO provider_session_records (
-                target_service_id,target_endpoint_id,target_session_id,
-                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
-            WHERE NOT EXISTS (
-                SELECT 1 FROM provider_session_records
-                WHERE target_session_id=? AND registration_phase IS NOT NULL
-            )
-            ON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET
-                working_directory=excluded.working_directory,
-                requested_policy_json=excluded.requested_policy_json,
-                approver_json=excluded.approver_json,
-                updated_at_ms=excluded.updated_at_ms,
-                requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
-                work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
-                scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
-                antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
-             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
-            target_service_id,
-            target_endpoint_id,
-            target_session_id,
-            working_directory,
-            requested_policy_json,
-            created_by_json,
-            approver_json,
-            record.updated_at_ms,
-            resume.requested_mode,
-            resume.work_roots_json,
-            resume.scratch_folder,
-            record.antigravity_account_id.map(|id|id.to_string()),
-            target_session_id,
-        )
-        .execute_as_transaction(self)
-        .await?;
+        let saved = sqlx::query(include_str!("queries/record_provider_session.sql"))
+            .bind(&target_service_id)
+            .bind(&target_endpoint_id)
+            .bind(&target_session_id)
+            .bind(working_directory)
+            .bind(requested_policy_json)
+            .bind(created_by_json)
+            .bind(approver_json)
+            .bind(record.updated_at_ms)
+            .bind(resume.requested_mode)
+            .bind(resume.requested_model)
+            .bind(resume.requested_effort)
+            .bind(resume.work_roots_json)
+            .bind(resume.scratch_folder)
+            .bind(record.antigravity_account_id.map(|id| id.to_string()))
+            .bind(&target_session_id)
+            .execute_as_transaction(self)
+            .await?;
         if saved.rows_affected() != 1 {
             return Err(ProviderOperationStoreError::SessionIdCollision);
         }
@@ -279,24 +246,49 @@ impl ProviderOperationStore {
         Ok(())
     }
 
+    pub async fn record_session_selection(
+        &mut self,
+        target: &SessionRef,
+        requested_model: Option<&str>,
+        requested_effort: Option<&str>,
+        updated_at_ms: i64,
+    ) -> Result<(), ProviderOperationStoreError> {
+        let updated = sqlx::query(include_str!("queries/record_session_selection.sql"))
+            .bind(requested_model)
+            .bind(requested_effort)
+            .bind(updated_at_ms)
+            .bind(String::from(target.endpoint.service_id.clone()))
+            .bind(String::from(target.endpoint.endpoint_id.clone()))
+            .bind(String::from(target.session_id.clone()))
+            .execute_as_transaction(self)
+            .await?;
+        if updated.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    async fn exact_session_row(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<Option<ExactSessionRow>, ProviderOperationStoreError> {
+        Ok(
+            sqlx::query_as(include_str!("queries/session_state_for_target.sql"))
+                .bind(String::from(target.endpoint.service_id.clone()))
+                .bind(String::from(target.endpoint.endpoint_id.clone()))
+                .bind(String::from(target.session_id.clone()))
+                .fetch_optional(&mut self.connection)
+                .await?,
+        )
+    }
+
     /// Work admission preserves the exact record's visibility and validation
     /// while reading closure and settlement information in the same snapshot.
     pub async fn session_state_for_target(
         &mut self,
         target: &SessionRef,
     ) -> Result<Option<(SessionDesiredState, u64)>, ProviderOperationStoreError> {
-        let service = String::from(target.endpoint.service_id.clone());
-        let endpoint = String::from(target.endpoint.endpoint_id.clone());
-        let id = String::from(target.session_id.clone());
-        let Some(row) = sqlx::query_file!(
-            "src/queries/session_state_for_target.sql",
-            service,
-            endpoint,
-            id
-        )
-        .fetch_optional(&mut self.connection)
-        .await?
-        else {
+        let Some(row) = self.exact_session_row(target).await? else {
             return Ok(None);
         };
         let (state, count) = session_desired_state::decode_work_state(
@@ -306,25 +298,7 @@ impl ProviderOperationStore {
             row.registration_phase.as_deref(),
             row.attachment_generation,
         )?;
-        let record = ExactSessionRow {
-            desired_state: row.desired_state,
-            closed_at_ms: row.closed_at_ms,
-            working_directory: row.working_directory,
-            requested_policy_json: row.requested_policy_json,
-            created_by_json: row.created_by_json,
-            approver_json: row.approver_json,
-            updated_at_ms: row.updated_at_ms,
-            requested_mode: row.requested_mode,
-            work_roots_json: row.work_roots_json,
-            scratch_folder: row.scratch_folder,
-            antigravity_account_id: row.antigravity_account_id,
-            registration_phase: row.registration_phase,
-            registration_attachment_json: row.registration_attachment_json,
-            registration_launch_json: row.registration_launch_json,
-            central_session_id: row.central_session_id,
-            central_settlement_json: row.central_settlement_json,
-        };
-        Ok(record
+        Ok(row
             .decode(target, state, self.registration_read_scope.as_ref())?
             .map(|record| (record.desired_state, count)))
     }
@@ -333,24 +307,9 @@ impl ProviderOperationStore {
         &mut self,
         target: &SessionRef,
     ) -> Result<Option<ProviderSessionRecord>, ProviderOperationStoreError> {
-        let target_service_id = String::from(target.endpoint.service_id.clone());
-        let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
-        let target_session_id = String::from(target.session_id.clone());
-        let row = sqlx::query_as!(ExactSessionRow,
-            "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    desired_state,closed_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
-                    registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_settlement_json
-             FROM provider_session_records
-             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
-            target_service_id,
-            target_endpoint_id,
-            target_session_id,
-        )
-        .fetch_optional(&mut self.connection)
-        .await?;
-        let Some(row) = row else { return Ok(None) };
+        let Some(row) = self.exact_session_row(target).await? else {
+            return Ok(None);
+        };
         let desired_state = decode_desired_state(&row.desired_state, row.closed_at_ms)?;
         row.decode(target, desired_state, self.registration_read_scope.as_ref())
     }
@@ -363,12 +322,11 @@ impl ProviderOperationStore {
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
-        let rows = sqlx::query_file_as!(
-            ListedSessionRow,
-            "src/queries/list_provider_sessions.sql",
-            target_service_id,
-            target_endpoint_id,
-        )
+        let rows = sqlx::query_as::<_, ListedSessionRow>(include_str!(
+            "queries/list_provider_sessions.sql"
+        ))
+        .bind(target_service_id)
+        .bind(&target_endpoint_id)
         .fetch_all(&mut self.connection)
         .await?;
         let mut sessions = Vec::new();
@@ -398,7 +356,10 @@ impl ProviderOperationStore {
     }
 }
 
+#[derive(sqlx::FromRow)]
 struct ExactSessionRow {
+    closed_count: i64,
+    attachment_generation: Option<i64>,
     desired_state: String,
     closed_at_ms: Option<i64>,
     working_directory: String,
@@ -407,6 +368,8 @@ struct ExactSessionRow {
     approver_json: String,
     updated_at_ms: i64,
     requested_mode: Option<String>,
+    requested_model: Option<String>,
+    requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
     antigravity_account_id: Option<String>,
@@ -455,6 +418,8 @@ impl ExactSessionRow {
                 updated_at_ms: self.updated_at_ms,
                 resume: StoredResumeInputs {
                     requested_mode: self.requested_mode,
+                    requested_model: self.requested_model,
+                    requested_effort: self.requested_effort,
                     work_roots_json: self.work_roots_json,
                     scratch_folder: self.scratch_folder,
                 }
@@ -504,6 +469,8 @@ impl ListedSessionRow {
             updated_at_ms: self.updated_at_ms,
             resume: StoredResumeInputs {
                 requested_mode: self.requested_mode,
+                requested_model: self.requested_model,
+                requested_effort: self.requested_effort,
                 work_roots_json: self.work_roots_json,
                 scratch_folder: self.scratch_folder,
             }
@@ -519,6 +486,7 @@ impl ListedSessionRow {
     }
 }
 
+#[derive(sqlx::FromRow)]
 struct ListedSessionRow {
     target_session_id: String,
     desired_state: String,
@@ -529,6 +497,8 @@ struct ListedSessionRow {
     approver_json: String,
     updated_at_ms: i64,
     requested_mode: Option<String>,
+    requested_model: Option<String>,
+    requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
     antigravity_account_id: Option<String>,

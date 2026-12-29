@@ -1244,6 +1244,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude-sdk-harness"
+version = "0.1.281"
+dependencies = [
+ "approval-request-protocol",
+ "collaboration-protocol",
+ "futures-util",
+ "hegeltest",
+ "provider-session-machines",
+ "router-clock",
+ "semver",
+ "serde",
+ "serde_json",
+ "session-event-model",
+ "switchboard-approval-ports",
+ "switchboard-harness-contracts",
+ "switchboard-harness-shared-mechanics",
+ "switchboard-session-payloads",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1571,6 +1597,7 @@ dependencies = [
  "chrono",
  "claude-account-adapter",
  "claude-code-peer-messaging",
+ "claude-sdk-harness",
  "codex-account-adapter",
  "codex-acp-adapter",
  "codex-native-integration",

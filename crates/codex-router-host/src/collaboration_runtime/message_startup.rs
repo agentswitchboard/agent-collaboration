@@ -440,7 +440,10 @@ pub(super) async fn start_message_services(
         );
         if let Some(approvals) = composed_approvals {
             supervisor.attach_approval_custody(
-                approvals.acp_attachment,
+                crate::external_provider_supervisor::harness_connection::HostApprovalAttachment {
+                    acp: approvals.acp_attachment,
+                    claude_sdk: Some(approvals.claude_sdk_attachment),
+                },
                 approvals.session_binding_port,
                 approvals.owner_values,
             );

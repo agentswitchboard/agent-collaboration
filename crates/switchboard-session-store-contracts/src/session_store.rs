@@ -171,6 +171,15 @@ pub trait SessionStoreGuard: Send {
         requested_mode: &'call str,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, ()>;
+    /// Only confirmed values replace stored selections. A model change clears
+    /// the previous model's effort unless its replacement was confirmed with it.
+    fn record_session_selection<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        requested_model: Option<&'call str>,
+        requested_effort: Option<&'call str>,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()>;
     fn session_record<'call>(
         &'call mut self,
         target: &'call SessionRef,

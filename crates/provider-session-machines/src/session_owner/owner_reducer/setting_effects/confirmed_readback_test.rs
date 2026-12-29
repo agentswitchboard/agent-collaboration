@@ -13,6 +13,7 @@ fn mode_readback_preserves_confirmed_selections_but_model_readback_reconciles_th
         (2, Model, "fable", "agent", "fable", "low"),
         (3, Mode, "plan", "plan", "sonnet", "default"),
         (4, Model, "sonnet", "agent", "sonnet", "default"),
+        (5, Effort, "high", "agent", "sonnet", "high"),
     ] {
         let setting = OwnerSetting {
             change: RunAttempt {
@@ -50,7 +51,7 @@ fn mode_readback_preserves_confirmed_selections_but_model_readback_reconciles_th
             ..Default::default()
         };
 
-        apply(
+        let effects = apply(
             &mut state,
             OwnerEvent::Dispatch(DispatchResult::SettingFinished {
                 authorization: offer,
@@ -89,14 +90,16 @@ fn mode_readback_preserves_confirmed_selections_but_model_readback_reconciles_th
         assert_eq!(published.effort.as_deref(), Some(expected_effort));
         assert_eq!(state.snapshot().projection.settings, Some(published));
 
-        if kind == Mode {
-            apply(
-                &mut state,
-                OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
-                    setting,
-                    outcome: EffectOutcome::Applied,
-                }),
-            );
-        }
+        assert!(effects.iter().any(|effect| matches!(effect,
+            OwnerEffect::Store(SessionStoreRequest::RecordConfirmedSetting { setting: saved, value })
+                if *saved == setting && value.0 == requested
+        )));
+        apply(
+            &mut state,
+            OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                setting,
+                outcome: EffectOutcome::Applied,
+            }),
+        );
     }
 }

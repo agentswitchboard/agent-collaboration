@@ -366,6 +366,21 @@ impl SessionStoreGuard for LockedProviderOperationStore {
         })
     }
 
+    fn record_session_selection<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        requested_model: Option<&'call str>,
+        requested_effort: Option<&'call str>,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()> {
+        Box::pin(async move {
+            self.0
+                .record_session_selection(target, requested_model, requested_effort, updated_at_ms)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn session_record<'call>(
         &'call mut self,
         target: &'call SessionRef,

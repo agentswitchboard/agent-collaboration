@@ -35,3 +35,10 @@ same neutral account pin, then verify durability and refusal of invalid UUIDs.
 The saved-state cases upgrade populated provider and credential databases
 together, check visibility for all seven registration shapes, and reopen
 both stores after closing managed, legacy and interactive sessions.
+
+The filled-store selection case upgrades two saved sessions from migration
+`20261228000002`, checks their original values and verifies model and effort
+persistence through both the shared guard and a fresh store. The provider
+state cost test checks the actual SQLite plans and counts VM steps for
+selection reads, updates, launches and settlements with 100 and 5,000
+unrelated records.

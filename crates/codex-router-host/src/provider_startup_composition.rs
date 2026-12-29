@@ -6,7 +6,10 @@ mod antigravity_startup;
 mod endpoint_description;
 mod launch_inputs;
 use crate::built_in_provider_profile::built_in_provider_profile;
+use crate::claude_sdk_runtime::{ClaudeSdkRuntime, StartedProvider};
 use crate::external_provider_supervisor::ProfileLaunch;
+#[cfg(test)]
+use crate::provider_executable::resolve_account_executable;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
 use antigravity_account_startup::{PendingAntigravityDoor, RetiringAntigravityDoor};
 #[cfg(test)]
@@ -14,7 +17,7 @@ pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
     ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointRef,
     NonEmptyText, ProviderBindingId, ProviderBindingIdentity, ProviderKind,
-    ProviderRuntimeIdentity, ProviderTransport, UuidIdentity,
+    ProviderRuntimeIdentity, UuidIdentity,
 };
 use collaboration_runtime::new_service_uuid;
 use endpoint_description::{
@@ -23,8 +26,6 @@ use endpoint_description::{
 };
 pub use launch_inputs::ExternalProviderStartup;
 pub(crate) use launch_inputs::resolve_account_cli_paths;
-#[cfg(test)]
-use launch_inputs::resolve_account_executable;
 use std::{io, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
@@ -174,34 +175,40 @@ pub(crate) async fn compose_provider_startup(
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
                 };
-                let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
-                {
-                    ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
-                    ProviderKind::Antigravity => {
-                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
-                    }
-                    ProviderKind::ClaudeCode => {
-                        let prepared =
-                            acp_provider_adapters::prepare_claude_launch(launch, |budget| {
-                                clock.sleep_for(budget)
-                            })
-                            .await;
-                        crate::claude_launch_log::log_claude_launch_qualification(
-                            &prepared.qualification,
-                        );
-                        launch = prepared.launch;
-                        let mut behavior =
-                            acp_provider_adapters::ClaudeAcpBehavior::new(prepared.skill_source);
-                        // An account's worker runs on settings of its own, not on the person's.
-                        if harness_accounts.is_none()
-                            && let Some(personal) = binding.personal_settings.clone()
-                        {
-                            behavior = behavior.beside(move || {
-                                switchboard_harness_setup::plain_claude_servers(&personal)
-                            });
+                let native = binding.provider == ProviderKind::ClaudeCode
+                    && ClaudeSdkRuntime::selected(&launch);
+                let behavior: Option<Arc<dyn acp_client_runtime::ProviderBehavior>> = if native {
+                    None
+                } else {
+                    Some(match binding.provider {
+                        ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
+                        ProviderKind::Antigravity => {
+                            Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
                         }
-                        Arc::new(behavior)
-                    }
+                        ProviderKind::ClaudeCode => {
+                            let prepared =
+                                acp_provider_adapters::prepare_claude_launch(launch, |budget| {
+                                    clock.sleep_for(budget)
+                                })
+                                .await;
+                            crate::claude_launch_log::log_claude_launch_qualification(
+                                &prepared.qualification,
+                            );
+                            launch = prepared.launch;
+                            let mut behavior = acp_provider_adapters::ClaudeAcpBehavior::new(
+                                prepared.skill_source,
+                            );
+                            // An account's worker runs on settings of its own, not on the person's.
+                            if harness_accounts.is_none()
+                                && let Some(personal) = binding.personal_settings.clone()
+                            {
+                                behavior = behavior.beside(move || {
+                                    switchboard_harness_setup::plain_claude_servers(&personal)
+                                });
+                            }
+                            Arc::new(behavior)
+                        }
+                    })
                 };
                 let hub_endpoint = message_board::SessionEndpointRef {
                     service_id: message_board::ServiceId::try_from(String::from(
@@ -215,7 +222,11 @@ pub(crate) async fn compose_provider_startup(
                 };
                 let auto_realization =
                     crate::provider_operation_settlement::provider_auto_realization(
-                        behavior.auto_permission_mode().realization,
+                        behavior
+                            .as_ref()
+                            .map_or(provider_session_machines::AutoRealization::Unknown, |b| {
+                                b.auto_permission_mode().realization
+                            }),
                     );
                 let servers: Vec<acp_client_runtime::McpHttpServer> = mcp_servers
                     .iter()
@@ -320,8 +331,8 @@ pub(crate) async fn compose_provider_startup(
                         continue;
                     };
                     first = Some(profile);
-                    Ok(runtime)
-                } else {
+                    Ok(StartedProvider::acp(runtime))
+                } else if let Some(behavior) = behavior {
                     ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
                         launch,
                         profile.model_picker,
@@ -332,6 +343,20 @@ pub(crate) async fn compose_provider_startup(
                         clock.clone(),
                     )
                     .await
+                    .map(StartedProvider::acp)
+                } else {
+                    let denied = if harness_accounts.is_none() {
+                        binding
+                            .personal_settings
+                            .as_deref()
+                            .map(switchboard_harness_setup::plain_claude_servers)
+                            .unwrap_or_default()
+                    } else {
+                        vec![]
+                    };
+                    ClaudeSdkRuntime::start(launch, servers, denied, clock.clone())
+                        .await
+                        .map(StartedProvider::sdk)
                 };
                 let antigravity_door = if let Some(door) = pending_door {
                     match &runtime {
@@ -469,7 +494,7 @@ pub(crate) async fn compose_provider_startup(
                             endpoint: endpoint.clone(),
                             binding_id: binding_id.clone(),
                             runtime: runtime_identity.clone(),
-                            transport: ProviderTransport::StdioAcp,
+                            transport: runtime.transport(),
                             generation,
                             capabilities: capabilities.clone(),
                         };
@@ -480,7 +505,7 @@ pub(crate) async fn compose_provider_startup(
                                 observed_at: observed_at(clock.as_ref())?,
                             },
                             channels: vec![ChannelDescription::ExternalProvider {
-                                transport: ProviderTransport::StdioAcp,
+                                transport: runtime.transport(),
                                 binding_id,
                                 binding_generation: generation_number,
                                 runtime: runtime_identity,

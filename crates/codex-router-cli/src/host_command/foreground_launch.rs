@@ -352,6 +352,17 @@ pub(super) fn host_replacement_command(
         arguments.push(OsString::from("--require-debug-isolation"));
     }
     for binding in external_provider_launches {
+        if binding.provider() == collaboration_protocol::ProviderKind::ClaudeCode
+            && let Some((_, path)) = binding
+                .launch
+                .environment
+                .iter()
+                .find(|(name, _)| name == super::provider_launch_configuration::SDK_PATH_ENV)
+        {
+            arguments.push(OsString::from("--claude-sdk-path"));
+            arguments.push(OsString::from(path));
+            continue;
+        }
         let (executable_flag, argument_flag) = binding.command_flags();
         arguments.push(OsString::from(executable_flag));
         arguments.push(binding.launch.executable.clone().into_os_string());
@@ -570,7 +581,13 @@ mod tests {
                 std::num::NonZeroU32::new(60).expect("positive"),
             ),
             owner_human_id: None,
-            external_provider_launches: &[provider],
+            external_provider_launches: &[
+                provider,
+                crate::host_command::provider_launch_configuration::claude_sdk_launch(
+                    std::path::Path::new("/opt/sdk.mjs"),
+                )
+                .unwrap(),
+            ],
             launch_mode: HostLaunchMode::OwnerProduction,
         });
         assert_eq!(
@@ -589,6 +606,8 @@ mod tests {
                 OsString::from("/tmp/agent"),
                 OsString::from("--cursor-acp-arguments"),
                 OsString::from("acp"),
+                OsString::from("--claude-sdk-path"),
+                OsString::from("/opt/sdk.mjs"),
             ])
         );
     }

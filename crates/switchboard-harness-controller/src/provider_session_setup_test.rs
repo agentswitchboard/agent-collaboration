@@ -48,6 +48,8 @@ fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folde
     let scratch = root.path().join("scratch/session-1");
     let resume = ProviderSessionResumeInputs {
         requested_mode: Some("auto".to_owned()),
+        requested_model: None,
+        requested_effort: None,
         work_roots: Some(vec![folder(&named)]),
         scratch_folder: Some(folder(&scratch)),
     };
@@ -92,6 +94,8 @@ fn a_named_mode_record_rebuilds_only_its_scratch_folder() {
     let scratch = root.path().join("scratch/session-2");
     let resume = ProviderSessionResumeInputs {
         requested_mode: Some("default".to_owned()),
+        requested_model: None,
+        requested_effort: None,
         work_roots: Some(vec![folder(&root.path().join("named"))]),
         scratch_folder: Some(folder(&scratch)),
     };
