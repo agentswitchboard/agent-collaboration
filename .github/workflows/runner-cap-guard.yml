@@ -17,7 +17,7 @@ jobs:
   guard:
     if: github.repository == 'agentswitchboard/agent-collaboration' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -61,6 +61,7 @@ jobs:
           UBICLOUD_MONTHLY_CAP_USD: ${{ vars.UBICLOUD_MONTHLY_CAP_USD || '32' }}
           UBICLOUD_GUARD_FRACTION: ${{ vars.UBICLOUD_GUARD_FRACTION || '0.85' }}
           UBICLOUD_STUCK_QUEUE_SECONDS: ${{ vars.UBICLOUD_STUCK_QUEUE_SECONDS || '300' }}
+          UBICLOUD_SOFT_DEADLINE_SECONDS: ${{ vars.UBICLOUD_SOFT_DEADLINE_SECONDS || '180' }}
           UBICLOUD_TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
           UBICLOUD_PREFERRED_RUNNER: ${{ vars.UBICLOUD_PREFERRED_RUNNER || '' }}
           UBICLOUD_CAP_TRIPPED_MONTH: ${{ vars.UBICLOUD_CAP_TRIPPED_MONTH || '' }}
