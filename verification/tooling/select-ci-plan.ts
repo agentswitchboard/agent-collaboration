@@ -2,6 +2,11 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, sep } from "node:path";
+import {
+  buildNextestExcludeFilter,
+  buildNextestIncludeFilter,
+  loadAndValidateFlakeQuarantine,
+} from "./validate-flake-quarantine.ts";
 import { z } from "zod";
 import {
   type ChangedPathObligations,
@@ -79,9 +84,10 @@ export type WorkerTrigger =
   | "native_central_host_parity";
 
 export interface CiPlan {
-  readonly mode: "docs" | "ts_only" | "scoped" | "full";
+  readonly mode: "docs" | "ts_only" | "scoped" | "cache_warm" | "full";
   readonly docsOnly: boolean;
   readonly runTs: boolean;
+  readonly runVariants: boolean;
   readonly runRust: boolean;
   readonly runWorker: boolean;
   readonly workerTriggers: readonly WorkerTrigger[];
@@ -98,23 +104,25 @@ export interface CiPlan {
 
 // Reverse dependency graph and plan assembly start here.
 
-function buildStaticPlan(mode: "docs" | "ts_only" | "full"): CiPlan {
-  if (mode === "full") {
+function buildStaticPlan(mode: "docs" | "ts_only" | "cache_warm" | "full"): CiPlan {
+  if (mode === "full" || mode === "cache_warm") {
+    const full = mode === "full";
     return {
-      mode: "full",
+      mode,
+      runVariants: full,
       docsOnly: false,
       runTs: true,
       runRust: true,
       runWorker: true,
       workerTriggers: ["full_run"],
-      runQuota: true,
-      runE2e: true,
+      runQuota: full,
+      runE2e: full,
       runTests: true,
-      runWireContracts: true,
+      runWireContracts: full,
       needsKeychainFeature: true,
       cyclePackages: [],
       testPackages: [],
-      maxTestShards: 6,
+      maxTestShards: full ? 6 : 1,
     };
   }
   return {
@@ -122,6 +130,7 @@ function buildStaticPlan(mode: "docs" | "ts_only" | "full"): CiPlan {
     docsOnly: mode === "docs",
     runTs: mode === "ts_only",
     runRust: false,
+    runVariants: false,
     runWorker: false,
     workerTriggers: [],
     runQuota: false,
@@ -319,6 +328,7 @@ function collectForwardClosure(
 
 export function deriveCiPlanFromInputs(input: {
   readonly eventName: string;
+  readonly mergeQueueActive?: boolean;
   readonly changedPaths: readonly string[];
   readonly metadata: WorkspaceMetadata;
   readonly repositoryRoot: string;
@@ -326,7 +336,13 @@ export function deriveCiPlanFromInputs(input: {
   readonly lockfile: LockfileChange;
   readonly verificationInputs: VerificationInputIndex;
 }): CiPlan {
-  const precheck = evaluatePrecheck(input.eventName, input.changedPaths, input.verificationInputs);
+  const precheck = evaluatePrecheck(
+    input.eventName,
+    input.changedPaths,
+    input.verificationInputs,
+    input.mergeQueueActive,
+  );
+  if (precheck.cacheWarm) return buildStaticPlan("cache_warm");
   if (precheck.docsOnly) return buildStaticPlan("docs");
   if (precheck.tsOnly) return buildStaticPlan("ts_only");
   if (input.eventName !== "pull_request" || input.changedPaths.length === 0) {
@@ -380,15 +396,25 @@ export function deriveCiPlanFromInputs(input: {
     affected.has(quotaHarnessPackage) || classified.quotaSupportTouched || manifests.releaseTargets;
   const testPackages = [...affected].filter((name) => name !== quotaHarnessPackage).sort();
   const runTests = testPackages.length > 0;
+  const runRust =
+    editedPackages.size > 0 ||
+    runWorker ||
+    classified.quotaSupportTouched ||
+    classified.ciGuardTouched;
   return {
     mode: "scoped",
     docsOnly: false,
     runTs: true,
-    runRust:
-      editedPackages.size > 0 ||
-      runWorker ||
-      classified.quotaSupportTouched ||
-      classified.ciGuardTouched,
+    runRust,
+    runVariants:
+      runRust &&
+      (!input.mergeQueueActive ||
+        runQuota ||
+        affected.has(cliPackage) ||
+        classified.nativeCentralHostTouched ||
+        classified.ciGuardTouched ||
+        manifests.releaseTargets ||
+        editedPackages.has("workspace-architecture-check")),
     runWorker,
     workerTriggers,
     runQuota,
@@ -437,9 +463,10 @@ function writePrecheckOutputs(outputPath: string, precheck: CiPrecheck): void {
   appendFileSync(outputPath, `${lines.join("\n")}\n`);
 }
 
-function writePlanOutputs(outputPath: string, plan: CiPlan): void {
+function writePlanOutputs(outputPath: string, plan: CiPlan, nowMs: number): void {
+  const entries = plan.mode === "docs" ? [] : loadAndValidateFlakeQuarantine(nowMs);
   const testPackagesArgs =
-    plan.mode === "full"
+    plan.mode === "full" || plan.mode === "cache_warm"
       ? `--workspace --exclude ${quotaHarnessPackage}`
       : plan.testPackages.map((name) => `-p ${name}`).join(" ");
   const lines = [
@@ -447,6 +474,9 @@ function writePlanOutputs(outputPath: string, plan: CiPlan): void {
     `docs_only=${plan.docsOnly}`,
     `run_ts=${plan.runTs}`,
     `run_rust=${plan.runRust}`,
+    `run_variants=${plan.runVariants}`,
+    `quarantine_exclude_filter=${buildNextestExcludeFilter(entries)}`,
+    `quarantine_include_filter=${buildNextestIncludeFilter(entries)}`,
     `run_worker=${plan.runWorker}`,
     `run_quota=${plan.runQuota}`,
     `run_e2e=${plan.runE2e}`,
@@ -490,7 +520,9 @@ function collectManifestChanges(input: {
 }
 
 function runPlanSubcommand(input: {
+  readonly nowMs: number;
   readonly eventName: string;
+  readonly mergeQueueActive?: boolean;
   readonly base: string | undefined;
   readonly head: string | undefined;
   readonly outputPath: string;
@@ -498,11 +530,24 @@ function runPlanSubcommand(input: {
   readonly changedPaths: readonly string[];
   readonly verificationInputs: VerificationInputIndex;
 }): void {
-  const precheck = evaluatePrecheck(input.eventName, input.changedPaths, input.verificationInputs);
+  const precheck = evaluatePrecheck(
+    input.eventName,
+    input.changedPaths,
+    input.verificationInputs,
+    input.mergeQueueActive,
+  );
   if (precheck.docsOnly || precheck.tsOnly || input.eventName !== "pull_request") {
-    const plan = buildStaticPlan(precheck.docsOnly ? "docs" : precheck.tsOnly ? "ts_only" : "full");
+    const plan = buildStaticPlan(
+      precheck.cacheWarm
+        ? "cache_warm"
+        : precheck.docsOnly
+          ? "docs"
+          : precheck.tsOnly
+            ? "ts_only"
+            : "full",
+    );
     console.log(JSON.stringify({ stage: "plan", changedPaths: input.changedPaths, plan }, null, 2));
-    writePlanOutputs(input.outputPath, plan);
+    writePlanOutputs(input.outputPath, plan, input.nowMs);
     return;
   }
 
@@ -527,6 +572,7 @@ function runPlanSubcommand(input: {
   });
   const plan = deriveCiPlanFromInputs({
     eventName: input.eventName,
+    mergeQueueActive: input.mergeQueueActive === true,
     changedPaths: input.changedPaths,
     metadata,
     repositoryRoot: input.repositoryRoot,
@@ -535,10 +581,10 @@ function runPlanSubcommand(input: {
     verificationInputs: input.verificationInputs,
   });
   console.log(JSON.stringify({ stage: "plan", changedPaths: input.changedPaths, plan }, null, 2));
-  writePlanOutputs(input.outputPath, plan);
+  writePlanOutputs(input.outputPath, plan, input.nowMs);
 }
 
-export function main(arguments_: readonly string[] = process.argv.slice(2)): number {
+export function main(nowMs: number, arguments_: readonly string[] = process.argv.slice(2)): number {
   const subcommand = arguments_[0];
   if (arguments_.length !== 1 || (subcommand !== "--precheck" && subcommand !== "--plan")) {
     console.error("Usage: node verification/tooling/select-ci-plan.ts --precheck | --plan");
@@ -547,6 +593,7 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
   try {
     const environment = z
       .object({
+        CI_MERGE_QUEUE_ACTIVE: z.string().optional(),
         CI_EVENT_NAME: z.string().min(1),
         CI_DIFF_BASE: z.string().optional(),
         CI_DIFF_HEAD: z.string().optional(),
@@ -585,6 +632,7 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
         environment.CI_EVENT_NAME,
         changedPaths,
         verificationInputs,
+        environment.CI_MERGE_QUEUE_ACTIVE === "true",
       );
       console.log(JSON.stringify({ stage: "precheck", changedPaths, precheck }, null, 2));
       writePrecheckOutputs(environment.GITHUB_OUTPUT, precheck);
@@ -592,6 +640,8 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
     }
 
     runPlanSubcommand({
+      nowMs,
+      mergeQueueActive: environment.CI_MERGE_QUEUE_ACTIVE === "true",
       eventName: environment.CI_EVENT_NAME,
       base: environment.CI_DIFF_BASE,
       head: environment.CI_DIFF_HEAD,
@@ -610,4 +660,4 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
   }
 }
 
-if (import.meta.main) process.exitCode = main();
+if (import.meta.main) process.exitCode = main(Date.now());

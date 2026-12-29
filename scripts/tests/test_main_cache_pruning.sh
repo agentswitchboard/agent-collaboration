@@ -314,7 +314,7 @@ fi
 # writers are skipped, and a non-writer job that started earlier never counts
 # (counting it would mark the old keys as saved and refuse the plan).
 consolidated_writers=(
-  'Checks: Clippy, Lint and TS' 'Checks: SQLx and Local E2E' 'Build workspace tests'
+  'Checks: Clippy, Lint and TS' 'Build workspace tests'
   'Checks: SQLx'
   'Wire contracts and command authority doctests'
   'Build Central Worker test bundles' 'Build production Central Worker WASM' 'Test Rust workspace (1/4)'

@@ -2,14 +2,16 @@ name: Validate changes
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
 
 # A newer push to the same PR makes the older run obsolete.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('mq-{0}', github.ref)) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 permissions:
   contents: read
@@ -38,6 +40,9 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       run_ts: ${{ steps.plan.outputs.run_ts }}
+      run_variants: ${{ steps.plan.outputs.run_variants }}
+      quarantine_exclude_filter: ${{ steps.plan.outputs.quarantine_exclude_filter }}
+      quarantine_include_filter: ${{ steps.plan.outputs.quarantine_include_filter }}
       run_rust: ${{ steps.plan.outputs.run_rust }}
       run_worker: ${{ steps.plan.outputs.run_worker }}
       run_quota: ${{ steps.plan.outputs.run_quota }}
@@ -78,6 +83,7 @@ jobs:
       - name: Evaluate path precheck
         id: precheck
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -91,6 +97,7 @@ jobs:
       - name: Compute Cargo graph CI plan
         id: plan
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
@@ -332,6 +339,8 @@ jobs:
       CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
       - name: Free runner disk space
         background: true
         shell: bash
@@ -384,6 +393,12 @@ jobs:
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
         wait-all:
+      - name: Check new SQLx migration filenames
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/check-sqlx-migration-names.ts
       - name: Check SQLx query metadata against native migrations
         id: sqlite_metadata
         run: |
@@ -512,7 +527,7 @@ jobs:
   variants-cycles:
     name: "Variants: Layers, Cycles and TLS"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -641,7 +656,7 @@ jobs:
   variants-bins-guard:
     name: "Variants: Binaries, Native SQL and Quota"
     needs: plan
-    if: needs.plan.outputs.run_rust == 'true'
+    if: needs.plan.outputs.run_variants == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -869,14 +884,20 @@ jobs:
       # an empty full run or an empty cutover selection fails here.
       - name: Select non-empty test shards
         id: shards
+        if: needs.plan.outputs.mode != 'cache_warm'
         env:
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
           CI_MODE: ${{ needs.plan.outputs.mode }}
           MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
           TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
           NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
-        run: node verification/tooling/select-test-shards.ts
+        run: |
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            export WORKSPACE_TEST_FILTER="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
+          node verification/tooling/select-test-shards.ts
       - name: Upload workspace test archive for Wave 2 shards
-        if: steps.shards.outputs.has_runnable_tests == 'true'
+        if: needs.plan.outputs.mode != 'cache_warm' && steps.shards.outputs.has_runnable_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.TEST_ARCHIVE_NAME }}
@@ -1060,7 +1081,7 @@ jobs:
   test-shards:
     name: Test Rust workspace (${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }})
     needs: [plan, test-builder]
-    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true'
+    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -1186,10 +1207,22 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
           rm -f "$RUNNER_TEMP/workspace-tests.tar.zst"
       - name: Run workspace test partition
+        env:
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
         run: |
+          effective_filter="$WORKSPACE_TEST_FILTER"
+          if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+            effective_filter="($WORKSPACE_TEST_FILTER) & ($QUARANTINE_EXCLUDE_FILTER)"
+          fi
           # Exercise private fixture setup under the ordinary Unix mask.
           umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$effective_filter" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
+      - name: Quarantined workspace tests (watch)
+        if: matrix.shard == 1 && needs.plan.outputs.quarantine_include_filter != ''
+        env:
+          QUARANTINE_INCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_include_filter }}
+        run: |
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed"
       - name: Test isolated default Router port cutover
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
@@ -1286,6 +1319,7 @@ jobs:
           wasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling -o crates/collaboration-central-cloudflare/build-link/index_bg.wasm crates/collaboration-central-cloudflare/build-link/index_bg.wasm
           node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link --role link
       - name: Upload optimized production bundles for workerd
+        if: needs.plan.outputs.mode != 'cache_warm'
         id: production_upload
         uses: actions/upload-artifact@v4
         with:
@@ -1427,6 +1461,7 @@ jobs:
             echo "bundles_sha256=$bundles_sha256"
           } >> "$GITHUB_OUTPUT"
       - name: Upload Worker bundles and test archive
+        if: needs.plan.outputs.mode != 'cache_warm'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.WORKER_ARTIFACT_NAME }}
@@ -1450,7 +1485,7 @@ jobs:
   worker-shards:
     name: Central Worker workerd (${{ matrix.partition }}/3)
     needs: [plan, wasm-test-builder]
-    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1545,7 +1580,7 @@ jobs:
   worker-ts:
     name: Test TypeScript workerd targets
     needs: [plan, wasm-test-builder, deploy-wasm]
-    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    if: always() && needs.deploy-wasm.result == 'success' && needs.plan.result == 'success' && needs.wasm-test-builder.result == 'success' && needs.plan.outputs.run_worker == 'true' && needs.plan.outputs.mode != 'cache_warm'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1615,6 +1650,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
+          RUN_VARIANTS: ${{ needs.plan.outputs.run_variants }}
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
           RUN_WIRE: ${{ needs.plan.outputs.run_wire_contracts }}
           RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
@@ -1642,15 +1678,15 @@ jobs:
           }
           [[ "$PLAN_RESULT" == "success" ]] || fail "Select CI plan did not succeed: '$PLAN_RESULT'"
           case "$MODE" in
-            docs|ts_only|scoped|full) ;;
+            docs|ts_only|scoped|cache_warm|full) ;;
             *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
           esac
-          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
             value="${!flag}"
             [[ "$value" == "true" || "$value" == "false" ]] || fail "Select CI plan returned $flag='$value'"
           done
           # Each Rust obligation runs inside a job that run_rust starts.
-          for flag in RUN_TESTS RUN_WORKER RUN_QUOTA; do
+          for flag in RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA; do
             if [[ "${!flag}" == "true" && "$RUN_RUST" != "true" ]]; then
               fail "Select CI plan set $flag without RUN_RUST"
             fi
@@ -1658,12 +1694,26 @@ jobs:
           expected_run_ts=true
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
-          if [[ "$MODE" == "full" ]]; then
-            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
+          if [[ "$GITHUB_EVENT_NAME" == "merge_group" && "$MODE" != "full" ]]; then
+            fail "A merge group requires a full plan"
+          fi
+          if [[ "$MODE" == "cache_warm" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == "push" ]] || fail "Only a push can warm caches"
+            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER; do
+              [[ "${!flag}" == "true" ]] || fail "A cache_warm plan must set $flag"
+            done
+            for flag in RUN_VARIANTS RUN_WIRE RUN_QUOTA RUN_E2E; do
+              [[ "${!flag}" == "false" ]] || fail "A cache_warm plan must not set $flag"
+            done
+            for result in TEST_SHARDS_RESULT WORKER_SHARDS_RESULT WORKER_TS_RESULT; do
+              [[ "${!result}" == "skipped" ]] || fail "A cache_warm plan requires $result=skipped"
+            done
+          elif [[ "$MODE" == "full" ]]; then
+            for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
             done
           elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
-            for flag in RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+            for flag in RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "false" ]] || fail "A $MODE plan must not set $flag"
             done
           fi
@@ -1685,13 +1735,16 @@ jobs:
           check_job "checks-clippy-ts" "$require_clippy" "$CLIPPY_RESULT"
           check_job "checks-sqlx" "$RUN_RUST" "$SQLX_RESULT"
           check_job "checks-local-e2e" "$RUN_E2E" "$E2E_RESULT"
-          check_job "variants-cycles" "$RUN_RUST" "$CYCLES_RESULT"
-          check_job "variants-bins-guard" "$RUN_RUST" "$BINS_RESULT"
+          check_job "variants-cycles" "$RUN_VARIANTS" "$CYCLES_RESULT"
+          check_job "variants-bins-guard" "$RUN_VARIANTS" "$BINS_RESULT"
           check_job "deploy-wasm" "$RUN_WORKER" "$DEPLOY_RESULT"
           check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
           check_job "wire-contracts-doctests" "$RUN_WIRE" "$WIRE_CONTRACTS_RESULT"
           require_test_shards=false
-          if [[ "$RUN_TESTS" == "true" ]]; then
+          require_worker_consumers="$RUN_WORKER"
+          if [[ "$MODE" == "cache_warm" ]]; then
+            require_worker_consumers=false
+          elif [[ "$RUN_TESTS" == "true" ]]; then
             case "$HAS_RUNNABLE_TESTS" in
               true) require_test_shards=true ;;
               false)
@@ -1703,8 +1756,8 @@ jobs:
           fi
           check_job "test-shards" "$require_test_shards" "$TEST_SHARDS_RESULT"
           check_job "wasm-test-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
-          check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
-          check_job "worker-ts" "$RUN_WORKER" "$WORKER_TS_RESULT"
+          check_job "worker-shards" "$require_worker_consumers" "$WORKER_SHARDS_RESULT"
+          check_job "worker-ts" "$require_worker_consumers" "$WORKER_TS_RESULT"
           printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, has_runnable_tests=%s, run_worker=%s, run_quota=%s, run_e2e=%s)\n' \
             "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "${HAS_RUNNABLE_TESTS:-n/a}" "$RUN_WORKER" "$RUN_QUOTA" "$RUN_E2E"
 
