@@ -35,6 +35,7 @@ mod stable_protocol_schema;
 mod stored_session_listing;
 mod tool_progress_projection;
 
+#[cfg(test)]
 fn private_scratch() -> (tempfile::TempDir, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();

@@ -713,10 +713,10 @@ async fn waiting_hint_after_a_full_drain_slice_reaches_the_bound_session() {
         rig.port.notify_inbox_read(&session(1), &[message(1)]);
     }
     rig.enqueue(1, direct(2));
-    // The worker has not been polled before this burst.
-    for _ in 0..4 {
-        rig.drive(0).await;
-    }
+    // Let the worker drain the burst before advancing the app client's quiet window.
+    rig.drive(0).await;
+    assert!(rig.sent().is_empty());
+    rig.drive(5).await;
     assert_eq!(rig.sent(), [RexNudgeKind::Inbox]);
     rig.stop.cancel();
     rig.worker.await;
