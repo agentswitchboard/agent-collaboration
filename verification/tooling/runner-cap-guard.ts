@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -73,6 +73,7 @@ export function guardSettings(env: NodeJS.ProcessEnv) {
   const monthlyCapUsd = positiveNumber("UBICLOUD_MONTHLY_CAP_USD", 32);
   const guardFraction = positiveNumber("UBICLOUD_GUARD_FRACTION", 0.85);
   const stuckQueueSeconds = positiveNumber("UBICLOUD_STUCK_QUEUE_SECONDS", 300);
+  const softDeadlineSeconds = positiveNumber("UBICLOUD_SOFT_DEADLINE_SECONDS", 180);
   const minRateLimitRemaining = positiveNumber("UBICLOUD_MIN_RATELIMIT_REMAINING", 200);
   if (!Number.isSafeInteger(minRateLimitRemaining)) {
     throw new Error("UBICLOUD_MIN_RATELIMIT_REMAINING must be a whole number");
@@ -81,10 +82,14 @@ export function guardSettings(env: NodeJS.ProcessEnv) {
   if (!Number.isSafeInteger(stuckQueueSeconds)) {
     throw new Error("UBICLOUD_STUCK_QUEUE_SECONDS must be whole seconds");
   }
+  if (!Number.isSafeInteger(softDeadlineSeconds)) {
+    throw new Error("UBICLOUD_SOFT_DEADLINE_SECONDS must be whole seconds");
+  }
   return {
     monthlyCapUsd,
     guardFraction,
     stuckQueueSeconds,
+    softDeadlineSeconds,
     minRateLimitRemaining,
     hasWriteToken: Boolean(env.CAP_GUARD_GH_TOKEN?.trim()),
     currentRunner: env.UBICLOUD_TEST_BUILDER_RUNNER ?? "",
@@ -211,7 +216,7 @@ export async function runGuard(
     `## Ubicloud runner guard — ${tripReason ?? status}`,
     `UTC ${currentMonth} MTD estimate: $${estimatedMtdUsd.toFixed(5)} of $${settings.monthlyCapUsd}.`,
     usage.partialBackfill
-      ? "Warning: Partial backfill. The request limit stopped historical job reads. Spend is a lower bound and automatic restoration is paused."
+      ? `Warning: Partial backfill: soft deadline (${settings.softDeadlineSeconds}s) or request limit reached. Spend is a lower bound and automatic restoration is paused.`
       : `Remaining: $${remaining.toFixed(5)}.`,
     `Guard threshold: $${(settings.monthlyCapUsd * settings.guardFraction).toFixed(2)}.`,
     ...warnings.map((warning) => `Warning: ${warning}`),
@@ -348,7 +353,7 @@ function readJob(value: unknown, runId: number): GuardJob {
   };
 }
 
-type GetJson = (path: string) => Promise<unknown>;
+type GetJson = (path: string, allowAttempt?: () => boolean) => Promise<unknown>;
 
 async function listPages(
   get: GetJson,
@@ -358,8 +363,8 @@ async function listPages(
 ) {
   const entries: unknown[] = [];
   for (let page = 1; ; page++) {
-    if (allowPage && !allowPage()) return null;
-    const data = await get(`${query}&per_page=100&page=${page}`);
+    const data = await get(`${query}&per_page=100&page=${page}`, allowPage);
+    if (allowPage && data === undefined) return null;
     if (
       !isRecord(data) ||
       !Array.isArray(data[key]) ||
@@ -430,7 +435,9 @@ async function listMonthlyUsage(
   settings: GuardSettings,
   previous: GuardLedger,
   remaining: () => number,
+  clock: () => number,
 ): Promise<MonthlyUsage> {
+  const deadlineMs = clock() + settings.softDeadlineSeconds * 1000;
   const startMs = Date.parse(`${utcMonth(nowMs)}-01T00:00:00Z`);
   const runs = await listCiRuns(get, startMs, Math.floor(nowMs / 1000) * 1000);
   const unique = new Map(runs.map((run) => [run.id, run]));
@@ -453,8 +460,12 @@ async function listMonthlyUsage(
   // Check the last response before each historical request, including later pages.
   // Never settle an incomplete run or combine a rerun with its old attempts.
   let fetches = 0;
-  function allowBackfillPage() {
-    if (remaining() < settings.minRateLimitRemaining || fetches >= maxJobFetchesPerTick)
+  function allowBackfillPage(): boolean {
+    if (
+      clock() >= deadlineMs ||
+      remaining() < settings.minRateLimitRemaining ||
+      fetches >= maxJobFetchesPerTick
+    )
       return false;
     fetches++;
     return true;
@@ -462,6 +473,10 @@ async function listMonthlyUsage(
   let partialBackfill = false;
   pending.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id);
   for (const run of pending) {
+    if (clock() >= deadlineMs) {
+      partialBackfill = true;
+      break;
+    }
     const rows = await listPages(
       get,
       `/actions/runs/${run.id}/jobs?filter=all`,
@@ -491,6 +506,7 @@ export function githubClient(
   env: NodeJS.ProcessEnv,
   request: typeof fetch = fetch,
   pause: () => Promise<void> = () => delay(2000),
+  clock: () => number = Date.now,
 ): GitHubGuardClient {
   const repository = env.GITHUB_REPOSITORY;
   const actionsToken = env.GITHUB_TOKEN;
@@ -499,10 +515,15 @@ export function githubClient(
     throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are required");
   }
   let remaining = Infinity;
-  async function api(path: string, method = "GET", body?: string) {
+  async function api(
+    path: string,
+    method = "GET",
+    body?: string,
+    allowAttempt?: () => boolean,
+  ): Promise<Response | undefined> {
     if (method !== "GET" && !variableToken) throw new Error("Guard is read-only");
     const token = path.startsWith("/actions/variables") ? variableToken : actionsToken;
-    const response = await request(`https://api.github.com/repos/${repository}${path}`, {
+    const init = {
       method,
       redirect: "error",
       headers: {
@@ -511,31 +532,42 @@ export function githubClient(
         "Content-Type": "application/json",
       },
       ...(body === undefined ? {} : { body }),
-    });
-    const header = response.headers.get("x-ratelimit-remaining");
-    if (header !== null) {
-      const count = Number(header);
-      remaining = Number.isSafeInteger(count) ? Math.min(remaining, count) : 0;
+    } satisfies RequestInit;
+    for (let attempt = 1; ; attempt++) {
+      // Charge every historical request, including retries, against the same budget.
+      if (allowAttempt && !allowAttempt()) return undefined;
+      const response = await request(`https://api.github.com/repos/${repository}${path}`, init);
+      const header = response.headers.get("x-ratelimit-remaining");
+      if (header !== null) {
+        const count = Number(header);
+        remaining = Number.isSafeInteger(count) ? Math.min(remaining, count) : 0;
+      }
+      if (method === "GET" && attempt < 3 && [502, 503, 504].includes(response.status)) {
+        await response.body?.cancel();
+        await pause();
+        continue;
+      }
+      const accepted =
+        method === "DELETE"
+          ? response.status === 204 || response.status === 404
+          : response.ok || (method === "PATCH" && response.status === 404);
+      if (!accepted) {
+        throw new Error(`GitHub ${method} ${path} returned HTTP ${response.status}`);
+      }
+      return response;
     }
-    const accepted =
-      method === "DELETE"
-        ? response.status === 204 || response.status === 404
-        : response.ok || (method === "PATCH" && response.status === 404);
-    if (!accepted) {
-      throw new Error(`GitHub ${method} ${path} returned HTTP ${response.status}`);
-    }
-    return response;
   }
-  const get: GetJson = async (path) => (await api(path)).json();
+  const get: GetJson = async (path, allowAttempt) =>
+    (await api(path, "GET", undefined, allowAttempt))?.json();
   return {
     listMonthlyUsage(nowMs, settings, ledger) {
       remaining = Infinity;
-      return listMonthlyUsage(get, nowMs, settings, ledger, () => remaining);
+      return listMonthlyUsage(get, nowMs, settings, ledger, () => remaining, clock);
     },
     async setVariable(name, value) {
       const body = JSON.stringify({ name, value });
       const update = await api(`/actions/variables/${name}`, "PATCH", body);
-      if (update.status === 404) await api("/actions/variables", "POST", body);
+      if (update?.status === 404) await api("/actions/variables", "POST", body);
     },
     async deleteVariable(name) {
       await api(`/actions/variables/${name}`, "DELETE");
@@ -562,19 +594,28 @@ export async function main(
   env: NodeJS.ProcessEnv,
   nowMs: number,
   request: typeof fetch = fetch,
+  clock: () => number = Date.now,
 ): Promise<number> {
   let summary: string;
   let exitCode: number;
   try {
     const settings = guardSettings(env);
     const previous = loadLedger(env.UBICLOUD_GUARD_LEDGER_IN, nowMs);
-    const outcome = await runGuard(githubClient(env, request), nowMs, settings, previous);
+    const outcome = await runGuard(
+      githubClient(env, request, undefined, clock),
+      nowMs,
+      settings,
+      previous,
+    );
+    summary = outcome.summary;
     const output = env.UBICLOUD_GUARD_LEDGER_OUT;
     if (output) {
       mkdirSync(dirname(output), { recursive: true });
-      writeFileSync(output, JSON.stringify(outcome.ledger));
+      const tempPath = `${output}.tmp.${process.pid}`;
+      writeFileSync(tempPath, JSON.stringify(outcome.ledger));
+      renameSync(tempPath, output);
+      if (outcome.partialBackfill) summary += "\nSaved partial ledger for next tick.\n";
     }
-    summary = outcome.summary;
     exitCode = outcome.exitCode;
   } catch (error) {
     const diagnostic = error instanceof Error ? error.message : "Unknown guard failure";

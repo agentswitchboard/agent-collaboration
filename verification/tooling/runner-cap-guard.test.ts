@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -341,6 +341,7 @@ test("numeric overrides are validated before decisions", () => {
     "UBICLOUD_MONTHLY_CAP_USD",
     "UBICLOUD_GUARD_FRACTION",
     "UBICLOUD_STUCK_QUEUE_SECONDS",
+    "UBICLOUD_SOFT_DEADLINE_SECONDS",
     "UBICLOUD_MIN_RATELIMIT_REMAINING",
   ]) {
     for (const value of [
@@ -359,6 +360,8 @@ test("numeric overrides are validated before decisions", () => {
   }
   assert.throws(() => guardSettings({ UBICLOUD_GUARD_FRACTION: "1.1" }), /FRACTION/);
   assert.throws(() => guardSettings({ UBICLOUD_STUCK_QUEUE_SECONDS: "0.1" }), /SECONDS/);
+  assert.throws(() => guardSettings({ UBICLOUD_SOFT_DEADLINE_SECONDS: "0.1" }), /SOFT_DEADLINE/);
+  assert.equal(guardSettings({}).softDeadlineSeconds, 180);
   assert.throws(() => guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "1.5" }), /REMAINING/);
   const custom = guardSettings({
     UBICLOUD_MONTHLY_CAP_USD: "1",
@@ -367,6 +370,46 @@ test("numeric overrides are validated before decisions", () => {
   });
   assert.equal(evaluateJobs([job(100 * 60)], nowMs, custom).tripReason, "budget-cap-85pct");
   assert.equal(evaluateJobs([queued(20)], nowMs, custom).tripReason, "stuck-queue");
+});
+
+test("transient GitHub reads can recover on either retry and stop after three attempts", async (): Promise<void> => {
+  for (const statuses of [[502, 200], [503, 504, 200], [504, 502, 503], [429], [500]]) {
+    let attempts = 0;
+    let pauses = 0;
+    const client = githubClient(
+      apiEnv,
+      async (_, init): Promise<Response> => {
+        assert.equal(init?.method, "GET");
+        const status = statuses[attempts++];
+        assert.ok(status);
+        return Response.json({ total_count: 0, workflow_runs: [] }, { status });
+      },
+      async (): Promise<void> => {
+        pauses++;
+      },
+    );
+    const outcome = runGuard(client, nowMs, settings);
+    if (statuses.at(-1) === 200) assert.equal((await outcome).exitCode, 0);
+    else await assert.rejects(outcome, new RegExp(`HTTP ${statuses.at(-1)}$`));
+    assert.equal(attempts, statuses.length);
+    assert.equal(pauses, statuses.length - 1);
+  }
+});
+
+test("a gateway failure never replays a GitHub mutation", async (): Promise<void> => {
+  const methods: string[] = [];
+  const client = githubClient(
+    apiEnv,
+    async (_, init): Promise<Response> => {
+      methods.push(String(init?.method));
+      return new Response(null, { status: 502 });
+    },
+    async (): Promise<void> => assert.fail("Unexpected retry"),
+  );
+  await assert.rejects(client.setVariable("TEST_BUILDER_RUNNER", standard), /PATCH .*HTTP 502/);
+  await assert.rejects(client.deleteVariable("UBICLOUD_CAP_TRIPPED_MONTH"), /DELETE .*HTTP 502/);
+  await assert.rejects(client.cancelAndRerun(17), /POST .*HTTP 502/);
+  assert.deepEqual(methods, ["PATCH", "DELETE", "POST"]);
 });
 
 test("GitHub paginates UTC run and all-attempt job inventories, skipping unrelated workflows", async () => {
@@ -717,6 +760,62 @@ test("active runs precede newest backfill, the floor stops reads, and an alert s
   assert.deepEqual(Object.keys(resumed.ledger.settledRuns), ["5", "21"]);
 });
 
+test("the soft deadline atomically saves settled runs and the next tick finishes the ledger", async (t): Promise<void> => {
+  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "ledger.json");
+  const original = join(root, "original.json");
+  const summary = join(root, "summary.md");
+  const initial = JSON.stringify(loadLedger(undefined, nowMs));
+  writeFileSync(path, initial);
+  // In-place writes would also overwrite the previous ledger through this hard link.
+  linkSync(path, original);
+  const env = {
+    ...apiEnv,
+    ...priorTrip,
+    UBICLOUD_SOFT_DEADLINE_SECONDS: "1",
+    UBICLOUD_GUARD_LEDGER_IN: path,
+    UBICLOUD_GUARD_LEDGER_OUT: path,
+    GITHUB_STEP_SUMMARY: summary,
+  };
+  let elapsed = 0;
+  const runs = [ciRun(1), ciRun(2)];
+  const first = inventory(runs, (id) => {
+    elapsed += 1000;
+    return jobPage([job(60, { run_id: id })]);
+  });
+  assert.equal(await main(env, nowMs, first.request, () => elapsed), 0);
+  assert.deepEqual(first.fetched, [2]);
+  assert.equal(readFileSync(original, "utf8"), initial);
+  assert.match(
+    readFileSync(summary, "utf8"),
+    /Partial backfill.*soft deadline.*1s.*restoration is paused/s,
+  );
+  const saved = loadLedger(path, nowMs);
+  assert.deepEqual(saved.settledRuns, { 2: { updatedAt, microUsd: 5000, warnings: [] } });
+
+  const next = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
+  const resumed = await runGuard(githubClient(apiEnv, next.request), nowMs, settings, saved);
+  assert.deepEqual(next.fetched, [1]);
+  assert.equal(resumed.partialBackfill, false);
+  assert.equal(resumed.microUsd, 10000);
+  assert.deepEqual(Object.keys(resumed.ledger.settledRuns), ["1", "2"]);
+});
+
+test("a deadline between job pages leaves the run unsettled and blocks restoration", async (): Promise<void> => {
+  let elapsed = 0;
+  const { request, fetched } = inventory([ciRun(9)], (id) => {
+    elapsed = 180000;
+    return jobPage([job(60, { run_id: id })], 1000, 2);
+  });
+  const client = githubClient(apiEnv, request, undefined, () => elapsed);
+  const result = await runGuard(client, nowMs, guardSettings(priorTrip));
+  assert.deepEqual(fetched, [9]);
+  assert.equal(result.partialBackfill, true);
+  assert.equal(result.restore, false);
+  assert.deepEqual(result.ledger.settledRuns, {});
+});
+
 test("low quota on the summary still checks active reruns and reuses unchanged costs", async () => {
   const previous = loadLedger(undefined, nowMs);
   const entry = { updatedAt, microUsd: 1250, warnings: [] };
@@ -756,6 +855,34 @@ test("the 200-request backfill cap pauses restoration and resumes on the next ti
   assert.equal(fetched.length, 201);
   assert.equal(resumed.partialBackfill, false);
   assert.equal(resumed.microUsd, 1_005_000);
+});
+
+test("backfill retries respect the deadline, quota floor and 200-request cap", async (): Promise<void> => {
+  for (const limit of ["deadline", "quota", "requests"]) {
+    let elapsed = 0;
+    const count = limit === "requests" ? 200 : 1;
+    const runs = Array.from({ length: count }, (_, index) => ciRun(index + 1));
+    const { request, fetched } = inventory(runs, (id) => {
+      if (id > 1) return jobPage([job(60, { run_id: id })]);
+      return new Response(null, {
+        status: 503,
+        headers: { "x-ratelimit-remaining": limit === "quota" ? "199" : "500" },
+      });
+    });
+    const client = githubClient(
+      apiEnv,
+      request,
+      async (): Promise<void> => {
+        if (limit === "deadline") elapsed += 180000;
+      },
+      () => elapsed,
+    );
+    const result = await runGuard(client, nowMs, settings);
+    assert.equal(fetched.length, count, limit);
+    assert.equal(result.partialBackfill, true, limit);
+    assert.equal(Object.keys(result.ledger.settledRuns).length, count - 1, limit);
+    assert.equal(result.ledger.settledRuns[1], undefined, limit);
+  }
 });
 
 test("configured floor prevents another page without settling a partial job inventory", async () => {
