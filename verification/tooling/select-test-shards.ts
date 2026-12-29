@@ -141,7 +141,14 @@ export function selectTestShards(input: {
   };
 }
 
+export function resolveCargoRunner(value: string | undefined): "cargo" | "mbx" {
+  if (value === undefined || value === "") return "cargo";
+  if (value === "cargo" || value === "mbx") return value;
+  throw new Error("CI_CARGO_RUNNER must be cargo, mbx or empty");
+}
+
 function runNextestList(
+  cargoRunner: ReturnType<typeof resolveCargoRunner>,
   packageArguments: readonly string[],
   extra: readonly string[],
 ): NextestList {
@@ -164,14 +171,15 @@ function runNextestList(
     "native-no-ring",
     ({ command }) => {
       const [executable, ...arguments_] = command;
-      if (executable === undefined) throw new Error("the nextest listing names no program");
-      const result = spawnSync(executable, arguments_, {
+      if (executable !== "cargo") throw new Error("expected a gated Cargo command for nextest");
+      const result = spawnSync(cargoRunner, arguments_, {
         encoding: "utf8",
         maxBuffer: 256 * 1024 * 1024,
         stdio: ["ignore", "pipe", "inherit"],
       });
       if (result.error !== undefined) throw result.error;
-      if (result.status !== 0) throw new Error(`cargo nextest list exited ${result.status}`);
+      if (result.status !== 0)
+        throw new Error(`${cargoRunner} nextest list exited ${result.status}`);
       return result.stdout;
     },
   );
@@ -184,6 +192,7 @@ function totalMatching(list: NextestList): number {
 
 export function main(): number {
   try {
+    const cargoRunner = resolveCargoRunner(process.env.CI_CARGO_RUNNER);
     const environment = z
       .object({
         CI_MODE: z.enum(["scoped", "full"]),
@@ -206,13 +215,13 @@ export function main(): number {
       ...rawPackageArguments,
       ...(needsKeychain ? ["--features", "codex-router-cli/keychain-test-support"] : []),
     ];
-    const workspaceList = runNextestList(packageArguments, [
+    const workspaceList = runNextestList(cargoRunner, packageArguments, [
       "-E",
       environment.WORKSPACE_TEST_FILTER,
     ]);
     const cutoverTestCount = needsKeychain
       ? totalMatching(
-          runNextestList(packageArguments, [
+          runNextestList(cargoRunner, packageArguments, [
             "-E",
             environment.CUTOVER_TEST_FILTER,
             "--run-ignored",
@@ -245,7 +254,7 @@ export function main(): number {
       for (const shard of selection.shards) {
         const partition = `slice:${shard}/${selection.shardCount}`;
         const count = totalMatching(
-          runNextestList(packageArguments, [
+          runNextestList(cargoRunner, packageArguments, [
             "-E",
             environment.WORKSPACE_TEST_FILTER,
             "--partition",

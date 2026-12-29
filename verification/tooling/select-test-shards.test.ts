@@ -4,10 +4,18 @@ import {
   countMatchingTestsByPackage,
   type NextestList,
   parseRequestedPackages,
+  resolveCargoRunner,
   selectTestShards,
 } from "./select-test-shards.ts";
 
 const compileOnly = new Set(["codex-router-ux-prototype"]);
+
+test("Cargo runner defaults to cargo and accepts only exact executable names", () => {
+  for (const value of [undefined, "", "cargo"]) assert.equal(resolveCargoRunner(value), "cargo");
+  assert.equal(resolveCargoRunner("mbx"), "mbx");
+  for (const value of ["rustc", " mbx ", "MBX"])
+    assert.throws(() => resolveCargoRunner(value), /CI_CARGO_RUNNER/, value);
+});
 
 function suite(
   packageName: string,
