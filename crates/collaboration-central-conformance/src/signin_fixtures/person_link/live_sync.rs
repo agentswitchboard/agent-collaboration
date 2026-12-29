@@ -1,4 +1,6 @@
 //! Real person and machine links, shared by the native and Worker integration suites.
+pub mod session_expiry;
+
 use super::super::{NOW_SECONDS, fresh_request_id, machine_token};
 use super::{
     LinkRoute, PersonLinkEdgeHost, REVISIONS, client_claims,
@@ -448,6 +450,27 @@ pub async fn session_read_expiry(host: &impl PersonLinkEdgeHost) -> Result<()> {
         .await?,
         [json!(["expired"])]
     );
+    // The point read also expires a row, without waking other observers.
+    subscribe(&mut socket, &["approvals"], &["approvals"]).await?;
+    let second = raise_session(&mut machine, org, &workspace).await?;
+    assert_ne!(second, approval_id);
+    expect(
+        &mut socket,
+        json!({"kind":"centralChanged","topics":["approvals"]}),
+    )
+    .await?;
+    host.execute("UPDATE durable_action_approvals SET expires_at=created_at WHERE approval_id=? AND state='pending'", &[second.as_str()]).await?;
+    let read = call_reply(
+        &mut socket,
+        4,
+        org,
+        "personSessionApproval",
+        json!({
+            "operation":"readSessionApproval","approvalId":second
+        }),
+    )
+    .await?;
+    assert_eq!(read.pointer("/approval/state"), Some(&json!("expired")));
     subscribe(&mut socket, &[], &[]).await
 }
 
@@ -515,5 +538,27 @@ pub async fn pipelined_machine_read(host: &impl PersonLinkEdgeHost) -> Result<()
     let (applied, observed) = tokio::join!(applying, reading);
     applied?;
     observed?;
+    Ok(())
+}
+
+pub async fn worker_broadcast_skips_unsubscribed_links(
+    host: &impl PersonLinkEdgeHost,
+) -> Result<()> {
+    setup(host).await?;
+    let mut subscribed = web(host, true, 60).await?;
+    let mut cleared = web(host, true, 60).await?;
+    let mut legacy = web(host, true, 60).await?;
+    subscribe(&mut subscribed, &["machines"], &["machines"]).await?;
+    subscribe(&mut cleared, &["machines"], &["machines"]).await?;
+    subscribe(&mut cleared, &[], &[]).await?;
+    host.advance(Duration::from_secs(61)).await?;
+    enroll(host, FIRST_MACHINE, &[]).await?;
+    expect_reconnect(&mut subscribed, "expired subscriber at fanout").await?;
+    for idle in [&mut cleared, &mut legacy] {
+        // Workerd auto-responds without entering the application expiry check.
+        expect_pong(idle).await?;
+        super::send_handled_call(idle).await?;
+        expect_reconnect(idle, "expired unsubscribed link on its next request").await?;
+    }
     Ok(())
 }

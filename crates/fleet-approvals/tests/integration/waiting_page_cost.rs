@@ -6,6 +6,32 @@ use fleet_approvals::waiting_page_fixture::{
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::process::Command;
 
+fn waiting_page_report(path: &std::path::Path, cursor: &str) -> std::io::Result<String> {
+    let shell = std::env::var_os("SESSION_SQLITE_SCAN_CLI").unwrap_or_else(|| "sqlite3".into());
+    let output = Command::new(shell)
+        .args(["-batch", "-bail", "-readonly"])
+        .arg(path)
+        .args([
+            ".parameter init",
+            &format!(".parameter set ?1 '{ORGANIZATION}'"),
+            &format!(".parameter set ?2 '{cursor}'"),
+            &format!(".parameter set ?3 '{WORKSPACES}'"),
+            ".parameter set ?4 null",
+            ".parameter set ?5 ''",
+            ".parameter set ?6 51",
+            EXPLAIN_WAITING,
+            ".stats vmstep",
+            WAITING,
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(std::io::Error::other)
+}
+
 #[tokio::test]
 async fn waiting_page_cost_is_independent_of_ended_history() {
     let fixture = NativeApprovalStoreFixture::open_fresh().await;
@@ -15,7 +41,11 @@ async fn waiting_page_cost_is_independent_of_ended_history() {
         .unwrap();
     sqlx::query(WORKSPACE).execute(&mut db).await.unwrap();
     let mut first = 1_i64;
-    let mut baseline = None;
+    const FIRST: &str = "019a0000-0000-7000-8200-000000000001";
+    const SECOND: &str = "019a0000-0000-7000-8200-000000000002";
+    const THIRD: &str = "019a0000-0000-7000-8200-000000000003";
+    let mut first_page_steps = None;
+    let mut cursor_page_steps = None;
     for ended in [100_i64, 1000, 5000, 10000] {
         let last = ended + 3;
         for sql in [REQUESTS, PROVENANCE, DESTINATIONS] {
@@ -31,52 +61,31 @@ async fn waiting_page_cost_is_independent_of_ended_history() {
             );
         }
         first = last + 1;
-        let shell = std::env::var_os("SESSION_SQLITE_SCAN_CLI").unwrap_or_else(|| "sqlite3".into());
-        let output = Command::new(shell)
-            .args(["-batch", "-bail", "-readonly"])
-            .arg(&path)
-            .args([
-                ".parameter init",
-                &format!(".parameter set ?1 '{ORGANIZATION}'"),
-                ".parameter set ?2 ''",
-                &format!(".parameter set ?3 '{WORKSPACES}'"),
-                ".parameter set ?4 null",
-                ".parameter set ?5 ''",
-                ".parameter set ?6 51",
-                EXPLAIN_WAITING,
-                ".stats vmstep",
-                WAITING,
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report = String::from_utf8(output.stdout).unwrap();
-        println!(
-            "{ended} ended
-{report}"
-        );
-        check_plan(&report);
-        assert_eq!(
-            report
+        for (cursor, expected, baseline) in [
+            ("", [THIRD, SECOND, FIRST].as_slice(), &mut first_page_steps),
+            (THIRD, [SECOND, FIRST].as_slice(), &mut cursor_page_steps),
+        ] {
+            let report = waiting_page_report(&path, cursor).unwrap();
+            println!("{ended} ended, cursor {cursor:?}\n{report}");
+            check_plan(&report);
+            let actual = report
                 .lines()
                 .filter(|line| line.contains("|waiting|"))
-                .count(),
-            3
-        );
-        let steps = report
-            .split("VM-steps:")
-            .nth(1)
-            .unwrap()
-            .trim()
-            .parse::<u64>()
-            .unwrap();
-        assert!(steps < 1000);
-        let reference = *baseline.get_or_insert(steps);
-        assert!(steps.abs_diff(reference) * 10 <= reference);
+                .map(|line| {
+                    line.split('|')
+                        .nth(5)
+                        .expect("waiting row has no request ID")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+            let (_, steps) = report
+                .split_once("VM-steps:")
+                .expect("SQLite did not report VM steps");
+            let steps = steps.trim().parse::<u64>().unwrap();
+            assert!(steps < 1000);
+            let reference = *baseline.get_or_insert(steps);
+            assert!(steps.abs_diff(reference) * 10 <= reference);
+        }
         let rows = sqlx::query(ALL)
             .bind(ORGANIZATION)
             .bind("")

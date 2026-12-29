@@ -280,15 +280,18 @@ pub(super) fn send_live_changes(
 ) {
     let now = clock.now().unix_millis();
     for socket in state.get_websockets_with_tag(PERSON_SOCKET_TAG) {
-        let Some(record) = read_record(&socket).filter(|record| record.person.is_current(now))
-        else {
-            let _ = pending.close(
-                state,
-                &socket,
-                PersonLinkCloseCode::Reconnect.code(),
-                Some("reconnect"),
-            );
-            continue;
+        let record = match read_record(&socket) {
+            Some(record) if record.live_topics.is_empty() => continue,
+            Some(record) if record.person.is_current(now) => record,
+            Some(_) | None => {
+                let _ = pending.close(
+                    state,
+                    &socket,
+                    PersonLinkCloseCode::Reconnect.code(),
+                    Some("reconnect"),
+                );
+                continue;
+            }
         };
         let topics = collaboration_central_core::granted_live_topics(
             &record.person,

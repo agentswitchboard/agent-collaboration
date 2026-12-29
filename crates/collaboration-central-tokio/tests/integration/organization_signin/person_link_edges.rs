@@ -512,3 +512,19 @@ async fn live_sync_busy_socket_keeps_both_topics() -> Result {
     })
     .await
 }
+
+macro_rules! live_expiry_case {
+    ($test:ident, $trigger:ident) => {
+        #[tokio::test]
+        async fn $test() -> Result {
+            use collaboration_central_conformance::signin_fixtures::person_link::live_sync::session_expiry::{check, ExpiryTrigger};
+            with_host(async |host| check(host, ExpiryTrigger::$trigger).await).await
+        }
+    };
+}
+
+live_expiry_case!(live_sync_expiry_machine_check, MachineCheck);
+live_expiry_case!(live_sync_expiry_late_decision, LateDecision);
+live_expiry_case!(live_sync_expiry_reuse_pending, ReusePending);
+live_expiry_case!(live_sync_expiry_reuse_approved, ReuseApproved);
+live_expiry_case!(live_sync_expiry_consume_full_access, ConsumeFullAccess);

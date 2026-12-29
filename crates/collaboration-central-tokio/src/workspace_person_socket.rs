@@ -251,6 +251,7 @@ async fn serve(
         };
         if text == "ping" {
             if !writes.send(&mut socket, &LinkFrame::Pong).await {
+                deferred_tasks.shutdown().await;
                 return;
             }
             continue;
@@ -263,6 +264,7 @@ async fn serve(
                     topics: live_topics.topics(),
                 };
                 if !writes.send(&mut socket, &LinkFrame::Data(reply)).await {
+                    deferred_tasks.shutdown().await;
                     return;
                 }
                 continue;

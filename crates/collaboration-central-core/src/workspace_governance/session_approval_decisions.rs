@@ -233,6 +233,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let mut topic = None;
         let answer = if row.is_due(now) {
             if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
+                topic = Some(central_link_protocol::LiveTopic::Approvals);
                 statements.extend(expired);
             }
             refused(Refusal::ApprovalAlreadyTerminal {})

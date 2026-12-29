@@ -17,7 +17,21 @@ impl LiveTopic {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Vec<LiveTopic>", into = "Vec<LiveTopic>")]
 pub struct LiveTopicSet([bool; 2]);
+
+// A sleeping socket keeps topic names even when a newer Worker adds topics.
+impl From<Vec<LiveTopic>> for LiveTopicSet {
+    fn from(topics: Vec<LiveTopic>) -> Self {
+        topics.into_iter().collect()
+    }
+}
+
+impl From<LiveTopicSet> for Vec<LiveTopic> {
+    fn from(set: LiveTopicSet) -> Self {
+        set.topics()
+    }
+}
 
 impl LiveTopicSet {
     pub fn insert(&mut self, topic: LiveTopic) {
