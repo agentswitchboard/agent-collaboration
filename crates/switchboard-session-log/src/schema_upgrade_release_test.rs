@@ -302,7 +302,14 @@ pub(super) async fn snapshot(db: &mut SqliteConnection) -> Vec<Vec<String>> {
         "session_search_entries",
         "session_search_index",
     ] {
-        let columns:String=sqlx::query_scalar("SELECT group_concat(name) FROM pragma_table_info(?) WHERE name NOT IN ('hold_reason','archive_request')").bind(table).fetch_one(&mut *db).await.expect("release columns");
+        let columns: String = sqlx::query_scalar(
+            "SELECT group_concat(name) FROM pragma_table_info(?) WHERE name NOT IN \
+             ('hold_reason','archive_request','opened_event_number','closed_event_number')",
+        )
+        .bind(table)
+        .fetch_one(&mut *db)
+        .await
+        .expect("release columns");
         let query = sqlx::AssertSqlSafe(format!(
             "SELECT json_array({columns}) FROM {table} ORDER BY rowid"
         ));

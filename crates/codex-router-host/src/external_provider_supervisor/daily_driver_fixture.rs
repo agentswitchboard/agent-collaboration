@@ -11,7 +11,7 @@ pub(super) fn script(
     scenario: DriverScenario,
 ) -> crate::ExternalProviderLaunch {
     let modes = json!({"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]});
-    let setup=AcpFixtureScript::new().expect_request("init","initialize",json!({"protocolVersion":1})).respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"fork":{},"additionalDirectories":{}}}}))
+    let setup=AcpFixtureScript::new().expect_request("init","initialize",json!({"protocolVersion":1})).respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{},"fork":{},"additionalDirectories":{}}}}))
         .expect_recorded_request("parent","session/new",json!({}),path)
         .respond("parent",json!({"sessionId":"main-session","modes":modes}))
         .expect_request("parentMode","session/set_mode",json!({"sessionId":"main-session","modeId":"plan"}))
@@ -19,6 +19,16 @@ pub(super) fn script(
     // The scripted child is not loaded until its first input.
     use DriverScenario::Case;
     let steps=match scenario{
+        Case(Scenario::SideQuestion) => setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+            .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"bypassPermissions","availableModes":[{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass"}]}}))
+            .expect_recorded_request("mode","session/set_mode",json!({"sessionId":"child-session","modeId":"plan"}),path)
+            .respond("mode",json!({}))
+            .expect_recorded_request("question","session/prompt",json!({"sessionId":"child-session","prompt":[{"type":"text","text":"Why?"}]}),path)
+            .send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"child-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Because."}}}}))
+            .respond("question",json!({"stopReason":"end_turn"}))
+            .expect_recorded_request("dispose","session/delete",json!({"sessionId":"child-session"}),path)
+            .respond("dispose",json!({})),
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
         Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_))=>setup,
         Case(Scenario::ManagedLostPlacement)=>setup.expect_recorded_request("close", "session/close", json!({"sessionId":"main-session"}),path).respond("close",json!({})),

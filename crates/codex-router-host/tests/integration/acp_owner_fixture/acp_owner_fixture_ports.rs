@@ -466,7 +466,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
             }
         }
         let applied = facts.into_iter().try_for_each(|fact| match fact {
-            PublicationFact::ReplayBoundary(_) => self
+            PublicationFact::PartialReplayBoundary(_) | PublicationFact::ReplayBoundary(_) => self
                 .sink
                 .begin_history_replay(&self.id)
                 .now_or_never()

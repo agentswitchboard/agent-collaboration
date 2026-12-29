@@ -11,7 +11,7 @@
 //! carry `params`; a result always carries `result`.
 //!
 //! Extensions, by owner and edge: Claude's upstream methods (`_session/steering`, `_session/goal`)
-//! and its agent notification `_auth/status_update` against the Claude extras pin; the Router's own
+//! and its auth and quota notifications against the Claude extras pin; the Router's own
 //! `_session/queue/*`, `_session/state` and `_session/steering`, served by N9, against their
 //! owning codecs; Cursor's `cursor/*` has no authoritative definition. Any other extension method
 //! is an unknown method, never a silent pass.
@@ -652,7 +652,7 @@ impl AcpDefinition {
 /// The Claude pin's `x-meta` places with the paths each definition fully checks (correction 5,
 /// C4-1): a declared property is claimed whole when its schema is closed (`additionalProperties:
 /// false`) or not an object; an open object claims only its declared children, at every depth, so
-/// an undeclared key beneath it (such as `goal._meta.router`) is never covered by its ancestor.
+/// an undeclared key beneath it (such as `jetbrains.air.goal._meta.router`) is never covered by its ancestor.
 fn with_declared_keys(mut pins: ClaudeMetaPins, defs: &Map<String, Value>) -> ClaudeMetaPins {
     let names: Vec<String> = pins.places.values().cloned().collect();
     for name in names {
@@ -835,7 +835,7 @@ fn prompt_support(
 /// Whether the Claude agent advertised the extension method a request uses, each by its own
 /// advertisement in the `initialize` result `_meta`: `_session/steering` by
 /// `steering.supported` (the flag `provider_capability_report.rs` reads); `_session/goal` by
-/// `goal` (version 1, `controlMethod` naming the method, `actions` including the request's action).
+/// `jetbrains.air.goal` with the requested action and control method, both at version 1.
 fn claude_method_support(
     method: &str,
     input: &CheckInput<'_>,
@@ -854,9 +854,11 @@ fn claude_method_support(
     let advertised = match method {
         "_session/steering" => at(negotiated, &["_meta", "steering", "supported"]) == &json!(true),
         _ => {
-            let goal = at(negotiated, &["_meta", "goal"]);
+            let air = at(negotiated, &["_meta", "jetbrains", "air"]);
+            let goal = at(air, &["goal"]);
             let action = at(input.raw, &["params", "action"]);
-            at(goal, &["version"]) == &json!(1)
+            at(air, &["version"]) == &json!(1)
+                && at(goal, &["version"]) == &json!(1)
                 && at(goal, &["controlMethod"]) == &json!(method)
                 && at(goal, &["actions"])
                     .as_array()

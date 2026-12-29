@@ -24,6 +24,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "requiresFullAccessApproval": {
+          "type": "boolean"
         }
       },
       "required": [

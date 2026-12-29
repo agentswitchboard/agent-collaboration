@@ -11,7 +11,7 @@ use collaboration_protocol::{EndpointId, EndpointRef, SessionRef};
 use collaboration_runtime::provider_cache_warm::{
     ProviderCacheWarmRuntime, ResolvedSessionWarmPolicy, WarmChangeNotice, WarmChangeScope,
     WarmHarness, WarmModelFence, WarmPolicyLookup, WarmPolicyResolveFuture, WarmPolicyResolver,
-    WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter, WarmRun, WarmSessionScope,
+    WarmPromptFuture, WarmPromptRefusalReason, WarmPromptSubmitter, WarmRun, WarmSessionScope,
 };
 use provider_session_machines::{
     SessionGeneration,
@@ -172,7 +172,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
     ) -> WarmPromptFuture<'_> {
         Box::pin(async move {
             if fence.is_cancelled() {
-                return Err(WarmPromptRefused);
+                return Err(WarmPromptRefusalReason::SessionBusy);
             }
             let _ = self.sent.send(input_id);
             Ok(())

@@ -52,6 +52,7 @@ fn a_transport_marker_alone_makes_the_fork_uncertain() {
 
 fn opening() -> ForkOpening {
     ForkOpening {
+        cut_message_id: None,
         parent: HarnessSessionId("parent".into()),
         setup: OpenSetup {
             cwd: "/work".into(),
@@ -210,4 +211,30 @@ async fn fork_refuses_unavailable_modes_and_never_retries_a_lost_set() {
         Err(ForkReply::Lost),
     )
     .await;
+}
+
+#[test]
+fn fork_cut_preserves_folder_information() {
+    use agent_client_protocol::JsonRpcMessage as _;
+    let opening = ForkOpening {
+        cut_message_id: Some("msg_cut_1".into()),
+        ..opening()
+    };
+    let mut request =
+        super::ForkSessionRequest::new(super::SessionId::new(opening.parent.0), opening.setup.cwd);
+    request.meta = Some(serde_json::Map::from_iter([(
+        "folders".into(),
+        serde_json::json!(["/work"]),
+    )]));
+    super::set_cut(&mut request, opening.cut_message_id);
+    let value = serde_json::to_value(request.to_untyped_message().unwrap()).unwrap();
+    assert_eq!(value["method"], "session/fork");
+    assert_eq!(
+        value["params"]["_meta"]["folders"],
+        serde_json::json!(["/work"])
+    );
+    assert_eq!(
+        value["params"]["_meta"]["jetbrains"]["air"]["fork"],
+        serde_json::json!({"version":1,"messageId":"msg_cut_1"})
+    );
 }

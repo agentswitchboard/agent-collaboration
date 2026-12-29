@@ -307,6 +307,14 @@ impl OwnerTransition {
                 RestoreVia::Resume => HistoryAvailability::Unavailable,
             };
             facts.push(match via {
+                RestoreVia::Load
+                    if matches!(
+                        self.next.ports.replay_completeness,
+                        Some(switchboard_harness_contracts::ReplayCompleteness::Incomplete { .. })
+                    ) =>
+                {
+                    PublicationFact::PartialReplayBoundary(*run)
+                }
                 RestoreVia::Load => PublicationFact::ReplayBoundary(*run),
                 RestoreVia::Resume => PublicationFact::HistoryUnavailable(*run),
             });

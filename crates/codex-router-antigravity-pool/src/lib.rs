@@ -38,12 +38,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+/// Maximum wait for a concurrent create to release an eligible profile.
+pub const DEFAULT_CREATE_WAIT_BUDGET: Duration = Duration::from_secs(15);
 const PROBE_LIMIT: Duration = Duration::from_secs(12);
 // Enrollment precedes boot. Only a bound runtime has a nonzero epoch.
 const UNBOUND_DOOR_EPOCH: DoorEpoch = DoorEpoch(0);
@@ -103,6 +105,7 @@ pub struct AntigravityAccountPool {
     cli: Arc<dyn AntigravityCliPort>,
     state: Mutex<PoolState>,
     endpoint_retired: watch::Sender<bool>,
+    create_released: Notify,
 }
 
 pub struct DispatchLease {
@@ -150,19 +153,21 @@ impl AccountReservationGuard {
 }
 impl Drop for AccountReservationGuard {
     fn drop(&mut self) {
-        let mut state = lock(&self.pool.state);
-        let Some(profile) = state.profiles.get_mut(&self.id) else {
-            return;
-        };
-        profile.creating = false;
-        if let Some(session) = lock(&self.session).take() {
-            if self.survived.load(std::sync::atomic::Ordering::Acquire) {
-                profile.live.insert(session);
-                return;
+        {
+            let mut state = lock(&self.pool.state);
+            if let Some(profile) = state.profiles.get_mut(&self.id) {
+                profile.creating = false;
+                if let Some(session) = lock(&self.session).take() {
+                    if self.survived.load(std::sync::atomic::Ordering::Acquire) {
+                        profile.live.insert(session);
+                    } else {
+                        state.pins.remove(&session);
+                        state.family.remove(&session);
+                    }
+                }
             }
-            state.pins.remove(&session);
-            state.family.remove(&session);
         }
+        self.pool.create_released.notify_waiters();
     }
 }
 
@@ -215,6 +220,7 @@ impl AntigravityAccountPool {
                 ..PoolState::default()
             }),
             endpoint_retired: watch::Sender::new(false),
+            create_released: Notify::new(),
         }))
     }
     pub fn accounts(&self) -> impl Iterator<Item = &AntigravityAccount> {
@@ -437,6 +443,32 @@ impl AntigravityAccountPool {
                     codex_router_selection::antigravity_account_selection::Capacity::Known(_)
                 )
         });
+    }
+
+    /// Retry only contention. Each retry checks eligibility and obtains fresh dispatch leases.
+    pub async fn select_and_reserve_waiting(
+        self: &Arc<Self>,
+        family: ModelFamily,
+        wait_budget: Duration,
+    ) -> Result<AccountReservationGuard, PoolError> {
+        let deadline = self.clock.monotonic_now() + wait_budget;
+        loop {
+            // A guard can drop between the selection decision and polling this wait.
+            let notified = self.create_released.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.select_and_reserve(family).await {
+                Err(PoolError::Busy) => {}
+                other => return other,
+            }
+            if self.clock.monotonic_now() >= deadline {
+                return Err(PoolError::Busy);
+            }
+            tokio::select! {
+                () = &mut notified => continue,
+                () = self.clock.sleep_until(deadline) => return Err(PoolError::Busy),
+            }
+        }
     }
 
     pub async fn select_and_reserve(

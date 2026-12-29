@@ -16,10 +16,12 @@ const MAX_SEEN_PEER_IDS: usize = 16_384;
 pub(crate) struct ProviderCallbackClaims {
     clock: Arc<dyn RuntimeClock>,
     active: Mutex<ActiveCallbacks>,
+    wire: std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
 }
 
 #[derive(Clone, Debug)]
 struct ActiveEntry {
+    permission: Option<PermissionTool>,
     peer_id: RequestId,
     method: String,
     in_batch: bool,
@@ -54,9 +56,17 @@ impl ProviderCallbackClaims {
         Self {
             clock,
             active: Mutex::new(ActiveCallbacks::default()),
+            wire: std::sync::Weak::new(),
         }
     }
 
+    pub(crate) fn with_wire(
+        mut self,
+        wire: std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
+    ) -> Self {
+        self.wire = wire;
+        self
+    }
     fn active(&self) -> MutexGuard<'_, ActiveCallbacks> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -115,12 +125,18 @@ impl ProviderCallbackClaims {
                 return Some(frame);
             }
             entries.retain_mut(|entry| {
-                active.retain_entry(entry, true, self.clock.as_ref(), &mut changed)
+                active.retain_entry(entry, true, self.clock.as_ref(), &mut changed, &self.wire)
             });
             if entries.is_empty() {
                 return None;
             }
-        } else if !active.retain_entry(&mut value, false, self.clock.as_ref(), &mut changed) {
+        } else if !active.retain_entry(
+            &mut value,
+            false,
+            self.clock.as_ref(),
+            &mut changed,
+            &self.wire,
+        ) {
             return None;
         }
         Some(if changed { value.to_string() } else { frame })
@@ -157,6 +173,9 @@ impl ProviderCallbackClaims {
                             changed = true;
                             return false;
                         }
+                        if let Some(tool) = &claimed.permission {
+                            tool.observe(&self.wire, response);
+                        }
                         if sdk_id != claimed.peer_id {
                             response.insert("id".to_owned(), id_value(&claimed.peer_id));
                             changed = true;
@@ -178,6 +197,9 @@ impl ProviderCallbackClaims {
                     replies.push(sdk_id.clone());
                     if claimed.suppressed {
                         return (None, replies);
+                    }
+                    if let Some(tool) = &claimed.permission {
+                        tool.observe(&self.wire, response);
                     }
                     if sdk_id != claimed.peer_id {
                         response.insert("id".to_owned(), id_value(&claimed.peer_id));
@@ -234,6 +256,7 @@ impl ActiveCallbacks {
         in_batch: bool,
         clock: &dyn RuntimeClock,
         changed: &mut bool,
+        wire: &std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
     ) -> bool {
         let Some(message) = entry.as_object_mut() else {
             return true;
@@ -277,6 +300,7 @@ impl ActiveCallbacks {
             sdk_id,
             ActiveEntry {
                 peer_id,
+                permission: PermissionTool::capture(wire, &claim.1, message),
                 method: claim.1,
                 in_batch,
                 suppressed: false,
@@ -351,6 +375,76 @@ fn id_value(id: &RequestId) -> Value {
         RequestId::Null => Value::Null,
         RequestId::Number(number) => Value::from(*number),
         RequestId::Str(text) => Value::String(text.clone()),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PermissionTool {
+    run: crate::acp_transport::TransportRun,
+    tool: String,
+    rejects: Vec<String>,
+}
+impl PermissionTool {
+    fn capture(
+        wire: &std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
+        method: &str,
+        message: &Map<String, Value>,
+    ) -> Option<Self> {
+        if method != "session/request_permission" {
+            return None;
+        }
+        let params = message.get("params")?;
+        let run = wire
+            .upgrade()?
+            .route_for_session(params.get("sessionId")?.as_str()?)?;
+        Some(Self {
+            run,
+            tool: params.pointer("/toolCall/toolCallId")?.as_str()?.into(),
+            rejects: params
+                .get("options")?
+                .as_array()?
+                .iter()
+                .filter(|option| {
+                    matches!(
+                        option.get("kind").and_then(Value::as_str),
+                        Some("reject_once" | "reject_always")
+                    )
+                })
+                .filter_map(|option| Some(option.get("optionId")?.as_str()?.to_owned()))
+                .collect(),
+        })
+    }
+    // Observe the actual SDK response after suppression and before it goes to the peer.
+    fn observe(
+        &self,
+        wire: &std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
+        response: &Map<String, Value>,
+    ) {
+        let Some(outcome) = response
+            .get("result")
+            .and_then(|result| result.get("outcome"))
+        else {
+            return;
+        };
+        let declined = match outcome.get("outcome").and_then(Value::as_str) {
+            Some("cancelled") => true,
+            Some("selected") => outcome
+                .get("optionId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| self.rejects.iter().any(|reject| reject == id)),
+            _ => false,
+        };
+        if declined
+            && let Some(wire) = wire.upgrade()
+            && wire.session_for_route(self.run).is_some()
+        {
+            wire.declined_tools
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(self.run)
+                .or_default()
+                .insert(self.tool.clone());
+        }
     }
 }
 

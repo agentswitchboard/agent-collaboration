@@ -22,6 +22,14 @@ use switchboard_session_store_contracts::{
 };
 use tokio_util::sync::CancellationToken;
 
+use collaboration_protocol::{ProviderWorkingDirectory, RouterAccess};
+
+pub struct RegisteredCodexGrant {
+    pub access: RouterAccess,
+    pub working_directory: ProviderWorkingDirectory,
+    pub scratch_folder: Option<ProviderWorkingDirectory>,
+}
+
 pub trait ManagedCodexBearerPort: Send + Sync {
     type Pending: Send;
     fn mint_pending(
@@ -42,6 +50,9 @@ pub type PanicCleanupHandle =
 /// The uncommitted launch owns the native connection. Dropping it discards the binding.
 pub trait ManagedCodexLaunchPort: Send {
     type Binding: Send;
+    fn scratch_folder(&self) -> Option<ProviderWorkingDirectory> {
+        None
+    }
     fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
         None
     }
@@ -242,6 +253,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .bearers
             .mint_pending(request.endpoint.clone(), operation.clone())
             .map_err(|_| failed(RegistrationFailure::Store, None))?;
+        let scratch_folder = launch.scratch_folder();
         let registration =
             prepared.with_record(move |target, updated_at_ms| ProviderSessionRecord {
                 target,
@@ -254,6 +266,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
                 approver: request.approver,
                 resume: ProviderSessionResumeInputs {
                     requested_mode: Some("auto".to_owned()),
+                    scratch_folder,
                     ..Default::default()
                 },
             });
@@ -300,6 +313,27 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             Some(registrar) => registrar.require_open_session(target).await,
             None => Err(crate::SessionCloseReopenError::Unavailable),
         }
+    }
+
+    pub async fn registered_codex_grant(
+        &self,
+        target: &SessionRef,
+    ) -> std::io::Result<Option<RegisteredCodexGrant>> {
+        let Some(registrar) = self.registration.get() else {
+            return Ok(None);
+        };
+        let record = registrar
+            .store
+            .lock()
+            .await
+            .session_record(target)
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(record.map(|record| RegisteredCodexGrant {
+            access: record.requested_policy.access,
+            working_directory: record.working_directory,
+            scratch_folder: record.resume.scratch_folder,
+        }))
     }
 
     /// The file with the credential of a session that the Router started; `None` for every other

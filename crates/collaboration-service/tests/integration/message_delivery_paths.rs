@@ -9,6 +9,15 @@ use serde_json::json;
 /// An inbox notice: Host-composed text with no router link for the link check to find.
 const NOTICE: &str = "You have 1 new message. Read them with message_inbox.";
 
+fn resume_idle() -> NativeStep {
+    NativeStep {
+        method: "thread/resume",
+        reply: NativeReply::Result(
+            json!({"thread":{"id":"target","status":{"type":"idle"},"turns":[]}}),
+        ),
+    }
+}
+
 #[tokio::test]
 async fn host_text_without_a_router_link_starts_an_idle_thread() {
     let (result, requests) = exercise_host_text(
@@ -16,9 +25,19 @@ async fn host_text_without_a_router_link_starts_an_idle_thread() {
             delivery: MessageDelivery::Auto,
             steps: vec![
                 read("idle"),
+                resume_idle(),
                 NativeStep {
                     method: "turn/start",
-                    reply: NativeReply::Result(json!({"turn":{"id":"notice-turn"}})),
+                    reply: NativeReply::ResultThenNotification {
+                        result: json!({"turn":{"id":"notice-turn"}}),
+                        notification: json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": "target",
+                                "turn": {"id": "notice-turn", "status": "completed"}
+                            }
+                        }),
+                    },
                 },
             ],
         },
@@ -36,8 +55,8 @@ async fn host_text_without_a_router_link_starts_an_idle_thread() {
             }
         ))
     ));
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1]["params"].to_string().contains(NOTICE));
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2]["params"].to_string().contains(NOTICE));
 }
 
 #[tokio::test]
@@ -172,6 +191,7 @@ async fn host_text_with_a_lost_start_receipt_is_unknown_and_never_replayed() {
             delivery: MessageDelivery::Auto,
             steps: vec![
                 read("idle"),
+                resume_idle(),
                 NativeStep {
                     method: "turn/start",
                     reply: NativeReply::Disconnect,
@@ -183,7 +203,7 @@ async fn host_text_with_a_lost_start_receipt_is_unknown_and_never_replayed() {
     .await
     .unwrap();
     assert_eq!(outcome_data(result).unwrap()["kind"], "unknown");
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
 }
 
 #[tokio::test]
@@ -244,6 +264,7 @@ async fn auto_loaded_start_rejection_preserves_effect() {
         delivery: MessageDelivery::Auto,
         steps: vec![
             read("idle"),
+            resume_idle(),
             NativeStep {
                 method: "turn/start",
                 reply: NativeReply::Reject,
@@ -257,9 +278,9 @@ async fn auto_loaded_start_rejection_preserves_effect() {
     assert_eq!(outcome["reason"], "unknown");
     assert_eq!(outcome["nextAction"], "retryLater");
     assert_eq!(outcome["clientCode"], -32602);
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(
-        requests[1]["params"]["clientUserMessageId"]
+        requests[2]["params"]["clientUserMessageId"]
             .as_str()
             .is_some_and(|id| !id.is_empty())
     );
@@ -271,6 +292,7 @@ async fn foreign_writer_start_returns_actionable_typed_rejection_without_retry()
         delivery: MessageDelivery::Auto,
         steps: vec![
             read("idle"),
+            resume_idle(),
             NativeStep {
                 method: "turn/start",
                 reply: NativeReply::RejectWith {
@@ -291,7 +313,7 @@ async fn foreign_writer_start_returns_actionable_typed_rejection_without_retry()
         "Message it from the Codex client that holds it."
     );
     assert_eq!(outcome["clientCode"], -32600);
-    assert_eq!(requests.len(), 2, "no retry after writer refusal");
+    assert_eq!(requests.len(), 3, "no retry after writer refusal");
 }
 #[tokio::test]
 async fn lost_start_receipt_is_unknown_and_never_replayed() {
@@ -299,6 +321,7 @@ async fn lost_start_receipt_is_unknown_and_never_replayed() {
         delivery: MessageDelivery::Auto,
         steps: vec![
             read("idle"),
+            resume_idle(),
             NativeStep {
                 method: "turn/start",
                 reply: NativeReply::Disconnect,
@@ -309,8 +332,8 @@ async fn lost_start_receipt_is_unknown_and_never_replayed() {
     .unwrap();
     let outcome = outcome_data(result).unwrap();
     assert_eq!(outcome["kind"], "unknown");
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1]["params"]["clientUserMessageId"].is_string());
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2]["params"]["clientUserMessageId"].is_string());
 }
 #[tokio::test]
 async fn auto_active_steers_exact_turn_without_loading_history() {
@@ -380,6 +403,7 @@ async fn missing_native_method_keeps_unsupported_capability_and_redacts_backend_
         delivery: MessageDelivery::Auto,
         steps: vec![
             read("idle"),
+            resume_idle(),
             NativeStep {
                 method: "turn/start",
                 reply: NativeReply::RejectWith {
@@ -398,5 +422,5 @@ async fn missing_native_method_keeps_unsupported_capability_and_redacts_backend_
     assert_eq!(outcome["nativeFailure"]["stage"], "start");
     assert_eq!(outcome["nativeFailure"]["cause"], "nativeRejected");
     assert!(!outcome.to_string().contains("PRIVATE BACKEND DETAIL"));
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
 }

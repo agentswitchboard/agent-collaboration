@@ -97,6 +97,7 @@ pub mod helper_turn_notifier;
 mod native_scheduled_prompt_runner;
 mod native_thread_status;
 pub mod provider_cache_warm;
+pub mod restart_interrupted_resumer;
 mod scheduled_prompt_outcomes;
 pub mod scheduled_prompt_runner;
 pub use native_scheduled_prompt_runner::{ManagedPromptOutcome, NativeScheduledPromptRunner};

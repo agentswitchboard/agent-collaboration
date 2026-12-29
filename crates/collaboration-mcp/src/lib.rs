@@ -1,6 +1,7 @@
 //! The collaboration API: three stateless MCP endpoints over the typed collaboration
 //! application, served on every listener the Host holds.
 
+mod boot_epoch_header;
 mod collaboration_api_router;
 mod local_collaboration;
 mod loopback_bind_address;

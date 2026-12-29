@@ -11,6 +11,9 @@ use switchboard_session_store_contracts::ProviderOperationRecord;
 
 fn record(kind: ProviderOperationKind, target: Option<SessionRef>) -> ProviderOperationRecord {
     ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_id: OperationId::generate(),
         operation_kind: kind,

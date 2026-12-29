@@ -37,6 +37,12 @@ pub(crate) const HEAD_SQL: &str = "SELECT headers.session_log_id, headers.curren
      JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
      WHERE headers.session_key = ?";
 
+pub(crate) const ITEM_AGENT_MESSAGE_ID_SQL: &str =
+    "SELECT i.agent_message_id FROM session_headers h
+     JOIN session_histories s ON s.history_id=h.current_history_id AND s.session_log_id=h.session_log_id
+     JOIN session_items i ON i.history_id=s.history_id
+     WHERE h.session_key=? AND i.item_id=? LIMIT 1";
+
 /// The log file's single writer connection and everything that reads through it.
 pub struct SessionLogStore {
     pub(crate) connection: WriterConnection,
@@ -410,6 +416,19 @@ impl SessionLogStore {
         pinned_reads::history_standing(self.connection.get().await?, session_key, history_id).await
     }
 
+    pub async fn item_agent_message_id(
+        &mut self,
+        key: &SessionLogKey,
+        item: &switchboard_session_payloads::ItemId,
+    ) -> Result<Option<String>, SessionLogStoreError> {
+        sqlx::query_scalar::<_, Option<String>>(ITEM_AGENT_MESSAGE_ID_SQL)
+            .bind(key.as_str())
+            .bind(item.as_str())
+            .fetch_optional(self.connection.get().await?)
+            .await
+            .map(Option::flatten)
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
     /// The session an approval wait was opened in, if the log keeps it.
     pub async fn wait_session(
         &mut self,

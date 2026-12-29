@@ -46,7 +46,6 @@ use switchboard_message_system::{
 };
 
 use crate::joined_automation_sessions::{CallerSession, FixtureSessions, IssuedProof};
-
 const INITIAL: &str = "2030-03-17T18:00:00Z";
 const SESSION_NAME: &str = "keep-warm-joined-session";
 const FOREIGN_ORG: &str = "019f0000-0000-7000-8000-00000000d99e";
@@ -161,7 +160,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         .keep_warm_effective(KeepWarmEffectiveArguments {
             model: None,
             caller_session_id: caller_id.clone(),
-            session_id: central_id.clone(),
+            session_id: central_id.as_str().parse().unwrap(),
         })
         .await
         .unwrap();
@@ -287,7 +286,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         .keep_warm_effective(KeepWarmEffectiveArguments {
             model: None,
             caller_session_id: caller_id.clone(),
-            session_id: central_id.clone(),
+            session_id: central_id.as_str().parse().unwrap(),
         })
         .await
         .unwrap();
@@ -369,7 +368,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         .keep_warm_effective(KeepWarmEffectiveArguments {
             model: None,
             caller_session_id: caller_id.clone(),
-            session_id: central_id.clone(),
+            session_id: central_id.as_str().parse().unwrap(),
         })
         .await
         .unwrap();
@@ -540,47 +539,9 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     );
     armed.runtime.shutdown().await;
 
-    // 4c. A machine model override applies to a lookup naming that model only.
-    let model_set = client
-        .keep_warm_set(KeepWarmSetArguments {
-            caller_session_id: caller_id.clone(),
-            scope: KeepWarmScopeInput::Machine { id: None },
-            harness: registered_harness.clone(),
-            model: Some(" GPT-5 ".to_owned()),
-            policy: KeepWarmPolicyInput::Disabled {},
-        })
+    model_override::assert_model_override(&client, &caller_id, &central_id, registered_harness)
         .await
         .unwrap();
-    let KeepWarmToolResult::Returned(KeepWarmSetOutput { override_row }) = model_set else {
-        panic!("expected the model override, got {model_set:?}");
-    };
-    assert_eq!(
-        override_row.model.as_ref().map(|model| model.as_str()),
-        Some("gpt-5")
-    );
-    for (model, expected) in [
-        (Some("gpt-5".to_owned()), KeepWarmPolicyWire::Disabled {}),
-        (
-            None,
-            KeepWarmPolicyWire::Enabled {
-                every_minutes: 4,
-                for_hours: 3,
-            },
-        ),
-    ] {
-        let resolved = client
-            .keep_warm_effective(KeepWarmEffectiveArguments {
-                caller_session_id: caller_id.clone(),
-                session_id: central_id.clone(),
-                model: model.clone(),
-            })
-            .await
-            .unwrap();
-        let KeepWarmToolResult::Returned(KeepWarmEffectiveOutput { effective }) = resolved else {
-            panic!("expected an effective answer, got {resolved:?}");
-        };
-        assert_eq!(effective.policy, expected, "model {model:?}");
-    }
     let hits_before_refusals = hook_hits.load(Ordering::SeqCst);
 
     // 5. Foreign org scope refused with WrongOrganization; unknown workspace refused with ScopeNotFound.
@@ -634,3 +595,6 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
 }
+
+#[path = "joined_keep_warm_stack/model_override.rs"]
+mod model_override;

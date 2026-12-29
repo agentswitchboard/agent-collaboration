@@ -29,7 +29,30 @@ pub struct ProviderSessionResumeInputs {
     pub scratch_folder: Option<ProviderWorkingDirectory>,
 }
 
+/// A separate update keeps an older session snapshot from replacing newer activity.
+pub trait ProviderTurnHistory {
+    fn read_end<'a>(&'a mut self, target: &'a SessionRef) -> crate::StoreFuture<'a, Option<i64>>;
+    fn save_end<'a>(
+        &'a mut self,
+        target: &'a SessionRef,
+        ended_at_ms: i64,
+    ) -> crate::StoreFuture<'a, ()>;
+}
 impl ProviderSessionRecord {
+    pub async fn last_real_turn_ended_at(
+        &self,
+        store: &mut impl ProviderTurnHistory,
+    ) -> Result<Option<i64>, SessionStoreError> {
+        store.read_end(&self.target).await
+    }
+    pub async fn record_last_real_turn_ended_at(
+        &self,
+        store: &mut impl ProviderTurnHistory,
+        ended_at_ms: i64,
+    ) -> Result<(), SessionStoreError> {
+        store.save_end(&self.target, ended_at_ms).await
+    }
+
     pub fn is_legacy_unpinned_antigravity(&self) -> bool {
         self.antigravity_account_id.is_none()
             && ManagedEndpoint::parse(&String::from(self.target.endpoint.endpoint_id.clone()))

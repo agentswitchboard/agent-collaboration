@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT harness_session_id FROM ephemeral_side_forks\nWHERE service_id = ? AND endpoint_id = ?\nORDER BY created_at ASC\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "harness_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_forks",
+            "name": "harness_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8ea7265a4cead0ab10d3b7e0ac1452d7fb84ba9cc5f11d2eccd58247faed2c39"
+}

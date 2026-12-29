@@ -38,14 +38,18 @@ use switchboard_message_custody::{
     },
 };
 
-struct ClaimedNoticeGate(ClaimedNotice);
+struct ClaimedNoticeGate(ClaimedNotice, bool);
 
 impl NoticeTakeGate for ClaimedNoticeGate {
     fn while_live(
         &self,
         take: &mut dyn FnMut() -> Result<DispatchResult, HandOverRefusal>,
     ) -> Option<Result<DispatchResult, HandOverRefusal>> {
-        self.0.while_live(take)
+        let result = self.0.while_live(take);
+        if self.1 && matches!(result, Some(Ok(DispatchResult::Taken(_)))) {
+            self.0.steer_taken();
+        }
+        result
     }
 
     fn can_take_at(
@@ -187,7 +191,12 @@ impl ManagedNoticeRun for OwnedManagedNotice {
                 busy: PromptBusyPolicy::RefuseBusy,
             };
             let take = NoticeWriterTake::new(
-                Arc::new(ClaimedNoticeGate(notice)),
+                Arc::new(ClaimedNoticeGate(
+                    notice,
+                    matches!(self.run.placement, NoticePlacement::Steer(_))
+                        && String::from(request.target.endpoint.endpoint_id.clone())
+                            == "claude-local",
+                )),
                 self.clock,
                 self.snapshots,
             );

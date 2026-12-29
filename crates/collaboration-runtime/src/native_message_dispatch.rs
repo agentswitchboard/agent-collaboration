@@ -125,7 +125,17 @@ pub enum NativeMessageOutcome {
     Failed(NativeMessageFailure),
 }
 
-pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMessageOutcome {
+#[path = "native_delivery_observer.rs"]
+pub(crate) mod observer;
+
+pub async fn dispatch_message(request: NativeMessageRequest<'_>) -> NativeMessageOutcome {
+    dispatch_with_holder(request, None).await
+}
+
+pub(crate) async fn dispatch_with_holder(
+    mut request: NativeMessageRequest<'_>,
+    holder: Option<&crate::UnmaterializedThreadHolder>,
+) -> NativeMessageOutcome {
     let deadline = request
         .attempt_deadline
         .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
@@ -254,6 +264,7 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
         params: &params,
         correlation: &correlation,
         held_unmaterialized: held,
+        holder,
     };
     let result = session.deliver(&delivery_context).await;
     let acceptance = match result {
@@ -267,16 +278,27 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
                 .failure(NativeFailureKind::OutcomeUnknown, "start"),
         );
     };
+    let resume_effect = if session.effects.resume == "accepted" {
+        AcceptedResumeEffect::Accepted
+    } else {
+        AcceptedResumeEffect::NotRequested
+    };
+    let MessageSession {
+        schemas, retired, ..
+    } = session;
     let receipt = NativeSendReceipt {
         target: params.target,
         generation: params.generation,
         input_kind: rendered.kind,
         representation: rendered.representation,
         client_user_message_id: correlation,
-        resume_effect: AcceptedResumeEffect::NotRequested,
+        resume_effect,
         permission_differences: Vec::new(),
         acceptance,
     };
+    if let (Some(holder), Some(connection)) = (holder, opened_connection) {
+        observer::track_start(holder, &receipt, connection, schemas, retired);
+    }
     NativeMessageOutcome::Accepted(receipt)
 }
 
@@ -293,6 +315,7 @@ struct NativeMessageDeliveryContext<'a> {
     params: &'a NativeMessageParams,
     correlation: &'a str,
     held_unmaterialized: bool,
+    holder: Option<&'a crate::UnmaterializedThreadHolder>,
 }
 
 impl MessageSession<'_> {
@@ -476,6 +499,31 @@ impl MessageSession<'_> {
                 turn_id,
                 submission_id: None,
             });
+        }
+        if let Some(holder) = request.holder
+            && !request.held_unmaterialized
+        {
+            let config = tokio::select! {
+                biased;
+                () = self.retired.cancelled() => None,
+                result = holder.managed_thread_config(request.thread_id) => result.ok(),
+            }
+            .ok_or_else(|| {
+                self.effects
+                    .failure(NativeFailureKind::Unavailable, "resume")
+            })?;
+            let response = self
+                .call(
+                    NativeOperation::ResumeThread,
+                    observer::resume_params(request.thread_id, config),
+                    "resume",
+                )
+                .await?;
+            self.effects.resume = "accepted";
+            if !matches!(crate::native_thread_status::resume_status(Ok(response), request.thread_id),
+                provider_session_machines::native_scheduled_prompt::NativeResumeObservation::IdleNoInProgressTurn) {
+                return Err(self.effects.failure(NativeFailureKind::Unavailable, "resume"));
+            }
         }
         let result = self
             .call(

@@ -8,7 +8,7 @@ use crate::native_schema_definitions::NativeSchemaDefinitions;
 use crate::tool_call_registry::ToolCallRegistry;
 use axum::{
     Router,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Request, State},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -17,18 +17,21 @@ use collaboration_contracts::SessionMcpTokenAuthenticator;
 use collaboration_protocol::McpEndpoint;
 use collaboration_service::CollaborationApplication;
 use rmcp::{
-    model::{
-        CallToolResult, ClientJsonRpcMessage, ClientRequest, ErrorCode, ErrorData,
-        ServerJsonRpcMessage, ServerResult,
-    },
+    model::{ClientJsonRpcMessage, ClientRequest},
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
 use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+mod request_admission;
+pub(crate) use request_admission::CallAdmission;
+use request_admission::{
+    MAX_REQUEST_BODY_BYTES, OVERLOADED_MESSAGE, json_message_response, overloaded_http_response,
+    shed_past_capacity,
+};
 mod local_callers;
 mod pending_bearer_settlement;
 pub use local_callers::{CallerDescent, LocalCallers, LookPlace, serve_local_collaboration_api};
@@ -41,12 +44,15 @@ pub const DEFAULT_PENDING_BEARER_WAITERS: usize = 64;
 const CALL_GRACE: Duration = Duration::from_secs(10);
 /// How long shutdown waits for aborted calls' connections and tasks to end.
 const ABORTED_CALL_DRAIN: Duration = Duration::from_secs(2);
-/// The largest request body a listener reads. The biggest tool arguments, message text and
-/// a schedule package, are bounded at `MAX_CONTROL_FRAME_BYTES` (1 MiB) before their JSON
-/// envelope and escaping, so 4 MiB leaves room without letting one request hold an
-/// unbounded buffer. A shed request is read up to the same bound to name it in the overload
-/// answer.
-const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// The typed tool error a shed tool call receives.
+fn overloaded_tool_result() -> rmcp::model::CallToolResult {
+    crate::mcp_server::structured_tool_error(serde_json::json!({
+        "kind": "overloaded",
+        "stage": "admission",
+        "effect": "none",
+        "message": OVERLOADED_MESSAGE,
+    }))
+}
 
 /// What every listener's copy of the collaboration API serves from.
 #[derive(Clone)]
@@ -247,7 +253,10 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
             crate::mcp_server::serve_session_reads,
         ))
         .layer(middleware::from_fn_with_state(
-            admission,
+            request_admission::Admission {
+                slots: admission,
+                overload: overloaded_tool_result,
+            },
             shed_past_capacity,
         ))
         .layer(middleware::from_fn_with_state(
@@ -295,7 +304,7 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         ));
     }
     CollaborationApiRouter {
-        router,
+        router: crate::boot_epoch_header::attach(router),
         tool_calls,
         call_grace: CALL_GRACE,
     }
@@ -393,101 +402,6 @@ fn not_stopped(what: &str) -> io::Error {
         io::ErrorKind::TimedOut,
         format!("collaboration API {what} did not stop after their calls were aborted"),
     )
-}
-
-/// A listener's request slot, shared by the request and the tool call it runs.
-#[derive(Clone)]
-pub(crate) struct CallAdmission {
-    _permit: Arc<OwnedSemaphorePermit>,
-}
-
-/// Admits a request if this listener has capacity; otherwise answers it as `overloaded`
-/// without running it.
-///
-/// A tower `ConcurrencyLimit` with `LoadShed` would shed the same requests, but its error
-/// handler sees no request body, so it could not answer a shed tool call with a tool result
-/// carrying that call's id. The slot is held until both the answer's headers are out and the
-/// tool call has ended: a streamed (SSE) call keeps its share while it runs, and a reader
-/// that stops reading the rest of the stream does not keep the slot after the call ends.
-async fn shed_past_capacity(
-    State(admission): State<Arc<Semaphore>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    if let Ok(permit) = Arc::clone(&admission).try_acquire_owned() {
-        let admitted = CallAdmission {
-            _permit: Arc::new(permit),
-        };
-        request.extensions_mut().insert(admitted.clone());
-        let response = next.run(request).await;
-        drop(admitted);
-        return response;
-    }
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await else {
-        return overloaded_http_response();
-    };
-    match serde_json::from_slice::<ClientJsonRpcMessage>(&bytes) {
-        Ok(ClientJsonRpcMessage::Request(request)) => {
-            let message = match request.request {
-                ClientRequest::CallToolRequest(_) => ServerJsonRpcMessage::response(
-                    ServerResult::CallToolResult(overloaded_tool_result()),
-                    request.id,
-                ),
-                _ => ServerJsonRpcMessage::error(overloaded_error(), Some(request.id)),
-            };
-            json_message_response(&message)
-        }
-        // Notifications and responses carry no work to shed.
-        Ok(_) => next_with_body(parts, bytes, next).await,
-        Err(_) => overloaded_http_response(),
-    }
-}
-
-async fn next_with_body(parts: axum::http::request::Parts, bytes: Bytes, next: Next) -> Response {
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
-}
-
-const OVERLOADED_MESSAGE: &str = "Request capacity exceeded; this request was not run. Retry the same operation identity when capacity is available.";
-
-/// The typed tool error a shed tool call receives.
-fn overloaded_tool_result() -> CallToolResult {
-    crate::mcp_server::structured_tool_error(serde_json::json!({
-        "kind": "overloaded",
-        "stage": "admission",
-        "effect": "none",
-        "message": OVERLOADED_MESSAGE,
-    }))
-}
-
-fn overloaded_error() -> ErrorData {
-    ErrorData::new(
-        ErrorCode(-32050),
-        OVERLOADED_MESSAGE,
-        Some(
-            serde_json::json!({"kind":"overloaded","stage":"admission","message":OVERLOADED_MESSAGE}),
-        ),
-    )
-}
-
-fn json_message_response(message: &ServerJsonRpcMessage) -> Response {
-    match serde_json::to_vec(message) {
-        Ok(body) => (
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
-        Err(_) => overloaded_http_response(),
-    }
-}
-
-fn overloaded_http_response() -> Response {
-    (
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        OVERLOADED_MESSAGE,
-    )
-        .into_response()
 }
 
 /// What a listener checks a request's one credential against.

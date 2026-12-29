@@ -25,7 +25,10 @@ fn program(endpoint: &collaboration_protocol::EndpointRef) -> Option<AgentProgra
     )
 }
 
-fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode>) {
+pub(super) fn choices(
+    catalog: &ProviderSettingsCatalog,
+    provider: Option<collaboration_protocol::ProviderKind>,
+) -> (Vec<AgentModel>, Vec<AgentMode>) {
     let select = |kind| {
         catalog
             .config_option(kind)
@@ -37,6 +40,8 @@ fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode
         .map_or(catalog.modes.as_slice(), |o| o.choices.as_slice())
         .iter()
         .map(|row| AgentMode {
+            requires_full_access_approval: provider
+                .is_some_and(|p| collaboration_contracts::is_full_access_mode(p, &row.value)),
             id: row.value.clone(),
             name: row.label.clone(),
         })
@@ -271,7 +276,10 @@ impl ExternalProviderSupervisor {
                 .collect();
         }
         let attachments = attachment_limits(agent_program, report);
-        let (models, modes) = catalog.as_ref().map(choices).unwrap_or_default();
+        let (models, modes) = catalog
+            .as_ref()
+            .map(|catalog| choices(catalog, self.provider_kind_for(&target.endpoint)))
+            .unwrap_or_default();
         let can = actions(
             driver,
             owner,
@@ -335,7 +343,9 @@ impl ExternalProviderSupervisor {
                     return None;
                 }
                 let catalog = latest.get(endpoint);
-                let (models, modes) = catalog.map(choices).unwrap_or_default();
+                let (models, modes) = catalog
+                    .map(|catalog| choices(catalog, self.provider_kind_for(endpoint)))
+                    .unwrap_or_default();
                 Some(StartAgent {
                     agent_program,
                     endpoint: AgentEndpoint {

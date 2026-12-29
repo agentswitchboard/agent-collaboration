@@ -3,6 +3,7 @@
 //! `auto` on whatever is current; none is queued unless asked, and none starts a turn while a
 //! stop is unsettled (R68) or while recording is behind (D41).
 
+use crate::owner_state_machine::GateEvent;
 use std::num::NonZeroU32;
 
 use switchboard_session_calls::{CommandEnding, ExpectedIdleState};
@@ -73,7 +74,7 @@ impl CommandCore {
         };
         // R68: no next turn starts, and nothing goes into the stopped turn, until the stop
         // settles.
-        if state.stop_fence.is_some() && !matches!(verb, PromptVerb::Queue) {
+        if state.gate.stop_fence.is_some() && !matches!(verb, PromptVerb::Queue) {
             return refuse(CommandRefusalCode::StopNotSettled).await;
         }
         let admitted_prompt = AdmittedPrompt {
@@ -134,7 +135,7 @@ impl CommandCore {
         {
             Delivered::Answered(ending) => {
                 if after_stop && let CommandEnding::Started { turn_id, .. } = &ending {
-                    state.started_after_stop = Some(turn_id.clone());
+                    state.advance_gate(GateEvent::ObserveTurnStarted(Some(turn_id.clone())));
                 }
                 ending
             }
@@ -217,14 +218,14 @@ impl CommandCore {
         // A row that cannot be read never runs and nobody can take it away, so it must not
         // hold up a new prompt. It still counts towards the bounds below.
         if waiting.entries.is_empty() {
-            state.pause_owed = None;
+            state.advance_gate(GateEvent::SetPause(None));
         }
-        let follows_new_start = state.stop_fence.is_none()
+        let follows_new_start = state.gate.stop_fence.is_none()
             && live
                 .and_then(AgentLiveState::running_turn)
-                .is_some_and(|turn| state.started_after_stop.as_ref() == Some(turn));
+                .is_some_and(|turn| state.gate.started_after_stop.as_ref() == Some(turn));
         let parked = !follows_new_start
-            && (state.pause_owed.is_some()
+            && (state.gate.pause_owed.is_some()
                 || waiting
                     .entries
                     .iter()
@@ -236,7 +237,7 @@ impl CommandCore {
                 .all(switchboard_session_log::WaitingEntry::cannot_be_sent)
             && waiting.entry_count() < self.limits.max_waiting_entries
             && state.pending_hold.is_none()
-            && state.stop_fence.is_none();
+            && state.gate.stop_fence.is_none();
         if idle_now {
             if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
                 return self
@@ -272,7 +273,7 @@ impl CommandCore {
                     CommandEnding::Started { .. } | CommandEnding::MayHaveHappened { .. }
                 )
             ) {
-                state.accept_release(live);
+                state.advance_gate(GateEvent::AcceptRelease(live.cloned()));
             }
             return match result {
                 Delivered::Answered(ending) => ending,
@@ -341,11 +342,11 @@ impl CommandCore {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         if waiting.entries.is_empty() {
-            state.closures_seen = Some(prompt.closed_count);
+            state.advance_gate(GateEvent::RecordClosedCount(prompt.closed_count));
         }
         self.step(CommandStep::ReceiptFlushed);
         if !parked {
-            let reason = if state.stop_fence.is_some()
+            let reason = if state.gate.stop_fence.is_some()
                 || live.is_some_and(|s| s.stopping_turn().is_some())
             {
                 Some(switchboard_session_payloads::WaitingReason::StopSettling)
@@ -361,11 +362,13 @@ impl CommandCore {
         // If the earlier pause is still owed, its eventual queue-wide save
         // must release this later arrival in the same transaction.
         if follows_new_start
-            && state.pause_owed == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
+            && state.gate.pause_owed
+                == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
         {
-            state
-                .after_stop
-                .remember_release(&prompt.request_id, &prompt.request_id);
+            state.advance_gate(GateEvent::RememberRelease(
+                prompt.request_id.clone(),
+                prompt.request_id.clone(),
+            ));
         }
         CommandEnding::Queued {
             event_number: numbers.last().copied().unwrap_or_default(),

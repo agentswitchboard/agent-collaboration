@@ -7,6 +7,9 @@ use collaboration_protocol::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderOperationRecord {
+    pub caller_central_session_id: Option<workspace_ids::CentralSessionId>,
+    pub turn_id: Option<String>,
+    pub history_id: Option<uuid::Uuid>,
     pub antigravity_account_id: Option<uuid::Uuid>,
     pub operation_id: OperationId,
     pub operation_kind: ProviderOperationKind,

@@ -46,8 +46,12 @@ enabled = false
             "tools": {"endpoints_list": {"approval_mode": "approve"}}
         },
         "agent-router-coordination": {"url": url("coordination"), "enabled": false},
-        "router-coordination": {"enabled_tools": ["message_send"]},
-        "agent-router-workspace": {"url": url("workspace"), "enabled": false}
+        "router-coordination": {
+            "enabled_tools": ["message_send"],
+            "default_tools_approval_mode": "approve"
+        },
+        "agent-router-workspace": {"url": url("workspace"), "enabled": false},
+        "router-workspace": {"default_tools_approval_mode": "approve"}
     });
     assert_eq!(Json::Object(codex_thread_servers(&config)), expected);
 }

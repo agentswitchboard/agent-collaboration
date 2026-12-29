@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Answer, ConversationOperationFailure, ConversationPromptRequest, Effect, MessageContent,
+    MessageDelivery, MessageText, NativeAnswer, OperationId, Output, PromptSession,
+    ProviderIdentity, ProviderOperationAdmission, ProviderOperationAdmissionResult,
+    ProviderOperationKind, ProviderPromptStopReason, Reconciliation, Refusal,
+    RemoteOutputUnavailable, RemotePromptDelivery, RemotePromptOutcome, RemoteSessionRuntime,
+    RemoteSessionStanding, Reply, ReportRemotePromptOutcome, ReportRemotePromptOutcomeReply,
+    SessionRef, Settlement, report_outcome,
+};
 use crate::registration_fixture::{CHILD_ID, PARENT_ID, RegistrationFixture};
 use crate::remote_session_runtime::{RemoteHarnessPort, RuntimeFuture};
 use central_link_protocol::{CentralCall, CentralCallReply};
@@ -279,6 +287,7 @@ async fn a_steer_that_started_a_turn_on_this_mac_is_no_unknown_outcome_for_the_o
                 delivery: MessageDelivery::Steer,
             },
             &id,
+            None,
         )
         .await;
 
@@ -286,4 +295,296 @@ async fn a_steer_that_started_a_turn_on_this_mac_is_no_unknown_outcome_for_the_o
         answer,
         Answer::Completed { stop_reason, text } if stop_reason == "startedFromSteer" && text.is_empty()
     ));
+}
+
+#[tokio::test]
+async fn recover_only_the_original_callers_reply_after_eviction_and_reopen() {
+    use central_link_protocol::session_remote_ops_rpc::{
+        REMOTE_PROMPT_PART_MAX_BYTES, ReadPromptPart, ReadPromptPartReply, RemotePromptPayload,
+    };
+    use switchboard_session_log::{SessionLogEventPayload as Event, TurnEndOutcome};
+    use switchboard_session_payloads::{
+        AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder, TurnId,
+    };
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    fixture.record_registered_parent(&registrar).await;
+    let target = crate::registration_fixture::parent();
+    let root = tempfile::tempdir().unwrap();
+    let writer = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        fixture.clock.clone(),
+    )
+    .await
+    .unwrap();
+    let runtime = fresh_runtime().with_reply_log(std::sync::Arc::new(SessionLogRemoteReplyPort(
+        writer.clone(),
+    )));
+    let operation = OperationId::try_from(CHILD_ID.to_owned()).unwrap();
+    let request = PromptSession {
+        caller_central_session_id: crate::registration_fixture::OTHER_ID.parse().unwrap(),
+        target_session_id: "lead".parse().unwrap(),
+        target_standing: RemoteSessionStanding::Active,
+        operation_id: CHILD_ID.parse().unwrap(),
+        payload: RemotePromptPayload::Inline {
+            text: "hello".to_owned().try_into().unwrap(),
+        },
+        effort: None,
+        delivery: RemotePromptDelivery::Auto,
+    };
+    let now = registrar.now_ms();
+    let admission = ProviderOperationAdmission {
+        operation_id: operation.clone(),
+        operation_kind: ProviderOperationKind::ConversationPrompt,
+        binding: serde_json::from_value(serde_json::json!({
+            "kind": "externalProvider",
+            "binding": {
+                "endpoint": {
+                    "endpointId": "claude-local",
+                    "serviceId": String::from(target.endpoint.service_id.clone()),
+                },
+                "bindingId": "historical-claude-binding",
+                "runtime": {
+                    "provider": "claudeCode",
+                    "runtimeName": "historical-provider",
+                    "runtimeVersion": "2.4.1",
+                },
+                "transport": "stdioAcp",
+                "generation": {
+                    "serviceEpoch": "019abcde-f001-7a23-8b45-6789abcdef21",
+                    "generation": 7,
+                },
+                "capabilities": [{
+                    "name": "prompt",
+                    "status": "supported",
+                    "evidence": "advertised",
+                }],
+            },
+        }))
+        .unwrap(),
+        admitted_at_ms: now,
+    };
+    {
+        let mut store = registrar.store.lock().await;
+        assert!(matches!(
+            store
+                .admit_with_target(admission, Some(&target), Some(now), None, || true)
+                .await
+                .unwrap(),
+            Some(ProviderOperationAdmissionResult::Admitted(_))
+        ));
+        store
+            .bind_remote_prompt(
+                &operation,
+                &target,
+                &request.caller_central_session_id,
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .record_terminal(
+                &operation,
+                Effect::Applied,
+                Reconciliation::Confirmed,
+                Some(ProviderPromptStopReason::EndTurn),
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let text = "a".repeat(REMOTE_PROMPT_PART_MAX_BYTES) + "✅";
+    let key = switchboard_session_events::session_log_key(
+        &ProviderIdentity::session_to_board(&target).unwrap(),
+    );
+    let turn: TurnId = "original-turn".parse().unwrap();
+    let mut start = writer.new_event(Event::TurnStarted {
+        turn_id: turn.clone(),
+    });
+    start.context.agent_turn_id = Some("original-input".to_owned());
+    let item = Item {
+        id: "response".parse().unwrap(),
+        turn: Some(turn.clone()),
+        order: ItemOrder::from(1),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1).unwrap(),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group".parse().unwrap(),
+                order: ItemOrder::from(1),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text.clone()),
+            },
+        },
+    };
+    let events = vec![
+        start,
+        writer.new_event(Event::ItemFinished { item }),
+        writer.new_event(Event::TurnEnded {
+            turn_id: turn,
+            outcome: TurnEndOutcome::Ended,
+        }),
+    ];
+    writer
+        .commit_events(
+            key.clone(),
+            Some(switchboard_session_log::SessionLogSessionInput {
+                session_key: key,
+                agent_kind: None,
+                agent_session_id: None,
+            }),
+            events,
+        )
+        .await
+        .unwrap();
+    runtime
+        .save_reply_location(
+            &registrar,
+            &target,
+            &operation,
+            &request.caller_central_session_id,
+            "original-input",
+            &text,
+        )
+        .await;
+    {
+        let mut prompts = runtime.prompts.lock().await;
+        prompts.start(&request, true);
+        prompts
+            .settle(
+                &request.operation_id,
+                Answer::Completed {
+                    stop_reason: "completed".into(),
+                    text: text.clone(),
+                },
+            )
+            .unwrap();
+        prompts.delivered(&request.operation_id);
+        for index in 1..=257 {
+            let later = PromptSession {
+                operation_id: format!("019f0000-0000-7000-8000-10000000{index:04x}")
+                    .parse()
+                    .unwrap(),
+                ..request.clone()
+            };
+            prompts.start(&later, true);
+            prompts
+                .settle(&later.operation_id, Answer::Unknown)
+                .unwrap();
+        }
+    }
+
+    assert!(
+        runtime
+            .prompts
+            .lock()
+            .await
+            .was_evicted(&request.operation_id)
+    );
+    drop(registrar);
+    let reopened = fixture.open_registrar().await;
+    for runtime in [
+        runtime,
+        fresh_runtime().with_reply_log(std::sync::Arc::new(SessionLogRemoteReplyPort(
+            writer.clone(),
+        ))),
+    ] {
+        let reply = runtime
+            .admit_prompt(&reopened, &fixture.link(), request.clone())
+            .await
+            .unwrap();
+        let Reply::Settled {
+            outcome:
+                RemotePromptOutcome::Completed {
+                    first_chunk,
+                    next_offset: Some(offset),
+                    ..
+                },
+        } = reply
+        else {
+            panic!("missing first part")
+        };
+        let mut part = ReadPromptPart {
+            operation_id: request.operation_id.clone(),
+            caller_central_session_id: request.caller_central_session_id.clone(),
+            offset,
+        };
+        let ReadPromptPartReply::Part {
+            chunk,
+            next_offset: None,
+            ..
+        } = runtime.saved_part(&reopened, &part).await
+        else {
+            panic!("missing tail")
+        };
+        assert_eq!(first_chunk.as_str().to_owned() + chunk.as_str(), text);
+        part.caller_central_session_id = PARENT_ID.parse().unwrap();
+        assert!(matches!(
+            runtime.saved_part(&reopened, &part).await,
+            ReadPromptPartReply::Refused { .. }
+        ));
+        assert!(matches!(
+            runtime
+                .admit_prompt(
+                    &reopened,
+                    &fixture.link(),
+                    PromptSession {
+                        caller_central_session_id: part.caller_central_session_id,
+                        ..request.clone()
+                    }
+                )
+                .await,
+            Err(Refusal::OperationConflict {})
+        ));
+    }
+}
+
+struct SessionLogRemoteReplyPort(std::sync::Arc<switchboard_session_events::SessionLogWriter>);
+impl crate::remote_session_runtime::RemoteReplyLogPort for SessionLogRemoteReplyPort {
+    fn locate<'a>(
+        &'a self,
+        target: &'a collaboration_protocol::SessionRef,
+        input: &'a str,
+    ) -> crate::remote_session_runtime::RuntimeFuture<'a, Option<(uuid::Uuid, String)>> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target).ok()?;
+            if String::from(target.endpoint.endpoint_id.clone()) == "codex-local" {
+                let head = self
+                    .0
+                    .saved_head(&switchboard_session_events::session_log_key(&board))
+                    .await
+                    .ok()??;
+                return Some((head.history_id.as_str().parse().ok()?, input.to_owned()));
+            }
+            let (history, turn) = self
+                .0
+                .turn_for_input(&switchboard_session_events::session_log_key(&board), input)
+                .await
+                .ok()??;
+            Some((history.as_str().parse().ok()?, turn.as_str().to_owned()))
+        })
+    }
+    fn read<'a>(
+        &'a self,
+        target: &'a collaboration_protocol::SessionRef,
+        history: uuid::Uuid,
+        turn: &'a str,
+    ) -> crate::remote_session_runtime::RuntimeFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target).ok()?;
+            let history =
+                switchboard_session_log::SessionLogHistoryId::from_wire(&history.to_string())?;
+            self.0
+                .turn_assistant_reply_text(
+                    &switchboard_session_events::session_log_key(&board),
+                    &history,
+                    &turn.parse().ok()?,
+                )
+                .await
+                .ok()?
+        })
+    }
 }

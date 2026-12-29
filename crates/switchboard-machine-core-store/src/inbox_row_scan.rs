@@ -288,7 +288,12 @@ impl InboxStore {
         Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .filter_map(StoredDelivery::into_direct_handoff)
-                .filter(|row| matches!(row.handoff, DirectHandoff::Writing { .. }))
+                .filter(|row| {
+                    matches!(
+                        row.handoff,
+                        DirectHandoff::Writing { .. } | DirectHandoff::PendingPickup { .. }
+                    )
+                })
                 .collect()
         }))
     }

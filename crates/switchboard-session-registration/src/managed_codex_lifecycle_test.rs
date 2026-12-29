@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AdapterOperationFailure, Arc, CancellationToken, ConversationCreateOutcome,
+    ConversationOperationFailureKind, ConversationOperationFailureStage, EndpointRef, HashSet,
+    ManagedCodexBearerPort, ManagedCodexFailure, ManagedCodexLaunchPort,
+    ManagedCodexSessionLifecycle, Mutex, OnceLock, OperationId, PanicCleanupHandle, PathBuf,
+    ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState, SessionRef,
+};
 use crate::registration_fixture::{
     CHILD_ID, RegistrationFixture, create_request, parent, session_ref,
 };
@@ -345,6 +351,40 @@ fn assert_admission(
         )
     };
     assert_eq!((failure.stage, failure.effect), expected);
+}
+
+#[tokio::test]
+async fn codex_grant_is_absent_before_registration_and_preserves_registered_policy() {
+    let lifecycle = ManagedCodexSessionLifecycle::new(
+        Arc::default(),
+        Bearers::default(),
+        CancellationToken::new(),
+    );
+    assert!(matches!(
+        lifecycle.registered_codex_grant(&child()).await,
+        Ok(None)
+    ));
+
+    let harness = Harness::new().await;
+    // Activation runs after registration, so even this failed binding has a saved grant.
+    assert!(matches!(
+        harness.run(LaunchResult::FailActivation).await,
+        Err(ManagedCodexFailure::Adapter {
+            target: Some(_),
+            ..
+        })
+    ));
+    let grant = harness
+        .lifecycle
+        .registered_codex_grant(&child())
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = create_request();
+    assert_eq!(grant.access, expected.requested_policy.access);
+    assert_eq!(grant.working_directory, expected.working_directory);
+    assert!(grant.scratch_folder.is_none());
+    harness.drain().await;
 }
 
 #[tokio::test]

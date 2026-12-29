@@ -1,6 +1,9 @@
 //! The owner re-arms a retired delivery only while its wake may still deliver it and has no
 //! other open delivery, so a wake never holds two open deliveries (R6).
-use super::*;
+use super::{
+    FinishReason, TrackedWake, TransitionError, WakeCaller, WakeDelivery, WakeRefusal, WakeState,
+    rearm_retired_delivery,
+};
 use crate::s4a_delivery_machine::DeliveryState;
 use crate::s4a_handoff::TemporaryFailure;
 use crate::s4a_test_fixtures::{
@@ -8,6 +11,7 @@ use crate::s4a_test_fixtures::{
 };
 use crate::s4a_wake_machine::{WakeEffect, WakeEvent, WakeMachine};
 use crate::s4a_wake_model::DeliveryView;
+use central_engine_model::Machine;
 use workspace_model::automation_timing::{ExpiryRule, TimingRule};
 
 type Rearmed = Result<(TrackedWake, WakeDelivery), TransitionError<WakeRefusal>>;
@@ -20,7 +24,7 @@ fn fire(wake: &TrackedWake, minute: &str, step: u64) -> (TrackedWake, WakeDelive
         WakeEvent::DueReached { occurrence },
         &mut context(occurrence, &mut SequenceIds(step)),
     )
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let new = effects
         .into_iter()
         .find_map(|effect| match effect {
@@ -29,7 +33,7 @@ fn fire(wake: &TrackedWake, minute: &str, step: u64) -> (TrackedWake, WakeDelive
             | WakeEffect::NotifyWaiters(_)
             | WakeEffect::Report(_) => None,
         })
-        .expect("the wake created a delivery");
+        .unwrap_or_else(|| panic!("the wake created a delivery missing"));
     let delivery = WakeDelivery::pending(
         new.delivery_id,
         wake.definition.creator.clone(),
@@ -213,7 +217,11 @@ fn only_a_retired_delivery_is_re_armed() {
         possibly_delivered: false,
     };
     if let Some(link) = wake.delivery.as_mut() {
-        link.view = DeliveryView::NotDelivered;
+        link.view = DeliveryView::NotDelivered {
+            reason: Some(
+                workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::MachineNotConnected,
+            ),
+        };
     }
     assert_eq!(
         rearm(&wake, &delivery, &owner(), "2026-12-02T10:08:00Z"),

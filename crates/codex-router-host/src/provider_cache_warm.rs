@@ -9,6 +9,8 @@
 
 mod central_policy_resolver;
 mod supervisor_submitter;
+mod terminal_claude_warm;
+pub(crate) use terminal_claude_warm::terminal_coordinator;
 
 pub(crate) use central_policy_resolver::CentralKeepWarmPolicyResolver;
 #[cfg(test)]

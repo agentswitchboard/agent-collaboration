@@ -33,6 +33,9 @@ uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-events = { workspace = true, features = ["test-support"] }
 fleet-rpc.workspace = true
 tracing-subscriber.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }

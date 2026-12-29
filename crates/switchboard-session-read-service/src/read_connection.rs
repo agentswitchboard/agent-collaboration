@@ -5,27 +5,26 @@ use std::sync::Arc;
 
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowRequest, FollowStart, InspectBody, InspectRequest,
-    InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector,
-    ReadContractVersion, SearchRequest, SearchResponse, SearchSelector, SessionCallResponse,
-    SessionPosition, SessionReadiness, SessionTargetError, StartAgainReason, UnavailableReason,
-    WaitingApprovalsRequest, WaitingApprovalsResponse,
+    InspectResponse, PageRequest, PageResponse, PageSelector, ReadContractVersion,
+    SessionCallResponse, SessionPosition, SessionReadiness, SessionTargetError, StartAgainReason,
+    UnavailableReason,
 };
 use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
 use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
-use crate::approval_history::WaitsCut;
+#[path = "read_connection_queries.rs"]
+mod read_connection_queries;
 use crate::captured_position::CapturedPosition;
 use crate::follow_queue::StreamEnding;
 use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow, ReceiptDetail};
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
-use crate::read_authorization::{authorize_search, authorize_session_for};
+use crate::read_authorization::authorize_session_for;
 use crate::read_core::{
     AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending,
     failed_store_read, refused, unavailable_reason,
 };
-use crate::search_reader::wire_hits;
 
 /// One reader connection. Its pins are released when it drops.
 pub struct ReadConnection {
@@ -389,52 +388,6 @@ impl ReadConnection {
         response
     }
 
-    async fn waiting_now(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: WaitingApprovalsRequest,
-        admitted_under: &AdmittedAuthority,
-    ) -> WaitingApprovalsResponse {
-        let address = &request.address;
-        let admitted = match self
-            .core
-            .admit(principal, address, request.read_version, admitted_under)
-            .await
-        {
-            Ok(admitted) => admitted,
-            Err(ended) => return self.core.ending_reply(ended).await,
-        };
-        let mut found = match self.continue_pin(principal, address, &admitted, &request.pin_id) {
-            Ok(found) => found,
-            Err(ended) => return self.core.ending_reply(ended).await,
-        };
-        found.position =
-            self.visible_position(principal, &admitted, request.read_version, found.position);
-        let cut = WaitsCut {
-            pin_id: &found.pin_id,
-            history_id: &found.position.history_id,
-            wire_history: &admitted.wire_history,
-            as_of: found.position.cut.event_number,
-            replay_batch: self.core.limits.replay_batch_events,
-        };
-        let read = cut
-            .read(&self.core.writer, principal, self.core.disclosure.as_ref())
-            .await;
-        match read {
-            Ok(body) => {
-                self.release(&admitted, ok(address, &found.position, body))
-                    .await
-            }
-            Err(error) => {
-                self.release(
-                    &admitted,
-                    authorized_ending(failed_store_read(address, error)),
-                )
-                .await
-            }
-        }
-    }
-
     async fn release<Body>(
         &self,
         admitted: &AdmittedSession,
@@ -445,92 +398,6 @@ impl ReadConnection {
             .release(&admitted.fence, response)
             .await
             .unwrap_or_else(|_| refused())
-    }
-
-    async fn search_now(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: SearchRequest,
-        admitted_under: &AdmittedAuthority,
-    ) -> SearchResponse {
-        let refused = SearchResponse::Ending {
-            ending: MachineReadEnding::Refused,
-        };
-        if !request.read_version.is_served() || request.machine_id != self.core.machine_id {
-            return refused;
-        }
-        if !self.core.readiness.is_ready() {
-            return self.search_unavailable(UnavailableReason::Recovering);
-        }
-        let Some(authority) = authorize_search(principal, &self.core.gate) else {
-            return refused;
-        };
-        let _first_admission = admitted_under.set(authority.fence.clone());
-        let now = self.core.now();
-        let limits = &self.core.limits;
-        let body = match request.selector {
-            SearchSelector::Words { words } => {
-                let fetch =
-                    u32::try_from(limits.search_hit_cap.saturating_add(1)).unwrap_or(u32::MAX);
-                let logged = match self
-                    .core
-                    .writer
-                    .search(words.as_str(), &authority.scope, fetch)
-                    .await
-                {
-                    Ok(logged) => logged,
-                    Err(error) => return self.search_unavailable(unavailable_reason(error)),
-                };
-                let hits =
-                    wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref()).await;
-                let Some(result_id) = self.mint::<workspace_ids::SearchResultId>() else {
-                    return refused;
-                };
-                self.core.searches.keep(
-                    result_id.clone(),
-                    authority.digest.clone(),
-                    hits,
-                    now,
-                    limits,
-                );
-                self.core.searches.page(
-                    &result_id,
-                    &authority.digest,
-                    0,
-                    request.limit.get(),
-                    now,
-                    limits,
-                )
-            }
-            SearchSelector::Next {
-                result_id,
-                from_hit,
-            } => self.core.searches.page(
-                &result_id,
-                &authority.digest,
-                from_hit,
-                request.limit.get(),
-                now,
-                limits,
-            ),
-        };
-        let Ok(body) = body else {
-            return refused;
-        };
-        self.core
-            .gate
-            .release(&authority.fence, SearchResponse::Ok { body })
-            .await
-            .unwrap_or(refused)
-    }
-
-    fn search_unavailable(&self, reason: UnavailableReason) -> SearchResponse {
-        SearchResponse::Ending {
-            ending: MachineReadEnding::Unavailable {
-                machine_id: self.core.machine_id.clone(),
-                reason,
-            },
-        }
     }
 
     async fn follow_now(

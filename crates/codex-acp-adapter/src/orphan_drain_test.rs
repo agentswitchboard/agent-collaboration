@@ -109,6 +109,7 @@ async fn resume(
     };
     let mut catalog = AcpSchemaCatalog::load().unwrap();
     let servers = crate::RouterThreadServers {
+        grant: None,
         servers: vec![
             json!({"name":"router-session","command":"/bin/bridge","args":["file"],"env":[]}),
         ],

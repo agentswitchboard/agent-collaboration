@@ -103,14 +103,19 @@ pub(crate) async fn inspect(
             .requested_mode(&String::from(target.session_id.clone()))
             .requested_mode
     });
+    let provider = supervisor.provider_kind_for(&target.endpoint);
+    let waiting = match collaboration_protocol::ProviderIdentity::session_to_board(&target) {
+        Ok(board) => supervisor.inner.owner_hub.is_waiting_approval(&board).await,
+        Err(_) => false,
+    };
     Ok(ProviderSessionInspectResult {
         target,
-        state: state_tag(state),
+        state: state_tag(state, waiting),
         capabilities,
         history,
         settings_catalog: catalog
             .as_ref()
-            .map(|catalog| catalog_view(catalog, confirmed_mode)),
+            .map(|catalog| catalog_view(catalog, confirmed_mode, provider)),
         requested_mode,
         mode_reason: snapshot
             .as_ref()
@@ -161,10 +166,15 @@ fn existing_folders_once(roots: impl Iterator<Item = std::path::PathBuf>) -> Vec
 fn catalog_view(
     catalog: &provider_session_machines::ProviderSettingsCatalog,
     current_mode: Option<String>,
+    provider: Option<collaboration_protocol::ProviderKind>,
 ) -> ProviderSettingsCatalogView {
     ProviderSettingsCatalogView {
         current_mode,
-        modes: catalog.modes.iter().map(choice_view).collect(),
+        modes: catalog
+            .modes
+            .iter()
+            .map(|choice| choice_view(choice, provider))
+            .collect(),
         config_options: catalog
             .config_options
             .iter()
@@ -184,7 +194,19 @@ fn catalog_view(
                         ProviderConfigValueView::Boolean { value: *value }
                     }
                 },
-                choices: option.choices.iter().map(choice_view).collect(),
+                choices: option
+                    .choices
+                    .iter()
+                    .map(|choice| {
+                        choice_view(
+                            choice,
+                            provider.filter(|_| {
+                                option.category
+                                    == Some(provider_session_machines::ProviderSettingKind::Mode)
+                            }),
+                        )
+                    })
+                    .collect(),
             })
             .collect(),
     }
@@ -192,15 +214,21 @@ fn catalog_view(
 
 fn choice_view(
     choice: &provider_session_machines::ProviderSettingChoice,
+    provider: Option<collaboration_protocol::ProviderKind>,
 ) -> ProviderSettingChoiceView {
     ProviderSettingChoiceView {
         value: choice.value.clone(),
+        requires_full_access_approval: provider
+            .is_some_and(|p| collaboration_contracts::is_full_access_mode(p, &choice.value)),
         label: choice.label.clone(),
     }
 }
 
-fn state_tag(state: SessionState) -> ProviderSessionState {
+fn state_tag(state: SessionState, waiting: bool) -> ProviderSessionState {
     match state {
+        SessionState::Idle | SessionState::Running if waiting => {
+            ProviderSessionState::RequiresAction
+        }
         SessionState::Unloaded => ProviderSessionState::Unloaded,
         SessionState::Idle => ProviderSessionState::Idle,
         SessionState::Running => ProviderSessionState::Running,
@@ -267,3 +295,7 @@ impl ExternalProviderSupervisor {
 #[cfg(test)]
 #[path = "provider_session_inspection_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "inspection_approval_test.rs"]
+mod approval_tests;

@@ -62,6 +62,10 @@ impl AntigravityAccountPool {
         }
         health.slot = slot;
         self.check_endpoint_retired(&state);
+        drop(state);
+        if matches!(slot, AccountSlotState::Retired { .. }) {
+            self.create_released.notify_waiters();
+        }
         Ok(())
     }
 
@@ -82,6 +86,8 @@ impl AntigravityAccountPool {
         health.slot = slot;
         if effects.contains(&AccountSlotEffect::CheckEndpointRetired) {
             self.check_endpoint_retired(&state);
+            drop(state);
+            self.create_released.notify_waiters();
         }
         Ok(effects)
     }

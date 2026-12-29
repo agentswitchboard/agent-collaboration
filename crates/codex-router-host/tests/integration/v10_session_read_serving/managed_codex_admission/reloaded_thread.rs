@@ -2,7 +2,12 @@
 //! (T-0317). Codex keeps no server with a thread, so what `thread/resume` carries is what the
 //! thread has.
 use super::personal_plain_set::PLAIN;
-use super::*;
+use super::{
+    CALL_BUDGET, CREATE_FIRST, CREATE_SECOND, CollaborationAccess, CollaborationClient,
+    CollaborationRuntime, ConversationClient, ConversationCreateOutcome, FIRST_MANAGED_CHAT,
+    INTERACTIVE_LEAD, InteractiveSessionTokenFiles, ManagedCodexStack, ManagedSessionTokenFiles,
+    Path, SESSION_WORKSPACE, SessionRef, admit_lead, create_input, json, load,
+};
 use collaboration_protocol::{ConversationCloseRequest, ConversationReopenRequest, OperationId};
 use serde_json::Value;
 
@@ -42,6 +47,22 @@ pub(super) fn assert_has_our_set_once(config: &Value) {
 async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
     let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
     assert_has_our_set_once(&config);
+    let requests = stack.native.requests().await;
+    let resume = requests
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["method"] == "thread/resume" && frame["params"]["threadId"] == FIRST_MANAGED_CHAT
+        })
+        .expect("managed resume");
+    assert_eq!(resume["params"]["permissions"], "router-workspace-write");
+    let scratch = first_day["shell_environment_policy.set.TMPDIR"]
+        .as_str()
+        .expect("created scratch");
+    assert_eq!(config["shell_environment_policy.set.TMPDIR"], scratch);
+    let key = "permissions.router-workspace-write.filesystem";
+    assert_eq!(config[key][scratch], "write");
+    assert_eq!(config[key], first_day[key]);
     let servers = &config["mcp_servers"];
     for tools in ["session", "coordination", "workspace"] {
         let (given, first) = (
@@ -292,6 +313,15 @@ async fn a_thread_that_is_loaded_again_has_the_routers_tools_once_and_calls_as_i
     session.load(&stack, &session.lead).await;
     let attached = newest_config(&stack, "thread/resume", INTERACTIVE_LEAD).await;
     assert_eq!(attached, Value::Null);
+    let requests = stack.native.requests().await;
+    let personal = requests
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["method"] == "thread/resume" && frame["params"]["threadId"] == INTERACTIVE_LEAD
+        })
+        .expect("personal load");
+    assert!(personal["params"].get("permissions").is_none());
 
     stop(stack, runtime).await;
 }
@@ -377,5 +407,123 @@ async fn two_sessions_that_are_loaded_again_each_call_as_themselves() {
     }
 
     assert_eq!(files.len(), 2);
+    stop(stack, runtime).await;
+}
+
+async fn change_saved_session(stack: &ManagedCodexStack, statement: &'static str) {
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(stack.service.join("provider-operations.sqlite"));
+    let mut database = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .expect("filled session database");
+    let result = sqlx::query(statement)
+        .bind(FIRST_MANAGED_CHAT)
+        .execute(&mut database)
+        .await
+        .expect("change saved session");
+    assert_eq!(result.rows_affected(), 1);
+    database.close().await.expect("close session database");
+}
+
+#[tokio::test]
+async fn a_saved_session_without_scratch_loads_with_a_private_folder_and_its_original_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    runtime.shutdown().await.expect("stop first Host");
+    change_saved_session(&stack,"UPDATE provider_session_records SET scratch_folder=NULL WHERE target_session_id=? AND scratch_folder IS NOT NULL").await;
+    let runtime = stack.start_host().await;
+    session.load(&stack, &session.target).await;
+    let config = newest_config(&stack, "thread/resume", FIRST_MANAGED_CHAT).await;
+    let folder = stack
+        .service
+        .parent()
+        .unwrap()
+        .join("scratch")
+        .join(format!("session-{FIRST_MANAGED_CHAT}"));
+    let metadata = folder.metadata().expect("private fallback");
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+    let scratch = folder.canonicalize().unwrap();
+    assert_eq!(
+        config["shell_environment_policy.set.TMPDIR"],
+        json!(scratch)
+    );
+    assert_eq!(
+        config["permissions.router-workspace-write.filesystem"][scratch.to_str().unwrap()],
+        "write"
+    );
+    assert_eq!(config["default_permissions"], "router-workspace-write");
+    assert!(config["mcp_servers"]["router-session"].is_object());
+    stop(stack, runtime).await;
+}
+
+#[tokio::test]
+async fn unreadable_access_refuses_a_managed_load_before_native_resume() {
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    runtime.shutdown().await.expect("stop first Host");
+    let runtime = stack.start_host().await;
+    change_saved_session(
+        &stack,
+        "UPDATE provider_session_records SET requested_policy_json='{}' WHERE target_session_id=?",
+    )
+    .await;
+    let access =
+        CollaborationAccess::api_with_bearer_token(&stack.service, session.lead_token.clone());
+    let before = stack.native.requests().await.len();
+    let result =
+        collaboration_client::NativeObservation::attach(&access, session.target.clone()).await;
+    assert!(
+        result.is_err(),
+        "unreadable grant was treated as a personal chat"
+    );
+    assert!(
+        stack.native.requests().await[before..]
+            .iter()
+            .all(|frame| frame["method"] != "thread/resume")
+    );
+    stop(stack, runtime).await;
+}
+
+#[tokio::test]
+async fn a_workspace_write_load_request_keeps_the_registered_restricted_profile() {
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let (lead, token) = lead_with_token(&stack, &runtime).await;
+    let access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
+    let mut input = create_input(&lead, &stack.workspace, CREATE_FIRST);
+    input.access = collaboration_protocol::RouterAccess::WriteRestricted;
+    let created = ConversationClient::connect(&access, &lead.endpoint)
+        .await
+        .expect("endpoint")
+        .create(input, CALL_BUDGET)
+        .await
+        .expect("restricted create");
+    let ConversationCreateOutcome::Created { target, .. } = created else {
+        panic!("create did not settle")
+    };
+    let first = newest_config(&stack, "thread/start", FIRST_MANAGED_CHAT).await;
+    runtime.shutdown().await.expect("first Host shutdown");
+    let runtime = stack.start_host().await;
+    load(&access, target, &lead, &stack.workspace).await;
+    let requests = stack.native.requests().await;
+    let resume = &requests
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["method"] == "thread/resume" && frame["params"]["threadId"] == FIRST_MANAGED_CHAT
+        })
+        .expect("managed resume")["params"];
+    assert_eq!(resume["permissions"], "router-write-restricted");
+    let config = &resume["config"];
+    let key = "permissions.router-write-restricted.filesystem";
+    assert!(config[key].is_object());
+    assert_eq!(config[key], first[key]);
+    assert!(config["mcp_servers"]["router-session"].is_object());
+    assert!(config.get("shell_environment_policy.set.TMPDIR").is_none());
     stop(stack, runtime).await;
 }

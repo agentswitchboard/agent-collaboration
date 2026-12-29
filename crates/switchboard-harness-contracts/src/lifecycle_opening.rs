@@ -77,6 +77,7 @@ pub struct OpenSetup {
 
 /// A fork reuses the source connection but receives its own opening credentials.
 pub struct ForkOpening {
+    pub cut_message_id: Option<String>,
     pub parent: HarnessSessionId,
     pub setup: OpenSetup,
     pub mode: String,

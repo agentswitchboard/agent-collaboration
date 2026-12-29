@@ -6,11 +6,11 @@ use super::{
     NonEmptyText, RemoteControlServerName, SchemaDigest, SocketAddr, io, load_installation_peer,
     load_service_identity, new_service_uuid,
 };
-
 #[cfg(test)]
 #[path = "operator_stop_test.rs"]
 mod operator_stop;
-
+#[path = "provider_store_startup.rs"]
+mod provider_store_startup;
 #[path = "runtime_start_entrypoints.rs"]
 pub(crate) mod runtime_start_entrypoints;
 impl CollaborationRuntime {
@@ -56,22 +56,7 @@ impl CollaborationRuntime {
         )
         .map_err(io::Error::other)?;
         let endpoint_directory = collaboration_runtime::EndpointDirectory::new(service_id.clone());
-        let provider_store = match switchboard_session_store::ProviderOperationStore::open(
-            &inputs.directory.join("provider-operations.sqlite"),
-        )
-        .await
-        {
-            Ok(store) => {
-                let store = std::sync::Arc::new(tokio::sync::Mutex::new(store));
-                Some(store)
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "provider operation storage unavailable; external providers remain disabled"
-                );
-                None
-            }
-        };
+        let provider_store = provider_store_startup::open_provider_store(&inputs.directory).await;
         let proxy_authority = prepared_exposure
             .as_ref()
             .map(|prepared| prepared.authority().clone());
@@ -93,8 +78,7 @@ impl CollaborationRuntime {
             crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
-        // The one session-log writer: its startup repair closes the earlier run's open work
-        // before any session owner attaches, the approval link starts or a reader opens.
+        // Repair the log before attaching sessions, approval links and readers. Drain it last.
         let (session_log, session_log_task) = switchboard_session_events::SessionLogWriter::open(
             &inputs
                 .directory
@@ -110,7 +94,6 @@ impl CollaborationRuntime {
             .map_err(io::Error::other)?;
         let (helper_turn_notifier, helper_turn_inbox) =
             collaboration_runtime::helper_turn_notifier::HelperTurnNotifier::channel();
-        // The writer outlives every listener and provider session: it stops last (lifecycle).
         let draft_journal = session_log.attach_draft_journal(
             switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
         );
@@ -187,7 +170,6 @@ impl CollaborationRuntime {
                 crate::helper_turn_notifier_wiring::HubTurnFactBridge(helper_turn_notifier.clone()),
             ));
         }
-
         let provider_endpoints = startup
             .endpoints
             .iter()
@@ -227,26 +209,19 @@ impl CollaborationRuntime {
             codex_home: inputs.codex_home.clone(),
             bridge: inputs.mcp_stdio_bridge.clone(),
         };
-        let unmaterialized_threads = Arc::new(match &codex_lifecycle {
-            Some(lifecycle) => {
-                collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
-                    CodexAccess {
-                        endpoint: native_backend.endpoint.clone(),
-                        lifecycle: lifecycle.clone(),
-                        tools: codex_thread_tools.clone(),
-                    },
-                ))
-            }
-            None => collaboration_runtime::UnmaterializedThreadHolder::new(),
-        });
-        let open_scratch_scopes =
-            std::sync::Arc::new(collaboration_runtime::OpenScratchScopes::new());
+        let unmaterialized_threads = Arc::new(CodexAccess::holder(
+            codex_lifecycle.clone(),
+            native_backend.endpoint.clone(),
+            codex_thread_tools.clone(),
+            inputs.directory.clone(),
+        ));
+        let open_scratch_scopes = Arc::new(collaboration_runtime::OpenScratchScopes::new());
         let peer_registry_directory = inputs.peer_registry_directory.clone().map_or_else(
             crate::session_message_route_composition::default_peer_registry_directory,
             Ok,
         )?;
         let claude_background_jobs =
-            std::sync::Arc::new(claude_code_peer_messaging::NativeClaudeJobReader::default());
+            Arc::new(claude_code_peer_messaging::NativeClaudeJobReader::default());
         let claude_code_sessions =
             std::sync::Arc::new(claude_code_peer_messaging::ClaudeCodeSessionRegistry::new(
                 peer_registry_directory.clone(),
@@ -524,6 +499,9 @@ impl CollaborationRuntime {
             crate::local_caller_descent::local_callers(worker_clock.clone()),
         );
         let mut provider_retirement_tasks = JoinSet::new();
+        if let Some(terminal) = message_services.terminal_warm {
+            tasks.spawn(terminal.run(shutdown.clone()));
+        }
         tasks.spawn(native.run(shutdown.clone()));
         tasks.spawn(acp.run(shutdown.clone()));
         for app_server in provider_app_servers {
@@ -567,6 +545,7 @@ impl CollaborationRuntime {
             provider_cache_warms,
             helper_turn_notifier: message_services.helper_turn_notifier,
             helper_turn_notifier_task: message_services.helper_turn_task,
+            restart_recovery_task: message_services.restart_recovery.map(tokio::spawn),
             provider_delivery_route,
             session_commands,
             session_delivery_router,

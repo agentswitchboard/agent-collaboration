@@ -10,7 +10,7 @@ const recorder = join(import.meta.dirname, "acp-stdio-recorder.mjs");
 /** A stand-in agent: answers each JSON-RPC request line on stdout, after printing `banner`. */
 const AGENT = `
 import { createInterface } from "node:readline";
-if (process.argv[2] === "--version") { process.stdout.write("0.81.0\\n"); process.exit(0); }
+if (process.argv[2] === "--version") { process.stdout.write("0.117.0\\n"); process.exit(0); }
 const lines = createInterface({ input: process.stdin });
 lines.on("line", (line) => {
   const request = JSON.parse(line);
@@ -76,7 +76,7 @@ test("every ACP line is recorded in order, both directions, unchanged for the ag
 
 test("the qualification probe, which speaks no ACP, writes nothing", () => {
   const { directory, stdout } = runAgent("", ["--version"]);
-  assert.equal(stdout, "0.81.0\n");
+  assert.equal(stdout, "0.117.0\n");
   assert.deepEqual(readdirSync(directory), []);
 });
 

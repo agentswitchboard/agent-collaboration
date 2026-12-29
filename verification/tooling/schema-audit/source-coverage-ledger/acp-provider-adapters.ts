@@ -13,7 +13,7 @@ export const section: LedgerSection = {
     {
       file: `${R}claude_launch.rs`,
       disposition: { kind: "none" },
-      note: "serde shapes outside the four protocols: PackageManifest (:40) decodes the package.json of claude-agent-acp for launch admission and QualifiedImports (:48) decodes the qualifying node script stdout (:157); pins claude-agent-acp 0.81.0 (:120) and SDK 0.3.280 (:215); include_str of the bundle (:14)",
+      note: "PackageManifest (:54) decodes the adapter package.json and QualifiedImports (:62) decodes the Node probe result (:176), outside the four protocols. Launch qualifies claude-agent-acp 0.117.0 and Claude SDK 0.3.341 (:22-25) and embeds the entry bundle (:15).",
     },
     {
       file: `${R}claude_metadata.mjs`,

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM ephemeral_side_forks\nWHERE service_id = ? AND endpoint_id = ? AND harness_session_id = ?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "19b327da4d552293d364edc7eccb44f14497585cfa51376e6bd2fb44d25fe8be"
+}

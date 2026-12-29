@@ -17,7 +17,6 @@ use std::{os::unix::fs::PermissionsExt as _, path::Path, sync::Arc};
 #[expect(
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::panic,
     reason = "Unexpected native fixture frames and setup failures fail the route proof immediately."
 )]
 pub(super) async fn native_delivery_fixture(
@@ -89,7 +88,20 @@ pub(super) async fn native_delivery_fixture(
                                         .as_str().expect("delivery line").contains("routed message"));
                                     json!({"turn":{"id":"delivered-turn"}})
                                 }
-                                Some("thread/resume") => panic!("delivery must not resume a Codex thread"),
+                                Some("thread/resume") => {
+                                    assert_ne!(
+                                        request["params"]["threadId"],
+                                        "unloaded",
+                                        "delivery must not resume an unloaded Codex thread"
+                                    );
+                                    json!({
+                                        "thread": {
+                                            "id": request["params"]["threadId"],
+                                            "status": {"type": "idle"},
+                                            "turns": []
+                                        }
+                                    })
+                                }
                                 _ => json!({}),
                             };
                             socket.send(Message::Text(json!({"id":id,"result":result})

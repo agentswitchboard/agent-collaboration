@@ -63,12 +63,29 @@ impl ManagedCodexBearerPort for CodexBearers {
 }
 
 pub(super) struct CodexAccess {
+    pub service_directory: PathBuf,
     pub endpoint: EndpointRef,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub tools: CodexThreadTools,
 }
 
 impl CodexAccess {
+    pub(super) fn holder(
+        lifecycle: Option<Arc<ManagedCodexSessionLifecycle<CodexBearers>>>,
+        endpoint: EndpointRef,
+        tools: CodexThreadTools,
+        service_directory: PathBuf,
+    ) -> UnmaterializedThreadHolder {
+        match lifecycle {
+            Some(lifecycle) => UnmaterializedThreadHolder::with_managed_access(Arc::new(Self {
+                endpoint,
+                lifecycle,
+                tools,
+                service_directory,
+            })),
+            None => UnmaterializedThreadHolder::new(),
+        }
+    }
     fn target(&self, session_id: &str) -> io::Result<SessionRef> {
         Ok(SessionRef {
             endpoint: self.endpoint.clone(),
@@ -129,25 +146,50 @@ impl CodexSessionAccess for CodexAccess {
         session_id: &'a str,
     ) -> futures_util::future::BoxFuture<'a, io::Result<Option<RouterThreadServers>>> {
         Box::pin(async move {
-            let token_file = self
-                .lifecycle
-                .ensure_bearer_if_registered(&self.target(session_id)?)
-                .await
-                .map_err(io::Error::other)?;
-            let Some(token_file) = token_file else {
+            let target = self.target(session_id)?;
+            let Some(grant) = self.lifecycle.registered_codex_grant(&target).await? else {
                 return Ok(None);
             };
-            self.tools
-                .servers_with(&token_file)
+            let token_file = self
+                .lifecycle
+                .ensure_bearer_if_registered(&target)
                 .await
-                .map(Some)
-                .ok_or_else(|| {
-                    // No later try of this Host can succeed.
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Router stdio bridge unavailable",
-                    )
-                })
+                .map_err(io::Error::other)?;
+            let token_file = token_file
+                .ok_or_else(|| io::Error::other("registered Codex session has no bearer"))?;
+            let mut servers = self.tools.servers_with(&token_file).await.ok_or_else(|| {
+                // No later try of this Host can succeed.
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Router stdio bridge unavailable",
+                )
+            })?;
+            let scratch_folder = match grant.scratch_folder {
+                Some(folder) => PathBuf::from(String::from(folder)),
+                None => {
+                    let root = self
+                        .service_directory
+                        .parent()
+                        .ok_or_else(|| io::Error::other("service directory has no owner root"))?;
+                    if session_id.contains('/') {
+                        return Err(io::Error::other("invalid Codex scratch scope"));
+                    }
+                    let folder = codex_native_integration::router_scratch_root(root)
+                        .join(format!("session-{session_id}"));
+                    tokio::task::spawn_blocking(move || {
+                        codex_native_integration::prepare_scratch_scope(&folder)?;
+                        Ok::<_, io::Error>(folder)
+                    })
+                    .await
+                    .map_err(io::Error::other)??
+                }
+            };
+            servers.grant = Some(codex_acp_adapter::RouterThreadGrant {
+                access: grant.access,
+                working_directory: String::from(grant.working_directory).into(),
+                scratch_folder,
+            });
+            Ok(Some(servers))
         })
     }
 }
@@ -305,6 +347,14 @@ fn unavailable() -> Box<AdapterOperationFailure> {
 
 impl ManagedCodexLaunchPort for NativeLaunch {
     type Binding = PendingCodexBinding;
+    fn scratch_folder(&self) -> Option<collaboration_protocol::ProviderWorkingDirectory> {
+        self.params
+            .pointer("/_meta/codexRouter/scratchPath")?
+            .as_str()?
+            .to_owned()
+            .try_into()
+            .ok()
+    }
 
     fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
         let recorder = Arc::clone(&self.recorder);
@@ -320,7 +370,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         &mut self,
         token_file: PathBuf,
     ) -> Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>> {
-        if self.tools.bridge.is_none() {
+        if self.tools.bridge.is_none() || self.scratch_folder().is_none() {
             return Err(unavailable());
         }
         let admission = self.gate.acquire().map_err(|_| unavailable())?;
@@ -331,7 +381,9 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         collaboration_client::prepare_codex_session_new(&self.params)
             .await
             .map_err(|error| Box::new(error.into_parts().0))?;
-        let RouterThreadServers { servers, settings } = self
+        let RouterThreadServers {
+            servers, settings, ..
+        } = self
             .tools
             .servers_with(&token_file)
             .await

@@ -10,7 +10,7 @@ use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
     ProviderSessionRecord, ReadableProviderRegistration, SessionDesiredState, SessionStore,
-    SessionStoreGuard, SessionStoreReadPort, StoreFuture, StoredUncertainOperation,
+    SessionStoreGuard, StoreFuture, StoredUncertainOperation,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use workspace_ids::{CentralSessionId, SessionId};
@@ -35,108 +35,50 @@ impl SessionStore for SharedSessionStore {
     }
 }
 
-impl SessionStoreReadPort for SharedSessionStore {
-    fn archived_session<'a>(
-        &'a self,
-        id: &'a SessionId,
-    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .archived_session(id)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn session_desired_state_by_id<'call>(
-        &'call self,
-        session_id: &'call SessionId,
-    ) -> StoreFuture<'call, Option<SessionDesiredState>> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .session_desired_state_by_id(session_id)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn session_record<'call>(
-        &'call self,
-        target: &'call SessionRef,
-    ) -> StoreFuture<'call, Option<ProviderSessionRecord>> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .session_record(target)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn list_sessions<'call>(
-        &'call self,
-        endpoint: &'call EndpointRef,
-    ) -> StoreFuture<'call, Vec<ProviderSessionRecord>> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .list_sessions(endpoint)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn managed_session_read_denied<'call>(
-        &'call self,
-        target: &'call SessionRef,
-    ) -> StoreFuture<'call, bool> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .managed_session_read_denied(target)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn provider_registration_state<'call>(
-        &'call self,
-        target: &'call SessionRef,
-    ) -> StoreFuture<'call, Option<ProviderRegistrationState>> {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .provider_registration_state(target)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn lookup_registered_scope<'call>(
-        &'call self,
-        session_id: &'call SessionId,
-    ) -> StoreFuture<'call, Option<(SessionRef, ProviderRegistrationAttachment, CentralSessionId)>>
-    {
-        Box::pin(async move {
-            self.0
-                .lock()
-                .await
-                .lookup_registered_scope(session_id)
-                .await
-                .map_err(Into::into)
-        })
-    }
-}
+#[path = "shared_session_reads.rs"]
+mod shared_session_reads;
 
 impl SessionStoreGuard for LockedProviderOperationStore {
+    fn record_ephemeral_fork<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+        harness_session_id: &'call str,
+        fork_id: &'call str,
+        now_ms: i64,
+    ) -> StoreFuture<'call, ()> {
+        Box::pin(async move {
+            self.0
+                .record_ephemeral_fork(endpoint, harness_session_id, fork_id, now_ms)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn clear_ephemeral_fork<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+        harness_session_id: &'call str,
+    ) -> StoreFuture<'call, ()> {
+        Box::pin(async move {
+            self.0
+                .clear_ephemeral_fork(endpoint, harness_session_id)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn pending_ephemeral_forks<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+    ) -> StoreFuture<'call, Vec<String>> {
+        Box::pin(async move {
+            self.0
+                .pending_ephemeral_forks(endpoint)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn archived_session<'a>(
         &'a mut self,
         id: &'a SessionId,

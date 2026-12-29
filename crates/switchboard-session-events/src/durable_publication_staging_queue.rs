@@ -236,7 +236,9 @@ fn is_boundary_commit(facts: &[HubPublicationFact]) -> bool {
     facts.iter().any(|fact| {
         matches!(
             fact,
-            HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable
+            HubPublicationFact::ReplayBoundary
+                | HubPublicationFact::PartialReplayBoundary
+                | HubPublicationFact::HistoryUnavailable
         )
     })
 }

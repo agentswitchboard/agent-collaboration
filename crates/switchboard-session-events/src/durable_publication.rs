@@ -382,6 +382,7 @@ fn needs_staging(facts: &[HubPublicationFact]) -> bool {
         HubPublicationFact::Item(_)
         | HubPublicationFact::ReplayedItem(_)
         | HubPublicationFact::ReplayBoundary
+        | HubPublicationFact::PartialReplayBoundary
         | HubPublicationFact::HistoryUnavailable => true,
         HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => matches!(
             event,
@@ -397,10 +398,20 @@ fn needs_staging(facts: &[HubPublicationFact]) -> bool {
 
 /// Whether a batch may save lasting facts: a turn's start or end, or an agent item.
 fn may_save(facts: &[HubPublicationFact]) -> bool {
-    facts.iter().any(|fact| {
-        matches!(fact, HubPublicationFact::Item(_))
-            || crate::owner_inbox::lasting_log_fact(fact).is_some()
-    })
+    let mut replay_boundary = false;
+    let mut replay_content = false;
+    for fact in facts {
+        match fact {
+            HubPublicationFact::Item(_) => return true,
+            HubPublicationFact::ReplayBoundary => replay_boundary = true,
+            HubPublicationFact::ReplayedItem(_) | HubPublicationFact::ReplayedEvent(_) => {
+                replay_content = true;
+            }
+            _ if crate::owner_inbox::lasting_log_fact(fact).is_some() => return true,
+            _ => {}
+        }
+    }
+    replay_boundary && replay_content
 }
 
 fn stored_events(
@@ -434,3 +445,7 @@ fn stored_events(
 #[cfg(test)]
 #[path = "durable_publication_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "durable_refill_test.rs"]
+mod refill_tests;

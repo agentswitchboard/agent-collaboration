@@ -93,7 +93,7 @@ pub(super) enum RetainedAnswer {
 }
 
 impl RetainedAnswer {
-    fn first_part(&self) -> RemotePromptOutcome {
+    pub(super) fn first_part(&self) -> RemotePromptOutcome {
         match self {
             Self::Completed { stop_reason, text } => {
                 if text.len() > MAX_CONTROL_FRAME_BYTES {
@@ -357,6 +357,9 @@ impl TargetPrompts {
         }
     }
 
+    pub(super) fn contains(&self, id: &SessionOperationId) -> bool {
+        self.entries.contains_key(id)
+    }
     pub(super) fn read(&self, request: &ReadPromptPart) -> ReadPromptPartReply {
         use TargetPromptState::{Dispatched, Loading, Settled, Staged};
         let unavailable = ReadPromptPartReply::OutputUnavailable {
@@ -381,7 +384,12 @@ impl TargetPrompts {
         else {
             return unavailable;
         };
-        let offset = request.offset;
+        Self::text_part(text, request.offset)
+    }
+    pub(super) fn text_part(text: &str, offset: u32) -> ReadPromptPartReply {
+        let unavailable = ReadPromptPartReply::OutputUnavailable {
+            reason: RemoteOutputUnavailable::NotRetained,
+        };
         let Some((chunk, next_offset)) =
             part_at(text, offset as usize).filter(|_| (offset as usize) < text.len())
         else {

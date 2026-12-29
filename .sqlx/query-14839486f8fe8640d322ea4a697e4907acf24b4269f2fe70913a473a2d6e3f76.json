@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET last_real_turn_ended_at_ms = ?\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n  AND desired_state = 'open' AND (registration_phase IS NULL OR registration_phase = 'registered')\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "14839486f8fe8640d322ea4a697e4907acf24b4269f2fe70913a473a2d6e3f76"
+}

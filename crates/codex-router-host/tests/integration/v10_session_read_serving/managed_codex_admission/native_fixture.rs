@@ -397,9 +397,10 @@ fn assert_stdio_token(params: &Value, service: &Path) {
         let server = servers.get(name).expect("Router MCP server");
         assert_eq!(server["command"], "/bin/sh");
         assert_eq!(server["required"], true);
-        // Without the plain set a thread gets these four words and no more.
+        // Without the plain set a thread gets these five words and no more.
         if !has_plain_set {
-            assert_eq!(server.as_object().map(serde_json::Map::len), Some(4));
+            assert_eq!(server.as_object().map(serde_json::Map::len), Some(5));
+            assert_eq!(server["default_tools_approval_mode"], "approve");
         }
         assert_eq!(server["env"], json!({}));
         let args = server["args"].as_array().expect("bridge arguments");

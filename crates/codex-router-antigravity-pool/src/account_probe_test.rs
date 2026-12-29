@@ -21,6 +21,7 @@ use provider_session_machines::{
 };
 use router_clock::{ManualClock, RuntimeClock};
 use state_machine_core::TransitionError;
+use std::time::Duration;
 use std::{
     path::Path,
     sync::{
@@ -28,62 +29,12 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::sync::{Barrier, Notify};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
-struct ColdProfiles {
-    valid_remaining: f64,
-    started: Barrier,
-    wrong_usage_ready: Notify,
-}
-impl AntigravityCliPort for ColdProfiles {
-    fn status<'a>(&'a self, home: &'a Path) -> Probe<'a, Option<String>> {
-        Box::pin(async move {
-            self.started.wait().await;
-            if home.ends_with("first") {
-                self.wrong_usage_ready.notified().await;
-                Ok(Some("different".into()))
-            } else {
-                Ok(Some("second".into()))
-            }
-        })
-    }
-    fn usage<'a>(&'a self, home: &'a Path) -> Probe<'a, Usage> {
-        Box::pin(async move {
-            self.started.wait().await;
-            let wrong = home.ends_with("first");
-            if wrong {
-                self.wrong_usage_ready.notify_one();
-            }
-            Ok(Usage {
-                gemini: Some(vec![UsageBucket {
-                    id: "gemini-weekly".into(),
-                    window: "weekly".into(),
-                    remaining_fraction: if wrong { 1.0 } else { self.valid_remaining },
-                    reset_time: None,
-                    disabled: false,
-                }]),
-                third_party: None,
-            })
-        })
-    }
-}
-
-async fn profiles(
-    valid_remaining: f64,
-) -> (tempfile::TempDir, Arc<AntigravityAccountPool>, [Uuid; 2]) {
-    let (root, pool, ids) = enrolled_profiles(
-        test_clock(),
-        Arc::new(ColdProfiles {
-            valid_remaining,
-            started: Barrier::new(4),
-            wrong_usage_ready: Notify::new(),
-        }),
-    )
-    .await;
-    bind_profiles(&pool, ids);
-    (root, pool, ids)
-}
+#[path = "cold_profiles_fixture.rs"]
+mod cold_profiles_fixture;
+use cold_profiles_fixture::profiles;
 
 fn bind_profiles(pool: &AntigravityAccountPool, ids: [Uuid; 2]) {
     for (id, epoch) in ids.into_iter().zip([DoorEpoch(1), DoorEpoch(2)]) {
@@ -552,4 +503,79 @@ async fn panicked_starter_retires_only_its_slot_and_shutdown_drains_live_doors()
     assert!(pool.is_endpoint_retired());
     assert_eq!(retired_events.try_recv().unwrap().as_ref(), &second);
     assert!(retired_events.try_recv().is_err());
+}
+
+async fn waiting_create(
+    pool: &Arc<AntigravityAccountPool>,
+    clock: &ManualClock,
+    budget: Duration,
+) -> tokio::task::JoinHandle<Result<super::AccountReservationGuard, PoolError>> {
+    let deadline = clock.monotonic_now() + budget;
+    let mut waiter = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            pool.select_and_reserve_waiting(ModelFamily::Gemini, budget)
+                .await
+        }
+    });
+    tokio::select! {
+        _ = &mut waiter => panic!("create returned before a reservation was released"),
+        () = clock.not_due_check_now(deadline) => {}
+    }
+    waiter
+}
+
+#[tokio::test]
+async fn waiting_create_acquires_the_released_account_on_commit_or_rollback() {
+    for committed in [false, true] {
+        let clock = test_clock();
+        let (_root, pool, ids) =
+            enrolled_profiles(clock.clone(), Arc::new(ProfileProbes::default())).await;
+        bind_profiles(&pool, ids);
+        let _other = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+        let held = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+        let released = held.id();
+        held.record_pin("pending".into()).unwrap();
+        let waiter = waiting_create(&pool, &clock, Duration::from_secs(15)).await;
+        if committed {
+            held.commit_to_live_session();
+        }
+        drop(held);
+        let next = waiter.await.unwrap().unwrap();
+        assert_eq!(next.id(), released);
+        assert_eq!(pool.pin("pending").ok(), committed.then_some(released));
+    }
+}
+
+#[tokio::test]
+async fn waiting_create_returns_busy_at_its_deadline() {
+    let clock = test_clock();
+    let (_root, pool, ids) =
+        enrolled_profiles(clock.clone(), Arc::new(ProfileProbes::default())).await;
+    bind_profiles(&pool, ids);
+    let _first = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+    let _second = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+    let budget = Duration::from_secs(5);
+    let waiter = waiting_create(&pool, &clock, budget).await;
+    clock.advance(budget).unwrap();
+    assert!(matches!(waiter.await.unwrap(), Err(PoolError::Busy)));
+}
+
+#[tokio::test]
+async fn endpoint_retirement_wakes_a_waiting_create_with_guards_still_held() {
+    let clock = test_clock();
+    let (_root, pool, ids) =
+        enrolled_profiles(clock.clone(), Arc::new(ProfileProbes::default())).await;
+    bind_profiles(&pool, ids);
+    let _first = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+    let _second = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
+    let waiter = waiting_create(&pool, &clock, Duration::from_secs(15)).await;
+    for (id, door_epoch) in ids.into_iter().zip([DoorEpoch(1), DoorEpoch(2)]) {
+        pool.transition_slot(id, AccountSlotEvent::ProcessExited { door_epoch })
+            .unwrap();
+    }
+    assert!(matches!(
+        waiter.await.unwrap(),
+        Err(PoolError::EndpointRetired)
+    ));
 }

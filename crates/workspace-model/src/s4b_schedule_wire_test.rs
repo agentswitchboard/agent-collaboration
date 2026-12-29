@@ -55,7 +55,7 @@ fn every_operation() -> Vec<Value> {
 }
 
 fn operation(wire: Value) -> ScheduleOperation {
-    serde_json::from_value(wire).unwrap()
+    serde_json::from_value(wire).unwrap_or_else(|error| panic!("fixture: {error:?}"))
 }
 
 #[test]
@@ -66,7 +66,10 @@ fn every_operation_round_trips_and_refuses_unknown_fields() {
         assert_eq!(serde_json::to_value(&parsed).unwrap(), wire);
         kinds.push(parsed.kind());
         let mut extra = wire;
-        extra["markRan"] = json!(true);
+        let _previous = extra
+            .as_object_mut()
+            .unwrap()
+            .insert("markRan".into(), json!(true));
         assert!(serde_json::from_value::<ScheduleOperation>(extra).is_err());
     }
     kinds.dedup();
@@ -78,11 +81,22 @@ fn a_schedule_end_is_required_and_none_takes_no_field() {
     let mut without_end = create("x");
     without_end.as_object_mut().unwrap().remove("endsAt");
     let mut none_with_extra = create("x");
-    none_with_extra["endsAt"] = json!({"kind": "none", "extra": 1});
+    let _previous = none_with_extra
+        .as_object_mut()
+        .unwrap()
+        .insert("endsAt".into(), json!({"kind": "none", "extra": 1}));
     let mut at_end = create("x");
-    at_end["endsAt"] = json!({"kind": "at", "at": "2030-01-01T10:00:00Z"});
+    let _previous = at_end.as_object_mut().unwrap().insert(
+        "endsAt".into(),
+        json!({"kind": "at", "at": "2030-01-01T10:00:00Z"}),
+    );
     let mut at_with_extra = at_end.clone();
-    at_with_extra["endsAt"]["extra"] = json!(1);
+    let _previous = at_with_extra
+        .get_mut("endsAt")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".into(), json!(1));
 
     assert!(serde_json::from_value::<ScheduleOperation>(without_end).is_err());
     assert!(serde_json::from_value::<ScheduleOperation>(none_with_extra).is_err());
@@ -209,7 +223,10 @@ fn a_run_view_decodes_only_when_its_fields_agree_with_its_state() {
         );
     }
     let mut extra = run_view("due", &[]);
-    extra["deliveredAt"] = json!("2030-01-01T10:00:00Z");
+    let _previous = extra
+        .as_object_mut()
+        .unwrap()
+        .insert("deliveredAt".into(), json!("2030-01-01T10:00:00Z"));
     assert!(serde_json::from_value::<ScheduleRunSummaryView>(extra).is_err());
 }
 
@@ -279,7 +296,7 @@ fn unavailable(about: &ScheduleOperation) -> ScheduleOperationError {
         ScheduleErrorClass::BrieflyUnavailable {},
         retry,
     )
-    .unwrap()
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"))
 }
 
 #[test]
@@ -366,7 +383,10 @@ fn an_answer_fits_only_the_request_it_answers() {
     assert!(!answer("enabled", SCHEDULE).answers(&disable.subject()));
 
     let mut other_run = run_view("due", &[]);
-    other_run["scheduleId"] = json!(HOLDER);
+    let _previous = other_run
+        .as_object_mut()
+        .unwrap()
+        .insert("scheduleId".into(), json!(HOLDER));
     let listed = |run: Value| -> ScheduleAnswer {
         serde_json::from_value(json!({
             "kind": "runsListed", "limit": 50, "afterRunId": null, "runs": [run],
@@ -398,6 +418,7 @@ fn missed_word(reason: MissedReason) -> &'static str {
     match reason {
         MissedReason::MacOffline => "macOffline",
         MissedReason::SessionBusy => "sessionBusy",
+        MissedReason::InternalFault => "internalFault",
         MissedReason::SessionBlocked => "sessionBlocked",
         MissedReason::SessionClosed => "sessionClosed",
         MissedReason::SessionGone => "sessionGone",
@@ -410,6 +431,7 @@ fn start_failure_word(reason: StartFailureReason) -> &'static str {
     match reason {
         StartFailureReason::MacOffline => "macOffline",
         StartFailureReason::SessionBusy => "sessionBusy",
+        StartFailureReason::InternalFault => "internalFault",
         StartFailureReason::SessionBlocked => "sessionBlocked",
         StartFailureReason::SessionGone => "sessionGone",
     }
@@ -449,6 +471,7 @@ fn every_closed_word_matches_the_schedules_page() {
     for reason in [
         MissedReason::MacOffline,
         MissedReason::SessionBusy,
+        MissedReason::InternalFault,
         MissedReason::SessionBlocked,
         MissedReason::SessionClosed,
         MissedReason::SessionGone,
@@ -460,6 +483,7 @@ fn every_closed_word_matches_the_schedules_page() {
     for reason in [
         StartFailureReason::MacOffline,
         StartFailureReason::SessionBusy,
+        StartFailureReason::InternalFault,
         StartFailureReason::SessionBlocked,
         StartFailureReason::SessionGone,
     ] {

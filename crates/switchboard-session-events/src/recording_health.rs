@@ -10,9 +10,8 @@ use std::{
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
 
-/// A forced save in flight longer than this shows recording as behind while it is still
-/// stalled, not only once it ends (A19's allowance, unmeasured until A12).
-pub(crate) const FORCE_STALL_ALLOWANCE: Duration = Duration::from_millis(250);
+/// Only the forced transaction and its busy retries count toward a file-wide stall.
+pub const FORCE_STALL_ALLOWANCE: Duration = Duration::from_secs(3);
 /// While recording is behind because the file was busy, the writer checks this often, on the
 /// injected clock, whether a save could take the lock again; an idle Router recovers without
 /// waiting for some other save.
@@ -248,17 +247,21 @@ impl HealthState {
         self.force_in_flight_since = Some(began);
     }
 
+    pub(crate) fn force_finished(&mut self) {
+        self.force_in_flight_since = None;
+    }
+
     /// Busy and Full affect the whole file. Other failures belong to the
     /// request that failed on its own, even in a single-request group.
-    pub(crate) fn force_ended(
+    pub(crate) fn record_force_outcome(
         &mut self,
+        began: ClockInstant,
         trouble: Option<RecordingBehindReason>,
     ) -> Option<RecordingBehindReason> {
-        let began = self.force_in_flight_since.take();
         match trouble {
             None | Some(RecordingBehindReason::Busy | RecordingBehindReason::Full) => {
                 self.store_trouble = trouble;
-                self.store_trouble_since = trouble.and(self.store_trouble_since.take().or(began));
+                self.store_trouble_since = trouble.and(self.store_trouble_since.or(Some(began)));
                 None
             }
             cause => cause,

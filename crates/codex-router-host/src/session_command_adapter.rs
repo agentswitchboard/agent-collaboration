@@ -9,6 +9,9 @@
 //! session owner is touched, since a prompt cannot carry them.
 
 use std::sync::Arc;
+use switchboard_session_payloads::side_question::{
+    SideQuestionAction, SideQuestionRefusalReason, SideQuestionReply,
+};
 
 use collaboration_protocol::{
     EndpointId, EndpointRef, MessageDelivery, OperationId, ProviderIdentity, SessionId, SessionRef,
@@ -53,7 +56,7 @@ pub(crate) struct HostSessionCommandAdapter {
 }
 
 /// The provider session a log key names: `service/endpoint/session` (`SessionLogKey::for_hub_session`).
-fn provider_session(session: &SessionLogKey) -> Option<SessionRef> {
+pub(crate) fn provider_session(session: &SessionLogKey) -> Option<SessionRef> {
     let (service_id, endpoint_id, session_id) = session.hub_session()?;
     Some(SessionRef {
         endpoint: EndpointRef {
@@ -186,8 +189,8 @@ impl HostSessionCommandAdapter {
     }
 }
 
-use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
-use switchboard_harness_controller::session_authority::RegistrationDisposition;
+#[path = "session_fork_dispatch.rs"]
+mod fork_dispatch;
 
 fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
     session
@@ -199,6 +202,21 @@ fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn side_question<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        id: workspace_ids::RequestId,
+        action: SideQuestionAction,
+    ) -> PortCall<'a, SideQuestionReply> {
+        Box::pin(async move {
+            let Some(target) = provider_session(session) else {
+                return SideQuestionReply::Refused {
+                    reason: SideQuestionRefusalReason::ChatNotLoaded,
+                };
+            };
+            self.supervisor.side_question(target, id, action).await
+        })
+    }
     fn is_codex_session(&self, session: &SessionLogKey) -> bool {
         session
             .hub_session()
@@ -546,67 +564,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         session: &'call SessionLogKey,
         cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
-        Box::pin(async move {
-            if cut.is_some() || self.owner_person.as_ref() != Some(person) {
-                return ForkOutcome::Unsupported;
-            }
-            let Some(target) = provider_session(session) else {
-                return ForkOutcome::Unsupported;
-            };
-            let unavailable = |cause: &'static str| {
-                tracing::warn!(cause, "fork unavailable before agent dispatch");
-                ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
-            };
-            let record = match self.store.session_record(&target).await {
-                Ok(Some(record)) => record,
-                Ok(None) => return ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
-                Err(_) => return unavailable("parent record unreadable"),
-            };
-            let Some(record) = self.supervisor.bounded_fork_record(record) else {
-                return unavailable("parent has no bounded fork setup");
-            };
-            let slot = self.supervisor.registration_slot();
-            let Some(registrar) = slot.get() else {
-                return unavailable("session registrar unavailable");
-            };
-            let registration = match registrar.prepare_owner_fork(&record).await {
-                Ok(opening) => opening,
-                Err(failure) => {
-                    let failure =
-                        crate::session_authority_adapters::project_failure(failure, false);
-                    if failure.disposition == RegistrationDisposition::CentralRefused {
-                        tracing::warn!(cause = failure.message, "Central refused fork eligibility");
-                        return ForkOutcome::Refused(CommandRefusalCode::ForkRefused);
-                    }
-                    return unavailable(failure.message);
-                }
-            };
-            match self
-                .supervisor
-                .fork_provider_session(
-                    record,
-                    Box::new(crate::session_authority_adapters::LaunchRegistration(
-                        registration,
-                    )),
-                )
-                .await
-            {
-                ForkReply::Created(child) => match child.0.parse() {
-                    Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
-                    Err(_) => {
-                        // The supervisor already validated this id and registered the copy.
-                        tracing::error!("registered fork id failed workspace validation");
-                        ForkOutcome::Lost
-                    }
-                },
-                ForkReply::Unsupported => ForkOutcome::Unsupported,
-                ForkReply::NotAsked | ForkReply::NotKept => {
-                    ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
-                }
-                ForkReply::Refused => ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
-                ForkReply::Lost => ForkOutcome::Lost,
-            }
-        })
+        Box::pin(self.dispatch_fork(person, session, cut))
     }
 }
 

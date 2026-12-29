@@ -74,11 +74,13 @@ async fn feed_repaired_turns_notifies_only_newest_repaired_turn_per_session() {
         RepairedTurn {
             session: key.clone(),
             turn_id: "turn-old".parse().unwrap(),
+            agent_turn_id: None,
             started_at_ms: 1_763_380_800_000,
         },
         RepairedTurn {
             session: key,
             turn_id: "turn-newest".parse().unwrap(),
+            agent_turn_id: None,
             started_at_ms: 1_763_380_810_000,
         },
     ];

@@ -70,6 +70,22 @@ impl OwnerAcpWire {
         completion: ReservedWorkReply,
     ) -> Result<(), WorkOfferRefusal> {
         let wire = self.behavior.steer_wire();
+        let pickup = match (&wire, authorization.target, blocks.as_slice()) {
+            (
+                crate::SteerWire::RouterExtension,
+                switchboard_harness_contracts::AuthorizationTarget::ExistingTurn { turn },
+                [ContentBlock::Text(content)],
+            ) => Some(super::steer_pickup::Pickup::new(
+                self.pickups.clone(),
+                TransportRun {
+                    incarnation: authorization.incarnation,
+                    generation: authorization.run,
+                },
+                turn,
+                content.text.clone(),
+            )),
+            _ => None,
+        };
         let request = match wire {
             crate::SteerWire::RouterExtension => UntypedMessage::new(
                 "_session/steering",
@@ -92,6 +108,7 @@ impl OwnerAcpWire {
                 idle,
                 completion,
                 wire,
+                pickup,
             },
         )
     }

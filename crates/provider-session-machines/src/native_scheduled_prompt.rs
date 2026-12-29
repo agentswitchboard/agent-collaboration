@@ -10,6 +10,7 @@ pub enum NativeEntryMode {
 pub enum NativeStartRefusal {
     SessionGone,
     SessionBusy,
+    InternalFault,
     SessionBlocked,
 }
 
@@ -136,14 +137,15 @@ impl NativeScheduleRunMachine {
     ) -> Result<(), NativeStartRefusal> {
         use NativeReadObservation as Read;
         if self.phase != Phase::Reading {
-            return Err(NativeStartRefusal::SessionBusy);
+            return Err(NativeStartRefusal::InternalFault);
         }
         self.phase = Phase::RefusedBeforeSubmission;
         match read {
             Read::Idle | Read::NotLoaded | Read::MissingNotLoaded => {}
             Read::Rejected => return Err(NativeStartRefusal::SessionGone),
-            Read::Active | Read::Other | Read::InvalidResponse | Read::TransportUnavailable => {
-                return Err(NativeStartRefusal::SessionBusy);
+            Read::Active => return Err(NativeStartRefusal::SessionBusy),
+            Read::Other | Read::InvalidResponse | Read::TransportUnavailable => {
+                return Err(NativeStartRefusal::InternalFault);
             }
         };
         self.phase = Phase::Resuming;
@@ -156,15 +158,16 @@ impl NativeScheduleRunMachine {
     ) -> Result<(), NativeStartRefusal> {
         use NativeResumeObservation as Resume;
         let Phase::Resuming = self.phase else {
-            return Err(NativeStartRefusal::SessionBusy);
+            return Err(NativeStartRefusal::InternalFault);
         };
         self.phase = Phase::RefusedBeforeSubmission;
         match resume {
             Resume::IdleNoInProgressTurn => self.phase = Phase::Ready,
             Resume::NotLoaded | Resume::Rejected => return Err(NativeStartRefusal::SessionGone),
-            Resume::ActiveOrInProgressTurn
-            | Resume::OtherOrInvalid
-            | Resume::TransportUnavailable => return Err(NativeStartRefusal::SessionBusy),
+            Resume::ActiveOrInProgressTurn => return Err(NativeStartRefusal::SessionBusy),
+            Resume::OtherOrInvalid | Resume::TransportUnavailable => {
+                return Err(NativeStartRefusal::InternalFault);
+            }
         }
         Ok(())
     }
@@ -183,7 +186,7 @@ impl NativeScheduleRunMachine {
     ) -> Option<StartTurnDecision> {
         use HeldBindingDisposition::{Finish, Restore};
         use NativeReadObservation as Read;
-        use NativeStartRefusal::{SessionBusy, SessionGone};
+        use NativeStartRefusal::{InternalFault, SessionBusy, SessionGone};
         use NativeStartTurnObservation as Start;
         let Phase::Submitting = self.phase else {
             return None;
@@ -197,12 +200,13 @@ impl NativeScheduleRunMachine {
             Start::AcceptedMissingTurnId | Start::AmbiguousOrTimeout => {
                 return Some(StartTurnDecision::AmbiguousAfterDispatch);
             }
-            Start::InvalidInput => (SessionBusy, Restore),
-            Start::Unavailable => (SessionBusy, Finish),
+            Start::InvalidInput => (InternalFault, Restore),
+            Start::Unavailable => (InternalFault, Finish),
             Start::Rejected { follow_up_read } => {
                 let reason = match follow_up_read {
                     Some(Read::MissingNotLoaded | Read::NotLoaded | Read::Rejected) => SessionGone,
-                    _ => SessionBusy,
+                    Some(Read::Active) => SessionBusy,
+                    _ => InternalFault,
                 };
                 // A failed or cancelled follow-up can itself retire the connection.
                 let disposition = match follow_up_read {

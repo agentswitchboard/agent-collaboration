@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_operations SET caller_central_session_id=?,turn_id=?,history_id=? WHERE operation_id=? AND operation_kind=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "977b48a2bf3576696d51b753c093bbf1274f23aad16fe50ea33553381fe840fa"
+}

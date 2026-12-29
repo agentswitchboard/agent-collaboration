@@ -74,6 +74,7 @@ async function runEntry(
       source,
       "--",
       new URL("./fixtures/public-route-library.ts", import.meta.url).href,
+      new URL("./fixtures/protocol-router.ts", import.meta.url).href,
       new URL("./fixtures/public-sdk.ts", import.meta.url).href,
     ],
     { env: environment, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(5000) },
@@ -142,7 +143,13 @@ await test("shipped entry carries the actual Host binding in both public SDK slo
       ...params,
       _meta: {
         vendor: "kept",
-        claudeCode: { options: { env: sessionEnvironment, settings: defaultSettings } },
+        claudeCode: {
+          options: {
+            askWhenAutoModeCannotCheck: false,
+            env: sessionEnvironment,
+            settings: defaultSettings,
+          },
+        },
       },
     });
   }
@@ -206,10 +213,14 @@ await test("shipped route overlay resets only its closed keys and preserves deep
       claudeCode: {
         emitRawSDKMessages: false,
         options: {
+          askWhenAutoModeCannotCheck: true,
+          executableArgs: ["--trace-warnings", "--settings-extra"],
+          extraArgs: { "debug-file": "safe.log", "settings-extra": "ok" },
           settingSources: ["user", "project", "local"],
           additionalDirectories: ["/other-workspace"],
           env: { ...conflicting, KEEP_ENV: "sdk-unrelated" },
           settings: {
+            idleCompaction: true,
             apiKeyHelper: "old-helper",
             permissions: { allow: ["Read"] },
             env: { ...conflicting, KEEP_SETTING_ENV: "settings-unrelated" },
@@ -228,9 +239,10 @@ await test("shipped route overlay resets only its closed keys and preserves deep
           ...params._meta.claudeCode,
           options: {
             ...params._meta.claudeCode.options,
+            askWhenAutoModeCannotCheck: false,
             env: { ...sessionEnvironment, KEEP_ENV: "sdk-unrelated" },
             settings: {
-              idleCompaction: false,
+              idleCompaction: true,
               apiKeyHelper: "",
               permissions: { allow: ["Read"] },
               env: { ...hostRoute, KEEP_SETTING_ENV: "settings-unrelated" },
@@ -275,7 +287,7 @@ for (const settings of [
       assert.equal(call.sameReceiver, true);
     }
     assert.equal(row.calls.length, 3);
-    assert.equal(row.ambientModelConfig, rawConfig);
+    assert.equal(row.ambientModelConfig, undefined);
     assert.equal(row.inputUnchanged, true);
     assert.deepEqual(row.forbiddenAccesses, []);
   });
@@ -295,7 +307,7 @@ for (const rawConfig of [
     assert.equal(row.calls.length, 3);
     for (const call of row.calls)
       assert.deepEqual(optionsFor(call.params).settings, defaultSettings);
-    assert.equal(row.ambientModelConfig, rawConfig);
+    assert.equal(row.ambientModelConfig, undefined);
     assert.equal(row.inputUnchanged, true);
   });
 }
@@ -315,7 +327,7 @@ for (const rawConfig of ['{"secret-sentinel":', "null", "[]", "[{}]", "42", "tru
           result.error,
           "Qualified Claude session creation is unsupported: UnsupportedSdkOptions",
         );
-      assert.equal(row.ambientModelConfig, rawConfig);
+      assert.equal(row.ambientModelConfig, undefined);
       assert.equal(row.inputUnchanged, true);
       assert.deepEqual(row.forbiddenAccesses, []);
     }
@@ -348,6 +360,15 @@ const unsupportedMetadata: { params: unknown; reason: string }[] = [
     { sandbox: {} },
     { sandbox: null },
     { sandbox: false },
+    { settingsDelivery: "argv" },
+    { mcpServersDelivery: "initialize" },
+    ...["--settings", "--sdk-url", "--mcp-config"].flatMap((arg) => [
+      { executableArgs: [arg] },
+      { executableArgs: [`${arg}=x`] },
+    ]),
+    ...["settings", "sdk-url", "mcp-config"].flatMap((name) =>
+      [name, `--${name}`, `${name}=x`, `-${name}=x`].map((key) => ({ extraArgs: { [key]: "x" } })),
+    ),
   ].map((options) => ({
     params: { sessionId: "fixture", _meta: { claudeCode: { options } } },
     reason: "UnsupportedSdkOptions",
@@ -460,7 +481,6 @@ await test("shipped Router work-root layer keeps the model-config fallback when 
       availableModels: configuredModels.availableModels,
       modelOverrides: configuredModels.modelOverrides,
       permissions: { additionalDirectories: ["/work-root"] },
-
       ...defaultSettings,
     });
 });

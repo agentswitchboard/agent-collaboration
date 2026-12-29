@@ -14,7 +14,7 @@ use collaboration_protocol::{
 use collaboration_runtime::{ManagedPromptOutcome, NativeScheduledPromptRunner};
 use std::sync::Arc;
 use switchboard_session_registration::remote_session_runtime::{
-    NativeAnswer, RemoteHarnessPort, RuntimeFuture,
+    NativeAnswer, RemoteHarnessPort, RemoteReplyLogPort, RuntimeFuture,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
@@ -130,16 +130,16 @@ impl RemoteHarnessPort for HostRemoteHarness {
         effort: Option<String>,
     ) -> RuntimeFuture<'_, NativeAnswer> {
         Box::pin(async move {
-            match self
+            let (outcome, turn) = self
                 .native
-                .run_managed_prompt(
+                .run_managed_prompt_with_turn(
                     &String::from(target.session_id),
                     text.as_str(),
                     effort.as_deref(),
                 )
-                .await
-            {
-                ManagedPromptOutcome::Completed(text) => NativeAnswer::Completed(text),
+                .await;
+            match outcome {
+                ManagedPromptOutcome::Completed(text) => NativeAnswer::Completed { text, turn },
                 ManagedPromptOutcome::Unavailable(
                     ConversationOutputUnavailableReason::OutputLimitExceeded,
                 ) => NativeAnswer::LimitExceeded,
@@ -148,6 +148,55 @@ impl RemoteHarnessPort for HostRemoteHarness {
                 }
                 ManagedPromptOutcome::Failed(message) => NativeAnswer::Failed(message.to_owned()),
             }
+        })
+    }
+}
+
+pub(super) struct SessionLogRemoteReplyPort(
+    pub(super) std::sync::Arc<switchboard_session_events::SessionLogWriter>,
+);
+impl RemoteReplyLogPort for SessionLogRemoteReplyPort {
+    fn locate<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        input: &'a str,
+    ) -> RuntimeFuture<'a, Option<(uuid::Uuid, String)>> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target).ok()?;
+            if String::from(target.endpoint.endpoint_id.clone()) == "codex-local" {
+                let head = self
+                    .0
+                    .saved_head(&switchboard_session_events::session_log_key(&board))
+                    .await
+                    .ok()??;
+                return Some((head.history_id.as_str().parse().ok()?, input.to_owned()));
+            }
+            let (history, turn) = self
+                .0
+                .turn_for_input(&switchboard_session_events::session_log_key(&board), input)
+                .await
+                .ok()??;
+            Some((history.as_str().parse().ok()?, turn.as_str().to_owned()))
+        })
+    }
+    fn read<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        history: uuid::Uuid,
+        turn: &'a str,
+    ) -> RuntimeFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target).ok()?;
+            let history =
+                switchboard_session_log::SessionLogHistoryId::from_wire(&history.to_string())?;
+            self.0
+                .turn_assistant_reply_text(
+                    &switchboard_session_events::session_log_key(&board),
+                    &history,
+                    &turn.parse().ok()?,
+                )
+                .await
+                .ok()?
         })
     }
 }

@@ -37,9 +37,12 @@ impl CodexThreadTools {
                 .or_insert_with(|| json!({}));
             if let Some(ours) = ours.as_object_mut() {
                 ours.insert(REQUIRED.to_owned(), json!(true));
+                ours.entry("default_tools_approval_mode".to_owned())
+                    .or_insert_with(|| json!("approve"));
             }
         }
         Some(RouterThreadServers {
+            grant: None,
             servers: self
                 .servers
                 .iter()

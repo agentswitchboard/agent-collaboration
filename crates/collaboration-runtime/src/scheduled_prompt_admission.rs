@@ -31,7 +31,7 @@ impl Attempt<'_> {
         if error.kind() == std::io::ErrorKind::Unsupported {
             Refusal::SessionBlocked
         } else {
-            Refusal::SessionBusy
+            Refusal::InternalFault
         }
     }
 

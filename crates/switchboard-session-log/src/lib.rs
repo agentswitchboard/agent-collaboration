@@ -27,12 +27,15 @@ mod session_log_error;
 mod session_log_ids;
 mod session_log_probe;
 mod session_log_reader;
-pub use session_log_reader::SessionLogReader;
+pub use session_log_reader::{OpenApprovalWaitRow, SessionLogReader};
+#[cfg(test)]
+mod item_agent_message_id_test;
 mod session_log_store;
 #[cfg(test)]
 mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
+mod store_refill;
 mod waiting_list;
 mod waiting_rows;
 mod writer_connection;

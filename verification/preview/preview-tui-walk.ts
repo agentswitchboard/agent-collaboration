@@ -61,6 +61,15 @@ export async function walkRows(
   return walkReportSchema.parse(report);
 }
 
+export function approvalTurnSettled(text: string): boolean {
+  return (
+    /\bReady\b/u.test(text) &&
+    !text.includes("Review requests") &&
+    !text.includes("Allow once") &&
+    !/\bDecline\b/u.test(text)
+  );
+}
+
 async function approval(driver: Driver, folder: string, allow: boolean): Promise<void> {
   const { screen } = driver;
   const tag = (allow ? "allow" : "decline") + requestIdentity().slice(-12);
@@ -78,16 +87,7 @@ async function approval(driver: Driver, folder: string, allow: boolean): Promise
     45000,
   );
   await sendApprovalDecision(screen, allow);
-  await waitFor(
-    screen,
-    "turn settlement",
-    (text) =>
-      /\bReady\b/u.test(text) &&
-      !text.includes("Review requests") &&
-      !text.includes("Allow once") &&
-      !text.includes("Decline"),
-    35000,
-  );
+  await waitFor(screen, "turn settlement", approvalTurnSettled, 35000);
   await driver.capture(allow ? "app-7-allow" : "app-7-decline");
   const entry = lstatSync(file, { throwIfNoEntry: false });
   if (allow ? !entry?.isFile() || !readFileSync(file, "utf8").includes(tag) : !!entry)
