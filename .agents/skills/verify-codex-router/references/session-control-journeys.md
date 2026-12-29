@@ -1,6 +1,6 @@
 # 11a session control on a private Router root
 
-These cases use ordinary MCP against the owning debug Host on a private Router root, with a bidirectional ACP observation at the provider pipe. The adopted outcome is in the Session Control Verification Design under **Planned: verification scripts on the debug Router**. The private root and induced silence are authorized deviations from the original launch recipe. A scripted peer decides the fixture pass. A real harness gate run supplies live Router evidence with injected silence. Keep the independent injected-clock O2 evidence for the deadline.
+These cases use ordinary MCP against the owning debug Host on a private Router root, with a bidirectional ACP observation at the provider pipe (for Cursor and legacy Claude ACP). Native Claude Agent SDK (`ProviderTransport::LocalProtocol`) does not use the ACP pipe preload gate; use [Claude Native SDK journeys](claude-sdk-journeys.md) (`verification/observations/providers/claude-sdk/claude-sdk-live.ts`) for live Claude SDK verification. The adopted outcome is in the Session Control Verification Design under **Planned: verification scripts on the debug Router**. The private root and induced silence are authorized deviations from the original launch recipe. A scripted peer decides the fixture pass. A real harness gate run supplies live Router evidence with injected silence. Keep the independent injected-clock O2 evidence for the deadline.
 
 ## Launch and admission
 
