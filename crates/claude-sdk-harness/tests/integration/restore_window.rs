@@ -12,6 +12,121 @@ fn restore_setup() -> OpenSetup {
     }
 }
 
+async fn sdk_directories(setup: OpenSetup, restore: Option<RestoreVia>) -> Vec<String> {
+    let mut fixture = Fixture::new();
+    let request = match restore {
+        None => OpenRequest::Create {
+            owner: fixture.owner,
+            attempt: CreateAttempt(Uuid::now_v7()),
+            registration: CreateRegistration::Standalone,
+            setup,
+            requested: RequestedProviderSettings::default(),
+        },
+        Some(via) => OpenRequest::Restore {
+            owner: fixture.owner,
+            run: fixture.run,
+            session: HarnessSessionId(id()),
+            via,
+            setup,
+            requested_mode: None,
+            requested_model: None,
+            requested_effort: None,
+        },
+    };
+    let (reply, response) = channel();
+    fixture
+        .binding
+        .open(request, reply, fixture.events.clone(), live())
+        .unwrap();
+    let (attempt, activation, accepted) = match response.await.unwrap() {
+        OpeningFact::Created { attempt, .. } => {
+            let (reply, result) = channel();
+            fixture
+                .binding
+                .configure_created(attempt, reply, live())
+                .unwrap();
+            let CreatedSetupFact::Configured { report, .. } = result.await.unwrap() else {
+                panic!("failed to configure created session")
+            };
+            (
+                OpenAttempt::Create(attempt),
+                ActivationSetup::Created {
+                    attempt,
+                    generation: fixture.run.generation,
+                },
+                AcceptedRunSettings {
+                    catalogue: report.catalogue,
+                    router_auto_requested: report.router_auto_requested,
+                },
+            )
+        }
+        OpeningFact::Restored { run, opening } => {
+            let readback = match opening {
+                RestoredOpening::Loaded { readback, .. }
+                | RestoredOpening::Resumed { readback, .. } => readback,
+            };
+            (
+                OpenAttempt::Restore(run),
+                ActivationSetup::Restored(run),
+                AcceptedRunSettings {
+                    catalogue: readback.catalogue,
+                    router_auto_requested: readback.router_auto_requested,
+                },
+            )
+        }
+        _ => panic!("failed to open session"),
+    };
+    fixture.binding.accept_settings(attempt, &accepted).unwrap();
+    fixture
+        .binding
+        .activate(activation, accepted, fixture.events.clone(), live())
+        .unwrap();
+    let (reply, _lease) = fixture.prompt("echo directories");
+    let WorkReply::Dispatch(DispatchResult::PromptFinished {
+        outcome: WireOutcome::Confirmed(done),
+        ..
+    }) = reply.await.unwrap()
+    else {
+        panic!("SDK did not report the session directories")
+    };
+    fixture.stop().await;
+    serde_json::from_str(&done.response).unwrap()
+}
+
+#[tokio::test]
+async fn sdk_directories_put_scratch_first_once_on_create_load_and_resume() {
+    let mut setup = restore_setup();
+    setup.scratch_folder = Some("/scratch".into());
+    setup.work_roots.roots = ["/root-a", "/scratch", "/root-b"].map(Into::into).into();
+    for restore in [None, Some(RestoreVia::Load), Some(RestoreVia::Resume)] {
+        assert_eq!(
+            sdk_directories(setup.clone(), restore).await,
+            ["/scratch", "/root-a", "/root-b"],
+            "{restore:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sdk_directories_keep_first_occurrence_order_without_scratch() {
+    let mut setup = restore_setup();
+    setup.work_roots.roots = ["/root-b", "/root-a", "/root-b"].map(Into::into).into();
+    for restore in [None, Some(RestoreVia::Load), Some(RestoreVia::Resume)] {
+        assert_eq!(
+            sdk_directories(setup.clone(), restore).await,
+            ["/root-b", "/root-a"],
+            "{restore:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sdk_directories_include_scratch_even_without_work_roots() {
+    let mut setup = restore_setup();
+    setup.scratch_folder = Some("/scratch".into());
+    assert_eq!(sdk_directories(setup, None).await, ["/scratch"]);
+}
+
 async fn assert_auto_restore(session: HarnessSessionId, via: RestoreVia) {
     let mut fixture = Fixture::new();
     let (reply, response) = channel();

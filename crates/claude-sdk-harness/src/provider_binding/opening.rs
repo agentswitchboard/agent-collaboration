@@ -111,9 +111,15 @@ impl Owner {
         params.insert("kind".into(), json!(kind));
         params.insert("cwd".into(), json!(setup.cwd));
         params.insert("sessionId".into(), json!(session));
+        let mut additional_directories: Vec<_> = setup.scratch_folder.iter().collect();
+        for root in &setup.work_roots.roots {
+            if !additional_directories.contains(&root) {
+                additional_directories.push(root);
+            }
+        }
         params.insert(
             "additionalDirectories".into(),
-            json!(setup.work_roots.roots),
+            json!(additional_directories),
         );
         for (name, value) in [
             ("permissionMode", &settings.mode),

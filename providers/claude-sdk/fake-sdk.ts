@@ -61,6 +61,7 @@ const models: ModelInfo[] = [
 type Options = Pick<
   SdkOptions,
   | "cwd"
+  | "additionalDirectories"
   | "model"
   | "permissionMode"
   | "pluginDelivery"
@@ -217,6 +218,7 @@ async function* run(
       continue;
     }
     let result = text?.trim() === "echo attachments" ? JSON.stringify(message.content) : "done";
+    if (text === "echo directories") result = JSON.stringify(o.additionalDirectories);
     if (text && ["router", "external", "ask", "question"].includes(text)) {
       result = await askHost({ text, uuid, signal, canUseTool: o.canUseTool });
     }
