@@ -151,7 +151,7 @@ impl Wait {
             self.exposed = true;
         }
         assert!(
-            self.sent >= 1,
+            self.sent >= 1 && self.sent <= 3,
             "open call settled with invalid attempt count {}",
             self.sent
         );
@@ -162,13 +162,10 @@ impl Wait {
             self.next_event = true;
         } else if renewed {
             self.reset();
+        } else if self.sent == 3 {
+            self.next_event = true;
         } else {
-            let delay = match self.sent {
-                1 => 5,
-                2 => 30,
-                _ => 60,
-            };
-            self.due = Some(now + delay);
+            self.due = Some(now + if self.sent == 1 { 5 } else { 30 });
         }
         disposition
     }
@@ -230,6 +227,7 @@ impl Driver {
                 assert!(!self.used.contains(call), "reused call {call:?}");
                 self.used.push(call.clone());
                 wait.sent += 1;
+                assert!(wait.sent <= 3, "more than three sends for {:?}", wait.id);
                 wait.open = Some(call.clone());
             }
         }
@@ -614,8 +612,6 @@ fn scripted_approval_calls_obey_per_event_budgets_and_drain() {
         Due,
         Answer(0, Fault),
         Wrong,
-        Due,
-        Answer(0, Fault),
         Hour,
         Renew,
         Answer(0, Received),

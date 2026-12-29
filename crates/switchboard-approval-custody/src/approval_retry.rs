@@ -1,4 +1,4 @@
-//! Transient calls retry at a capped interval until settled or superseded.
+//! One event grants three calls of each kind. A settlement cannot grant another event.
 use router_clock::ClockInstant;
 use std::time::Duration;
 use switchboard_run_gate::{CallKey, LinkAttempt};
@@ -98,7 +98,7 @@ impl<C: Eq> CallRetry<C> {
             match number {
                 Try::First => Self::Delayed(now.after(Duration::from_secs(5)), Try::Second),
                 Try::Second => Self::Delayed(now.after(Duration::from_secs(30)), Try::Third),
-                Try::Third => Self::Delayed(now.after(Duration::from_secs(60)), Try::Third),
+                Try::Third => Self::NextEvent,
             }
         };
         Some(SettledTry {
