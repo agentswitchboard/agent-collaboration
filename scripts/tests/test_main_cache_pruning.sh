@@ -33,35 +33,63 @@ metadata_exit=0
 PATH="$fixture_root:$PATH" bash "$cache_command" cargo metadata --all-features --format-version 1 || metadata_exit=$?
 [[ "$metadata_exit" == 23 ]]
 
-# A stable replacement makes the retired namespace eligible for cleanup.
-printf '%s\n' '[
-  {"id":1,"key":"v0-rust-e2e-Linux-x64-aaaaaaaa-11111111","ref":"refs/heads/main","createdAt":"2026-10-26T01:00:00Z"},
-  {"id":2,"key":"v1-rust-e2e-Linux-x64-bbbbbbbb-22222222","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:01Z"}
-]' > "$fixture_root/migration.json"
-bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/migration.json" |
-  jq -e 'length == 1 and .[0].keepKey == "v1-rust-e2e-Linux-x64-bbbbbbbb-22222222" and [.[].delete[].id] == [1]' > /dev/null
-# A prior successful save can finish an interrupted legacy cleanup on an exact hit.
-bash "$prune_script" --plan 2026-10-28T01:00:00Z < "$fixture_root/migration.json" |
-  jq -e 'length == 1 and .[0].reason == "Stable CI replacement already present" and [.[].delete[].id] == [1]' > /dev/null
-# A failed or missing save leaves the old cache available for rollback.
-jq '[.[] | select(.id == 1)]' "$fixture_root/migration.json" |
-  bash "$prune_script" --plan "$writers_started_at" |
-  jq -e 'length == 1 and .[0].reason == "No stable CI replacement available" and .[0].delete == []' > /dev/null
+# Only a stable target can retire legacy caches. Static also replaces both
+# historical e2e namespaces and static entries with different restore prefixes.
+for family in static test wasm wasm-release wire-contracts; do
+  jq -n --arg family "$family" '
+    ["v0-rust-" + $family, "v1-rust-" + $family]
+    + (if $family == "static" then ["v0-rust-e2e", "v1-rust-e2e", "v1-rust-static"] else [] end)
+    | to_entries | map({id: (.key + 1), ref: "refs/heads/main", createdAt: "2026-10-26T01:00:00Z",
+        key: (.value + "-Linux-x64-aaaaaaa" + (.key | tostring) + "-11111111")})
+  ' > "$fixture_root/legacy.json"
+  target="linux-x64-mbx-v1-$family-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa"
+  jq --arg target "$target" '. + [{id:10, key:$target, ref:"refs/heads/main",
+    createdAt:"2026-10-27T01:00:01Z"}]' "$fixture_root/legacy.json" > "$fixture_root/migration.json"
+  for since in "$writers_started_at" 2026-10-28T01:00:00Z; do
+    expected_reason=null
+    if [[ "$since" != "$writers_started_at" ]]; then
+      expected_reason='"Stable CI replacement already present"'
+    fi
+    bash "$prune_script" --plan "$since" < "$fixture_root/migration.json" |
+      jq -e --arg family "$family" --arg target "$target" --argjson reason "$expected_reason" --slurpfile legacy "$fixture_root/legacy.json" '
+        length == 1 and .[0].family == ("mbx-v1-" + $family + "-target")
+        and .[0].keepKey == $target and ([.[].delete[].id] | sort) == [$legacy[0][].id]
+        and .[0].reason == $reason' > /dev/null
+  done
+  bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/legacy.json" |
+    jq -e 'length == 1 and .[0].reason == "No stable CI replacement available" and .[0].delete == []' > /dev/null
+done
 
-# Distinct prior stable keys give no basis for choosing one after a cache hit.
-jq '. + [.[1] + {id:3,key:"v1-rust-e2e-Linux-x64-cccccccc-33333333"}]' "$fixture_root/migration.json" |
+# Distinct prior targets give no basis for choosing one on a cache hit.
+jq '. + [.[-1] | .id = 11 | .key |= sub("111111111111"; "222222222222")]' "$fixture_root/migration.json" |
   bash "$prune_script" --plan 2026-10-28T01:00:00Z |
   jq -e 'length == 1 and .[0].reason == "No key saved in this run" and .[0].delete == []' > /dev/null
 
+# Source timestamps and incremental artifacts rotate independently of the target.
+# A toolchain bump can also switch from the dependency hash to the commit fallback.
 jq -n '
-  ["v1-rust-static-", "v1-rust-test-", "v1-rust-e2e-", "v1-rust-wasm-",
-   "Linux-X64-rust-tools-",
-   "Linux-X64-rust-tools-sqlx-", "Linux-X64-worker-build-"]
+  def target: "linux-x64-mbx-v1-static-target-rust-";
+  (target + "111111111111-deps-aaaaaaaaaaaaaaaa") as $old
+  | (target + "222222222222" + "-" + ("b" * 40)) as $new
+  | [$old, $old + "-source-times", $old + "-incremental", $old + "-incremental-" + ("a" * 40),
+     $new, $new + "-source-times", $new + "-incremental-" + ("b" * 40)]
+  | to_entries | map({id: (.key + 1), key: .value, ref: "refs/heads/main",
+      createdAt: (if .key < 4 then "2026-10-26T01:00:00Z" else "2026-10-27T01:00:01Z" end)})
+' | bash "$prune_script" --plan "$writers_started_at" |
+  jq -e 'length == 3 and all(.[]; .keepKey | contains("rust-222222222222-"))
+    and any(.[]; .family == "mbx-v1-static-target" and [.delete[].id] == [1])
+    and any(.[]; .family == "mbx-v1-static-source-times" and [.delete[].id] == [2])
+    and any(.[]; .family == "mbx-v1-static-incremental" and ([.delete[].id] | sort) == [3,4])' > /dev/null
+
+jq -n '
+  ["static", "test", "wire-contracts", "wasm"]
+  | map("linux-x64-mbx-v1-" + . + "-target-rust-111111111111-deps-")
+  | . + ["Linux-X64-rust-tools-", "Linux-X64-rust-tools-sqlx-", "Linux-X64-worker-build-"]
   | to_entries | map(
-      (.value | startswith("v1-rust-")) as $rust_cache
-      | [{id: (100 + .key), key: (.value + (if $rust_cache then "Linux-x64-aaaaaaaa-11111111" else "z-old" end)), ref: "refs/heads/main",
+      (.value | startswith("linux-x64-mbx-")) as $rust_cache
+      | [{id: (100 + .key), key: (.value + (if $rust_cache then "1111111111111111" else "z-old" end)), ref: "refs/heads/main",
         createdAt: "2026-10-26T01:00:00Z", sizeInBytes: 10},
-       {id: (200 + .key), key: (.value + (if $rust_cache then "Linux-x64-aaaaaaaa-22222222" else "a-new" end)), ref: "refs/heads/main",
+       {id: (200 + .key), key: (.value + (if $rust_cache then "2222222222222222" else "a-new" end)), ref: "refs/heads/main",
         createdAt: "2026-10-27T01:00:01.2Z", sizeInBytes: 20}]) | add
   | . + [{id: 900, key: "v0-rust-static-pr", ref: "refs/pull/1/merge",
           createdAt: "2026-10-27T01:00:02Z", sizeInBytes: 30},
@@ -74,7 +102,7 @@ jq -n '
 
 bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/inventory.json" > "$fixture_root/plan.json"
 jq -e 'length == 7 and ([.[].delete[].id] | sort) == [100,101,102,103,104,105,106]
-  and all(.[]; .keepKey | endswith("-22222222") or endswith("a-new"))' "$fixture_root/plan.json" > /dev/null
+  and all(.[]; .keepKey | endswith("-2222222222222222") or endswith("a-new"))' "$fixture_root/plan.json" > /dev/null
 
 # An exact hit has only one key and creates no new archive.
 jq 'map(select(.id >= 200) | .createdAt = "2026-10-26T01:00:00Z")' "$fixture_root/inventory.json" > "$fixture_root/hits.json"
@@ -86,9 +114,9 @@ bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/versions.json
 
 # Compare fractional seconds accurately at the writer-start boundary.
 printf '%s\n' '[
-  {"id":1,"key":"v1-rust-static-Linux-x64-aaaaaaaa-11111111","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:00.09Z"},
-  {"id":2,"key":"v1-rust-static-Linux-x64-aaaaaaaa-22222222","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:00.2Z"}
-]' | bash "$prune_script" --plan 2026-10-27T01:00:00.100000001Z | jq -e '.[0].keepKey == "v1-rust-static-Linux-x64-aaaaaaaa-22222222" and [.[].delete[].id] == [1]' > /dev/null
+  {"id":1,"key":"linux-x64-mbx-v1-static-target-rust-111111111111-deps-1111111111111111","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:00.09Z"},
+  {"id":2,"key":"linux-x64-mbx-v1-static-target-rust-111111111111-deps-2222222222222222","ref":"refs/heads/main","createdAt":"2026-10-27T01:00:00.2Z"}
+]' | bash "$prune_script" --plan 2026-10-27T01:00:00.100000001Z | jq -e '.[0].keepKey == "linux-x64-mbx-v1-static-target-rust-111111111111-deps-2222222222222222" and [.[].delete[].id] == [1]' > /dev/null
 
 # A run with exact hits can have several older keys in the same group.
 jq 'map(.createdAt = "2026-10-26T01:00:00Z")' "$fixture_root/inventory.json" > "$fixture_root/no-saves.json"
@@ -115,62 +143,36 @@ expect_plan_failure "$fixture_root/duplicate.json" 'Invalid or duplicate cache i
 jq -n '[range(1000) | {id: (1 + .), key: "unrelated", ref: "refs/heads/main"}]' > "$fixture_root/truncated.json"
 expect_plan_failure "$fixture_root/truncated.json" 'Cache inventory must be a complete array with fewer than 1000 entries'
 
-# Production and test WASM saves supersede only their own predecessors.
+# A new production WASM key never displaces a test WASM key.
 jq '[.[] | select(.id == 103 or .id == 203)]
   | . + map(.id += 1 | .key |= sub("-wasm-"; "-wasm-release-"))' "$fixture_root/inventory.json" |
   bash "$prune_script" --plan "$writers_started_at" |
   jq -e 'length == 2
-    and any(.[]; .family == "v1-rust-wasm-Linux-x64"
-      and [.delete[].id] == [103])
-    and any(.[]; .family == "v1-rust-wasm-release-Linux-x64"
-      and .keepKey == "v1-rust-wasm-release-Linux-x64-aaaaaaaa-22222222"
-      and [.delete[].id] == [104])' > /dev/null
+    and any(.[]; .family == "mbx-v1-wasm-target" and [.delete[].id] == [103])
+    and any(.[]; .family == "mbx-v1-wasm-release-target" and [.delete[].id] == [104])' > /dev/null
 
-# Ubicloud saves the builder's test cache off GitHub. Even with identical key
-# suffixes, each GitHub writer must replace only its own predecessor.
-jq '[.[] | select(.key | startswith("v1-rust-"))]
-  | . + [.[] | select(.id == 103 or .id == 203)
-      | (.id += 1 | .key |= sub("-wasm-"; "-wasm-release-")),
-        (.id += 2 | .key |= sub("-wasm-"; "-wire-contracts-"))]
-  | map(select(.id != 201))' "$fixture_root/inventory.json" |
+# A Ubicloud builder leaves GitHub test entries alone while wire contracts rotate.
+jq 'map(select(.id == 101 or .id == 102 or .id == 202))' "$fixture_root/inventory.json" |
   bash "$prune_script" --plan "$writers_started_at" |
-  jq -e 'length == 6
-    and any(.[]; .family == "v1-rust-test-Linux-x64" and .keepKey == null
+  jq -e 'length == 2
+    and any(.[]; .family == "mbx-v1-test-target" and .keepKey == null
       and .reason == "No key saved in this run" and .delete == [])
-    and ([.[] | select(.keepKey != null)
-      | select(.keepKey == (.family + "-aaaaaaaa-22222222"))
-      | {key: .family, value: [.delete[].id]}] | from_entries) == {
-        "v1-rust-static-Linux-x64": [100],
-        "v1-rust-e2e-Linux-x64": [102],
-        "v1-rust-wasm-Linux-x64": [103],
-        "v1-rust-wasm-release-Linux-x64": [104],
-        "v1-rust-wire-contracts-Linux-x64": [105]
-      }' > /dev/null
+    and any(.[]; .family == "mbx-v1-wire-contracts-target" and [.delete[].id] == [102])' > /dev/null
 
-# A fresh Static save must preserve a restore-only reader's different prefix.
-printf '%s\n' '[
-  {"id":90,"key":"v1-rust-static-Linux-x64-46306b92-415577a5","ref":"refs/heads/main","createdAt":"2026-11-19T14:33:10Z","sizeInBytes":10},
-  {"id":91,"key":"v1-rust-static-Linux-x64-9e6faf69-415577a5","ref":"refs/heads/main","createdAt":"2026-11-19T16:34:00Z","sizeInBytes":10}
-]' | bash "$prune_script" --plan 2026-11-19T16:33:00Z |
-  jq -e 'length == 1 and .[0].keepKey == "v1-rust-static-Linux-x64-9e6faf69-415577a5" and .[0].delete == []' > /dev/null
-
-# One current save supersedes older keys in its prefix and preserves other prefixes.
-jq '. + [.[] | select(.id >= 200 and .id <= 203)
-  | .id += 200 | .createdAt = "2026-10-26T01:00:00Z" | .key |= sub("-aaaaaaaa-"; "-bbbbbbbb-")]' \
-  "$fixture_root/inventory.json" > "$fixture_root/rust-split.json"
-bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/rust-split.json" > "$fixture_root/rust-split-plan.json"
-jq -e 'length == 7 and ([.[].delete[].id] | sort) == [100,101,102,103,104,105,106]' \
-  "$fixture_root/rust-split-plan.json" > /dev/null
-
-jq 'map(if .id == 403 then .createdAt = "2026-10-27T01:00:02Z" else . end)' \
-  "$fixture_root/rust-split.json" > "$fixture_root/rust-ambiguous.json"
-expect_plan_failure "$fixture_root/rust-ambiguous.json" 'Multiple keys saved in this run for v1-rust-wasm-Linux-x64'
-jq 'map(if .id == 403 then .key = "v1-rust-wasm-unrecognized" else . end)' \
-  "$fixture_root/rust-split.json" > "$fixture_root/rust-unknown.json"
-expect_plan_failure "$fixture_root/rust-unknown.json" 'Unexpected rust-cache key: v1-rust-wasm-unrecognized'
-jq 'map(if .id == 403 then .key = "v0-rust-unknown-Linux-x64-bbbbbbbb-22222222" else . end)' \
-  "$fixture_root/rust-split.json" > "$fixture_root/rust-unknown-family.json"
-expect_plan_failure "$fixture_root/rust-unknown-family.json" 'Unexpected rust-cache key: v0-rust-unknown-Linux-x64-bbbbbbbb-22222222'
+jq '. + [.[] | select(.id == 203) | .id = 403 | .key |= sub("111111111111"; "222222222222")]' \
+  "$fixture_root/inventory.json" > "$fixture_root/rust-ambiguous.json"
+expect_plan_failure "$fixture_root/rust-ambiguous.json" 'Multiple keys saved in this run for mbx-v1-wasm-target'
+for key in linux-x64-mbx-unknown mbx-compiler-pages-v1-a \
+  linux-x64-mbx-v1-unknown-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa \
+  linux-x64-mbx-v1-test-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa-source-times-extra \
+  v1-rust-wasm-unrecognized v0-rust-unknown-Linux-x64-bbbbbbbb-22222222 \
+  v2-rust-test-Linux-x64-bbbbbbbb-22222222; do
+  jq --arg key "$key" '.[0].key = $key' "$fixture_root/inventory.json" > "$fixture_root/unknown.json"
+  case "$key" in
+    v*-rust-*) expect_plan_failure "$fixture_root/unknown.json" "Unexpected rust-cache key: $key" ;;
+    *) expect_plan_failure "$fixture_root/unknown.json" "Unexpected mbx cache key: $key" ;;
+  esac
+done
 
 # Release workflow caches: several main keys, none saved by this run, are left alone.
 jq '. + [
@@ -292,7 +294,7 @@ set -e
 [[ "$delete_status" == 9 && "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 3 ]]
 
 # Report budget pressure instead of deleting the protected working set.
-jq -n '[{id:1,key:"v1-rust-static-Linux-x64-aaaaaaaa-22222222",ref:"refs/heads/main",
+jq -n '[{id:1,key:"linux-x64-mbx-v1-static-target-rust-111111111111-deps-2222222222222222",ref:"refs/heads/main",
   createdAt:"2026-10-27T01:00:01Z",sizeInBytes:10000000001}]' > "$fixture_root/overbudget.json"
 : > "$GH_CALLS"
 if GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/repo \
@@ -317,13 +319,14 @@ consolidated_writers=(
   'Checks: Clippy, Lint and TS' 'Build workspace tests'
   'Checks: SQLx'
   'Wire contracts and command authority doctests'
-  'Build Central Worker test bundles' 'Build production Central Worker WASM' 'Test Rust workspace (1/4)'
+  'Build Central Worker test bundles' 'Build production Central Worker WASM'
 )
 for deciding_writer in "${consolidated_writers[@]}"; do
   jq -n --arg deciding "$deciding_writer" '{createdAt: "2026-10-26T00:00:00Z", jobs: (
     [{name: "Prune superseded main caches", startedAt: "2026-10-27T02:00:00Z", conclusion: null},
      {name: "Variants: Layers, Cycles and TLS", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: "Checks: Local E2E", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
+     {name: "Test Rust workspace (1/4)", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
      {name: $deciding, startedAt: "2026-10-27T01:00:00Z", conclusion: "success"}]
     + [$ARGS.positional[] | select(. != $deciding)
        | {name: ., startedAt: "0001-01-01T00:00:00Z", conclusion: "skipped"}])}' \
@@ -340,6 +343,7 @@ printf '%s\n' '{"createdAt":"2026-10-26T00:00:00Z","jobs":[
   {"name":"Prune superseded main caches","startedAt":"2026-10-27T02:00:00Z","conclusion":null},
   {"name":"Variants: Layers, Cycles and TLS","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
   {"name":"Checks: Local E2E","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
+  {"name":"Test Rust workspace (1/4)","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
   {"name":"Build workspace tests","startedAt":"0001-01-01T00:00:00Z","conclusion":"skipped"}
 ]}' > "$fixture_root/non-writers.json"
 : > "$GH_CALLS"
