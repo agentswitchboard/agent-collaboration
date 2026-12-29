@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -63,6 +65,48 @@ pub fn router_collaboration_directory(root: &Path) -> PathBuf {
     root.join("agent-communication")
 }
 
+/// The session key custody a debug-only launcher injects; absent from every release build.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[derive(Clone)]
+pub struct HostSessionKeyCustodyFixture(
+    Arc<codex_router_secret_store::data_key_custody::KeychainDataKeyCustody>,
+);
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl HostSessionKeyCustodyFixture {
+    #[must_use]
+    pub fn new(
+        custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+    ) -> Self {
+        Self(Arc::new(custody))
+    }
+
+    pub(crate) fn custody(
+        &self,
+    ) -> codex_router_secret_store::data_key_custody::KeychainDataKeyCustody {
+        self.0.as_ref().clone()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl std::fmt::Debug for HostSessionKeyCustodyFixture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostSessionKeyCustodyFixture")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl PartialEq for HostSessionKeyCustodyFixture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+impl Eq for HostSessionKeyCustodyFixture {}
+
 /// Validated host inputs with router-owned and Codex-owned paths kept separate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostConfig {
@@ -89,6 +133,8 @@ pub struct HostConfig {
     deadlines: HostDeadlines,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     message_system_fixture: Option<crate::HostMessageSystemFixture>,
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    session_key_custody_fixture: Option<HostSessionKeyCustodyFixture>,
 }
 
 /// Already-resolved inputs for one host runtime.
@@ -143,6 +189,8 @@ impl HostConfig {
             deadlines: inputs.deadlines,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             message_system_fixture: None,
+            #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+            session_key_custody_fixture: None,
         }
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
@@ -155,6 +203,22 @@ impl HostConfig {
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn message_system_fixture(&self) -> Option<crate::HostMessageSystemFixture> {
         self.message_system_fixture.clone()
+    }
+
+    /// Seals this Host's session secrets with an injected Keychain boundary, never the login one.
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    #[must_use]
+    pub fn with_session_key_custody_fixture(
+        mut self,
+        fixture: HostSessionKeyCustodyFixture,
+    ) -> Self {
+        self.session_key_custody_fixture = Some(fixture);
+        self
+    }
+
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(crate) fn session_key_custody_fixture(&self) -> Option<HostSessionKeyCustodyFixture> {
+        self.session_key_custody_fixture.clone()
     }
     #[must_use]
     pub fn with_mcp_stdio_bridge(mut self, bridge: crate::McpStdioBridge) -> Self {
@@ -451,3 +515,7 @@ pub enum HostDeadlineError {
     #[error("host runtime deadlines must be greater than zero")]
     Zero,
 }
+
+#[cfg(test)]
+#[path = "host_configuration_test.rs"]
+mod tests;

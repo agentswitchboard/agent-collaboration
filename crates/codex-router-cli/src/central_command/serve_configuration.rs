@@ -1,4 +1,5 @@
-use collaboration_central_core::SignInTrustSettings;
+use collaboration_central_core::{SignInTrustSettings, ticket_key_envelope::KekDocument};
+use collaboration_central_tokio::{KekFileError, load_kek_document_from_file};
 use serde::Deserialize;
 use std::{
     net::SocketAddr,
@@ -19,6 +20,9 @@ pub(super) struct ServeConfiguration {
     pub listen: SocketAddr,
     pub root: PathBuf,
     pub sign_in: SignInTrustSettings,
+    /// The operator's own key file, for a Central that issues session tickets.
+    #[serde(default)]
+    pub ticket_signing_kek_file: Option<PathBuf>,
 }
 
 impl ServeConfiguration {
@@ -38,6 +42,14 @@ impl ServeConfiguration {
         };
         jsonc_parser::parse_to_serde_value(&input, &options)
             .map_err(|_| ServeConfigurationError::Decode)
+    }
+
+    /// Reads the named key file. A file that is not private or not valid stops the start.
+    pub(super) fn ticket_keys(&self) -> Result<Option<KekDocument>, KekFileError> {
+        self.ticket_signing_kek_file
+            .as_deref()
+            .map(load_kek_document_from_file)
+            .transpose()
     }
 }
 

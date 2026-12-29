@@ -28,7 +28,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Checks: SQLx | Rust | Check query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | Rust | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
-| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion and selected quota integration. This checks binary shape without installing the CLI. |
+| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
 | Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
