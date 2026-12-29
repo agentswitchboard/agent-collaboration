@@ -145,7 +145,7 @@ impl PendingSessionAdmissionStore {
     pub async fn list(
         &mut self,
     ) -> Result<Vec<PendingSessionAdmissionRow>, PendingSessionAdmissionError> {
-        read_pending_admissions(&mut self.0.connection).await
+        read_pending_admissions(self.0.connection_mut().await?).await
     }
 
     pub async fn delete_by_approval_id(

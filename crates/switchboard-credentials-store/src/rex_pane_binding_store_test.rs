@@ -130,7 +130,7 @@ async fn a_store_filled_by_the_last_release_keeps_its_chats_and_takes_panes() {
         "SELECT machine_id, enrollment_generation, enrollment_json, enrollment_sealed,
              created_at, updated_at FROM machine_identity",
     )
-    .fetch_one(&mut store.connection)
+    .fetch_one(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     let id = chat(1).machine_id().as_str().to_owned();
@@ -176,7 +176,7 @@ async fn one_pane_for_each_chat_follows_the_newest_binding_and_the_chat() {
 
     // The pane goes with the chat's credential.
     sqlx::query("DELETE FROM session_credentials WHERE agent_session_id = 'chat-2'")
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(store.rex_panes().await.unwrap().panes, [pane(1, 9, 200)]);
@@ -255,7 +255,7 @@ async fn a_damaged_row_is_counted_and_hides_no_other() {
         let statement =
             format!("UPDATE rex_pane_bindings SET {damage} WHERE agent_session_id = 'chat-1'");
         sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let saved = store.rex_panes().await.unwrap();

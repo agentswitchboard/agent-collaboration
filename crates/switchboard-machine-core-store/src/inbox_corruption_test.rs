@@ -32,7 +32,7 @@ async fn plant_messages(
         .bind(event.message_id.as_str())
         .bind(payload)
         .bind(state)
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
         messages.push(event);
@@ -108,7 +108,7 @@ async fn inbox_retention_removes_healthy_completed_rows_and_keeps_corrupt_custod
         "SELECT message_id, message_json, delivery_state_json, updated_at
          FROM inbox_messages ORDER BY message_id",
     )
-    .fetch_all(&mut reopened.connection)
+    .fetch_all(reopened.connection_mut().await.unwrap())
     .await
     .unwrap();
     let expected: Vec<_> = messages
@@ -147,13 +147,13 @@ async fn invalid_utf8_inbox_decision_does_not_hide_healthy_receipts_or_handoffs(
         .bind(event.message_id.as_str())
         .bind(serde_json::to_string(&event).unwrap())
         .bind(PENDING)
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
         events.push(event);
     }
     sqlx::query("UPDATE inbox_messages SET delivery_state_json = CAST(x'80FF' AS TEXT) WHERE message_id = ?")
-        .bind(events[0].message_id.as_str()).execute(&mut database.connection).await.unwrap();
+        .bind(events[0].message_id.as_str()).execute(database.connection_mut().await.unwrap()).await.unwrap();
     let mut inbox = InboxStore::new(database);
 
     let handoffs = inbox.pending_handoffs().await.unwrap();
@@ -183,7 +183,7 @@ async fn non_integer_receipt_time_does_not_turn_into_a_healthy_delivery() {
     .bind(event.message_id.as_str())
     .bind(serde_json::to_string(&event).unwrap())
     .bind(PENDING)
-    .execute(&mut database.connection)
+    .execute(database.connection_mut().await.unwrap())
     .await
     .unwrap();
 
@@ -215,19 +215,19 @@ async fn corrupt_expiry_is_reported_and_kept_out_of_healthy_inbox_work() {
         .bind(event.message_id.as_str())
         .bind(serde_json::to_string(&event).unwrap())
         .bind(COMPLETE)
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     }
     sqlx::query("UPDATE inbox_messages SET expires_at = ? WHERE message_id = ?")
         .bind(i64::MAX)
         .bind(message(0).message_id.as_str())
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     sqlx::query("UPDATE inbox_messages SET expires_at = 'invalid' WHERE message_id = ?")
         .bind(message(1).message_id.as_str())
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
 
@@ -267,7 +267,7 @@ async fn corrupt_expiry_is_reported_and_kept_out_of_healthy_inbox_work() {
     assert_eq!(pruned.corrupt_rows, faults);
     let mut reopened = MachineLocalStore::open(&path).await.unwrap();
     let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_messages")
-        .fetch_one(&mut reopened.connection)
+        .fetch_one(reopened.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(retained, 2);

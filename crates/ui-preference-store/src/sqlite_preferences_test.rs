@@ -204,3 +204,38 @@ async fn sqlite_preferences_damaged_row_and_failed_write_do_not_break_reads()
     store.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn full_disk_preserves_preference_until_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let store = UiPreferenceStore::open_and_migrate(&root.path().join("ui.sqlite")).await;
+    let pool = store.pool.as_ref().unwrap();
+    store.save("screen", "setting", "previous").await.unwrap();
+    sqlx::query("PRAGMA max_page_count = 1")
+        .execute(pool)
+        .await
+        .unwrap();
+    let large = "x".repeat(4194304);
+    assert!(store.save("screen", "setting", &large).await.is_err());
+    sqlx::query("PRAGMA max_page_count = 1073741823")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.load("screen", "setting").await.as_deref(),
+        Some("previous")
+    );
+    store.save("screen", "setting", "retry").await.unwrap();
+    assert_eq!(
+        store.load("screen", "setting").await.as_deref(),
+        Some("retry")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "ok"
+    );
+    store.close().await;
+}

@@ -41,7 +41,7 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
     }
     sqlx::query("UPDATE provider_operations SET antigravity_account_id=NULL WHERE operation_id=?")
         .bind(first.operation_id.as_str())
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert!(matches!(
@@ -71,6 +71,7 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
     assert_eq!(
         store.stored_uncertain_operations(&binding).await.unwrap(),
         [StoredUncertainOperation {
+            unreadable: false,
             operation: prompt.operation_id.clone(),
             kind: ProviderOperationKind::ConversationPrompt,
             antigravity_account_id: None,
@@ -89,12 +90,12 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
         "UPDATE provider_operations SET operation_id='broken' WHERE operation_id=?",
     ] {
         sqlx::query("SAVEPOINT damaged_row")
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         sqlx::query(damage)
             .bind(prompt.operation_id.as_str())
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         assert!(
@@ -105,11 +106,75 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
             "{damage}"
         );
         sqlx::query("ROLLBACK TO damaged_row")
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         sqlx::query("RELEASE damaged_row")
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
+            .await
+            .unwrap();
+    }
+    let session = |name: &str| collaboration_protocol::SessionRef {
+        endpoint: binding.endpoint.clone(),
+        session_id: name.to_owned().try_into().unwrap(),
+    };
+    let a = session("session-a");
+    let b = session("session-b");
+    store
+        .record_target(&prompt.operation_id, &a, 4)
+        .await
+        .unwrap();
+    let other = ProviderOperationAdmission {
+        operation_kind: ProviderOperationKind::ConversationPrompt,
+        ..admission("019abcde-f001-7a23-8b45-6789abcdef26")
+    };
+    store
+        .admit_with_target(other, Some(&b), Some(5), None, || true)
+        .await
+        .unwrap();
+    for column in [
+        "operation_id",
+        "stage",
+        "binding_json",
+        "operation_kind",
+        "antigravity_account_id",
+    ] {
+        sqlx::query("SAVEPOINT scoped")
+            .execute(store.connection_mut().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE provider_operations SET {column}='broken' WHERE operation_id=?"
+        )))
+        .bind(prompt.operation_id.as_str())
+        .execute(store.connection_mut().await.unwrap())
+        .await
+        .unwrap();
+        let rows = store.stored_uncertain_operations(&binding).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| row.unreadable && row.target.as_ref() == Some(&a))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| !row.unreadable && row.target.as_ref() == Some(&b))
+        );
+        let mut different = binding.clone();
+        different.endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+        assert!(
+            store
+                .stored_uncertain_operations(&different)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query("ROLLBACK TO scoped")
+            .execute(store.connection_mut().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("RELEASE scoped")
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
     }

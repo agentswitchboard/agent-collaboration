@@ -9,7 +9,7 @@ async fn snapshot(database: &mut MachineLocalStore) -> Vec<InboxClockSnapshot> {
         "SELECT message_id, message_json, delivery_state_json, created_at, updated_at
          FROM inbox_messages ORDER BY message_id",
     )
-    .fetch_all(&mut database.connection)
+    .fetch_all(database.connection_mut().await.unwrap())
     .await
     .unwrap()
 }

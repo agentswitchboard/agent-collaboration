@@ -383,7 +383,7 @@ impl CredentialsStore {
         &mut self,
         central_session_id: &CentralSessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
-        read_credential_by_central_id(&mut self.connection, central_session_id).await
+        read_credential_by_central_id(self.connection_mut().await?, central_session_id).await
     }
 
     pub async fn lookup_session_credential_by_agent_session_id(
@@ -401,7 +401,7 @@ impl CredentialsStore {
              WHERE agent_session_id = ?",
             agent_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);
@@ -466,7 +466,7 @@ impl CredentialsStore {
              FROM session_credentials
              ORDER BY updated_at, central_session_id",
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection_mut().await?)
         .await?;
         rows.into_iter()
             .map(crate::session_credential::CredentialRow::decode)

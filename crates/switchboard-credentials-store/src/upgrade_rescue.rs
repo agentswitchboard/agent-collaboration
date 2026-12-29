@@ -27,7 +27,7 @@ pub async fn rescue_legacy_machine_identity_from_path(
         return Ok(false);
     };
     let mut store = CredentialsStore::open(&directory.join(CREDENTIALS_DATABASE)).await?;
-    let imported = insert_or_verify_legacy_machine_identity(&mut store.connection, row)
+    let imported = insert_or_verify_legacy_machine_identity(store.connection_mut().await?, row)
         .await
         .map_err(CredentialsStoreError::from_legacy_error);
     let closed = store.close().await;
@@ -52,7 +52,7 @@ pub async fn rescue_legacy_provider_secrets_from_path(
         return Ok(0);
     }
     let mut store = CredentialsStore::open(&directory.join(CREDENTIALS_DATABASE)).await?;
-    let migrated = insert_or_verify_legacy_provider_secrets(&mut store.connection, &rows)
+    let migrated = insert_or_verify_legacy_provider_secrets(store.connection_mut().await?, &rows)
         .await
         .map_err(CredentialsStoreError::from_legacy_error);
     let closed = store.close().await;

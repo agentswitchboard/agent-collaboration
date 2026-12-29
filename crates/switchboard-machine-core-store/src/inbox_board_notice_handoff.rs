@@ -137,7 +137,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<BoardNoticeHandoffRow>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(board_notice_handoffs)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {

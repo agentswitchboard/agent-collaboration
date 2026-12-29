@@ -268,7 +268,7 @@ impl ProviderOperationStore {
         );
         // Raw rows in index order: a column that does not decode is one row's fault here, where
         // the typed query would end the whole read.
-        let mut rows = self.connection.fetch(candidates);
+        let mut rows = self.connection_mut().await?.fetch(candidates);
         let mut readable = Vec::new();
         let mut unreadable = 0_u64;
         while readable.len() < wanted {
@@ -291,6 +291,7 @@ impl ProviderOperationStore {
                 _ => unreadable = unreadable.saturating_add(1),
             }
         }
+        drop(rows);
         if unreadable > 0 && !self.reported_invalid_retention_ids {
             self.reported_invalid_retention_ids = true;
             tracing::warn!(

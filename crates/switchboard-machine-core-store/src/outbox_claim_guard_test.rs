@@ -160,7 +160,7 @@ async fn clock_snapshot(database: &mut MachineLocalStore) -> Vec<ClockSnapshot> 
         "SELECT request_id, item_state, payload_json, outcome_json, created_at, updated_at,
          flush_at_ms, expires_at_ms FROM outbox_items ORDER BY request_id",
     )
-    .fetch_all(&mut database.connection)
+    .fetch_all(database.connection_mut().await.unwrap())
     .await
     .unwrap()
 }

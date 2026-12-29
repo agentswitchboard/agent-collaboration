@@ -128,3 +128,84 @@ async fn assert_uncertainty_admission(targetless: bool, previous_generation: boo
         "earlier generations must not block; current generation must block"
     );
 }
+
+#[tokio::test]
+async fn unreadable_unknown_blocks_only_its_own_session() {
+    use sqlx::Connection as _;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    let runtime = ExternalProviderRuntime::initialize(
+        create_fixture(),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+    )
+    .await
+    .unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let target = SessionRef {
+        endpoint: endpoint(),
+        session_id: SessionId::try_from("blocked".to_owned()).unwrap(),
+    };
+    let id = OperationId::generate();
+    store
+        .admit_with_target(
+            ProviderOperationAdmission {
+                operation_id: id.clone(),
+                operation_kind: ProviderOperationKind::ConversationPrompt,
+                binding: ConversationBindingIdentity::ExternalProvider { binding: binding() },
+                admitted_at_ms: 1,
+            },
+            Some(&target),
+            Some(2),
+            None,
+            || true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let mut damage = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE provider_operations SET stage='broken' WHERE operation_id=?")
+        .bind(id.as_str())
+        .execute(&mut damage)
+        .await
+        .unwrap();
+    damage.close().await.unwrap();
+    let backend = ExternalProviderSupervisor::new(
+        vec![runtime.into_binding(binding())],
+        Arc::new(Mutex::new(store)),
+        crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+    )
+    .unwrap();
+    let other = SessionRef {
+        endpoint: endpoint(),
+        session_id: SessionId::try_from("unrelated".to_owned()).unwrap(),
+    };
+    for session in [&target, &other] {
+        let requested = OperationId::generate();
+        let admission = backend
+            .prepare_operation_for_test(
+                backend.admission_deadline_for_test(),
+                requested.clone(),
+                ProviderOperationKind::ConversationPrompt,
+                binding(),
+                Some(session),
+            )
+            .await;
+        match admission {
+            Err(failure) if session == &target => {
+                assert_eq!(failure.kind, ConversationOperationFailureKind::Busy);
+                assert!(String::from(failure.message).contains(id.as_str()));
+            }
+            Ok(PreparedOperation::Admitted { live, .. }) if session == &other => {
+                live.finish_write(CustodyEnd::NoWrite);
+                *live.result.lock().await = Some(Err(unavailable_failure(requested, None)));
+            }
+            _ => panic!("admission escaped the damaged session boundary"),
+        }
+    }
+    backend.shutdown().await.unwrap();
+}

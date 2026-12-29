@@ -275,10 +275,10 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
             .unwrap(),
     );
     let target = message(0).target;
-    seed_history(&mut store.store.connection).await;
+    seed_history(store.store.connection_mut().await.unwrap()).await;
     assert!(!store.has_handoff_receipt_owed().await.unwrap());
-    seed_active_work(&mut store.store.connection).await;
-    assert_query_plans(&mut store.store.connection, &target).await;
+    seed_active_work(store.store.connection_mut().await.unwrap()).await;
+    assert_query_plans(store.store.connection_mut().await.unwrap(), &target).await;
 
     let notices = store.scan_board_notice_handoffs().await.unwrap();
     assert_eq!(
@@ -315,7 +315,7 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
     // The startup scan must discard history inside SQLite, before Rust can
     // hide over-fetching by projecting only direct writes.
     let candidates = indexed_inbox_rows!(direct_recovery)
-        .fetch_all(&mut store.store.connection)
+        .fetch_all(store.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(candidates.len(), 1);
@@ -372,7 +372,7 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
         *delivery = MessageDelivery::Queue;
     }
     insert_range(
-        &mut store.store.connection,
+        store.store.connection_mut().await.unwrap(),
         6708..=6750,
         &unread,
         HandoffState::Pending,
@@ -387,7 +387,7 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
     .bind(key(6709).as_str())
     .bind(key(6750).as_str())
     .bind(key(6704).as_str())
-    .execute(&mut store.store.connection)
+    .execute(store.store.connection_mut().await.unwrap())
     .await
     .unwrap();
     let page = store.direct_inbox_messages(&target, 20).await.unwrap();
@@ -419,7 +419,7 @@ async fn recovery_reports_unknown_handoffs_and_wake_scan_keeps_unknown_wake_stat
             .await
             .unwrap(),
     );
-    seed_history(&mut store.store.connection).await;
+    seed_history(store.store.connection_mut().await.unwrap()).await;
     for (n, handoff) in [
         (1, json!({"kind":"unknown"})),
         (2, json!({"kind":"direct","state":{"kind":"unknown"}})),
@@ -436,7 +436,7 @@ async fn recovery_reports_unknown_handoffs_and_wake_scan_keeps_unknown_wake_stat
         )
         .bind(handoff.to_string())
         .bind(key(n).as_str())
-        .execute(&mut store.store.connection)
+        .execute(store.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     }
@@ -476,7 +476,7 @@ async fn reading_the_inbox_searches_its_index_at_every_size() {
                 .unwrap(),
         );
         insert_range(
-            &mut store.store.connection,
+            store.store.connection_mut().await.unwrap(),
             1..=unseen,
             &message(0),
             HandoffState::Direct {
@@ -488,7 +488,7 @@ async fn reading_the_inbox_searches_its_index_at_every_size() {
         )
         .await;
         sqlx::query("ANALYZE")
-            .execute(&mut store.store.connection)
+            .execute(store.store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let sql = indexed_inbox_rows!(readable_direct_inbox, target, 40_i64, 0_i64).sql();
@@ -500,7 +500,7 @@ async fn reading_the_inbox_searches_its_index_at_every_size() {
             .bind(target.session_id.as_str())
             .bind(40_i64)
             .bind(0_i64)
-            .fetch_all(&mut store.store.connection)
+            .fetch_all(store.store.connection_mut().await.unwrap())
             .await
             .unwrap()
             .into_iter()
@@ -607,7 +607,7 @@ async fn close_seeks_only_this_sessions_waiting_rows_after_a_filled_upgrade() {
             .build()
             .bind(target.machine_id.as_str())
             .bind(target.session_id.as_str())
-            .fetch_all(&mut store.store.connection)
+            .fetch_all(store.store.connection_mut().await.unwrap())
             .await
             .unwrap()
             .into_iter()
@@ -628,7 +628,9 @@ async fn close_seeks_only_this_sessions_waiting_rows_after_a_filled_upgrade() {
         let steps = counter.clone();
         store
             .store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -676,7 +678,9 @@ async fn close_seeks_only_this_sessions_waiting_rows_after_a_filled_upgrade() {
         );
         store
             .store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()

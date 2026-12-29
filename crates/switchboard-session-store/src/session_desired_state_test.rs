@@ -54,7 +54,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     ] {
         let explanation = format!("EXPLAIN QUERY PLAN {statement}");
         let rows = sqlx::query(sqlx::AssertSqlSafe(explanation))
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let plan = rows
@@ -126,7 +126,7 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
       SELECT target_service_id,'codex-local','other-'||i,working_directory,requested_policy_json,
       created_by_json,approver_json,updated_at_ms,'ended',registration_attachment_json
       FROM ids CROSS JOIN provider_session_records WHERE target_session_id='target'")
-      .bind(count).execute(&mut store.connection).await.unwrap();
+      .bind(count).execute(store.connection_mut().await.unwrap()).await.unwrap();
     assert_eq!(seeded.rows_affected(), u64::try_from(count).unwrap());
     let mut folder_targets = Vec::new();
     for i in 0..200 {
@@ -141,7 +141,9 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
@@ -168,7 +170,7 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
     let changed=sqlx::query("UPDATE provider_session_records SET registration_phase='registered', desired_state='closed',closed_at_ms=10,
         central_session_id=printf('019abcde-f001-7a23-8b46-%012x',rowid),
         registration_attachment_json=json_set(registration_attachment_json,'$.enrollment_id','019abcde-f001-7a23-8b45-6789abcdef30')
-        WHERE target_endpoint_id='codex-local'").execute(&mut store.connection).await.unwrap();
+        WHERE target_endpoint_id='codex-local'").execute(store.connection_mut().await.unwrap()).await.unwrap();
     assert_eq!(changed.rows_affected(), u64::try_from(count).unwrap());
     measured();
     let closed = SessionDesiredState::Closed { closed_at_ms: 11 };
@@ -234,7 +236,9 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
     );
     let reopen = measured();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()

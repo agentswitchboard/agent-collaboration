@@ -430,3 +430,66 @@ async fn open_with_injected_clock_and_crash_recovery_credential_rotation() {
     assert!(matches!(err, SessionCredentialStoreError::Collision));
     store.close().await.expect("close");
 }
+
+impl CredentialsStore {
+    pub(crate) async fn force_full_on(&mut self, action: &'static str) {
+        let db = self.connection_mut().await.unwrap();
+        self.page_limit = Some(
+            sqlite_storage_maintenance::full_disk_fixture::cap_write(db, action)
+                .await
+                .unwrap(),
+        );
+    }
+
+    pub(crate) async fn release_full_disk(&mut self) {
+        self.page_limit = None;
+        let db = self.connection_mut().await.unwrap();
+        sqlite_storage_maintenance::full_disk_fixture::lift_cap_and_check_rollback(db)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn full_disk_credential_save_recovers_without_reopening_the_store() {
+    let root = private_dir();
+    let mut store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
+        .await
+        .unwrap();
+    let central = central_session_id();
+    let write = SessionCredentialWrite::new(
+        central.clone(),
+        machine_id(),
+        uuid7_string(),
+        uuid7_string(),
+        workspace_id(),
+        StoredCredentialHarness::Codex,
+        uuid7_string(),
+        "codex-local".to_owned(),
+        agent_session_id("session"),
+        vec![7; 32],
+    )
+    .unwrap();
+    store.force_full_on("INSERT ON session_credentials").await;
+    assert!(
+        matches!(store.save_session_credential(&write,NOW_MS).await, Err(SessionCredentialStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.release_full_disk().await;
+    assert!(
+        store
+            .lookup_session_credential_by_central_id(&central)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.save_session_credential(&write, NOW_MS).await.unwrap();
+    assert_eq!(
+        store
+            .lookup_session_credential_by_central_id(&central)
+            .await
+            .unwrap()
+            .unwrap()
+            .sealed_secret(),
+        &[7; 32]
+    );
+}

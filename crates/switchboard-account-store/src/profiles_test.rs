@@ -180,3 +180,51 @@ async fn profile_queries_isolate_unrelated_harness_growth() {
         assert!(a > 0 && b > 0 && b < 2 * a, "{a} -> {b}");
     }
 }
+
+#[tokio::test]
+async fn full_disk_autocommit_recovers_on_the_same_account_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(&root.path().join(crate::HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    let mut db = store.connection.lock().await;
+    sqlx::query("CREATE TABLE full_probe(id INTEGER PRIMARY KEY, payload BLOB)")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO full_probe VALUES(1,zeroblob(1))")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA max_page_count = 1")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    let write = "INSERT INTO full_probe VALUES(2,zeroblob(4194304))";
+    let error = sqlx::query(write).execute(&mut *db).await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("13")
+    );
+    sqlx::query("PRAGMA max_page_count = 1073741823")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query(write).execute(&mut *db).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM full_probe")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap(),
+        "ok"
+    );
+    drop(db);
+    store.close().await.unwrap();
+}
