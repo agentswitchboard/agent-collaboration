@@ -143,7 +143,9 @@ async fn exercise_held_empty_thread() -> Result<(), Box<dyn std::error::Error + 
             Box::pin(async { Ok(json!({"sessions":[]})) })
         }
     }
-    let directory = tempfile::tempdir_in("/tmp")?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let root = directory.path().to_owned();
     let scratch_scope = "session-00000000-0000-4000-8000-000000000099";
     let scratch_parent = root.join("scratch");

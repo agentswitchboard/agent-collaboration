@@ -59,7 +59,9 @@ async fn exercise_entry(
     entry: RouteEntry,
 ) -> Result<FixtureOutcome, FixtureError> {
     // The fixture owns its native socket.
-    let directory = tempfile::Builder::new().prefix("mf-").tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let root = directory.path().to_path_buf();
     let socket_path = root.join("n.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;

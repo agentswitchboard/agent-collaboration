@@ -33,7 +33,10 @@ impl AttemptEvidenceSink for DiscardEvidence {
 #[tokio::test]
 async fn missing_thread_without_holder_is_known_not_submitted()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let missing_directory = tempfile::tempdir_in("/tmp").unwrap();
+    let missing_directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = missing_directory.path().join("missing.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let service_id = UuidIdentity::try_from("00000000-0000-4000-8000-000000000001".to_owned())?;

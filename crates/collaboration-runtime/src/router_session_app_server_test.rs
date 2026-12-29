@@ -9,7 +9,9 @@ use tokio_util::sync::CancellationToken;
 async fn check_history_read_availability(
     state: SessionState,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("history.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -167,7 +169,9 @@ async fn scripted_exchange(
 )]
 async fn startup_methods_have_the_exact_remote_wire_shapes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -618,7 +622,9 @@ async fn turn_methods_forward_input_and_actor_to_the_port() -> Result<(), Box<dy
     reason = "Contract asserts; setup may fail."
 )]
 async fn listener_serves_a_private_provider_socket() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let backend = ScriptedSessionBackend::new()?;
@@ -651,7 +657,9 @@ async fn web_socket_streams_turn_start_and_interrupt_from_hub()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::time::{Duration, timeout};
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let backend = ScriptedSessionBackend::new()?;
@@ -821,7 +829,9 @@ async fn unbound_model_list_ignores_changes_to_another_catalog()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::sync::watch;
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let backend = ScriptedSessionBackend::new()?;

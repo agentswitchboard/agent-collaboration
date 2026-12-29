@@ -13,7 +13,7 @@ fn conversation_socket_root() -> std::io::Result<std::path::PathBuf> {
         .prefix("")
         .rand_bytes(4)
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in("/tmp")
         .map(tempfile::TempDir::keep)
 }
 

@@ -63,7 +63,10 @@ struct Running {
 
 impl Rig {
     async fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = root.path();
         fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let clock = Arc::new(ManualClock::new("2026-12-11T00:00:00Z".parse().unwrap()));

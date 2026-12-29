@@ -394,6 +394,9 @@ trap - EXIT HUP INT TERM
 # Test binaries share neither SQLite sidecars nor temporary names with peers.
 if [[ "${executable%/*}" == */deps ]]; then
   root="${TMPDIR:-/tmp}"
+  if [[ ${#root} -gt 32 && -w /tmp ]]; then
+    root=/tmp
+  fi
   private="${root%/}/t$$"
   if ! mkdir -m 700 "$private" 2>/dev/null; then
     # A PID can be reused after its process and SQLite workers have exited.

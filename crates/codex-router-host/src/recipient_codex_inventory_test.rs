@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn large_catalog_lookup_needs_only_the_active_thread_key() {
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let mut connection = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(home.path().join("state_5.sqlite"))
@@ -89,7 +92,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEvents {
 async fn dead_app_server_alternating_known_and_unknown_sessions_logs_only_once() {
     use tracing_subscriber::layer::SubscriberExt;
 
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let mut connection = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(home.path().join("state_5.sqlite"))
@@ -174,7 +180,10 @@ async fn hung_codex_app_server_timed_out_by_directory_logs_no_answer_in_time_onc
         }
     }
 
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket_path = root.path().join("native.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
     let mut definitions = serde_json::Map::new();

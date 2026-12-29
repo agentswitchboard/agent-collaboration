@@ -27,7 +27,9 @@ const ENDPOINTS: [&str; 5] = [
 ];
 
 fn acquire_runtime() -> TestResult<(tempfile::TempDir, HostInstance)> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     std::fs::DirBuilder::new()
         .mode(0o700)

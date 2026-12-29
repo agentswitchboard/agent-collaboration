@@ -59,7 +59,10 @@ impl AcpStoredSessions for EmptyCatalog {
 async fn rejected_interrupt_stays_blocked_through_active_reload_and_clears_after_idle_reload() {
     let (_scratch_root, scratch) = crate::private_scratch();
     // Arrange: one native turn rejects interruption; reload first sees it active, then idle.
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let backend = tokio::spawn(async move {

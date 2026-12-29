@@ -44,7 +44,10 @@ use provider_delivery_fixture::{
 #[tokio::test]
 async fn cursor_steer_rejects_before_evidence_or_client_io() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let event_socket = root.path().join("busy-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let captured = root.path().join("unexpected-send.json");
@@ -149,7 +152,10 @@ include!("queued_cursor_delivery_cases.rs");
 #[tokio::test]
 async fn provider_load_auth_rejection_is_typed_without_session_new() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let load_marker = root.path().join("load-method.txt");
     let target = target();
     let binding = provider_binding(&target);
@@ -282,7 +288,10 @@ async fn unadvertised_load_settles_not_submitted_without_sending_load() {
     let fixture_clock = crate::provider_test_clock();
     // ACP v1 initialization.mdx:245 requires an advertisement for session/load.
     // R9 settles a cold delivery as unsupported: load without sending it.
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let target = target();
     let binding = provider_binding(&target);
     let runtime = ExternalProviderRuntime::initialize(
@@ -409,7 +418,10 @@ async fn coded_provider_load_errors_keep_correlations_and_do_not_expose_acp_text
             "ACP code",
         ),
     ] {
-        let root = tempfile::tempdir().expect("provider root");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("provider root");
         let load_marker = root.path().join("load-method.txt");
         let target = target();
         let binding = provider_binding(&target);

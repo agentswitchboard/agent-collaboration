@@ -61,7 +61,9 @@ impl ScriptedApi {
     pub fn start_with_clock(
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<(Self, ScriptedCalls)> {
-        let directory = tempfile::tempdir()?;
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let listener = UnixListener::bind(directory.path().join("control.sock"))?;
         let manifest = json!({
             "version": 4,

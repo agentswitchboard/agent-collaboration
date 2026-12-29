@@ -5,7 +5,10 @@ use switchboard_account_contracts::{AccountProfileId, AccountProfileStorePort};
 
 #[tokio::test]
 async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_without_writing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = dir.path();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let run = |args: &[&str]| {
@@ -107,7 +110,10 @@ async fn device_login_waits_for_completion_and_reaps_the_owned_server() {
         serve_login(std::path::Path::new(&socket)).await.unwrap();
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = dir.path();
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
     let command = || {

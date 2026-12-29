@@ -1,7 +1,10 @@
 use super::*;
 #[tokio::test]
 async fn native_callback_after_frontend_eof_fails_alone_and_finishes_actor() {
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("callback.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let (turn_started_tx, turn_started_rx) = oneshot::channel();
@@ -139,7 +142,10 @@ async fn native_callback_after_frontend_eof_fails_alone_and_finishes_actor() {
 
 #[tokio::test]
 async fn session_load_without_native_thread_status_fails_closed() {
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let (prompt_attempted_tx, prompt_attempted_rx) = oneshot::channel();

@@ -23,8 +23,10 @@ use acp_provider_backend::ScriptedProviderBackend;
 #[tokio::test]
 async fn acp_listener_reports_unavailable_codex_without_closing_the_connection() {
     // Arrange: real private listener with no accepting backend generation.
-    let private_root =
-        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();
     let path = root.join("codex-acp.sock");
     let provider = Arc::new(ScriptedProviderBackend::new().unwrap());

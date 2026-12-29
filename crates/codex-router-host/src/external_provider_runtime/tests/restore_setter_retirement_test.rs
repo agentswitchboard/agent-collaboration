@@ -30,7 +30,10 @@ async fn check_restore_setter_retirement(setting: &str, close: bool) {
     use serde_json::json;
     use switchboard_session_store::ProviderOperationStore;
 
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let receipt = root.path().join("setter.jsonl");
     let setter_socket = root.path().join("setter.sock");
     let setter_gate = tokio::net::UnixListener::bind(&setter_socket).expect("bind setter gate");

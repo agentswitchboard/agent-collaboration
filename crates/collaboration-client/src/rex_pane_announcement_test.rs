@@ -66,7 +66,10 @@ fn pane() -> RexPaneOfChat {
 
 #[tokio::test]
 async fn the_router_gets_one_line_and_a_command_waits_no_longer_than_its_limit() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let pane = pane();
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     // No Router at all.

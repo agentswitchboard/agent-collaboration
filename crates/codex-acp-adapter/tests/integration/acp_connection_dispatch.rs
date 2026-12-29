@@ -141,7 +141,10 @@ impl AcpStoredSessions for FixtureCatalog {
 async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_fixture() {
     let (_scratch_root, scratch) = crate::private_scratch();
     use futures_util::{SinkExt, StreamExt};
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)
         .unwrap_or_else(|error| panic!("backend bind: {error}"));
@@ -410,7 +413,9 @@ async fn detached_create_finishes_and_holds_its_empty_thread()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::{SinkExt, StreamExt};
     let (_scratch_root, scratch) = crate::private_scratch();
-    let socket_root = tempfile::tempdir_in("/tmp")?;
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
@@ -524,7 +529,10 @@ async fn closed_create_connection_loads_held_binding_without_native_resume_and_p
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::{SinkExt, StreamExt};
     let (_scratch_root, scratch) = crate::private_scratch();
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let backend = tokio::spawn(async move {

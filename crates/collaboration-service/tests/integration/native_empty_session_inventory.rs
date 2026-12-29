@@ -13,7 +13,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn runtime_inventory_filters_unmaterialized_threads_and_keeps_rows_on_turn_errors() {
-    let temporary = tempfile::tempdir().expect("isolated inventory directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("isolated inventory directory");
     let backend_path = temporary.path().join("backend.sock");
     let listener = tokio::net::UnixListener::bind(&backend_path).expect("backend socket");
     let service_id = "00000000-0000-4000-8000-000000000001";

@@ -100,7 +100,10 @@ async fn normal_shutdown_reaps_the_advertised_foreground_child() {
 
 #[tokio::test]
 async fn exit_after_advertisement_is_a_failure_and_reaps_the_same_child() {
-    let directory = tempfile::tempdir_in("/tmp").expect("short socket directory");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("short socket directory");
     let control = directory.path().join("exit.sock");
     let listener = tokio::net::UnixListener::bind(&control).expect("control listener");
     let mut process = command_fixture("controlled_exit", Some(&control))

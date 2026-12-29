@@ -135,7 +135,10 @@ async fn reply_native(
 #[tokio::test]
 async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_idle() {
     let (_scratch_root, scratch) = crate::private_scratch();
-    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let (turn_started_tx, turn_started_rx) = oneshot::channel();

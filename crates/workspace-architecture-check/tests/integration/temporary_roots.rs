@@ -32,7 +32,7 @@ fn identical_seed_child() {
 
 #[test]
 fn identical_seeds_cannot_share_a_test_directory() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in("/tmp").unwrap();
     let script = if cfg!(target_os = "macos") {
         "cargo_debug_signing_runner.sh"
     } else {
@@ -69,6 +69,9 @@ fn identical_seeds_cannot_share_a_test_directory() {
             .expect("child must run and report its directory")
     });
     assert_eq!(paths[0].file_name(), paths[1].file_name());
+    for path in &paths {
+        assert!(path.starts_with(root.path()));
+    }
     assert_ne!(paths[0].parent(), paths[1].parent());
     for mut child in children {
         child.stdin.take().unwrap().write_all(b"x").unwrap();
@@ -163,7 +166,7 @@ fn migrated_fixtures_use_private_roots() {
             "shared temporary path in {relative}"
         );
         assert!(
-            !compact.contains("/tmp/router-acp-tests/"),
+            !compact.contains(concat!("/tmp/", "router-acp-tests/")),
             "shared scratch root in {relative}"
         );
         assert!(

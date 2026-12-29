@@ -72,7 +72,10 @@ fn session(id: &str) -> SessionRef {
 #[tokio::test]
 async fn codex_show_returns_the_create_time_permission_report() {
     // Arrange: a real operation store, recorder and native control entry.
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = directory.path().to_owned();
     let backend_path = root.join("backend.sock");
     let backend_listener = tokio::net::UnixListener::bind(&backend_path).expect("backend");

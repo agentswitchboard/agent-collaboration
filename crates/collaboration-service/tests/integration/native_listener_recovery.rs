@@ -8,8 +8,10 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn stable_frontend_reconnects_only_to_the_admitted_successor() {
-    let private_root =
-        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
     let root = private_root.path().to_owned();
     let front = root.join("front.sock");
     let gate = NativeGenerationGate::default();

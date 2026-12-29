@@ -5,8 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 async fn owned_listener_is_private_and_shutdown_removes_only_its_socket() {
-    let private_root =
-        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
     let directory = private_root.path().to_owned();
     let socket = directory.join("control.sock");
     let identity = ApplicationFixture::new(
@@ -47,8 +49,10 @@ async fn owned_listener_is_private_and_shutdown_removes_only_its_socket() {
 #[tokio::test]
 async fn dropping_old_listener_preserves_replacement_at_same_path() {
     // Arrange
-    let private_root =
-        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
     let directory = private_root.path().to_owned();
     let socket = directory.join("control.sock");
     let original = OwnerOnlySocket::bind(&socket).unwrap_or_else(|error| panic!("bind: {error}"));

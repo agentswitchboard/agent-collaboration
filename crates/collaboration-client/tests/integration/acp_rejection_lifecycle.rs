@@ -58,7 +58,10 @@ mod tests {
     }
 
     async fn exercise_rejected_load(_suffix: &str, error: Value, reopen: bool) -> RejectionResult {
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = directory.path().to_owned();
         let service_id = "00000000-0000-4000-8000-000000000001";
         let endpoint = serde_json::from_value(json!({

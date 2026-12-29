@@ -822,7 +822,9 @@ struct TestDirectory {
 
 impl TestDirectory {
     fn new() -> std::io::Result<Self> {
-        let directory = tempfile::tempdir_in("/tmp")?;
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         Ok(Self {
             path: directory.path().to_owned(),
             _directory: Some(directory),

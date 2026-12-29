@@ -65,7 +65,9 @@ async fn model_rpc(
 async fn model_default_save_receipt_preserves_the_applied_session_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange: apply a real native settings request through the owning socket.
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("defaults.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -159,7 +161,9 @@ async fn model_default_save_receipt_preserves_the_applied_session_settings()
 async fn native_consumer_reads_differing_injected_outputs_only_for_its_bound_session()
 -> Result<(), Box<dyn std::error::Error>> {
     for literal in ["catalogue-a", "catalogue-b"] {
-        let root = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let path = root.path().join("catalog.sock");
         let listener = UnixListener::bind(&path)?;
         let backend = ScriptedSessionBackend::new()?;
@@ -242,7 +246,9 @@ async fn native_consumer_reads_differing_injected_outputs_only_for_its_bound_ses
 )]
 async fn unbound_model_list_never_borrows_another_sessions_catalogue()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let path = directory.path().join("models.sock");
     let listener = UnixListener::bind(&path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -288,7 +294,9 @@ async fn unbound_model_list_never_borrows_another_sessions_catalogue()
 )]
 async fn malformed_model_refuses_before_creating_a_provider_session()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -487,7 +495,10 @@ async fn native_model_list_distinguishes_missing_from_unavailable() {
             json!({"id": 2, "error": {"code": -32000, "message": "session model catalogue unavailable"}}),
         ),
     ] {
-        let root = tempfile::tempdir().expect("fixture root");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("fixture root");
         let path = root.path().join("catalog.sock");
         let listener = UnixListener::bind(&path).expect("native socket");
         let backend = ScriptedSessionBackend::new().expect("scripted session backend");

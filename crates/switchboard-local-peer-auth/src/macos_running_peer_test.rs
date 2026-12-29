@@ -48,7 +48,10 @@ struct FixtureDir {
     _directory: tempfile::TempDir,
 }
 fn fixture_dir(_tag: &str) -> FixtureDir {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = directory.path().to_owned();
     std::fs::write(root.join("peer.c"), PEER_SOURCE).unwrap();
     std::fs::write(root.join("alt.c"), ALT_SOURCE).unwrap();

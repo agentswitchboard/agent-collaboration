@@ -23,7 +23,10 @@ fn macos_aliases_match_only_whole_root_components() {
 
 #[test]
 fn router_root_rejects_a_symlink_in_a_user_controlled_component() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let parent = temp.path().canonicalize().unwrap();
     let real = parent.join("real");
     let root = real.join("router");
@@ -64,7 +67,7 @@ async fn router_root_is_private_and_only_dead_sockets_are_replaced() {
     let temp = tempfile::Builder::new()
         .prefix("b")
         .rand_bytes(5)
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let root = temp.path().canonicalize().unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
