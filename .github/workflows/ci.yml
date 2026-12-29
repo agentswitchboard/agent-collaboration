@@ -320,6 +320,24 @@ jobs:
           mbx clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
       - name: Wait for background static checks
         wait-all:
+      - name: Measure pinned tool cache footprint
+        if: needs.plan.outputs.run_rust == 'true'
+        run: du -sb tmp/rust-tools
+      - name: Save pinned Rust tools
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
+      - name: Save pnpm store
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ${{ steps.pnpm_cache.outputs.cache-primary-key }}
       - name: Look up pinned SQLx tool
         id: sqlx_tools_lookup
         if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -358,24 +376,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/session-sqlite-scan/sqlite3
           key: ${{ steps.sqlite_scan_lookup.outputs.cache-primary-key }}
-      - name: Measure pinned tool cache footprint
-        if: needs.plan.outputs.run_rust == 'true'
-        run: du -sb tmp/rust-tools
-      - name: Save pinned Rust tools
-        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
-      - name: Save pnpm store
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ steps.store.outputs.path }}
-          key: ${{ steps.pnpm_cache.outputs.cache-primary-key }}
 
   checks-sqlx:
     name: "Checks: SQLx"
@@ -899,7 +899,7 @@ jobs:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v2-test
+          cache-generation: v3-test
           incremental: "false"
           compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks
@@ -970,6 +970,74 @@ jobs:
           retention-days: 1
           # The archive is already zstd-compressed.
           compression-level: 0
+      - name: Prune linked test executables before cache save
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          export LC_ALL=C
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+          deps_dir="$TARGET_DIR/debug/deps"
+          fp_dir="$TARGET_DIR/debug/.fingerprint"
+          for dir in "$deps_dir" "$fp_dir"; do
+            if [[ ! -d "$dir" || -L "$dir" ]]; then
+              echo "Expected a real cache directory at $dir" >&2
+              exit 1
+            fi
+          done
+
+          # A hash can match multiple packages. Keep the whole group if any
+          # fingerprint contains library, build-script or unknown artifacts.
+          executable_fingerprints_only() {
+            local fp entry name has_marker
+            for fp in "$@"; do
+              [[ -d "$fp" && ! -L "$fp" ]] || return 1
+              has_marker=false
+              for entry in "$fp"/*; do
+                [[ -f "$entry" && ! -L "$entry" ]] || return 1
+                name="${entry##*/}"
+                [[ "$name" != *build-script* ]] || return 1
+                if [[ "$name" =~ ^(test|bin|example)-.+ ]]; then
+                  has_marker=true
+                elif [[ "$name" != invoked.timestamp && ! "$name" =~ ^dep-(test|bin|example)-.+ ]]; then
+                  return 1
+                fi
+              done
+              [[ "$has_marker" == true ]] || return 1
+            done
+          }
+
+          pruned_bins=0
+          pruned_bytes=0
+          pruned_dirs=0
+          for bin in "$deps_dir"/*; do
+            [[ -f "$bin" && ! -L "$bin" && -x "$bin" ]] || continue
+            base="${bin##*/}"
+            [[ "$base" =~ ^[A-Za-z0-9_-]+-([0-9a-f]{16})$ ]] || continue
+            hash="${BASH_REMATCH[1]}"
+            fps=( "$fp_dir"/*-"$hash" )
+            (( ${#fps[@]} > 0 )) || continue
+            executable_fingerprints_only "${fps[@]}" || continue
+            [[ ! -L "$bin.d" && ( ! -e "$bin.d" || -f "$bin.d" ) ]] || continue
+            bytes=$(wc -c < "$bin")
+            pruned_bytes=$((pruned_bytes + bytes))
+            pruned_bins=$((pruned_bins + 1))
+            pruned_dirs=$((pruned_dirs + ${#fps[@]}))
+            rm -f -- "$bin" "$bin.d"
+            rm -rf -- "${fps[@]}"
+          done
+
+          archives=0
+          for lib in "$deps_dir"/lib*.rlib; do
+            [[ -f "$lib" && ! -L "$lib" ]] || continue
+            archives=$((archives + 1))
+          done
+          if (( archives == 0 )); then
+            echo "No reusable library archives remain in $deps_dir" >&2
+            exit 1
+          fi
+          echo "Pruned $pruned_bins linked test/bin executables ($((pruned_bytes / 1048576)) MiB) and $pruned_dirs fingerprint dirs; preserved $archives library archives."
 
   # Runs beside test-builder so the archive and Wave 2 shards never wait on it.
   wire-contracts-doctests:
@@ -1031,7 +1099,7 @@ jobs:
           backend: github
           version: "2.6.1"
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-generation: v2-test
+          cache-generation: v3-test
           incremental: "false"
           compiler-warm: "false"
       - name: Fetch dependencies for offline workspace checks

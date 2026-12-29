@@ -78,6 +78,9 @@ pub fn encode_central_egress(
             | DataFrame::MacCallReply { .. }
             | DataFrame::RenewMachineToken { .. }
             | DataFrame::MachineTokenRenewal { .. }
+            | DataFrame::SubscribeChanges { .. }
+            | DataFrame::ChangesSubscribed { .. }
+            | DataFrame::CentralChanged { .. }
             | DataFrame::SubscribeTicketAuthority(_)
             | DataFrame::TicketAuthorityRefused(_)
             | DataFrame::RevocationSyncChunk(_)

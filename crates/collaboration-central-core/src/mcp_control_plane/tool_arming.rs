@@ -376,7 +376,11 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditActorKind::Caller
         };
         statements.push(self.audit(armed, actor, None, attachment, McpAuditOutcome::Armed, now)?);
-        self.commit(statements).await
+        if armed.approval.is_some() {
+            self.commit_tool_approval(statements).await
+        } else {
+            self.commit(statements).await
+        }
     }
 
     /// No-op guards that fail the arming batch unless every admission
@@ -546,6 +550,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             None => McpAuditOutcome::Approved,
         };
         statements.push(self.audit(&operation, actor_kind, actor, &attachment, outcome, now)?);
-        Ok(self.commit(statements).await? == Committed::Applied)
+        Ok(self.commit_tool_approval(statements).await? == Committed::Applied)
     }
 }

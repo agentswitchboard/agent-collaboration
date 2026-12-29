@@ -404,6 +404,9 @@ fn project_data_frame_exhaustive(frame: DataFrame) -> Option<MacToRouterFrame> {
         | DataFrame::CallCentral { .. }
         | DataFrame::MacCallReply { .. }
         | DataFrame::RenewMachineToken { .. }
+        | DataFrame::SubscribeChanges { .. }
+        | DataFrame::ChangesSubscribed { .. }
+        | DataFrame::CentralChanged { .. }
         | DataFrame::SubscribeTicketAuthority(_) => None,
     }
 }

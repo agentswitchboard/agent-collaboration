@@ -29,7 +29,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
 | Variants: Binaries, Native SQL and Quota | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
-| Wire contracts and command authority doctests | Full, affected test packages or Ubicloud cache warming | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
+| Wire contracts and command authority doctests | Full, affected test packages or Ubicloud cache_warm checks | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
@@ -180,13 +180,19 @@ writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
 - **Checks: Clippy, Lint and TS** (`checks-clippy-ts`) writes `v2-static`,
   pinned Rust tools and the pnpm store keyed by all four lockfiles. SQLx,
   Local E2E and both Variants jobs read `v2-static`.
-- On Rust pushes to `main`, `checks-clippy-ts` also checks the SQLx tools
+- On Rust pushes to `main`, `checks-clippy-ts` measures the pinned Rust tools
+  and saves the core tools and pnpm store before checking the SQLx tools
   (`rust-tools-sqlx`) and SQLite scan-status shell (`sqlite-scan`) caches
   with `lookup-only: true`. It builds and saves each tool only on a miss.
   **Checks: SQLx** restores and verifies the SQLx tools. Workspace shards
   restore the shell or build it locally on a miss.
-- **Build workspace tests** writes `v2-test`. `wire-contracts-doctests`
-  reads `v2-test` regardless of the builder runner. With Ubicloud, the
+- **Build workspace tests** writes `v3-test`. On pushes to `main`, after the
+  archive upload step (skipped in `cache_warm`), it removes linked ELF test,
+  bin and example executables from `debug/deps` along with their `.d` files
+  and matching `.fingerprint` directories only when every match confirms an
+  executable target. It keeps external and workspace libraries, build outputs,
+  build-script shims and their fingerprints.
+  `wire-contracts-doctests` reads `v3-test` regardless of the builder runner. With Ubicloud, the
   builder cache stays on Ubicloud and the GitHub reader can run cold.
 - **Build Central Worker test bundles** writes `v1-wasm`, worker-build and the
   pinned workerd/Miniflare directory. **Build production Central Worker WASM**

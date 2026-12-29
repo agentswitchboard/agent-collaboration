@@ -100,6 +100,9 @@ where
                     let offers = effects
                         .release(&proof)
                         .map_err(|_| CheckedDueFailure::AnswerLost)?;
+                    if offers.person_visible_changed {
+                        self.application.live_changes.mark_due_approval_committed();
+                    }
                     return Ok(AppliedApprovalDeadline {
                         outcome: CheckedDueUnit::Applied {
                             ready: None,

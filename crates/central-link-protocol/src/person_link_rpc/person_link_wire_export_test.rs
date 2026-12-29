@@ -136,8 +136,45 @@ enum PersonLinkReplyEnvelope {
     },
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+#[expect(dead_code, reason = "web projection of DataFrame")]
+enum SubscribeChangesEnvelope {
+    SubscribeChanges { topics: Vec<crate::LiveTopic> },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+#[expect(dead_code, reason = "web projection of DataFrame")]
+enum ChangesSubscribedEnvelope {
+    ChangesSubscribed { topics: Vec<crate::LiveTopic> },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+#[expect(dead_code, reason = "web projection of DataFrame")]
+enum CentralChangedEnvelope {
+    CentralChanged { topics: Vec<crate::LiveTopic> },
+}
+
 fn exported_typescript() -> String {
     let mut types = Types::default()
+        .register::<crate::LiveTopic>()
+        .register::<SubscribeChangesEnvelope>()
+        .register::<ChangesSubscribedEnvelope>()
+        .register::<CentralChangedEnvelope>()
         .register::<PersonLinkCallEnvelope>()
         .register::<PersonLinkReplyEnvelope>();
     // The web client reads board timestamps and enrollment generations as JSON
@@ -470,6 +507,29 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
         "({refused} satisfies Wire.PersonLinkReplyEnvelope_Serialize);"
     )
     .unwrap();
+    for (kind, root, direction) in [
+        (
+            "subscribeChanges",
+            "SubscribeChangesEnvelope",
+            FrameDirection::ToCentral,
+        ),
+        (
+            "changesSubscribed",
+            "ChangesSubscribedEnvelope",
+            FrameDirection::ToRouter,
+        ),
+        (
+            "centralChanged",
+            "CentralChangedEnvelope",
+            FrameDirection::ToRouter,
+        ),
+    ] {
+        let frame = round_trip(
+            &json!({"kind":kind,"topics":["approvals","machines"]}),
+            direction,
+        );
+        writeln!(assignments, "({frame} satisfies Wire.{root});").unwrap();
+    }
     let output = compile_specimens("positive.ts", &declarations, &assignments);
     assert!(
         output.status.success(),

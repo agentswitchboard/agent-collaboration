@@ -20,7 +20,11 @@ fn kek_document() -> KekDocument {
 async fn genesis_after_first_stamp(ticket_keys: Option<KekDocument>) -> (SqlValue, usize) {
     crate::test_support::install_tls_provider().unwrap();
     let keys = signed::SignInKeys::start().await.unwrap();
+    // The server appends /signin.sock. Keep the full path below Darwin's
+    // 104-byte limit even with an 87-byte temporary root.
     let folder = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(3)
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();

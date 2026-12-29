@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
@@ -250,6 +261,14 @@ for (const tool of [
     const lookupId = `${tool.id}_lookup`;
     const onMiss = `${rustPushToMain} && steps.${lookupId}.outputs.cache-hit != 'true'`;
 
+    for (const coreStep of [
+      "Measure pinned tool cache footprint",
+      "Save pinned Rust tools",
+      "Save pnpm store",
+    ]) {
+      const position = writer.indexOf(step(writer, `name: ${coreStep}`));
+      assert.ok(position >= 0 && position < writer.indexOf(lookup), coreStep);
+    }
     assert.ok(
       writer.indexOf(lookup) < writer.indexOf(build) &&
         writer.indexOf(build) < writer.indexOf(save),
@@ -307,6 +326,158 @@ test("pruning waits for the plan, four writers and CI Gate", (): void => {
   ]);
 });
 
+function cacheTarget(context: TestContext): string {
+  const target = mkdtempSync(join(tmpdir(), "test cache-"));
+  context.after(() => rmSync(target, { recursive: true, force: true }));
+  return target;
+}
+
+function writeArtifact(path: string, mode = 0o644): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, path, { mode });
+}
+
+function runCachePrune(target: string, expectedStatus = 0): string {
+  const [builder] = job("test-builder").split(/\n  #/u);
+  assert.ok(builder);
+  const upload = step(builder, "name: Upload workspace test archive");
+  const prune = step(builder, "name: Prune linked test executables before cache save");
+  assert.ok(builder.includes(upload) && builder.indexOf(upload) < builder.indexOf(prune));
+  assert.ok(builder.trimEnd().endsWith(prune.trimEnd()));
+  const [header, script] = prune.split("\n        run: |\n");
+  assert.equal(
+    header,
+    "name: Prune linked test executables before cache save\n" +
+      "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n" +
+      "        shell: bash",
+  );
+  assert.ok(script);
+  const result = spawnSync("bash", ["-c", script.replace(/^ {10}/gmu, "")], {
+    cwd: target,
+    env: { CARGO_TARGET_DIR: target, PATH: process.env.PATH },
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, expectedStatus, result.stderr);
+  return expectedStatus === 0 ? result.stdout : result.stderr;
+}
+
+test("main trims linked tests, bins and examples after upload and keeps reusable artifacts", (context): void => {
+  const target = cacheTarget(context);
+  const debug = join(target, "debug");
+  const preserved = [
+    "deps/libexternal-0123456789abcdef.rlib",
+    "deps/libworkspace-0123456789abcdef.rlib",
+    "deps/libworkspace-0123456789abcdef.rmeta",
+    "deps/libworkspace-0123456789abcdef.so",
+    "deps/libworkspace-0123456789abcdef.d",
+    ".fingerprint/workspace-aaaaaaaaaaaaaaaa/lib-workspace",
+    ".fingerprint/workspace-bbbbbbbbbbbbbbbb/build-script-build",
+    ".fingerprint/workspace-cccccccccccccccc/run-build-script-build",
+    "build/workspace/out/generated",
+    ".mbx-build-script-shims/workspace",
+  ];
+  for (const path of preserved) writeArtifact(join(debug, path), 0o755);
+  const removed: string[] = [];
+  for (const [name, hash, marker] of [
+    ["integration", "0123456789abcdef", "test-integration-test-integration"],
+    ["codex-router", "123456789abcdef0", "bin-codex-router"],
+    ["sample_name", "23456789abcdef01", "example-sample_name"],
+  ] as const) {
+    const bin = join(debug, "deps", `${name}-${hash}`);
+    const fp = join(debug, ".fingerprint", `workspace-${hash}`);
+    writeFileSync(bin, Buffer.alloc(512 * 1024), { mode: 0o755 });
+    writeArtifact(`${bin}.d`);
+    for (const entry of [marker, `${marker}.json`, `dep-${marker}`, "invoked.timestamp"]) {
+      writeArtifact(join(fp, entry));
+    }
+    removed.push(bin, `${bin}.d`, fp);
+  }
+  const second = join(debug, ".fingerprint", "another-0123456789abcdef");
+  writeArtifact(join(second, "test-lib-another"));
+  removed.push(second);
+
+  const summary = runCachePrune(target);
+
+  assert.match(
+    summary,
+    /Pruned 3 .*\(1 MiB\) and 4 fingerprint dirs; preserved 2 library archives/u,
+  );
+  for (const path of removed) assert.equal(existsSync(path), false, path);
+  for (const path of preserved) {
+    const file = join(debug, path);
+    assert.equal(readFileSync(file, "utf8"), file);
+  }
+});
+
+test("ambiguous fingerprints, links and non-binaries leave the entire cache intact", (context): void => {
+  const target = cacheTarget(context);
+  const deps = join(target, "debug/deps");
+  const fingerprints = join(target, "debug/.fingerprint");
+  writeArtifact(join(deps, "libkeep.rlib"));
+  let nextHash = 0;
+  function candidateFingerprint(
+    name: string,
+    hash = (++nextHash).toString(16).padStart(16, "0"),
+  ): string {
+    const bin = join(deps, `${name}-${hash}`);
+    if (name === "linked-bin") {
+      writeArtifact(join(target, "real-bin"), 0o755);
+      symlinkSync(join(target, "real-bin"), bin);
+    } else {
+      writeArtifact(bin, name === "non-executable" ? 0o644 : 0o755);
+    }
+    if (name === "linked-sidecar") symlinkSync(bin, `${bin}.d`);
+    else writeArtifact(`${bin}.d`);
+    return join(fingerprints, `pkg-${hash}`);
+  }
+
+  candidateFingerprint("missing");
+  mkdirSync(candidateFingerprint("empty"), { recursive: true });
+  writeArtifact(join(candidateFingerprint("dep-only"), "dep-test-good"));
+  for (const entry of [
+    "lib-target",
+    "dep-lib-target",
+    "build-script-build",
+    "run-build-script-build",
+    "test-build-script-build",
+    "unexpected",
+    ".hidden",
+  ]) {
+    const fp = candidateFingerprint("mixed");
+    writeArtifact(join(fp, "test-good"));
+    writeArtifact(join(fp, entry));
+  }
+  const sharedHash = "aaaaaaaaaaaaaaaa";
+  writeArtifact(join(candidateFingerprint("collision", sharedHash), "test-good"));
+  writeArtifact(join(fingerprints, `second-${sharedHash}/lib-other`));
+  writeArtifact(join(target, "real-dir/test-good"));
+  symlinkSync(join(target, "real-dir"), candidateFingerprint("linked-dir"));
+  const linkedMarker = candidateFingerprint("linked-marker");
+  mkdirSync(linkedMarker);
+  symlinkSync(join(target, "real-dir/test-good"), join(linkedMarker, "test-good"));
+  for (const name of ["linked-bin", "linked-sidecar", "non-executable", "invalid.name"]) {
+    writeArtifact(join(candidateFingerprint(name), "test-good"));
+  }
+  writeArtifact(join(candidateFingerprint("short", "abcd"), "test-good"));
+  writeArtifact(join(candidateFingerprint("upper", "BB1234567890ABCD"), "test-good"));
+
+  const before = readdirSync(target, { recursive: true }).sort();
+  assert.match(runCachePrune(target), /Pruned 0 .*preserved 1 library/u);
+  assert.deepEqual(readdirSync(target, { recursive: true }).sort(), before);
+});
+
+test("cache trimming requires both directories and a real library, but no binaries", (context): void => {
+  const target = cacheTarget(context);
+  assert.match(runCachePrune(target, 1), /deps/u);
+  mkdirSync(join(target, "debug/deps"), { recursive: true });
+  assert.match(runCachePrune(target, 1), /\.fingerprint/u);
+  mkdirSync(join(target, "debug/.fingerprint"));
+  assert.match(runCachePrune(target, 1), /library archives/u);
+  writeArtifact(join(target, "debug/deps/libonly.rlib"));
+  assert.match(runCachePrune(target), /Pruned 0 .*preserved 1 library/u);
+});
+
 test("mbx leaves writable target outputs for tools that invoke Cargo directly", () => {
   const workflowEnv = workflow.match(/^env:\n(?:  .*\n)+/mu)?.[0];
   assert.ok(workflowEnv);
@@ -358,8 +529,8 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
     ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],
-    ["test-builder", "v2-test", "writer", { "nextest archive": 1 }],
-    ["wire-contracts-doctests", "v2-test", "read", { check: 2, "nextest run": 11, test: 5 }],
+    ["test-builder", "v3-test", "writer", { "nextest archive": 1 }],
+    ["wire-contracts-doctests", "v3-test", "read", { check: 2, "nextest run": 11, test: 5 }],
     ["deploy-wasm", "v1-wasm-release", "writer", { clippy: 2, check: 1 }],
     ["wasm-test-builder", "v1-wasm", "writer", { "nextest archive": 1 }],
   ] as const) {

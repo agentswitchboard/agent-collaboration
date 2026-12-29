@@ -151,9 +151,9 @@ impl PersonSocketAttachment {
             && snapshot >= 0
             && self.session_expires_at_ms.0 <= 9_007_199_254_740_991
             && snapshot_expiry <= 9_007_199_254_740_991
-            && snapshot_expiry
-                .checked_sub(snapshot)
-                .is_some_and(|life| (1..=300_000).contains(&life))
+            && snapshot_expiry.checked_sub(snapshot).is_some_and(|life| {
+                (1..=self.client_type.max_snapshot_lifetime_ms()).contains(&life)
+            })
             && self.session_expires_at_ms.0 > snapshot
             && self.second_factor.as_ref().is_none_or(|factor| {
                 !factor.method.is_empty() && (0..=9_007_199_254_740).contains(&factor.at.0)

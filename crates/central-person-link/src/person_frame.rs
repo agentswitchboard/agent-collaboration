@@ -19,6 +19,9 @@ use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::ApprovalPersonOperation;
 
 pub enum PersonFrame {
+    SubscribeChanges {
+        topics: Vec<central_link_protocol::LiveTopic>,
+    },
     Reply(Vec<LinkFrame>),
     ListWorkspaces {
         correlation: CorrelationId,

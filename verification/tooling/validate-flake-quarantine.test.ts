@@ -111,12 +111,29 @@ test("inflected invariant names stay blocking even in eligible TUI crates", () =
     assert.throws(() => validate({ ...entry, test: name }), /cannot be quarantined/, name);
 });
 
-for (const segment of ["refuses", "refusing", "deny", "denies", "denying", "fails_closed"]) {
+for (const segment of [
+  "refuses",
+  "refusing",
+  "deny",
+  "denies",
+  "denying",
+  "denial",
+  "denials",
+  "fails_closed",
+  "failed_closed",
+  "failing_closed",
+]) {
   test(`eligible TUI tests containing ${segment} cannot be quarantined`, (): void => {
     const name = `ui::panel_${segment}_input`;
     assert.throws(() => validate({ ...entry, test: name }), /protects a core invariant/);
   });
 }
+
+test("benign TUI cases can still mention failures and closed panels separately", (): void => {
+  for (const name of ["ui::render_failed", "ui::failing_layout", "ui::panel_closed"]) {
+    assert.equal(validate({ ...entry, test: name })[0]?.test, name);
+  }
+});
 
 test("protected segments match across separators and case without blocking substrings", () => {
   for (const segment of [
