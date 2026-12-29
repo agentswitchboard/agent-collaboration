@@ -110,6 +110,7 @@ impl PendingApprovalEffects {
 
 #[derive(Default)]
 pub struct CommittedApprovalEffects {
+    pub person_visible_changed: bool,
     pub settled_mac_calls: Vec<SettledApprovalMacCall>,
     pub endings: Vec<CommittedApprovalOffer>,
     pub notices: Vec<CommittedApprovalNotice>,

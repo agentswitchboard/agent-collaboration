@@ -188,3 +188,85 @@ async fn the_armed_deadline_sweep_ends_ambiguous_and_completion_serves_reconnect
     };
     assert_ne!(fresh.operation_id, dispatch.operation_id);
 }
+
+#[tokio::test]
+async fn live_changes_track_committed_tool_transitions_and_ignore_reads_and_stale_sweeps() {
+    use super::test_fixtures::person;
+    use central_link_protocol::{
+        LiveTopic, LiveTopicSet,
+        mcp_control_plane_rpc::{ApprovalListFilter, McpToolApprovalDecision},
+    };
+    use std::sync::{Arc, Mutex};
+    let world = org_world().await;
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let capture = observed.clone();
+    let changes = crate::LiveChanges::new(Arc::new(move |topics: LiveTopicSet| {
+        capture.lock().unwrap().push(topics.topics());
+    }));
+    let plane = world.plane().with_live_changes(&changes);
+    let alice = world.person_caller(ALICE, W);
+    for consume in [false, true] {
+        let start = if consume { 700_000 } else { 0 };
+        let call = pending(
+            &plane
+                .evaluate_and_start(
+                    &alice,
+                    "linear__create_issue",
+                    json!({"title": "Bug"}),
+                    None,
+                    at(start + 10),
+                )
+                .await
+                .unwrap()
+                .reply,
+        );
+        let take = || std::mem::take(&mut *observed.lock().unwrap());
+        assert_eq!(take(), [vec![LiveTopic::Approvals]]);
+        plane
+            .list_tool_approvals(
+                &person(QUINN),
+                None,
+                ApprovalListFilter::Waiting,
+                None,
+                50,
+                at(start + 11),
+            )
+            .await
+            .unwrap();
+        assert!(take().is_empty());
+        plane
+            .decide_tool_approval(
+                &person(QUINN),
+                &call.approval,
+                McpToolApprovalDecision::Approve,
+                at(start + 20),
+            )
+            .await
+            .unwrap();
+        assert_eq!(take(), [vec![LiveTopic::Approvals]]);
+        if consume {
+            let reply = plane
+                .poll_decision(&call.operation, &call.token, at(start + 21))
+                .await
+                .unwrap();
+            assert!(matches!(reply, McpPortalReply::Armed { .. }));
+        } else {
+            assert_eq!(
+                plane
+                    .sweep_due_tool_approval(&call.approval, at(start + 600_020))
+                    .await
+                    .unwrap(),
+                McpSweepOutcome::Applied
+            );
+        }
+        assert_eq!(take(), [vec![LiveTopic::Approvals]]);
+        assert_eq!(
+            plane
+                .sweep_due_tool_approval(&call.approval, at(start + 600_021))
+                .await
+                .unwrap(),
+            McpSweepOutcome::Stale
+        );
+        assert!(take().is_empty());
+    }
+}

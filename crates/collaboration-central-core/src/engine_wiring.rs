@@ -20,6 +20,9 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
     type TimedDueDispatch = CoreTimedRows;
     type WholeUnitKind = WholeKind;
     type AdminMachineKind = EngineKindName;
+    fn due_batch_scope(&self) -> impl Send + '_ {
+        self.live_changes.due_batch()
+    }
     fn drain(&self) -> &fleet_engine::DueDrain {
         &self.drain
     }

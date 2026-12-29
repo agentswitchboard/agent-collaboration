@@ -22,6 +22,7 @@ pub trait EngineHost: Send + Sync + Sized {
     fn current_engine_time(&self) -> Result<EngineTime, StoreFailure>;
     fn host_id_source(&self) -> &dyn fleet_runtime_ports::IdSource;
     fn drain(&self) -> &crate::DueDrain;
+    fn due_batch_scope(&self) -> impl Send + '_ {}
     fn yield_pass(&self) -> impl Future<Output = Result<(), StoreFailure>> + Send;
     fn publication_retry_owned(&self) -> bool;
     fn has_due_candidate(

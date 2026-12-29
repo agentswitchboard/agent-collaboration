@@ -450,3 +450,65 @@ const OWNING_ROW_COUNTS_FOR_GATE: &str = "SELECT json_array(\
     (SELECT COUNT(*) FROM signin_authorization_floors),\
     (SELECT COUNT(*) FROM signin_person_authorization_floors),\
     (SELECT COUNT(*) FROM login_used_client_link_jtis))";
+
+#[tokio::test]
+async fn live_sync_permissions_and_machine_changes() -> Result {
+    with_host(async |host| collaboration_central_conformance::signin_fixtures::person_link::live_sync::permissions_and_machine_changes(host).await).await
+}
+
+#[tokio::test]
+async fn live_sync_deadlines() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::deadlines(host)
+            .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_revision() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::revision(host)
+            .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_quiet_tabs_and_ping_use_no_statements_or_alarms() -> Result {
+    with_host(async |host| {
+        let runtime = host.inner.runtime(A).await?;
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::quiet_tabs(
+            host,
+            async || Ok(runtime.runtime().statement_host().live_activity()),
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_session_raise_notifies_but_expiry_on_read_is_silent() -> Result {
+    with_host(async |host| collaboration_central_conformance::signin_fixtures::person_link::live_sync::session_read_expiry(host).await).await
+}
+
+#[tokio::test]
+async fn live_sync_busy_socket_keeps_both_topics() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::busy_socket(
+            host,
+            async || {
+                Ok(NativeHold(
+                    host.inner
+                        .runtime(A)
+                        .await?
+                        .runtime()
+                        .pause_points()
+                        .hold_central(PausePoint::BeforeSignInSample),
+                ))
+            },
+        )
+        .await
+    })
+    .await
+}

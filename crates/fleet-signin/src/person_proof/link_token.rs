@@ -34,6 +34,13 @@ pub enum PersonClientType {
 }
 
 impl PersonClientType {
+    pub(super) const fn max_snapshot_lifetime_ms(self) -> i64 {
+        match self {
+            Self::Web => 3_600_000,
+            Self::Cli | Self::TuiGateway => 300_000,
+        }
+    }
+
     /// The `token_profile` claim Sign-in writes for this surface.
     #[must_use]
     pub const fn token_profile(self) -> &'static str {
@@ -260,6 +267,7 @@ impl<Ed: Ed25519Verification, Es: Es256Verification, Keys: IssuerKeySource>
             },
             now_ms,
             ISSUED_AT_SKEW_SECONDS * 1000,
+            client_type.max_snapshot_lifetime_ms(),
         )?;
         let token_expires_at_ms = claims
             .exp

@@ -73,6 +73,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             ids.as_ref(),
             self.execution.organization(),
         )
+        .with_live_changes(&self.live_changes)
         .for_sweep(engine.running_pass());
         engine
             .run_checked_due_machine_instance(

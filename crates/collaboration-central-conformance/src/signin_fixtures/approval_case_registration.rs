@@ -5,6 +5,12 @@ macro_rules! person_approval_cases {
         use $crate::signin_fixtures::approval_routes::{
             ExpandedCase, MembershipCase, RetainedCase,
         };
+        $socket!(live_sync_two_hundred_deadlines_one_notice, Case::LiveAlarm);
+        $socket!(live_sync_deadline_in_post_reply_batch, Case::LiveAfterReply);
+        $socket!(
+            live_sync_reads_are_silent_and_decision_notifies,
+            Case::LiveRead
+        );
         $socket!(
             socket_list_filters_unjoined_workspaces_before_the_page_limit,
             Case::Membership(MembershipCase::InterleavedPages)

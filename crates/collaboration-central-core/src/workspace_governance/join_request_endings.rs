@@ -54,7 +54,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         #[cfg(feature = "test-support")]
         self.reached_governance_expiry_commit().await;
-        self.run_governance_batch(statements).await
+        self.run_governance_batch(statements, None).await
     }
 
     /// The statements that expire `row`, which the caller found due.

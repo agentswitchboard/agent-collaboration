@@ -168,6 +168,13 @@ async fn serve(
         fleet_engine::Answer<Result<PersonLinkReply, central_storage::StoreFailure>>,
     > = JoinSet::new();
     let mut ticket_feeds = SocketTicketFeeds::new();
+    let mut live_rx = state
+        .host
+        .live_change_wakes
+        .sender(attachment.organization())
+        .subscribe();
+    let mut live_topics = central_link_protocol::LiveTopicSet::default();
+    let mut seen_versions = *live_rx.borrow_and_update();
     loop {
         let incoming = tokio::select! {
             biased;
@@ -178,6 +185,18 @@ async fn serve(
             () = reconnect_requested.cancelled() => {
                 deferred_tasks.shutdown().await;
                 return reconnect(&mut socket, &writes).await;
+            }
+            Ok(()) = live_rx.changed(), if !live_topics.is_empty() => {
+                if registered.current(state.host.current_time().unix_millis()).is_none() {
+                    deferred_tasks.shutdown().await;
+                    return reconnect(&mut socket, &writes).await;
+                }
+                let topics = crate::live_change_wakes::unseen(live_topics, &mut seen_versions, *live_rx.borrow_and_update());
+                if !topics.is_empty() && !writes.send(&mut socket, &LinkFrame::Data(DataFrame::CentralChanged { topics })).await {
+                    deferred_tasks.shutdown().await;
+                    return;
+                }
+                continue;
             }
             () = ticket_feeds.changed() => {
                 let Some(frames) = ticket_feeds.advance(&runtime).await else {
@@ -230,12 +249,39 @@ async fn serve(
             deferred_tasks.shutdown().await;
             return reconnect(&mut socket, &writes).await;
         };
-        if is_deferred_person_call(&text) {
-            let rt = runtime.clone();
-            deferred_tasks
-                .spawn(async move { rt.handle_person_link_text(&attachment, &text).await });
+        if text == "ping" {
+            if !writes.send(&mut socket, &LinkFrame::Pong).await {
+                return;
+            }
             continue;
         }
+        match collaboration_central_core::dispatch_person_frame(&attachment, &text) {
+            collaboration_central_core::PersonFrame::SubscribeChanges { topics } => {
+                live_topics = collaboration_central_core::granted_live_topics(&attachment, topics);
+                seen_versions = *live_rx.borrow_and_update();
+                let reply = DataFrame::ChangesSubscribed {
+                    topics: live_topics.topics(),
+                };
+                if !writes.send(&mut socket, &LinkFrame::Data(reply)).await {
+                    return;
+                }
+                continue;
+            }
+            collaboration_central_core::PersonFrame::ProtocolViolation { reason } => {
+                deferred_tasks.shutdown().await;
+                return writes.close(&mut socket, close_code::POLICY, reason).await;
+            }
+            _ => {}
+        }
+        if is_deferred_person_call(&text) {
+            let rt = runtime.clone();
+            deferred_tasks.spawn(async move {
+                let _scope = rt.live_change_scope();
+                rt.handle_person_link_text(&attachment, &text).await
+            });
+            continue;
+        }
+        let _scope = runtime.live_change_scope();
         let outcome = runtime.handle_person_link_text(&attachment, &text).await;
         if let Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) = outcome.answer {
             let frames = ticket_feeds

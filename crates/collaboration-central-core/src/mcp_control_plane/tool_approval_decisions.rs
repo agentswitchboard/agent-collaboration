@@ -373,6 +373,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Approved,
             now,
         )?);
-        Ok(self.commit(statements).await? == Committed::Applied)
+        Ok(self.commit_tool_approval(statements).await? == Committed::Applied)
     }
 }

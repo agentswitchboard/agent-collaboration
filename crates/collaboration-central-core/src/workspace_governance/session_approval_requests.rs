@@ -87,7 +87,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 let row = match row.is_due(now) {
                     true => match self.expire_session_approval(&row, now)? {
                         Some((expired, statements)) => {
-                            self.run_governance_batch(statements).await?;
+                            self.run_governance_batch(statements, None).await?;
                             expired
                         }
                         None => row,
@@ -227,12 +227,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         // Finish the scan before answering so every due request expires in this turn.
         if let Some(row) = reusable_approved {
             if !statements.is_empty() {
-                self.run_governance_batch(statements).await?;
+                self.run_governance_batch(statements, None).await?;
             }
             return Ok(Reply::Status {
                 approval: Box::new(row.record()),
             });
         }
+        let raised = waiting_pending.is_none();
         let row = match waiting_pending {
             Some(row) => row,
             None => {
@@ -262,7 +263,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
         };
         if !statements.is_empty() {
-            self.run_governance_batch(statements).await?;
+            self.run_governance_batch(
+                statements,
+                raised.then_some(central_link_protocol::LiveTopic::Approvals),
+            )
+            .await?;
         }
         Ok(Reply::Pending {
             approval: Box::new(row.record()),
@@ -279,7 +284,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<Reply, StoreFailure> {
         if row.is_due(now) {
             if let Some((_, statements)) = self.expire_session_approval(&row, now)? {
-                self.run_governance_batch(statements).await?;
+                self.run_governance_batch(statements, None).await?;
             }
             return Ok(refused(Refusal::ApprovalExpired {}));
         }
@@ -338,7 +343,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             now,
         )? {
             Ok((used, statements)) => {
-                self.run_governance_batch(statements).await?;
+                self.run_governance_batch(
+                    statements,
+                    Some(central_link_protocol::LiveTopic::Approvals),
+                )
+                .await?;
                 Ok(Reply::Consumed {
                     approval_id: used.id,
                     approved_by_person_id: approver,

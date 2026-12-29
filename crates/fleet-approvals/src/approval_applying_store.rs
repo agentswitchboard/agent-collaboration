@@ -100,6 +100,7 @@ pub struct ApprovalApplyingStore<'loan, Transaction, Sessions> {
     sessions: &'loan Sessions,
     clock: &'loan dyn Clock,
     row_ids: &'loan mut dyn IdSource,
+    person_visible_changed: bool,
     holder_offers: Vec<CommittedApprovalOffer>,
     notice_offers: Vec<CommittedApprovalNotice>,
     settled_mac_calls: Vec<crate::SettledApprovalMacCall>,
@@ -122,6 +123,7 @@ where
             sessions,
             clock,
             row_ids,
+            person_visible_changed: false,
             holder_offers: Vec::new(),
             notice_offers: Vec::new(),
             settled_mac_calls: Vec::new(),
@@ -130,6 +132,7 @@ where
 
     pub fn finish_effects(self) -> PendingApprovalEffects {
         self.commit.pending_effects(CommittedApprovalEffects {
+            person_visible_changed: self.person_visible_changed,
             endings: self.holder_offers,
             notices: self.notice_offers,
             settled_mac_calls: self.settled_mac_calls,
@@ -272,6 +275,12 @@ where
             }
             self.execute_due_writes(due_writes).await?;
         }
+        let waiting_for_people = |state: &ApprovalState| {
+            matches!(state,
+            ApprovalState::Waiting { saved } if matches!(saved.destinations, crate::approval_lifecycle_values::ApprovalDestinations::People { .. }))
+        };
+        self.person_visible_changed |=
+            changed && waiting_for_people(prior) != waiting_for_people(&next);
         self.record_settled_mac_calls(scope, prior, &next);
         Ok((output, changed))
     }

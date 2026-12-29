@@ -9,8 +9,8 @@ use super::{
     },
 };
 use central_link_protocol::{
-    CentralCall, DataFrame, EgressReader, FrameDirection, LinkFrame, PersonLinkCloseCode,
-    decode_text, encode_central_egress,
+    CentralCall, DataFrame, EgressReader, FrameDirection, LinkFrame, LiveTopicSet,
+    PersonLinkCloseCode, decode_text, encode_central_egress,
 };
 use collaboration_central_core::ticket_authority_feed::PersistedTicketFeedCursor;
 use collaboration_central_core::{
@@ -64,6 +64,7 @@ impl CentralObject {
         let pair = WebSocketPair::new()?;
         pair.server.serialize_attachment(&PersonSocketRecord {
             person: attachment.clone(),
+            live_topics: LiveTopicSet::default(),
             ticket_feed_open: false,
             ticket_feeds: Vec::new(),
         })?;
@@ -99,9 +100,34 @@ impl CentralObject {
             return self.close_person_reconnect(&socket);
         };
         self.check_physical_organization(attachment.organization())?;
+        let Some(text) = self.machine_text(&socket, incoming)? else {
+            return Ok(());
+        };
+        let mut connection = PersonConnectionState::Admitted(attachment);
+        let Some(attachment) = connection.check_time(self.clock.now().unix_millis()) else {
+            return self.close_person_reconnect(&socket);
+        };
+        match collaboration_central_core::dispatch_person_frame(attachment, &text) {
+            collaboration_central_core::PersonFrame::SubscribeChanges { topics } => {
+                let granted = collaboration_central_core::granted_live_topics(attachment, topics);
+                save_person_live_topics(&socket, granted)?;
+                return super::workspace_link_text::send(
+                    &socket,
+                    DataFrame::ChangesSubscribed {
+                        topics: granted.topics(),
+                    },
+                    EgressReader::Person,
+                );
+            }
+            collaboration_central_core::PersonFrame::ProtocolViolation { reason } => {
+                return self
+                    .pending_mac_calls
+                    .close(&self.state, &socket, 1008, Some(reason));
+            }
+            _ => {}
+        }
         #[cfg(feature = "test-support")]
         super::signin_launcher_controls::sample_clock(self, attachment.organization()).await?;
-        let mut connection = PersonConnectionState::Admitted(attachment);
         let Some(attachment) = connection.check_time(self.clock.now().unix_millis()) else {
             return self.close_person_reconnect(&socket);
         };
@@ -109,9 +135,7 @@ impl CentralObject {
         if !socket_open(&socket) {
             return Ok(());
         }
-        let Some(text) = self.machine_text(&socket, incoming)? else {
-            return Ok(());
-        };
+        let _scope = runtime.live_change_scope();
         let outcome = if is_person_create_session_call(&text) {
             let Some(tag) = socket_tag(&self.state, &socket) else {
                 return self.close_person_reconnect(&socket);
@@ -222,6 +246,8 @@ fn is_person_create_session_call(text: &str) -> bool {
 struct PersonSocketRecord {
     person: PersonSocketAttachment,
     #[serde(default)]
+    live_topics: LiveTopicSet,
+    #[serde(default)]
     ticket_feed_open: bool,
     #[serde(default)]
     ticket_feeds: Vec<PersistedTicketFeedCursor>,
@@ -237,6 +263,52 @@ fn read_record(socket: &WebSocket) -> Option<PersonSocketRecord> {
 
 fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {
     read_record(socket).map(|record| record.person)
+}
+
+fn save_person_live_topics(socket: &WebSocket, topics: LiveTopicSet) -> Result<()> {
+    let mut record = read_record(socket)
+        .ok_or_else(|| worker::Error::RustError("person attachment missing".to_owned()))?;
+    record.live_topics = topics;
+    socket.serialize_attachment(&record)
+}
+
+pub(super) fn send_live_changes(
+    state: &State,
+    pending: &PendingMacCalls,
+    clock: &impl Clock,
+    changed: LiveTopicSet,
+) {
+    let now = clock.now().unix_millis();
+    for socket in state.get_websockets_with_tag(PERSON_SOCKET_TAG) {
+        let Some(record) = read_record(&socket).filter(|record| record.person.is_current(now))
+        else {
+            let _ = pending.close(
+                state,
+                &socket,
+                PersonLinkCloseCode::Reconnect.code(),
+                Some("reconnect"),
+            );
+            continue;
+        };
+        let topics = collaboration_central_core::granted_live_topics(
+            &record.person,
+            record.live_topics.topics(),
+        )
+        .topics()
+        .into_iter()
+        .filter(|topic| changed.contains(*topic))
+        .collect::<Vec<_>>();
+        if !topics.is_empty()
+            && super::workspace_link_text::send(
+                &socket,
+                DataFrame::CentralChanged { topics },
+                EgressReader::Person,
+            )
+            .is_err()
+        {
+            let _ = pending.close(state, &socket, 1011, Some("central unavailable"));
+        }
+    }
 }
 
 pub(super) fn save_person_ticket_feeds(

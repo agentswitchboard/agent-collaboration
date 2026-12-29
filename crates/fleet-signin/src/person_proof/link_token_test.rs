@@ -410,3 +410,38 @@ async fn gateway_profile_binds_a_machine_only_on_the_cli_route() {
         );
     }
 }
+
+#[tokio::test]
+async fn snapshot_limits_follow_the_signed_profile_on_each_route() {
+    use PersonClientType::{Cli, TuiGateway, Web};
+    let fixture = fixture();
+    for (client, minutes, allowed) in [
+        (Web, 60, true),
+        (Web, 61, false),
+        (Cli, 5, true),
+        (Cli, 6, false),
+        (TuiGateway, 5, true),
+        (TuiGateway, 6, false),
+    ] {
+        let mut bearer = claims(client);
+        bearer["authorization_snapshot_valid_until_ms"] = json!((NOW + minutes * 60) * 1000);
+        bearer["session_expires_at_ms"] = json!((NOW + 7200) * 1000);
+        let route = if client == TuiGateway {
+            bearer["target_machine_id"] = json!("019a3dce-2000-7000-8000-000000000004");
+            Cli
+        } else {
+            client
+        };
+        let verified = fixture
+            .verifier
+            .verify_person_link(&sign(&fixture.key, &bearer), expectation(&fixture, route))
+            .await;
+        if allowed {
+            let checked = verified.unwrap();
+            assert_eq!(checked.facts().client_type, client);
+            assert_eq!(checked.upgrade_expires_at_ms(), (NOW + 59) * 1000);
+        } else {
+            assert_eq!(verified.unwrap_err(), PersonRequestRefusal::ExpiryBounds);
+        }
+    }
+}
