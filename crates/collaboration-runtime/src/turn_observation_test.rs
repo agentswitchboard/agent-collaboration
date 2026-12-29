@@ -159,20 +159,26 @@ impl SessionEventHub for ChangingEpoch {
         _: message_board::SessionRef,
         _: std::path::PathBuf,
     ) -> collaboration_contracts::HubFuture<'_, collaboration_contracts::SkillViewAttachment> {
-        unreachable!()
+        Box::pin(std::future::ready(Err(
+            collaboration_contracts::SessionEventHubError::Unavailable,
+        )))
     }
     fn sessions(
         &self,
         _: message_board::SessionEndpointRef,
     ) -> collaboration_contracts::HubFuture<'_, Vec<collaboration_contracts::HubSessionSummary>>
     {
-        unreachable!()
+        Box::pin(std::future::ready(Err(
+            collaboration_contracts::SessionEventHubError::Unavailable,
+        )))
     }
     fn state(
         &self,
         _: message_board::SessionRef,
     ) -> collaboration_contracts::HubFuture<'_, SessionState> {
-        unreachable!()
+        Box::pin(std::future::ready(Err(
+            collaboration_contracts::SessionEventHubError::Unavailable,
+        )))
     }
 }
 

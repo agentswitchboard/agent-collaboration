@@ -197,7 +197,7 @@ async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_
                     request["params"]["config"]["permissions.router-workspace-write.extends"],
                     ":workspace"
                 );
-                let canonical_scratch = std::fs::canonicalize(expected_scratch)
+                let canonical_scratch = std::fs::canonicalize(&expected_scratch)
                     .unwrap_or_else(|error| panic!("canonical scratch: {error}"))
                     .to_string_lossy()
                     .into_owned();

@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) fn must_ok<TValue, TError: std::fmt::Display>(result: Result<TValue, TError>) -> TValue {
     match result {

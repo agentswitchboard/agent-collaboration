@@ -499,7 +499,7 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             json!({"access":"workspace-write","actual":"workspace-write","reason":"autoNotApplied"})
         );
         use crate::recording_scratch_scopes::ScratchScopeEvent::{Closed, Opened};
-        let scope = scratch;
+        let scope = scratch.clone();
         assert_eq!(
             scratch_scopes.events(),
             vec![Opened(scope.clone())],
