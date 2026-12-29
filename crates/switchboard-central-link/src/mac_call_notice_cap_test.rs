@@ -175,7 +175,11 @@ impl Lane {
         };
         let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
         let _ = self.table.try_poll_dropped();
-        self.table.begin_write().is_some()
+        let Some((id, _)) = self.table.begin_write() else {
+            return false;
+        };
+        self.table.write_flushed(&id);
+        true
     }
 }
 
@@ -227,6 +231,20 @@ fn eight_stalled_notices_leave_fifty_six_slots_for_endings_schedules_and_creates
     }
     assert_eq!(lane.table.open_call_count(), SHARED_CAP);
     assert_eq!(lane.table.open_notice_count(), NOTICE_CAP);
+    // Filling the history cannot free a live slot or reorder refusal checks.
+    for index in 1_000..6_001 {
+        assert_eq!(
+            lane.arrive(index, lane.notice()),
+            MacCallArrival::Refuse(LinkCallRefusal::CentralFault)
+        );
+    }
+    assert_eq!(lane.arrive(6_000, lane.notice()), MacCallArrival::Duplicate);
+    assert_eq!(lane.arrive(0, lane.notice()), MacCallArrival::Duplicate);
+    assert_eq!(lane.arrive(200, lane.ending()), MacCallArrival::Duplicate);
+    assert_eq!(
+        lane.arrive(6_001, notice_call(OTHER_MACHINE, ENROLLMENT)),
+        MacCallArrival::Refuse(LinkCallRefusal::WrongTarget)
+    );
     // Only now does the shared limit close the link.
     assert_eq!(
         lane.arrive(400, lane.schedule()),
@@ -361,7 +379,8 @@ struct Model {
     seen: BTreeSet<usize>,
     open_notices: usize,
     open_others: usize,
-    queued_notices: VecDeque<bool>,
+    queued_notices: VecDeque<(usize, bool)>,
+    completed: VecDeque<usize>,
 }
 
 impl Model {
@@ -369,8 +388,8 @@ impl Model {
         if self.seen.contains(&index) {
             return MacCallArrival::Duplicate;
         }
-        if self.seen.len() >= SEEN_BOUND {
-            return MacCallArrival::CloseConnection;
+        if self.seen.len() == SEEN_BOUND {
+            assert!(self.seen.remove(&self.completed.pop_front().unwrap()));
         }
         let refusal = if !arrival.is_announced() {
             Some(LinkCallRefusal::UnknownCall)
@@ -383,6 +402,7 @@ impl Model {
         };
         if let Some(refusal) = refusal {
             self.seen.insert(index);
+            self.completed.push_back(index);
             return MacCallArrival::Refuse(refusal);
         }
         if self.open_notices + self.open_others >= SHARED_CAP {
@@ -394,15 +414,19 @@ impl Model {
         } else {
             self.open_others += 1;
         }
-        self.queued_notices.push_back(arrival.is_notice());
+        self.queued_notices.push_back((index, arrival.is_notice()));
         MacCallArrival::HandedOver
     }
 
     fn settle(&mut self) -> bool {
-        match self.queued_notices.pop_front() {
-            Some(true) => self.open_notices -= 1,
-            Some(false) => self.open_others -= 1,
-            None => return false,
+        let Some((id, notice)) = self.queued_notices.pop_front() else {
+            return false;
+        };
+        self.completed.push_back(id);
+        if notice {
+            self.open_notices -= 1;
+        } else {
+            self.open_others -= 1;
         }
         true
     }
@@ -447,7 +471,7 @@ fn every_arrival_matches_the_admission_model_and_reaches_every_outcome() {
 
     // Assert: the campaign reached every outcome of the admission order, for all four kinds.
     assert!(reached.duplicate > 0, "{reached:?}");
-    assert!(reached.seen_bound_closed > 0, "{reached:?}");
+    assert!(reached.history_recycled > 0, "{reached:?}");
     assert!(reached.unannounced_refused > 0, "{reached:?}");
     assert!(reached.wrong_target_refused > 0, "{reached:?}");
     assert!(reached.notice_cap_refused > 0, "{reached:?}");
@@ -525,10 +549,7 @@ fn admission_history(case: &hegel::TestCase, reached: &mut Reached) {
                     let actual = lane.arrive(index, lane.create());
                     assert_eq!(actual, expected, "burst call {index}");
                     reached.record(Arrival::UnannouncedCreate, actual, model.seen.len());
-                    if actual == MacCallArrival::CloseConnection {
-                        assert_eq!(model.seen.len(), SEEN_BOUND);
-                        return;
-                    }
+                    assert_ne!(actual, MacCallArrival::CloseConnection);
                 }
             }
             7 => {
@@ -559,7 +580,7 @@ fn admission_history(case: &hegel::TestCase, reached: &mut Reached) {
 }
 
 #[test]
-fn the_four_thousand_ninety_seventh_correlation_closes_the_link_even_for_a_notice() {
+fn the_four_thousand_ninety_seventh_correlation_recycles_a_refusal_for_a_notice() {
     // Arrange: 4,096 distinct correlations seen, all refused.
     let mut lane = Lane::new(
         45,
@@ -575,10 +596,10 @@ fn the_four_thousand_ninety_seventh_correlation_closes_the_link_even_for_a_notic
         );
     }
 
-    // Act / Assert: a repeat is still a duplicate; anything new closes the link.
+    // Act / Assert: a repeat is still a duplicate; a fresh notice takes the oldest refusal’s slot.
     assert_eq!(lane.arrive(0, lane.notice()), MacCallArrival::Duplicate);
     assert_eq!(
         lane.arrive(SEEN_BOUND, lane.notice()),
-        MacCallArrival::CloseConnection
+        MacCallArrival::HandedOver
     );
 }

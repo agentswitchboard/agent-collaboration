@@ -216,7 +216,7 @@ fn duplicate_correlations_are_ignored_across_handed_over_written_refused_and_unk
 }
 
 #[test]
-fn open_limit_is_64_and_seen_limit_is_4096() {
+fn open_limit_is_64_and_settled_history_rolls_at_4096() {
     let (registered, machine, run) = registered_connection(5);
     let target = ending_target(&machine, &run);
     let intake = Arc::new(MacCallIntake::default());
@@ -250,7 +250,6 @@ fn open_limit_is_64_and_seen_limit_is_4096() {
         MacCallArrival::CloseConnection
     );
 
-    // 4,096 seen correlations succeed (including refusals); 4,097th closes before recording
     let mut seen_table = MacCallTable::default();
     for index in 0..MAX_SEEN_MAC_CALLS {
         assert_eq!(
@@ -263,10 +262,17 @@ fn open_limit_is_64_and_seen_limit_is_4096() {
         seen_table.admit_unknown_call(correlation(0)),
         MacCallArrival::Duplicate
     );
-    // 4,097th distinct correlation closes connection
     assert_eq!(
         seen_table.admit_unknown_call(correlation(MAX_SEEN_MAC_CALLS)),
-        MacCallArrival::CloseConnection
+        MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
+    );
+    assert_eq!(
+        seen_table.admit_unknown_call(correlation(1)),
+        MacCallArrival::Duplicate
+    );
+    assert_eq!(
+        seen_table.admit_unknown_call(correlation(0)),
+        MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
     );
 }
 
@@ -426,4 +432,72 @@ async fn close_permanently_wakes_parked_and_newly_enabled_next_call_waiters() {
         already_closed.as_mut().poll(&mut cx),
         Poll::Ready(None)
     ));
+}
+#[test]
+fn recycling_refusals_preserves_handed_over_and_writing_calls() {
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let total = case.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(9200)
+                .max_value(9400),
+        );
+        let (registered, machine, run) = registered_connection(11);
+        let intake = MacCallIntake::default();
+        intake.open(registered.admitted().connection.clone());
+        let mut table = MacCallTable::default();
+        for id in [0, 1] {
+            assert_eq!(
+                table.admit_call(
+                    correlation(id),
+                    registered.clone(),
+                    ending_call(ending_target(&machine, &run)),
+                    &handled_endings(),
+                    &machine,
+                    &intake
+                ),
+                MacCallArrival::HandedOver
+            );
+        }
+        intake
+            .try_next_call()
+            .unwrap()
+            .answer
+            .refuse(LinkCallRefusal::UnknownCall)
+            .unwrap();
+        assert!(!table.try_poll_dropped());
+        let (writing, _) = table.begin_write().unwrap();
+        for index in 2..total {
+            assert_eq!(
+                table.admit_unknown_call(correlation(index)),
+                MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
+            );
+        }
+        for id in [0, 1, total - 4094, total - 1] {
+            assert_eq!(
+                table.admit_unknown_call(correlation(id)),
+                MacCallArrival::Duplicate
+            );
+        }
+        assert_eq!(table.seen.len(), 4096);
+        assert_eq!(table.settled_order.len(), 4094);
+        assert_eq!(
+            table.admit_unknown_call(correlation(total - 4095)),
+            MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
+        );
+        table.write_flushed(&writing);
+        for index in total..total + 4095 {
+            assert_eq!(
+                table.admit_unknown_call(correlation(index)),
+                MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
+            );
+        }
+        assert_eq!(
+            table.admit_unknown_call(writing),
+            MacCallArrival::Refuse(LinkCallRefusal::UnknownCall)
+        );
+        drop(intake.try_next_call().unwrap());
+        assert!(table.try_poll_dropped());
+    })
+    .settings(hegel::Settings::new().test_cases(8).seed(Some(0x4096)))
+    .run();
 }

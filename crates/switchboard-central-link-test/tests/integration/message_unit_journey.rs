@@ -1,4 +1,5 @@
 mod binding_replacement;
+mod rotation_restart;
 
 use std::{
     future::ready, os::unix::fs::DirBuilderExt as _, path::Path, pin::pin, sync::Arc,

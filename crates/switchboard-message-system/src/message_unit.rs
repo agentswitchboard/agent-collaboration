@@ -101,7 +101,10 @@ impl OwnedLinkTask {
     ) -> Self {
         let abort = task.abort_handle();
         let joined = async move {
-            let _joined = task.await;
+            if let Err(error) = task.await {
+                let reason = if error.is_panic() { "panic" } else { "cancelled" };
+                tracing::error!(reason, task_id = %error.id(), "Message unit task exited abnormally");
+            }
             on_join();
         }
         .boxed()
@@ -124,16 +127,26 @@ pub(crate) struct MessageUnit {
     pub(crate) central_calls: CentralCallHandle,
 }
 
-type EnrollmentLinkDriver = LinkDriver<EnrollmentKey, EnrollmentLeaseSource>;
+pub(crate) type EnrollmentLinkDriver = LinkDriver<EnrollmentKey, EnrollmentLeaseSource>;
 
-pub(crate) struct UnitLinkInputs<Discovery, Refresh, RunDriver> {
+pub(crate) struct UnitLinkInputs<Discovery, Refresh, RunDriver, Store> {
     pub(crate) discovery: Discovery,
-    pub(crate) refresh_owner: RefreshOwner<MachineEnrollmentStore, Refresh>,
+    pub(crate) refresh_owner: RefreshOwner<Store, Refresh>,
     pub(crate) run_driver: RunDriver,
 }
 
 impl MessageUnit {
-    pub(crate) async fn build(inputs: UnitBuildInputs) -> Result<Self, MessageUnitBuildError> {
+    pub(crate) fn prepare_link(
+        inputs: &UnitBuildInputs,
+    ) -> Result<
+        UnitLinkInputs<
+            SignInClient,
+            impl RefreshSource + use<>,
+            impl Fn(EnrollmentLinkDriver) -> BoxFuture<'static, ()> + Clone + use<>,
+            MachineEnrollmentStore,
+        >,
+        MessageUnitBuildError,
+    > {
         let sign_in = SignInClient::new(
             inputs.context.deployment.origin().clone(),
             inputs.clock.clone(),
@@ -144,15 +157,11 @@ impl MessageUnit {
             inputs.context.machine_id.clone(),
             inputs.context.organization_id,
         );
-        Self::assemble(
-            inputs,
-            UnitLinkInputs {
-                discovery: sign_in,
-                refresh_owner,
-                run_driver: LinkDriver::run,
-            },
-        )
-        .await
+        Ok(UnitLinkInputs {
+            discovery: sign_in,
+            refresh_owner,
+            run_driver: |driver: EnrollmentLinkDriver| driver.run().boxed(),
+        })
     }
 
     pub(crate) async fn assemble<Run: Future<Output = ()> + Send + 'static>(
@@ -161,6 +170,7 @@ impl MessageUnit {
             impl DiscoverySource + 'static,
             impl RefreshSource + 'static,
             impl FnOnce(EnrollmentLinkDriver) -> Run,
+            impl switchboard_machine_enrollment::CredentialStore + 'static,
         >,
     ) -> Result<Self, MessageUnitBuildError> {
         let UnitBuildInputs {

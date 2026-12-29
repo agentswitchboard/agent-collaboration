@@ -76,11 +76,15 @@ where
                         reason,
                     },
                     MacCallArrival::HandedOver | MacCallArrival::CloseConnection => {
+                        tracing::warn!(reason = "unknown_call_intake", "Closing Central link");
                         SocketReceive::Close
                     }
                 }
             }
-            Err(_) => SocketReceive::Close,
+            Err(_) => {
+                tracing::warn!(reason = "frame_decode", "Closing Central link");
+                SocketReceive::Close
+            }
         }
     }
 
@@ -265,9 +269,13 @@ where
                 let event = match self.client.receive(attempt, other) {
                     Ok(event) => event,
                     Err(ClientError::WelcomeForAnotherMachine { actual, .. }) => {
+                        tracing::warn!(reason = "welcome_mismatch", "Closing Central link");
                         return self.refuse_welcome_for_another_machine(attempt, actual);
                     }
-                    Err(_) => return SocketReceive::Close,
+                    Err(error) => {
+                        tracing::warn!(%error,"Central link rejected incoming frame");
+                        return SocketReceive::Close;
+                    }
                 };
                 return self.receive_event(
                     attempt,
@@ -386,12 +394,15 @@ where
                             now: self.clock.monotonic_now(),
                         }
                     }
-                    TokenRenewalResult::Refused { reason } => LinkInput::RenewalRefused {
-                        attempt: attempt.clone(),
-                        correlation_id,
-                        reason,
-                        now: self.clock.monotonic_now(),
-                    },
+                    TokenRenewalResult::Refused { reason } => {
+                        tracing::warn!(?reason, "Central link renewal refused");
+                        LinkInput::RenewalRefused {
+                            attempt: attempt.clone(),
+                            correlation_id,
+                            reason,
+                            now: self.clock.monotonic_now(),
+                        }
+                    }
                 };
                 let _ = self.apply(event);
                 SocketReceive::Continue
@@ -432,7 +443,10 @@ where
                         correlation_id,
                         reason,
                     },
-                    MacCallArrival::CloseConnection => SocketReceive::Close,
+                    MacCallArrival::CloseConnection => {
+                        tracing::warn!(reason = "mac_call_intake", "Closing Central link");
+                        SocketReceive::Close
+                    }
                 }
             }
             ClientEvent::CentralCallReply { .. }

@@ -444,6 +444,19 @@ fn keep_warm_reply(
     operation_may_have_committed: bool,
 ) -> Result<KeepWarmResult, KeepWarmToolRefusal> {
     match outcome {
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+            Err(KeepWarmToolRefusal::WaitLineDeadline {})
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::LinkChanged =>
+        {
+            Err(KeepWarmToolRefusal::LinkChanged {})
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::RunRetired =>
+        {
+            Err(KeepWarmToolRefusal::RunRetired {})
+        }
         CentralWorkOutcome::Answered(reply) => Ok(reply.result),
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
             Err(KeepWarmToolRefusal::SessionProofRequired {})

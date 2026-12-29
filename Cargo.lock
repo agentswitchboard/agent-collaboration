@@ -6880,6 +6880,7 @@ dependencies = [
  "switchboard-central-link",
  "switchboard-machine-enrollment",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -6978,6 +6979,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "workspace-ids",
  "workspace-model",
 ]
@@ -7011,6 +7013,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "workspace-ids",

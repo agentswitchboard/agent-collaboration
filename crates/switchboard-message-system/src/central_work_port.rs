@@ -36,6 +36,7 @@ pub struct CentralWorkRefusal {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CentralWorkRefusalStatus {
+    LinkChanged,
     Starting,
     Connecting,
     Registering,
@@ -66,6 +67,7 @@ impl CentralWorkRefusal {
 
         match self.status {
             Status::Starting
+            | Status::LinkChanged
             | Status::Connecting
             | Status::Registering
             | Status::Restarting
@@ -82,6 +84,25 @@ impl CentralWorkRefusal {
         }
     }
 
+    fn from_gate(gate: CallAdmissionRefusal) -> Self {
+        use CentralWorkRefusalStatus as Status;
+        let status = match gate {
+            CallAdmissionRefusal::LinkMismatch => Status::LinkChanged,
+            CallAdmissionRefusal::RunRetiring => Status::RunRetired,
+            CallAdmissionRefusal::Unavailable => Status::Connecting,
+            CallAdmissionRefusal::EnrollmentEnded => {
+                return Self {
+                    status: Status::EnrollmentEnded,
+                    reason: MessageSystemReason::EnrollmentEndingPending,
+                };
+            }
+        };
+        Self {
+            status,
+            reason: MessageSystemReason::NoReason,
+        }
+    }
+
     fn project(context: &WorkCallContext, link: &LinkStatus, gate: CallAdmissionRefusal) -> Self {
         use CentralWorkRefusalStatus as Refusal;
         use MessageSystemStatus as Status;
@@ -94,6 +115,12 @@ impl CentralWorkRefusal {
                     MessageSystemReason::stored_ending,
                 ),
             };
+        }
+        if matches!(
+            gate,
+            CallAdmissionRefusal::LinkMismatch | CallAdmissionRefusal::RunRetiring
+        ) {
+            return Self::from_gate(gate);
         }
         let observation =
             MessageSystemObservation::project(&context.supervisor, link, context.stored_ending);
@@ -439,16 +466,7 @@ pub(crate) async fn call_on_own_lane<Rpc: MacWorkRpc>(
         CentralCallSubmission::Accepted(receipt) => settled::<Rpc>(receipt.resolve().await),
         CentralCallSubmission::NotReached(reason) => CentralWorkOutcome::NotReached(reason),
         CentralCallSubmission::RefusedByLink(gate) => {
-            CentralWorkOutcome::RefusedByLink(match gate {
-                CallAdmissionRefusal::Unavailable => CentralWorkRefusal {
-                    status: CentralWorkRefusalStatus::Connecting,
-                    reason: MessageSystemReason::NoReason,
-                },
-                CallAdmissionRefusal::EnrollmentEnded => CentralWorkRefusal {
-                    status: CentralWorkRefusalStatus::EnrollmentEnded,
-                    reason: MessageSystemReason::EnrollmentEndingPending,
-                },
-            })
+            CentralWorkOutcome::RefusedByLink(CentralWorkRefusal::from_gate(gate))
         }
     }
 }

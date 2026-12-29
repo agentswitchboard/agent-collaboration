@@ -41,6 +41,26 @@ fn connected_link() -> LinkStatus {
 }
 
 #[test]
+fn connected_observation_cannot_mask_a_superseded_or_retiring_gate() {
+    for (gate, status, next) in [
+        (
+            CallAdmissionRefusal::LinkMismatch,
+            Status::LinkChanged,
+            Move::Wait,
+        ),
+        (
+            CallAdmissionRefusal::RunRetiring,
+            Status::RunRetired,
+            Move::NoneForThisRun,
+        ),
+    ] {
+        let refusal = CentralWorkRefusal::project(&running_context(None), &connected_link(), gate);
+        assert_eq!(refusal.status, status);
+        assert_eq!(refusal.valid_move(), next);
+    }
+}
+
+#[test]
 fn withdrawn_gate_refuses_despite_connected_observation() {
     let context = running_context(None);
     let link = connected_link();

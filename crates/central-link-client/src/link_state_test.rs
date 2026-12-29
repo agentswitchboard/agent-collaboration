@@ -600,7 +600,7 @@ fn a_full_request_table_refuses_before_producing_a_frame_and_reuses_a_freed_slot
 
     assert_eq!(
         client.begin_request(caller(), payload()),
-        Err(ClientError::NeverReached)
+        Err(ClientError::PendingLimitReached)
     );
     assert!(matches!(
         client.receive(&attempt, reply(pending[0].clone())),

@@ -360,6 +360,9 @@ pub enum KeepWarmToolRefusal {
         operation_may_have_committed: bool,
     },
     CentralBusy {},
+    WaitLineDeadline {},
+    LinkChanged {},
+    RunRetired {},
     TransportUnavailable {},
     UnexpectedReply {},
     CentralRefused {

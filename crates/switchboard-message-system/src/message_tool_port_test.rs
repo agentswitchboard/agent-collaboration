@@ -7,6 +7,19 @@ use super::submit_refusal;
 fn an_unadmitted_sender_keeps_its_own_code_apart_from_central_unavailable() {
     // Arrange
     let cases = [
+        (SubmitRefusal::LinkBusy, MessageSubmitRefusal::LinkBusy),
+        (
+            SubmitRefusal::SendWindowElapsed,
+            MessageSubmitRefusal::SendWindowElapsed,
+        ),
+        (
+            SubmitRefusal::RunNotRegistered,
+            MessageSubmitRefusal::RunNotRegistered,
+        ),
+        (
+            SubmitRefusal::InvalidFrame,
+            MessageSubmitRefusal::InvalidRequest,
+        ),
         (
             SubmitRefusal::SessionNotAdmitted,
             MessageSubmitRefusal::SessionNotAdmitted,

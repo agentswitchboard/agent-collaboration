@@ -318,6 +318,19 @@ fn answered<Reply>(
     lost: LostAnswer,
 ) -> Result<Reply, WakeToolRefusal> {
     match outcome {
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+            Err(WakeToolRefusal::WaitLineDeadline)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::LinkChanged =>
+        {
+            Err(WakeToolRefusal::LinkChanged)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::RunRetired =>
+        {
+            Err(WakeToolRefusal::RunRetired)
+        }
         CentralWorkOutcome::Answered(reply) => Ok(reply),
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
             Err(WakeToolRefusal::InvalidCaller)

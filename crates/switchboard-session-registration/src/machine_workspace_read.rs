@@ -13,7 +13,9 @@ pub(crate) fn link_error(status: CentralWorkRefusalStatus) -> WorkspaceSelection
     match status {
         Status::NotEnrolled => WorkspaceSelectionError::NotEnrolled,
         Status::EnrollmentEnded => WorkspaceSelectionError::EnrollmentEnded,
-        Status::EnrollmentMismatch => WorkspaceSelectionError::EnrollmentMismatch,
+        Status::LinkChanged | Status::EnrollmentMismatch => {
+            WorkspaceSelectionError::EnrollmentMismatch
+        }
         Status::EnrollmentUnreadable => WorkspaceSelectionError::EnrollmentUnreadable,
         Status::Stopping | Status::Stopped | Status::RunRetired => {
             WorkspaceSelectionError::Stopping

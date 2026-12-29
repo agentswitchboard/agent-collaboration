@@ -460,7 +460,9 @@ pub(crate) fn classify_report(
             ReportDisposition::Settled
         }
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::CentralFault)
-        | CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => ReportDisposition::RetryNow,
+        | CentralWorkOutcome::NotReached(
+            CallNotReached::LaneFull | CallNotReached::WaitLineDeadline,
+        ) => ReportDisposition::RetryNow,
         CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::AuthorityLapsed { .. } | LinkCallRefusal::SessionProofNotAccepted,
         ) => ReportDisposition::Defer,

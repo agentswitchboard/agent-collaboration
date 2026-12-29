@@ -238,6 +238,11 @@ async fn run_uses_the_admitted_sessions_typed_call_and_preserves_central_outcome
         ),
         (
             list(),
+            CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline),
+            Err(WakeToolRefusal::WaitLineDeadline),
+        ),
+        (
+            list(),
             CentralWorkOutcome::AnswerLost(CallEnding::TransportLost),
             Err(WakeToolRefusal::AnswerLost(LostAnswer::Read {})),
         ),

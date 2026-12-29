@@ -116,6 +116,9 @@ async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_ful
         ("alpha", vec![written(&clock)]),
         ("bravo", vec![written(&clock)]),
     ]);
+    // Open the second sender before custody starts. Deliver its canary
+    // only after observing the first batch, without reopening the live store.
+    let mut canary_inbox = inbox(&database, &clock).await;
     let mut store = open_inbox(&database).await;
     let running = start(custody_over(&database, &clock, port.clone()).await);
 
@@ -132,7 +135,16 @@ async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_ful
     }
     assert_alpha_inbox(&mut store, &BATCH).await;
 
-    keep(&database, &clock, vec![direct_offer(CANARY, "bravo")]).await;
+    assert_eq!(
+        canary_inbox
+            .receive_offer(direct_offer(CANARY, "bravo"), clock.utc_now())
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+    drop(canary_inbox);
     clock.advance(MINUTE).unwrap();
     until_seen(&mut store, CANARY).await;
     let failures = stop(running).await;

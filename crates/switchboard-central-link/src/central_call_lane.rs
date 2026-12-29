@@ -36,6 +36,8 @@ const CALL_CAPACITY: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallAdmissionRefusal {
+    LinkMismatch,
+    RunRetiring,
     Unavailable,
     EnrollmentEnded,
 }
@@ -194,6 +196,11 @@ impl Calls {
                 connection: connection.clone(),
                 enrollment: enrollment.clone(),
             }),
+            CallGate::Open { connection, .. }
+                if self.close_requested.as_ref() == Some(connection) =>
+            {
+                Err(CallAdmissionRefusal::RunRetiring)
+            }
             CallGate::Open { .. } | CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
             CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
         }
@@ -211,13 +218,13 @@ impl Calls {
                 enrollment,
             } => {
                 if self.close_requested.as_ref() == Some(connection) {
-                    return Err(CallAdmissionRefusal::Unavailable);
+                    return Err(CallAdmissionRefusal::RunRetiring);
                 }
                 if expected_link.is_some_and(|expected| {
                     &expected.connection != connection
                         || enrollment.as_ref() != Some(&expected.enrollment)
                 }) {
-                    return Err(CallAdmissionRefusal::Unavailable);
+                    return Err(CallAdmissionRefusal::LinkMismatch);
                 }
                 Ok(connection.clone())
             }
@@ -225,9 +232,20 @@ impl Calls {
     }
 
     fn mutate_link<R>(&mut self, mutate: impl FnOnce(&mut Self) -> R) -> R {
+        // Requesting retirement withdraws admission immediately. Physical
+        // teardown of that same link must not wake a second time.
         let before = self.registered_work_link();
         let result = mutate(self);
-        if self.registered_work_link() != before {
+        let after = self.registered_work_link();
+        if after != before
+            && !matches!(
+                (&before, &after),
+                (
+                    Err(CallAdmissionRefusal::RunRetiring),
+                    Err(CallAdmissionRefusal::Unavailable)
+                )
+            )
+        {
             self.link_changed_tx
                 .send_modify(|seq| *seq = seq.saturating_add(1));
         }

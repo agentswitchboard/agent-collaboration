@@ -10,10 +10,10 @@ use router_clock::RuntimeClock;
 use state_machine_core::{EventTag as _, StateMachine as _, StateTag as _};
 use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id_with_clock};
-use switchboard_link_lease::LeaseWorkerExit;
+use switchboard_link_lease::{DiscoverySource, LeaseWorkerExit};
 use switchboard_machine_enrollment::{
-    CredentialStore as _, EnrollmentContext, EnrollmentEnd, EnrollmentKey, EnrollmentMetadata,
-    MachineId, SignInDeployment,
+    CredentialStore, EnrollmentContext, EnrollmentEnd, EnrollmentKey, EnrollmentMetadata,
+    MachineId, RefreshSource, SignInDeployment,
 };
 use switchboard_machine_enrollment_store::{EnrollmentWorkerExit, MachineEnrollmentStore};
 use switchboard_message_custody::recipient_sessions::RecipientSessionDirectory;
@@ -27,7 +27,10 @@ use crate::{
 use crate::{
     central_work_port::{CentralWorkPort, WorkCallContext, WorkLinkEnrollment},
     message_front::{ForwardingMessageFront, FrontPublication},
-    message_unit::{MessageUnit, MessageUnitBuildError, OwnedLinkTask, UnitBuildInputs},
+    message_unit::{
+        EnrollmentLinkDriver, MessageUnit, MessageUnitBuildError, OwnedLinkTask, UnitBuildInputs,
+        UnitLinkInputs,
+    },
     stop_part::stop_part,
 };
 
@@ -91,7 +94,11 @@ impl OpenedEnrollment {
     }
 }
 
-pub(crate) struct Interpreter {
+pub(crate) struct Interpreter<Discovery, Refresh, Driver, Store> {
+    link: Option<(
+        EnrollmentPair,
+        UnitLinkInputs<Discovery, Refresh, Driver, Store>,
+    )>,
     pub(crate) inputs: MessageInputs,
     pub(crate) front: FrontPublication,
     pub(crate) status: watch::Sender<MessageSystemObservation>,
@@ -108,7 +115,14 @@ pub(crate) struct Interpreter {
     stops: FuturesUnordered<BoxFuture<'static, ()>>,
 }
 
-impl Interpreter {
+impl<Discovery, Refresh, Driver, Store, Run> Interpreter<Discovery, Refresh, Driver, Store>
+where
+    Discovery: DiscoverySource + Clone + 'static,
+    Refresh: RefreshSource + 'static,
+    Store: CredentialStore + 'static,
+    Driver: Fn(EnrollmentLinkDriver) -> Run + Clone + Send + Sync + 'static,
+    Run: Future<Output = ()> + Send + 'static,
+{
     pub(crate) fn new(
         inputs: MessageInputs,
         front: FrontPublication,
@@ -128,6 +142,7 @@ impl Interpreter {
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
+            link: None,
             inputs,
             front,
             status,
@@ -149,11 +164,16 @@ impl Interpreter {
         (interpreter, central_calls)
     }
 
-    pub(crate) async fn run<Build: Future<Output = Result<MessageUnit, MessageUnitBuildError>>>(
+    pub(crate) async fn run(
         mut self,
         mut supervisor: Supervisor,
         mut effects: Vec<Effect>,
-        build: impl Fn(UnitBuildInputs) -> Build,
+        build: impl Fn(
+            &UnitBuildInputs,
+        ) -> Result<
+            UnitLinkInputs<Discovery, Refresh, Driver, Store>,
+            MessageUnitBuildError,
+        >,
     ) -> CloseReport {
         loop {
             for effect in effects {
@@ -194,6 +214,11 @@ impl Interpreter {
                     }
                 };
                 if let Some(event) = event {
+                    if matches!(event, Event::Close)
+                        && let Some((_, link)) = self.link.take()
+                    {
+                        link.refresh_owner.shutdown().await;
+                    }
                     let ending_read = match &event {
                         Event::MetadataObserved {
                             metadata: Metadata::Ended { key, why },
@@ -227,11 +252,53 @@ impl Interpreter {
         }
     }
 
-    async fn apply<Build: Future<Output = Result<MessageUnit, MessageUnitBuildError>>>(
+    async fn build_unit(
+        &mut self,
+        pair: EnrollmentPair,
+        inputs: UnitBuildInputs,
+        prepare: &impl Fn(
+            &UnitBuildInputs,
+        ) -> Result<
+            UnitLinkInputs<Discovery, Refresh, Driver, Store>,
+            MessageUnitBuildError,
+        >,
+    ) -> Result<MessageUnit, MessageUnitBuildError> {
+        // The opened store and machine are fixed for this interpreter's lifetime.
+        if self.link.as_ref().is_none_or(|(held, _)| *held != pair) {
+            if let Some((_, previous)) = self.link.take() {
+                previous.refresh_owner.shutdown().await;
+            }
+            let mut link = prepare(&inputs)?;
+            link.refresh_owner = link
+                .refresh_owner
+                .with_rotation_supervisor(tokio::runtime::Handle::current());
+            self.link = Some((pair, link));
+        }
+        let (_, link) = self
+            .link
+            .as_ref()
+            .ok_or(MessageUnitBuildError::SignInClient)?;
+        MessageUnit::assemble(
+            inputs,
+            UnitLinkInputs {
+                discovery: link.discovery.clone(),
+                refresh_owner: link.refresh_owner.clone(),
+                run_driver: link.run_driver.clone(),
+            },
+        )
+        .await
+    }
+
+    async fn apply(
         &mut self,
         effect: Effect,
         state: &State,
-        build: &impl Fn(UnitBuildInputs) -> Build,
+        build: &impl Fn(
+            &UnitBuildInputs,
+        ) -> Result<
+            UnitLinkInputs<Discovery, Refresh, Driver, Store>,
+            MessageUnitBuildError,
+        >,
     ) {
         match effect {
             Effect::ScheduleMetadataRead { read, after } => {
@@ -254,15 +321,29 @@ impl Interpreter {
                 self.unit = None;
                 self.link_publication.send_replace(LinkStatus::NotEnrolled);
                 let event = match self.unit_inputs(&pair, retired_enrollments) {
-                    Some(inputs) => match build(inputs).await {
+                    Some(inputs) => match self.build_unit(pair, inputs, build).await {
                         Ok(unit) => {
                             self.observe_unit_exits(generation, &unit);
                             self.unit = Some((generation, unit));
                             Event::BuildFinished { generation }
                         }
-                        Err(_) => Event::BuildFailed { generation },
+                        Err(error) => {
+                            tracing::error!(
+                                generation = generation.0.get(),
+                                ?error,
+                                "Message unit build failed"
+                            );
+                            Event::BuildFailed { generation }
+                        }
                     },
-                    None => Event::BuildFailed { generation },
+                    None => {
+                        tracing::error!(
+                            generation = generation.0.get(),
+                            reason = "missing_inputs",
+                            "Message unit build failed"
+                        );
+                        Event::BuildFailed { generation }
+                    }
                 };
                 let _ = self.events.send(event);
             }
@@ -309,16 +390,34 @@ impl Interpreter {
                 };
                 let _ = self.front.send_replace(door);
             }
-            Effect::ReportFault(fault) => {
-                let class = match fault {
-                    Fault::DifferentPair { .. } => "different_enrollment_pair",
-                    Fault::BuildFailed { .. } => "build_failed",
-                    Fault::PieceExited { .. } => "piece_exited",
-                    Fault::EnrollmentStoreExited => "enrollment_store_exited",
-                    Fault::StopTimedOut { .. } => "stop_timed_out",
-                };
-                tracing::warn!(class, "Mac message system supervisor fault");
-            }
+            Effect::ReportFault(fault) => match fault {
+                Fault::DifferentPair { pinned, observed } => tracing::warn!(
+                    class = "different_enrollment_pair",
+                    ?pinned,
+                    ?observed,
+                    "Mac message system supervisor fault"
+                ),
+                Fault::BuildFailed { generation } => tracing::warn!(
+                    class = "build_failed",
+                    generation = generation.0.get(),
+                    "Mac message system supervisor fault"
+                ),
+                Fault::PieceExited { generation, piece } => tracing::warn!(
+                    class = "piece_exited",
+                    generation = generation.0.get(),
+                    ?piece,
+                    "Mac message system supervisor fault"
+                ),
+                Fault::EnrollmentStoreExited => tracing::warn!(
+                    class = "enrollment_store_exited",
+                    "Mac message system supervisor fault"
+                ),
+                Fault::StopTimedOut { target } => tracing::warn!(
+                    class = "stop_timed_out",
+                    ?target,
+                    "Mac message system supervisor fault"
+                ),
+            },
             Effect::ReleaseInputs => self.queue.close(),
         }
     }
@@ -481,7 +580,9 @@ impl Interpreter {
     fn observe_store_exit(&self, store: MachineEnrollmentStore) {
         self.exits.push(
             async move {
-                match store.worker_exit().await {
+                let exit = store.worker_exit().await;
+                tracing::info!(?exit, "Enrollment store worker exited");
+                match exit {
                     Ok(EnrollmentWorkerExit::Requested) => None,
                     Ok(EnrollmentWorkerExit::Autonomous) | Err(_) => {
                         Some(Event::EnrollmentStoreExited)
@@ -513,7 +614,12 @@ impl Interpreter {
             async move {
                 match lease.worker_exit().await {
                     LeaseWorkerExit::Stopped => None,
-                    LeaseWorkerExit::Failed(_) | LeaseWorkerExit::Unconfirmed => {
+                    exit @ (LeaseWorkerExit::Failed(_) | LeaseWorkerExit::Unconfirmed) => {
+                        tracing::error!(
+                            generation = generation.0.get(),
+                            ?exit,
+                            "Message unit lease worker failed"
+                        );
                         Some(Event::PieceExited {
                             generation,
                             piece: UnitPiece::LeaseAdapter,
