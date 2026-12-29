@@ -268,6 +268,7 @@ mod tests {
     static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     struct IsolatedFixtureRoot {
+        _directory: tempfile::TempDir,
         path: PathBuf,
         capability: String,
     }
@@ -276,23 +277,18 @@ mod tests {
         fn create() -> Self {
             let sequence = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let capability = format!("unit-fixture-{}-{sequence}", std::process::id());
-            let path = std::env::temp_dir().join(format!(
-                "codex-router-quota-reset-harness-unit-{}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir(&path).expect("create isolated fixture root");
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().to_owned();
             fs::write(
                 path.join(FIXTURE_ROOT_MARKER_NAME),
                 format!("{FIXTURE_ROOT_MARKER_PREFIX}{capability}\n"),
             )
             .expect("write isolated fixture marker");
-            Self { path, capability }
-        }
-    }
-
-    impl Drop for IsolatedFixtureRoot {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            Self {
+                path,
+                capability,
+                _directory: directory,
+            }
         }
     }
 
@@ -380,11 +376,8 @@ mod tests {
 
     #[tokio::test]
     async fn home_default_debug_and_ordinary_roots_are_rejected_before_factory_construction() {
-        let ordinary_root = std::env::temp_dir().join(format!(
-            "codex-router-ordinary-root-{}",
-            FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&ordinary_root).expect("create ordinary root");
+        let directory = tempfile::tempdir().unwrap();
+        let ordinary_root = directory.path().to_owned();
         let mut rejected_roots = vec![ordinary_root.clone()];
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             rejected_roots.push(home.clone());
@@ -410,7 +403,6 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(constructions.load(Ordering::SeqCst), 0);
         }
-        fs::remove_dir_all(ordinary_root).expect("remove ordinary root");
     }
 
     #[test]

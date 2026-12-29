@@ -976,6 +976,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "sqlx-core",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1383,6 +1384,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "switchboard-outbound-tls",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
@@ -3132,6 +3134,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "sqlx-core",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
@@ -3475,6 +3478,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "sqlx-core",
+ "tempfile",
  "tokio",
  "uuid",
  "workspace-ids",
@@ -6887,6 +6891,7 @@ name = "switchboard-local-peer-auth"
 version = "0.1.281"
 dependencies = [
  "libc",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
@@ -8549,6 +8554,7 @@ version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
  "central-engine-model",
+ "fastrand",
  "fleet-approvals",
  "serde",
  "serde_json",

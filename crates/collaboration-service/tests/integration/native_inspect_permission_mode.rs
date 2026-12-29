@@ -18,7 +18,7 @@ use collaboration_runtime::{
 use collaboration_service::ApplicationFixture;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, os::unix::fs::DirBuilderExt, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -72,12 +72,8 @@ fn session(id: &str) -> SessionRef {
 #[tokio::test]
 async fn codex_show_returns_the_create_time_permission_report() {
     // Arrange: a real operation store, recorder and native control entry.
-    let root = std::env::temp_dir().join(format!("native-inspect-mode-{}", std::process::id()));
-    let _stale = std::fs::remove_dir_all(&root);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .expect("directory");
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path().to_owned();
     let backend_path = root.join("backend.sock");
     let backend_listener = tokio::net::UnixListener::bind(&backend_path).expect("backend");
     let generation: CodexGeneration =
@@ -209,5 +205,4 @@ async fn codex_show_returns_the_create_time_permission_report() {
     native.await.expect("native fake");
     drop(client);
     served.stop().await.expect("stop");
-    let _removed = std::fs::remove_dir_all(&root);
 }

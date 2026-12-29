@@ -3,10 +3,7 @@ use crate::own_programs::PinnedTestProgram;
 use std::{
     io::{Read, Write},
     os::fd::AsFd,
-    os::unix::{
-        fs::DirBuilderExt,
-        net::{UnixListener, UnixStream},
-    },
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -46,23 +43,19 @@ int main(int argc, char **argv) {
 
 const ALT_SOURCE: &str = r#"int main(void) { return 7; }"#;
 
-struct FixtureDir(PathBuf);
-impl Drop for FixtureDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+struct FixtureDir {
+    path: PathBuf,
+    _directory: tempfile::TempDir,
 }
-
-fn fixture_dir(tag: &str) -> FixtureDir {
-    let root = std::env::temp_dir().join(format!("kernel-peer-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
+fn fixture_dir(_tag: &str) -> FixtureDir {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path().to_owned();
     std::fs::write(root.join("peer.c"), PEER_SOURCE).unwrap();
     std::fs::write(root.join("alt.c"), ALT_SOURCE).unwrap();
-    FixtureDir(root)
+    FixtureDir {
+        path: root,
+        _directory: directory,
+    }
 }
 
 fn developer_id() -> String {
@@ -184,7 +177,7 @@ impl RunningPeer {
 #[test]
 fn kernel_peer_check_accepts_running_signed_program_after_remove_or_replace() {
     let dir = fixture_dir("replace");
-    let socket = dir.0.join("s");
+    let socket = dir.path.join("s");
     let listener = UnixListener::bind(&socket).unwrap();
     let policy = OwnProgramPolicy::release();
 
@@ -204,10 +197,10 @@ fn kernel_peer_check_accepts_running_signed_program_after_remove_or_replace() {
     .enumerate()
     {
         for connect_before in [true, false] {
-            let case_dir = dir.0.join(format!("c{idx}-{connect_before}"));
+            let case_dir = dir.path.join(format!("c{idx}-{connect_before}"));
             std::fs::create_dir_all(&case_dir).unwrap();
             let bin = case_dir.join("router");
-            compile_binary(&dir.0, "peer.c", &bin);
+            compile_binary(&dir.path, "peer.c", &bin);
             sign_developer_id(&bin, OwnProgram::Router.release_identifier(), true, None);
             let disk_hash =
                 crate::verify_executable_on_disk(&bin, &OwnProgram::Router.release_policy(None))
@@ -227,7 +220,7 @@ fn kernel_peer_check_accepts_running_signed_program_after_remove_or_replace() {
                 Mutation::Removed => std::fs::remove_file(&bin).unwrap(),
                 Mutation::ReplacedSigned => {
                     let repl = case_dir.join("repl-signed");
-                    compile_binary(&dir.0, "alt.c", &repl);
+                    compile_binary(&dir.path, "alt.c", &repl);
                     sign_developer_id(&repl, OwnProgram::Router.release_identifier(), true, None);
                     std::fs::rename(&repl, &bin).unwrap();
                 }
@@ -254,7 +247,7 @@ fn kernel_peer_check_accepts_running_signed_program_after_remove_or_replace() {
 #[test]
 fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_peers() {
     let dir = fixture_dir("reject");
-    let socket = dir.0.join("s");
+    let socket = dir.path.join("s");
     let listener = UnixListener::bind(&socket).unwrap();
     let policy = OwnProgramPolicy::release();
 
@@ -280,8 +273,8 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
     let _ = nc.wait();
 
     // 2. Signed with one of our identifiers, but not in the allowed set.
-    let cli = dir.0.join("cli");
-    compile_binary(&dir.0, "peer.c", &cli);
+    let cli = dir.path.join("cli");
+    compile_binary(&dir.path, "peer.c", &cli);
     sign_developer_id(
         &cli,
         OwnProgram::Collaboration.release_identifier(),
@@ -296,8 +289,8 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
     proc.finish();
 
     // 3. Developer ID signed under a test identifier is refused by release policy.
-    let other_id = dir.0.join("other-id");
-    compile_binary(&dir.0, "peer.c", &other_id);
+    let other_id = dir.path.join("other-id");
+    compile_binary(&dir.path, "peer.c", &other_id);
     sign_developer_id(&other_id, "dev.shravansunder.test.other-peer", true, None);
     let mut proc = RunningPeer::spawn(&other_id, &socket);
     let err = proc
@@ -307,8 +300,8 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
     proc.finish();
 
     // 4. Developer ID signed without hardened runtime.
-    let unhardened = dir.0.join("unhardened");
-    compile_binary(&dir.0, "peer.c", &unhardened);
+    let unhardened = dir.path.join("unhardened");
+    compile_binary(&dir.path, "peer.c", &unhardened);
     sign_developer_id(
         &unhardened,
         OwnProgram::Router.release_identifier(),
@@ -323,7 +316,7 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
     proc.finish();
 
     // 5. Developer ID signed with empty {} entitlements is accepted.
-    let empty_plist = dir.0.join("empty.plist");
+    let empty_plist = dir.path.join("empty.plist");
     std::fs::write(
         &empty_plist,
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -332,8 +325,8 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
 "#,
     )
     .unwrap();
-    let empty_ent = dir.0.join("empty-ent");
-    compile_binary(&dir.0, "peer.c", &empty_ent);
+    let empty_ent = dir.path.join("empty-ent");
+    compile_binary(&dir.path, "peer.c", &empty_ent);
     sign_developer_id(
         &empty_ent,
         OwnProgram::Gateway.release_identifier(),
@@ -348,7 +341,7 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
     proc.finish();
 
     // 6. Developer ID signed with a non-empty entitlement is refused.
-    let jit_plist = dir.0.join("jit.plist");
+    let jit_plist = dir.path.join("jit.plist");
     std::fs::write(
         &jit_plist,
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -357,8 +350,8 @@ fn kernel_peer_check_rejects_system_wrong_identifier_unhardened_and_entitled_pee
 "#,
     )
     .unwrap();
-    let entitled = dir.0.join("entitled");
-    compile_binary(&dir.0, "peer.c", &entitled);
+    let entitled = dir.path.join("entitled");
+    compile_binary(&dir.path, "peer.c", &entitled);
     sign_developer_id(
         &entitled,
         OwnProgram::Gateway.release_identifier(),

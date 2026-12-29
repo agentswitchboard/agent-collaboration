@@ -1,45 +1,28 @@
 #[cfg(test)]
 use crate::quota::quota_status_command::await_reset_session_task;
 use std::ffi::OsString;
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::quota::quota_command_dispatch::run_quota_command_with_reset_session_factory;
 
-static ASYNC_REFRESH_ROOT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 struct IsolatedAsyncRefreshRoot {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl IsolatedAsyncRefreshRoot {
     fn new() -> Self {
-        let sequence = ASYNC_REFRESH_ROOT_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-async-refresh-{}-{sequence}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path).expect("remove stale async refresh fixture root");
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
         }
-        fs::create_dir_all(&path).expect("create isolated async refresh fixture root");
-        Self { path }
     }
 
     fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for IsolatedAsyncRefreshRoot {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            fs::remove_dir_all(&self.path).expect("remove isolated async refresh fixture root");
-        }
     }
 }
 

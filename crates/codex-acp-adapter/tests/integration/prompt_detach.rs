@@ -12,7 +12,6 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io,
-    os::unix::fs::PermissionsExt,
     pin::Pin,
     sync::{Arc, Mutex},
 };
@@ -32,9 +31,6 @@ use native_permission_echo::applied_router_sandbox;
 
 mod attached_error;
 mod pending_approval;
-
-const TEST_SCRATCH: &str =
-    "/tmp/router-acp-tests/scratch/session-00000000-0000-4000-8000-000000000099";
 
 #[derive(Default)]
 struct TestBindingHolder {
@@ -138,9 +134,9 @@ async fn reply_native(
 
 #[tokio::test]
 async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_idle() {
-    std::fs::create_dir_all(TEST_SCRATCH).unwrap();
-    std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = std::env::temp_dir().join(format!("prompt-detach-{}.sock", std::process::id()));
+    let (_scratch_root, scratch) = crate::private_scratch();
+    let socket_root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let (turn_started_tx, turn_started_rx) = oneshot::channel();
     let (publish_update_tx, publish_update_rx) = oneshot::channel();
@@ -283,7 +279,7 @@ async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_id
         .get("result")
         .is_some()
     );
-    let created = call(&mut read, &mut write, "new", "session/new", json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}})).await;
+    let created = call(&mut read, &mut write, "new", "session/new", json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}})).await;
     assert_eq!(created["result"]["sessionId"], "thread-a");
     write.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":"prompt","method":"session/prompt","params":{"sessionId":"thread-a","prompt":[{"type":"text","text":"work"}],"_meta":{"codexRouter":{"effort":"medium"}}}})).as_bytes()).await.unwrap();
     turn_started_rx.await.unwrap();
@@ -350,8 +346,6 @@ async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_id
 
 #[tokio::test]
 async fn native_callback_after_prompt_command_eof_fails_alone_and_finishes_actor() {
-    std::fs::create_dir_all(TEST_SCRATCH).unwrap();
-    std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let (turn_started_tx, turn_started_rx) = oneshot::channel();
     let (callback_tx, callback_rx) = oneshot::channel();

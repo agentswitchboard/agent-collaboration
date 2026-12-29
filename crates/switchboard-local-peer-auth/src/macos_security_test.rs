@@ -78,11 +78,7 @@ fn signed_runner_and_live_guest_have_runtime_hard_and_kill() {
 // uses an ephemeral key directly, without importing it into a login keychain.
 mod untrusted_signer {
     use super::super::*;
-    use std::{
-        os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
-        path::Path,
-        process::Command,
-    };
+    use std::{os::unix::ffi::OsStrExt, path::Path, process::Command};
 
     // Apple libclosure Block_layout with one borrowed SecKeyRef capture.
     #[repr(C)]
@@ -330,19 +326,9 @@ extendedKeyUsage=codeSigning
     }
     #[test]
     fn matching_oids_and_team_without_apple_anchor_are_rejected() {
-        struct FixtureDir(std::path::PathBuf);
-        impl Drop for FixtureDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let root = std::env::temp_dir().join(format!("peer-anchor-{}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        let dir = FixtureDir(root);
-        let path = dir.0.join("fixture");
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_owned();
+        let path = root.join("fixture");
         std::fs::copy("/usr/bin/true", &path).unwrap();
         let rule = PeerPolicy {
             identifier: "dev.shravansunder.test.untrusted",
@@ -353,7 +339,7 @@ extendedKeyUsage=codeSigning
             require_hardened_runtime: true,
             allowed_entitlements: &[],
         };
-        sign_fixture(&dir.0, &path, rule.identifier);
+        sign_fixture(&root, &path, rule.identifier);
         let predicates = format!(
             r#"=identifier "{}" and certificate leaf[subject.OU] = "{}" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"#,
             rule.identifier, rule.team_id

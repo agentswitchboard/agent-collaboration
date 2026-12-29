@@ -1,6 +1,6 @@
 use collaboration_runtime::connect_native_relay;
 use futures_util::{SinkExt, StreamExt};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -8,11 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn upgrades_both_transports_without_inserting_native_requests() {
-    let root = std::path::PathBuf::from(format!("/tmp/native-upgrade-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|e| panic!("directory: {e}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let path = root.join("backend.sock");
     let backend = UnixListener::bind(&path).unwrap_or_else(|e| panic!("bind: {e}"));
     let (caller, frontend) = UnixStream::pair().unwrap_or_else(|e| panic!("pair: {e}"));
@@ -78,7 +76,6 @@ async fn upgrades_both_transports_without_inserting_native_requests() {
         .await
         .unwrap_or_else(|e| panic!("backend join: {e}"));
     std::fs::remove_file(path).unwrap_or_else(|e| panic!("socket cleanup: {e}"));
-    std::fs::remove_dir(root).unwrap_or_else(|e| panic!("directory cleanup: {e}"));
 }
 
 /// Foundation proof for source-side attachment: an upgraded connection belongs to

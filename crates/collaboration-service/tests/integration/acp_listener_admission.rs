@@ -13,11 +13,7 @@ use native_permission_echo::applied_router_sandbox;
 use session_event_model::{
     SessionEvent, SessionItem, SessionItemKind, SessionState, ToolCallStatus,
 };
-use std::{
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    sync::Arc,
-    time::Duration,
-};
+use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
@@ -27,11 +23,9 @@ use acp_provider_backend::ScriptedProviderBackend;
 #[tokio::test]
 async fn acp_listener_reports_unavailable_codex_without_closing_the_connection() {
     // Arrange: real private listener with no accepting backend generation.
-    let root = std::path::PathBuf::from(format!("/tmp/acp-admission-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let path = root.join("codex-acp.sock");
     let provider = Arc::new(ScriptedProviderBackend::new().unwrap());
     let gate = NativeGenerationGate::default();
@@ -579,5 +573,4 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
     std::fs::remove_file(backend_path).unwrap();
     std::fs::remove_dir(scratch).unwrap();
     std::fs::remove_dir(root.join("scratch")).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }

@@ -1,14 +1,9 @@
 use codex_router_host::{CollaborationRuntime, CollaborationRuntimeInputs};
-use std::os::unix::fs::DirBuilderExt;
 
 #[tokio::test]
 async fn collaboration_runtime_binds_a_fixed_mcp_port_once() {
-    let root = std::env::temp_dir().join(format!("mcp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|error| panic!("directory: {error}"));
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path().to_owned();
     let reservation = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .unwrap_or_else(|error| panic!("reserve mcp port: {error}"));
     let mcp_bind = reservation
@@ -34,5 +29,4 @@ async fn collaboration_runtime_binds_a_fixed_mcp_port_once() {
         .shutdown()
         .await
         .unwrap_or_else(|error| panic!("shutdown: {error}"));
-    let _ = std::fs::remove_dir_all(&root);
 }

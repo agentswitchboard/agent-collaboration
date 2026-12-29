@@ -47,13 +47,9 @@ mod tests {
         }
     }
 
-    async fn catalog_home(fixture_name: &str, rows: &[ThreadRow]) -> PathBuf {
-        let home = std::env::temp_dir().join(format!(
-            "collaboration-client-{fixture_name}-{}",
-            std::process::id()
-        ));
-        let _ignored = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+    async fn catalog_home(_fixture_name: &str, rows: &[ThreadRow]) -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().to_owned();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(home.join("state_5.sqlite"))
             .create_if_missing(true);
@@ -95,7 +91,7 @@ mod tests {
             .unwrap();
         }
         pool.close().await;
-        home
+        (directory, home)
     }
 
     async fn matching_ids(home: &Path, query: &StoredThreadQuery) -> Vec<String> {
@@ -188,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn repo_scope_sql_bounds_the_scan_without_dropping_a_canonical_match() {
         // Arrange
-        let home = catalog_home("repo-scope-truth-table", SCOPE_ROWS).await;
+        let (_directory, home) = catalog_home("repo-scope-truth-table", SCOPE_ROWS).await;
 
         for (case, identity) in [
             ("identity with origin", identity_with_origin()),
@@ -222,14 +218,12 @@ mod tests {
             "a row that carries an origin may only match through a live worktree root"
         );
         assert!(without_origin.contains(&"origin-inside-live-root".to_owned()));
-
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
     async fn a_case_only_origin_difference_passes_the_sql_and_is_rejected_by_the_predicate() {
         // Arrange: the one row whose verdict the two layers cannot agree on in SQL alone.
-        let home = catalog_home("repo-scope-case-only-origin", SCOPE_ROWS).await;
+        let (_directory, home) = catalog_home("repo-scope-case-only-origin", SCOPE_ROWS).await;
         let identity = identity_with_origin();
 
         // Act
@@ -245,8 +239,6 @@ mod tests {
             !canonical.contains(&"case-only-origin".to_owned()),
             "the canonical predicate rejects an origin that differs by path case"
         );
-
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     const LISTING_ROWS: &[ThreadRow] = &[
@@ -315,7 +307,7 @@ mod tests {
     #[tokio::test]
     async fn source_and_query_filters_run_in_sql_and_keep_pagination_gap_free() {
         // Arrange
-        let home = catalog_home("listing-filters", LISTING_ROWS).await;
+        let (_directory, home) = catalog_home("listing-filters", LISTING_ROWS).await;
 
         // Act / Assert: the query matches name and title, case-insensitively.
         assert_eq!(
@@ -374,14 +366,12 @@ mod tests {
         }
         catalog.close().await;
         assert_eq!(paged, ["named-match", "titled-match", "subagent-match"]);
-
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
     async fn reasoning_effort_reads_back_as_null_when_the_stored_column_is_null() {
         // Arrange
-        let home = catalog_home("reasoning-effort-column", LISTING_ROWS).await;
+        let (_directory, home) = catalog_home("reasoning-effort-column", LISTING_ROWS).await;
         let catalog = StoredThreadCatalog::open(&home).await.unwrap();
 
         // Act
@@ -410,7 +400,5 @@ mod tests {
                 ("no-match".to_owned(), None),
             ]
         );
-
-        std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -2,8 +2,6 @@ use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_router_host::AppServerLaunchPlan;
@@ -24,8 +22,6 @@ use codex_router_host::UpdateDeadlines;
 use codex_router_test_support::router_health::PersistentRouterHealthFixture;
 
 use super::operator_client::send_operator_request;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn assert_explicit_restart_receipt(
     receipt_path: &Path,
@@ -674,25 +670,17 @@ pub(super) fn check(condition: bool, message: &str) -> Result<(), Box<dyn std::e
 }
 
 pub(super) struct TestDirectory {
-    path: PathBuf,
+    path: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    pub(super) fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crhu-{name}-{}-{counter}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+    pub(super) fn new(_name: &str) -> std::io::Result<Self> {
+        Ok(Self {
+            path: tempfile::tempdir_in("/tmp")?,
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _cleanup_result = std::fs::remove_dir_all(&self.path);
+        self.path.path()
     }
 }

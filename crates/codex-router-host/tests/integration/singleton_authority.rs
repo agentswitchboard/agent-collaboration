@@ -5,8 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use codex_router_host::HostCoordinationPaths;
 use codex_router_host::HostInstance;
@@ -14,8 +12,6 @@ use codex_router_host::InstanceAcquireError;
 use codex_router_host::ProcessGroupChild;
 use codex_router_host::inherited_lock_environment;
 use codex_router_host::inherited_lock_marker;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn inherited_lock_marker_names_the_stable_handoff_protocol() {
@@ -491,25 +487,17 @@ where
 }
 
 struct TestDirectory {
-    path: PathBuf,
+    path: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crho-{name}-{}-{counter}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+    fn new(_name: &str) -> std::io::Result<Self> {
+        Ok(Self {
+            path: tempfile::tempdir_in("/tmp")?,
+        })
     }
 
     fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _cleanup_result = std::fs::remove_dir_all(&self.path);
+        self.path.path()
     }
 }

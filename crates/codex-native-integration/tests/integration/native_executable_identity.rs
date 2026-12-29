@@ -9,8 +9,6 @@ use codex_native_integration::executable_identity;
 use codex_native_integration::managed_executable_version;
 use codex_native_integration::{RecordedExecutableIdentity, RecordedExecutableIdentityError};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 #[tokio::test]
 async fn captured_identity_reconstructs_after_file_removal_without_observation()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -202,26 +200,19 @@ async fn managed_version_and_updater_use_the_same_resolved_executable() {
 
 struct TestDirectory {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-executable-{name}-{}-{counter}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+    fn new(_name: &str) -> std::io::Result<Self> {
+        let directory = tempfile::tempdir()?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        })
     }
 
     fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _cleanup_result = std::fs::remove_dir_all(&self.path);
     }
 }

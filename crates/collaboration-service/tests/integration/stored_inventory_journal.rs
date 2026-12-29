@@ -11,10 +11,7 @@ mod tests {
     use collaboration_runtime::NativeGenerationGate;
     use collaboration_service::ApplicationFixture;
     use serde_json::json;
-    use std::{
-        os::unix::fs::{DirBuilderExt, PermissionsExt},
-        path::PathBuf,
-    };
+    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
     #[tokio::test]
     async fn stored_inventory_keeps_a_short_title_distinct_from_a_display_name() {
@@ -103,11 +100,8 @@ mod tests {
     #[tokio::test]
     async fn paged_stored_discovery_preserves_catalogue_and_frame_budget() {
         // Arrange: real read-only native catalogue without a native socket.
-        let root = PathBuf::from(format!("/tmp/stored-catalogue-{}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let root = directory.path().to_owned();
         let home = root.join("native-home");
         std::fs::create_dir(&home).unwrap();
         let database = home.join("state_5.sqlite");
@@ -192,7 +186,7 @@ mod tests {
         let unchanged_catalog = std::fs::read(&database).unwrap();
         std::fs::remove_file(database).unwrap();
         std::fs::remove_dir(home).unwrap();
-        std::fs::remove_dir(root).unwrap();
+
         // Assert: the catalogue rows retain their order and content across the page boundary.
         assert_eq!(
             String::from(first.sessions.first().unwrap().target.session_id.clone()),
@@ -305,12 +299,8 @@ mod tests {
     #[tokio::test]
     async fn stored_listing_applies_repo_scope_source_and_query_and_omits_unknown_effort() {
         // Arrange: a live checkout, its work fork under a different origin, and a subagent.
-        let root = PathBuf::from(format!("/tmp/stored-scoped-{}", std::process::id()));
-        let _ignored = std::fs::remove_dir_all(&root);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let root = directory.path().to_owned();
         let home = root.join("native-home");
         std::fs::create_dir(&home).unwrap();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -413,7 +403,6 @@ mod tests {
 
         std::fs::remove_file(home.join("state_5.sqlite")).unwrap();
         std::fs::remove_dir(home).unwrap();
-        std::fs::remove_dir(root).unwrap();
 
         // Assert: the work fork never enters a repository-scoped listing.
         let interactive_ids = session_ids(&interactive);

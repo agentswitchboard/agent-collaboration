@@ -2,8 +2,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_router_core::router_compatibility::RouterCompatibility;
@@ -34,8 +32,6 @@ use crate::host_replacement_cleanup;
 use host_replacement_cleanup::finish_fixture_proof;
 use host_replacement_cleanup::reap_fixture_host;
 use host_replacement_cleanup::terminate_logged_fixture_processes;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn pinned_router_policy()
 -> Result<switchboard_local_peer_auth::OwnProgramPolicy, Box<dyn std::error::Error>> {
@@ -538,25 +534,17 @@ fn check(condition: bool, message: &str) -> Result<(), Box<dyn std::error::Error
 }
 
 struct TestDirectory {
-    path: PathBuf,
+    path: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crhr-{name}-{}-{counter}", std::process::id(),));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+    fn new(_name: &str) -> std::io::Result<Self> {
+        Ok(Self {
+            path: tempfile::tempdir_in("/tmp")?,
+        })
     }
 
     fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _cleanup_result = std::fs::remove_dir_all(&self.path);
+        self.path.path()
     }
 }

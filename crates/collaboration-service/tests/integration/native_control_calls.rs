@@ -8,7 +8,7 @@ use collaboration_runtime::NativeGenerationGate;
 use crate::served_api;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, os::unix::fs::DirBuilderExt, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A fixed instant well in the past, so a computed idle time can only be positive.
@@ -17,11 +17,9 @@ const BUSY_THREAD_UPDATED_AT_SECONDS: i64 = 1_700_000_000;
 #[tokio::test]
 async fn sdk_inspection_and_exact_interrupt_use_native_backend_with_generation_guards() {
     // Arrange: an isolated API and backend socket plus explicitly fixture-only schemas.
-    let root = std::env::temp_dir().join(format!("native-control-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|error| panic!("directory: {error}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let backend_path = root.join("backend.sock");
     let listener = tokio::net::UnixListener::bind(&backend_path)
         .unwrap_or_else(|error| panic!("backend: {error}"));
@@ -347,7 +345,7 @@ async fn sdk_inspection_and_exact_interrupt_use_native_backend_with_generation_g
         .await
         .unwrap_or_else(|error| panic!("second serve: {error}"));
     std::fs::remove_file(backend_path).unwrap_or_else(|error| panic!("socket cleanup: {error}"));
-    std::fs::remove_dir(root).unwrap_or_else(|error| panic!("directory cleanup: {error}"));
+
     // Assert.
     assert_eq!(inspection.target, target);
     assert_eq!(inspection.generation, generation);
@@ -374,12 +372,9 @@ async fn sdk_inspection_and_exact_interrupt_use_native_backend_with_generation_g
 
 #[tokio::test]
 async fn inspect_control_response_preserves_native_fake_rejection_message() {
-    let root =
-        std::env::temp_dir().join(format!("native-inspect-rejection-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|error| panic!("directory: {error}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let backend_path = root.join("backend.sock");
     let backend_listener = tokio::net::UnixListener::bind(&backend_path)
         .unwrap_or_else(|error| panic!("backend: {error}"));
@@ -520,5 +515,4 @@ async fn inspect_control_response_preserves_native_fake_rejection_message() {
         .await
         .unwrap_or_else(|error| panic!("serve: {error}"));
     std::fs::remove_file(backend_path).unwrap_or_else(|error| panic!("socket cleanup: {error}"));
-    std::fs::remove_dir(root).unwrap_or_else(|error| panic!("directory cleanup: {error}"));
 }

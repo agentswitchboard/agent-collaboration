@@ -1,16 +1,13 @@
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_runtime::OwnerOnlySocket;
 use collaboration_service::ApplicationFixture;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 async fn owned_listener_is_private_and_shutdown_removes_only_its_socket() {
-    let directory =
-        std::path::PathBuf::from(format!("/tmp/control-listener-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap_or_else(|e| panic!("directory: {e}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let directory = private_root.path().to_owned();
     let socket = directory.join("control.sock");
     let identity = ApplicationFixture::new(
         "00000000-0000-4000-8000-000000000001",
@@ -45,18 +42,14 @@ async fn owned_listener_is_private_and_shutdown_removes_only_its_socket() {
         .await
         .unwrap_or_else(|e| panic!("service: {e}"));
     assert!(!socket.exists());
-    std::fs::remove_dir(directory).unwrap_or_else(|e| panic!("cleanup: {e}"));
 }
 
 #[tokio::test]
 async fn dropping_old_listener_preserves_replacement_at_same_path() {
     // Arrange
-    let directory =
-        std::path::PathBuf::from(format!("/tmp/control-replacement-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap_or_else(|error| panic!("directory: {error}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let directory = private_root.path().to_owned();
     let socket = directory.join("control.sock");
     let original = OwnerOnlySocket::bind(&socket).unwrap_or_else(|error| panic!("bind: {error}"));
     // Act: replace only this test-owned socket path while the original handle remains alive.
@@ -69,5 +62,4 @@ async fn dropping_old_listener_preserves_replacement_at_same_path() {
     assert!(tokio::net::UnixStream::connect(&socket).await.is_ok());
     drop(replacement);
     std::fs::remove_file(&socket).unwrap_or_else(|error| panic!("cleanup socket: {error}"));
-    std::fs::remove_dir(directory).unwrap_or_else(|error| panic!("cleanup directory: {error}"));
 }

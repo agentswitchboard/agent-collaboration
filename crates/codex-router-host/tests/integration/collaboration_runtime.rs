@@ -1,7 +1,7 @@
 use codex_router_host::{CollaborationRuntime, CollaborationRuntimeInputs};
 use collaboration_client::CollaborationClient;
 use collaboration_protocol::{EndpointAvailability, ObservationTimestamp};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 /// Returns the UUID version of an id the Host minted.
 #[expect(clippy::panic, reason = "An id that is not a UUID fails the test.")]
@@ -144,11 +144,9 @@ async fn post_bind_manifest_failure_releases_mcp_port() {
 
 #[tokio::test]
 async fn host_composes_discovery_and_retires_only_owned_communication_sockets() {
-    let root = std::path::PathBuf::from(format!("/tmp/host-collaboration-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|e| panic!("directory: {e}"));
+    let private_root =
+        tempfile::tempdir_in("/tmp").unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let executable = root.join("schema-generator");
     let mut definitions = serde_json::Map::new();
     for name in [
@@ -430,7 +428,6 @@ async fn host_composes_discovery_and_retires_only_owned_communication_sockets() 
     assert!(!root.join("session-log.sqlite-wal").exists());
     std::fs::remove_file(root.join(switchboard_session_events::SESSION_LOG_FILE_NAME))
         .unwrap_or_else(|error| panic!("session log cleanup: {error}"));
-    std::fs::remove_dir(root).unwrap_or_else(|e| panic!("directory cleanup: {e}"));
 }
 
 #[expect(

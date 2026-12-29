@@ -66,7 +66,7 @@ pub(super) fn proxy_shutdown_drains_claimed_refresh_or_preserves_unresolved_clai
         ("completed", Duration::from_secs(2), true),
         ("bounded", Duration::from_millis(100), false),
     ] {
-        let (router, account_id, database_path, _secrets) =
+        let (router, account_id, database_path, _secrets, _directory) =
             proxy_refresh_fixture(case, drain_limit);
         let (entered_sender, entered_receiver) = mpsc::channel();
         let (release_sender, release_receiver) = mpsc::channel();
@@ -206,7 +206,7 @@ impl SecretStore for HeldProxySecretWriteStore {
 
 #[test]
 pub(super) fn proxy_shutdown_waits_for_blocking_successor_write_before_returning() {
-    let (router, account_id, database_path, file_secrets) =
+    let (router, account_id, database_path, file_secrets, _directory) =
         proxy_refresh_fixture("held-successor-write", Duration::from_secs(2));
     let (entered_sender, entered_receiver) = mpsc::channel();
     let (release_sender, release_receiver) = mpsc::channel();

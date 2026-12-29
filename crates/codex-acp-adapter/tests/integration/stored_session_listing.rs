@@ -5,15 +5,9 @@ use sqlx::{Connection, Executor, sqlite::SqliteConnectOptions};
 #[tokio::test]
 async fn catalog_pages_preserve_scope_and_long_directory_without_writing_history() {
     // Arrange: an owned database fixture, never the user's Codex history.
-    let root = std::env::temp_dir().join(format!(
-        "acp-stored-catalog-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
+
     let database = root.join("state_5.sqlite");
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -76,5 +70,4 @@ async fn catalog_pages_preserve_scope_and_long_directory_without_writing_history
     );
     assert_eq!(std::fs::read(&database).unwrap(), original);
     std::fs::remove_file(database).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }
