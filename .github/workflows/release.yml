@@ -36,6 +36,7 @@ env:
 jobs:
   release:
     name: Apple Silicon release
+    environment: production
     permissions:
       contents: write
     runs-on: macos-15
