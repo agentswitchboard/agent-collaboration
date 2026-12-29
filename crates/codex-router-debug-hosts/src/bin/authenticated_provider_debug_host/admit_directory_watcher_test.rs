@@ -58,7 +58,7 @@ async fn admit_directory_approves_leaves_pending_and_records_errors() -> crate::
     host_context::prepare_directory(&options)?;
     std::fs::DirBuilder::new().mode(0o700).create(&admit_dir)?;
     let central = LocalCentral::start(&options.run, Arc::clone(&clock)).await?;
-    let (binding, _) = launch_provider(&options)?;
+    let (binding, _) = launch_provider(&options).await?;
     let (runtime, _context) = Box::pin(start_runtime(
         &options,
         &central,

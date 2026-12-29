@@ -106,6 +106,27 @@ async fn managed_create_leaves_the_cli_without_a_bearer_on_the_real_collaboratio
             .count(),
         0
     );
+    let live = run_as_session(
+        service.path(),
+        "ANTIGRAVITY_CONVERSATION_ID",
+        ["endpoints", "list"],
+    )
+    .await;
+    assert!(live.status.success(), "the served Router must be reachable");
+
+    // Approval commands preserve the Router's caller refusal, whereas the
+    // message command below also reports a dead socket as transportUnavailable.
+    let approvals = run_as_session(
+        service.path(),
+        "ANTIGRAVITY_CONVERSATION_ID",
+        ["approval", "list"],
+    )
+    .await;
+    assert_eq!(approvals.status.code(), Some(3));
+    let refused: Value = serde_json::from_slice(&approvals.stdout).unwrap();
+    assert_eq!(refused["kind"], "refused");
+    assert_eq!(refused["value"]["kind"], "authenticationRequired");
+
     let bearerless = run_as_session(
         service.path(),
         "ANTIGRAVITY_CONVERSATION_ID",

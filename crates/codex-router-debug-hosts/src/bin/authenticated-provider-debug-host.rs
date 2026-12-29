@@ -32,7 +32,8 @@ fn main() -> HostResult<()> {
         .build()?
         .block_on(Box::pin(serve(options)))
 }
-fn launch_provider(
+
+async fn launch_provider(
     options: &LaunchOptions,
 ) -> HostResult<(Vec<ExternalProviderStartup>, Option<Child>)> {
     let mut providers = Vec::new();
@@ -48,12 +49,25 @@ fn launch_provider(
         providers.push(ExternalProviderStartup::Launch(binding));
     }
     if let Some(command) = &options.antigravity {
-        providers.push(ExternalProviderStartup::Launch(
-            ExternalProviderLaunchBinding::antigravity(
-                command.executable.clone(),
-                command.arguments.clone(),
-            )?,
-        ));
+        let mut binding = ExternalProviderLaunchBinding::antigravity(
+            command.executable.clone(),
+            command.arguments.clone(),
+        )?;
+        let root = options.run.join("antigravity-root");
+        match options.mode {
+            LaunchMode::Fresh => {
+                let account = uuid::uuid!("019f0000-0000-7000-8000-00000000a901");
+                binding
+                    .register_fixture_profile(&root, account)
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+            }
+            LaunchMode::Resume => {
+                binding.antigravity_root = Some(root);
+                binding.fixture_principal = Some("fixture".into());
+            }
+        }
+        providers.push(ExternalProviderStartup::Launch(binding));
     }
     if let Some(command) = &options.cursor {
         providers.push(ExternalProviderStartup::Launch(
@@ -109,23 +123,55 @@ fn launch_proxy(
         .spawn()?;
     Ok(child)
 }
+/// Codex can publish a symlink to a socket in its own private directory.
+/// Only the rendezvous name inside the locked run directory belongs to this Host.
+async fn clear_stale_codex_socket(
+    socket: &std::path::Path,
+    clock: &dyn RuntimeClock,
+) -> HostResult<()> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let entry = match socket.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let owner = rustix::process::geteuid().as_raw();
+    let endpoint = socket.metadata()?;
+    if entry.uid() != owner || endpoint.uid() != owner || !endpoint.file_type().is_socket() {
+        return Err("expected an owned Codex socket".into());
+    }
+    match router_clock::timeout(
+        clock,
+        Duration::from_millis(250),
+        tokio::net::UnixStream::connect(socket),
+    )
+    .await?
+    {
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => return Err("Codex socket is still live".into()),
+    }
+    let current = socket.symlink_metadata()?;
+    if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {
+        return Err("Codex socket changed during the probe".into());
+    }
+    std::fs::remove_file(socket)?;
+    Ok(())
+}
+
 async fn start_codex(
     options: &LaunchOptions,
     clock: &dyn RuntimeClock,
     child: &mut Option<Child>,
 ) -> HostResult<Option<Arc<codex_native_integration::NativeSchemaExport>>> {
-    use std::os::unix::fs::FileTypeExt;
     let Some(executable) = &options.codex_executable else {
         return Ok(None);
     };
     let socket = options.run.join("codex-native.sock");
-    if options.mode == LaunchMode::Resume && socket.try_exists()? {
-        if !socket.symlink_metadata()?.file_type().is_socket()
-            || tokio::net::UnixStream::connect(&socket).await.is_ok()
-        {
-            return Err("expected a stale Codex socket".into());
-        }
-        std::fs::remove_file(&socket)?;
+    if options.mode == LaunchMode::Resume {
+        clear_stale_codex_socket(&socket, clock).await?;
     }
     let identity = codex_native_integration::executable_identity(executable).await?;
     let output = options
@@ -163,6 +209,15 @@ async fn start_codex(
     };
     router_clock::timeout(clock, Duration::from_secs(15), ready).await??;
     Ok(Some(Arc::new(export)))
+}
+
+fn backend_observation_time(
+    clock: &dyn RuntimeClock,
+) -> HostResult<collaboration_protocol::ObservationTimestamp> {
+    Ok(clock
+        .utc_now()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        .try_into()?)
 }
 
 async fn start_runtime(
@@ -217,7 +272,7 @@ async fn start_runtime(
         if let Some(export) = export {
             runtime
                 .backend_ready(
-                    clock.utc_now().to_rfc3339().try_into()?,
+                    backend_observation_time(clock.as_ref())?,
                     Some(codex_router_host::BackendSchemaEvidence {
                         running_executable: export.executable(),
                         export: &export,
@@ -271,18 +326,25 @@ async fn serve(options: LaunchOptions) -> HostResult<()> {
     let mut proxy = None;
     let mut codex = None;
     let result: HostResult<()> = async {
-        let export=start_codex(&options,clock.as_ref(),&mut codex).await?;
-let (binding, child) = launch_provider(&options)?;
+        let export = start_codex(&options, clock.as_ref(), &mut codex).await?;
+        let (binding, child) = launch_provider(&options).await?;
         proxy = child;
-        let (mut runtime, context) =
-            Box::pin(start_runtime(&options, &central, clock, binding, export, previous)).await?;
+        let (mut runtime, context) = Box::pin(start_runtime(
+            &options, &central, clock, binding, export, previous,
+        ))
+        .await?;
         let stopped: HostResult<()> = async {
             context.publish()?;
             tokio::select! {
                 result = tokio::signal::ctrl_c() => result?,
                 _signal = terminate.recv() => {},
                 _failure = runtime.listener_failure() => {},
-status=async {match &mut codex{Some(child)=>child.wait().await,None=>std::future::pending().await}}=>return Err(format!("Codex exited: {:?}",status?).into()),
+                status = async {
+                    match &mut codex {
+                        Some(child) => child.wait().await,
+                        None => std::future::pending().await,
+                    }
+                } => return Err(format!("Codex exited: {:?}", status?).into()),
                 status = async {
                     match &mut proxy {
                         Some(child) => child.wait().await,

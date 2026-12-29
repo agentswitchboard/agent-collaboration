@@ -147,6 +147,13 @@ pub(super) fn prepare_directory(options: &LaunchOptions) -> HostResult<()> {
             private_directory(&path)?;
         }
     }
+    if options.antigravity.is_some() {
+        let root = options.run.join("antigravity-root");
+        if options.mode == LaunchMode::Fresh {
+            fs::DirBuilder::new().mode(0o700).create(&root)?;
+        }
+        private_directory(&root)?;
+    }
     if let Some(admit_directory) = &options.admit_directory {
         let relative = admit_directory
             .strip_prefix(&options.run)

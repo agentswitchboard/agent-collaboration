@@ -1,8 +1,200 @@
 use super::*;
 use crate::{launch_options::ProviderCommand, launch_provider, start_runtime};
 use central_storage::SqlValue;
+use clap::Parser as _;
 use collaboration_protocol::ServiceManifest;
+use collaboration_protocol::{EndpointAvailability, EndpointInventory};
 use serde_json::Value;
+
+#[test]
+fn codex_readiness_uses_the_native_utc_timestamp_format() {
+    let clock = router_clock::ManualClock::new("2030-03-17T17:48:55.123456Z".parse().unwrap());
+    let observed = crate::backend_observation_time(&clock).unwrap();
+    assert_eq!(String::from(observed), "2030-03-17T17:48:55.123Z");
+}
+
+#[tokio::test]
+async fn resume_removes_only_the_stale_codex_rendezvous() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    let clock = router_clock::ManualClock::new(Default::default());
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = directory.path().join("socket");
+    let link = directory.path().join("rendezvous");
+    let listener = UnixListener::bind(&socket).unwrap();
+    symlink(&socket, &link).unwrap();
+    assert!(
+        crate::clear_stale_codex_socket(&link, &clock)
+            .await
+            .is_err()
+    );
+    assert!(link.is_symlink());
+    drop(listener);
+    crate::clear_stale_codex_socket(&link, &clock)
+        .await
+        .unwrap();
+    assert!(!link.is_symlink());
+    assert!(socket.try_exists().unwrap());
+    crate::clear_stale_codex_socket(&socket, &clock)
+        .await
+        .unwrap();
+    assert!(!socket.try_exists().unwrap());
+    std::fs::write(&link, b"keep").unwrap();
+    assert!(
+        crate::clear_stale_codex_socket(&link, &clock)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&link).unwrap(), b"keep");
+}
+
+#[test]
+fn isolated_codex_home_stays_private_and_retains_local_state_on_resume() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let home = directory.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/auth.json"), b"outside fixture").unwrap();
+    let mut options = crate::Arguments::try_parse_from([
+        "host",
+        "--run-directory",
+        home.to_str().unwrap(),
+        "--codex-executable",
+        std::env::current_exe().unwrap().to_str().unwrap(),
+    ])
+    .unwrap()
+    .validate(&home, None)
+    .unwrap();
+    options.run.push("run");
+    host_context::prepare_directory(&options).unwrap();
+    let isolated = options.run.join("codex-home");
+    assert_eq!(
+        isolated.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let local = isolated.join("auth.json");
+    assert!(!local.try_exists().unwrap());
+    std::fs::write(&local, b"fixture").unwrap();
+    options.mode = LaunchMode::Resume;
+    host_context::prepare_directory(&options).unwrap();
+    assert_eq!(std::fs::read(local).unwrap(), b"fixture");
+    assert_eq!(
+        isolated.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    std::fs::set_permissions(&isolated, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(host_context::prepare_directory(&options).is_err());
+}
+
+async fn check_provider_startup(
+    options: &LaunchOptions,
+    clock: Arc<dyn RuntimeClock>,
+) -> HostResult<()> {
+    host_context::prepare_directory(options)?;
+    let previous = match options.mode {
+        LaunchMode::Fresh => None,
+        LaunchMode::Resume => Some(host_context::read_enrollment(options)?),
+    };
+    let central = LocalCentral::start(&options.run, clock.clone()).await?;
+    let (mut providers, proxy) = launch_provider(options).await?;
+    if proxy.is_some() {
+        return Err("direct Claude launch started a proxy".into());
+    }
+    for provider in &mut providers {
+        if let crate::ExternalProviderStartup::Launch(binding) = provider
+            && binding.provider == collaboration_protocol::ProviderKind::ClaudeCode
+        {
+            // Resolve the fixture's global CLI without relying on an installed Claude.
+            let command = options.claude.as_ref().ok_or("missing fixture command")?;
+            if options.mode == LaunchMode::Fresh {
+                std::os::unix::fs::symlink(&command.executable, options.run.join("claude"))?;
+            }
+            binding
+                .launch
+                .environment
+                .push(("PATH".into(), options.run.display().to_string()));
+        }
+    }
+    let (runtime, context) = Box::pin(start_runtime(
+        options, &central, clock, providers, None, previous,
+    ))
+    .await?;
+    let observed: HostResult<EndpointInventory> = async {
+        context.publish()?;
+        let manifest = serde_json::from_reader(std::fs::File::open(
+            options.run.join("agent-communication/service.json"),
+        )?)?;
+        let reply = call(&manifest, None, false, "endpoints_list", json!({})).await?;
+        Ok(serde_json::from_value(reply)?)
+    }
+    .await;
+    runtime.shutdown().await?;
+    central.close().await?;
+    let inventory = observed?;
+    for id in ["antigravity-local", "claude-local"] {
+        let description = inventory
+            .endpoints
+            .iter()
+            .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == id)
+            .ok_or_else(|| format!("missing endpoint {id}"))?;
+        if !matches!(
+            description.availability,
+            EndpointAvailability::Available { .. }
+        ) {
+            return Err(format!("{id} startup failed: {:?}", description.availability).into());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_claude_and_enrolled_antigravity_are_available_across_restart() -> HostResult<()> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider()?;
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let home = directory.path().canonicalize()?;
+    let node = node_test_fixture::node_executable()?;
+    let mut options = crate::Arguments::try_parse_from([
+        "host",
+        "--run-directory",
+        home.to_str().ok_or("fixture path")?,
+        "--antigravity-acp-executable",
+        node.to_str().ok_or("node path")?,
+        "--antigravity-acp-arguments",
+        &node_test_fixture::fixture_program("antigravity-acp-agent.ts")
+            .display()
+            .to_string(),
+        "--antigravity-acp-arguments",
+        "reactive",
+        "--antigravity-acp-arguments",
+        &home.join("antigravity.json").display().to_string(),
+        "--antigravity-acp-arguments",
+        "http-mcp",
+        "--claude-acp-executable",
+        node.to_str().ok_or("node path")?,
+        "--claude-acp-arguments",
+        &node_test_fixture::fixture_program("permission-mode-agent.ts")
+            .display()
+            .to_string(),
+        "--claude-acp-arguments",
+        &home.join("claude.json").display().to_string(),
+        "--claude-acp-arguments",
+        "claude",
+        "--claude-acp-arguments",
+        "no-directories",
+    ])?
+    .validate(&home, None)?;
+    options.run.push("run");
+    let clock: Arc<dyn RuntimeClock> = Arc::new(router_clock::ManualClock::new(
+        "2030-03-17T17:48:55Z".parse()?,
+    ));
+    Box::pin(check_provider_startup(&options, clock.clone())).await?;
+    let enrollment = host_context::read_enrollment(&options)?;
+    options.mode = LaunchMode::Resume;
+    Box::pin(check_provider_startup(&options, clock)).await?;
+    if host_context::read_enrollment(&options)? != enrollment {
+        return Err("restart changed enrollment".into());
+    }
+    Ok(())
+}
 
 async fn call(
     manifest: &ServiceManifest,
@@ -69,7 +261,7 @@ async fn run_lifetime(
         LaunchMode::Resume => Some(host_context::read_enrollment(options)?),
     };
     let central = LocalCentral::start(&options.run, clock.clone()).await?;
-    let (binding, _) = launch_provider(options)?;
+    let (binding, _) = launch_provider(options).await?;
     let (runtime, context) = Box::pin(start_runtime(
         options, &central, clock, binding, None, previous,
     ))
