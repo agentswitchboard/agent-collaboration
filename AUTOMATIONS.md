@@ -55,7 +55,15 @@ from the two waves. They skip shard selection, artifact uploads and consumers.
 Only a 🦁 Lead may approve an entry in
 [`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
 Record the exact crate and test, reason, issue, approver and UTC window
-of at most 14 days. Invalid or expired entries fail every non-docs plan.
+of at most 14 days. In `cause`, describe the suspected root cause in 10–300
+characters or write `cause unknown, being looked at`. Future start dates,
+expired entries and invalid records fail every non-docs plan.
+
+Core safety and invariant tests must stay blocking. The
+[validator](verification/tooling/validate-flake-quarantine.ts) rejects protected
+crates and test name segments covering message delivery, interruption,
+approvals, authentication, security, custody, storage upgrades and recovery.
+
 Shard selection and blocking partitions exclude these tests. Shard 1 runs
 the watch step when present and reports failures as warnings.
 [CODEOWNERS](.github/CODEOWNERS) requests review for CI controls. Required

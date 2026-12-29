@@ -1222,7 +1222,7 @@ jobs:
         env:
           QUARANTINE_INCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_include_filter }}
         run: |
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed"
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed or matched no tests"
       - name: Test isolated default Router port cutover
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
