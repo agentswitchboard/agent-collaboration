@@ -12,9 +12,10 @@ Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must l
 references that `REVIEW.md` routes to, at the policy revision (the destination branch's commit
 before the change's own commits; see [Where the rules are read from](REVIEW.md#where-the-rules-are-read-from)).
 
-- [VERIFICATION.md](VERIFICATION.md): the mandatory checks for each changed path, with
-  their recipes in [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md). Read
-  by the Verifier before observing a change and the Builder before handing one over.
+- [VERIFICATION.md](VERIFICATION.md): the preview first and the mandatory checks for each
+  changed path, with their recipes in
+  [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md). Read by the Verifier
+  before observing a change and the Builder before handing one over.
 - [REVIEW.md](REVIEW.md): the merge bar, the automated `R001`–`R004` rulebook, the
   blocking invariants, and the changed-path routing to
   [review-codex-router](.agents/skills/review-codex-router/SKILL.md) and

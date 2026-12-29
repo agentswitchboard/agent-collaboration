@@ -189,6 +189,7 @@ Do not report these unless the change breaks their stated condition:
 - The change does not do what it is for, or breaks something that a person or agent uses.
 - Breaks an adopted design obligation, owner decision, core blocking invariant, confirmed `R001`–`R004` rule, or manual blocking rule (`SQLITE-COST-01`, `CENTRAL-SEC-01`, `CLI-AUTH-01`).
 - Weakens a test so it cannot fail for the wrong behavior, or omits a required proof check. Only the owner waives a run with the real programs.
+- A change a person or an agent uses has no preview run on its final commit, or a needed step in it failed or did not run.
 - Leaks any secret, credential URI, private machine name, account/database ID, or local path in diff, commit messages, or PR body.
 
 **Non-blocking.** Record it; does not block merge:

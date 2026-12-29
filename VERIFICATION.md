@@ -8,6 +8,10 @@ change, as defined in [REVIEW.md](REVIEW.md#where-the-rules-are-read-from).
 Use `git show <merge-base>:<path>` and record the resolved SHA. Evaluate
 proposed rule changes separately. Run the checks on the candidate.
 
+## The preview first
+
+Every change to the Router, the app or the website that a person or an agent uses: run `node verification/preview/preview.ts run` on the exact commit before anything longer and before staging. It starts Central, two Macs, the website and the app and uses real agents ([how to run it](verification/preview/REVIEWER.md)). A needed step that failed or did not run means the change goes back; it is not a gap to report. The preview does not replace staging.
+
 ## Which features to check
 
 Find what your change can affect, and run those [feature checks](.agents/skills/verify-codex-router/SKILL.md#features) with real agent programs against a build of your commit. Take every row that fits. A change that no person or agent can notice needs none; say so in the receipt.
