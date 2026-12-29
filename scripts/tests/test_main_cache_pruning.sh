@@ -78,6 +78,18 @@ jq -n '
     and any(.[]; .family == "mbx-wasm-target" and .keepKey == null and .delete == [])
     and any(.[]; .family == "mbx-wasm-source-times" and .keepKey == null and .delete == [])' > /dev/null
 
+# The trimmed test generation retires both earlier targets and their source times.
+jq -n '
+  ["v1-test", "v2-test", "v3-test"]
+  | map("linux-x64-mbx-" + . + "-target-rust-111111111111-deps-aaaaaaaaaaaaaaaa")
+  | map(., . + "-source-times")
+  | to_entries | map({id: (.key + 1), key: .value, ref: "refs/heads/main",
+      createdAt: (if .value | contains("-v3-") then "2026-10-27T01:00:01Z" else "2026-10-26T01:00:00Z" end)})
+' | bash "$prune_script" --plan "$writers_started_at" |
+  jq -e 'length == 2 and all(.[]; .keepKey | contains("-v3-test-"))
+    and any(.[]; .family == "mbx-test-target" and ([.delete[].id] | sort) == [1,3])
+    and any(.[]; .family == "mbx-test-source-times" and ([.delete[].id] | sort) == [2,4])' > /dev/null
+
 # Distinct prior targets give no basis for choosing one on a cache hit.
 jq '. + [.[-1] | .id = 11 | .key |= sub("111111111111"; "222222222222")]' "$fixture_root/migration.json" |
   bash "$prune_script" --plan 2026-10-28T01:00:00Z |
