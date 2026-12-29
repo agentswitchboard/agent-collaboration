@@ -168,8 +168,6 @@ Build from clean isolated worktrees pinned to the exact verified `origin/main` S
 
 Every production Cloudflare candidate **MUST** pass a full staging cutover on the isolated staging account first.
 
-Before staging starts, the candidate must have passed the [preview](VERIFICATION.md#the-preview-first) on the same commit.
-
 ### 3.1 Account & Declaration Guard
 
 Assert `accountCount === 1` on the staging account. Diff the applied Wrangler declarations against the previous known-good staging baseline so only intentional fields (`main`, additive DO classes/flags) change. Apply [§1.5](#15-code-derived-required-secrets-and-release-receipt) before deployment.
