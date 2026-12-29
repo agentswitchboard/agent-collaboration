@@ -51,7 +51,8 @@ async fn pinned_codex_tui_renders_a_provider_reply_and_completed_turn()
             codex_native_integration::CodexHomeProjectTrust::new(codex_home.clone()),
         )),
     );
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
     let mut tui = Command::new("script")
@@ -202,7 +203,8 @@ async fn pinned_codex_tui_boots_and_starts_a_provider_thread()
             codex_native_integration::CodexHomeProjectTrust::new(codex_home.clone()),
         )),
     );
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
     let mut tui = Command::new("script")
@@ -277,7 +279,8 @@ async fn pinned_codex_tui_shows_untrusted_project_and_refuses_persistence()
             codex_native_integration::CodexHomeProjectTrust::new(codex_home.clone()),
         )),
     );
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
     let mut tui = Command::new("script")

@@ -26,7 +26,7 @@ async fn permission_discovery_refuses_without_effects_and_keeps_connection_usabl
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context).await?;
+        serve_test_app_server_connection(stream, context).await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
     let stream = UnixStream::connect(&socket_path).await?;
@@ -119,7 +119,7 @@ async fn hooks_discovery_refuses_without_effects_and_keeps_the_connection_usable
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context).await?;
+        serve_test_app_server_connection(stream, context).await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
     let stream = UnixStream::connect(&socket_path).await?;

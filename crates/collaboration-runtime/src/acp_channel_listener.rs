@@ -3,16 +3,19 @@ use crate::NativeGenerationGate;
 use crate::ProviderAcpSessionRoute;
 use crate::private_socket_listener::PrivateSocketListener;
 use codex_acp_adapter::{
-    AcpConnectionInputs, AcpSchemaCatalog, AcpSessionRoute, AcpStoredSessions,
-    CodexAdmissionSource, lazy_codex_session_route, serve_acp_router_connection_until,
+    AcpConnectionInputs, AcpFirstRequestGate, AcpSchemaCatalog, AcpSessionRoute, AcpStoredSessions,
+    CodexAdmissionSource, lazy_codex_session_route, serve_acp_router_connection_until_with_gate,
 };
 use collaboration_contracts::SessionCommandPort;
 use collaboration_contracts::SessionEventHub;
 use collaboration_protocol::UuidIdentity;
 use message_board::SessionEndpointRef;
-use std::{io, path::Path, sync::Arc};
+use std::{io, os::fd::AsFd, path::Path, sync::Arc};
+use switchboard_local_peer_auth::{OwnProgram, OwnProgramPolicy, PeerVerificationTracker};
 use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+
+const ACP_PRE_AUTH_CONNECTION_LIMIT: usize = 64;
 
 pub struct AcpChannelListener {
     socket: PrivateSocketListener,
@@ -24,9 +27,14 @@ pub struct AcpChannelListener {
     scratch_scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     providers: Vec<ProviderRouteBackend>,
     permits: Arc<Semaphore>,
+    pre_auth_permits: Arc<Semaphore>,
+    own_program_policy: OwnProgramPolicy,
+    peer_tracker: Arc<PeerVerificationTracker>,
     codex_turn_observer: Option<Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>>,
     #[cfg(test)]
     fail_accept: bool,
+    #[cfg(all(test, target_os = "macos"))]
+    initial_peer_admitted: Option<tokio::sync::watch::Sender<usize>>,
 }
 impl AcpChannelListener {
     pub fn bind(
@@ -50,10 +58,29 @@ impl AcpChannelListener {
             scratch_scopes,
             providers: Vec::new(),
             permits: Arc::new(Semaphore::new(32)),
+            pre_auth_permits: Arc::new(Semaphore::new(ACP_PRE_AUTH_CONNECTION_LIMIT)),
+            own_program_policy: OwnProgramPolicy::for_current_build(),
+            peer_tracker: Arc::new(PeerVerificationTracker::new()),
             codex_turn_observer: None,
             #[cfg(test)]
             fail_accept: false,
+            #[cfg(all(test, target_os = "macos"))]
+            initial_peer_admitted: None,
         })
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    #[must_use]
+    pub(crate) fn with_initial_peer_admitted_watch(
+        mut self,
+        sender: tokio::sync::watch::Sender<usize>,
+    ) -> Self {
+        self.initial_peer_admitted = Some(sender);
+        self
+    }
+    #[must_use]
+    pub fn with_own_program_policy(mut self, policy: OwnProgramPolicy) -> Self {
+        self.own_program_policy = policy;
+        self
     }
     #[must_use]
     pub fn with_codex_turn_observer(
@@ -100,34 +127,84 @@ impl AcpChannelListener {
                     self.socket.listener.accept().await
                 } => {
                     let (stream, _) = match accepted { Ok(pair) => pair, Err(error) => break Err(error) };
-                    let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else { continue; };
-                    let admission = GateCodexAdmissionSource {
-                        generations: self.generations.clone(),
-                        stored_sessions: Arc::clone(&self.stored_sessions),
-                        holder: Arc::clone(&self.holder),
-                        recorder: Arc::clone(&self.recorder),
-                        scratch_scopes: Arc::clone(&self.scratch_scopes),
-                        turn_observer: self.codex_turn_observer.clone(),
-                    };
-                    let mut routes: Vec<Box<dyn AcpSessionRoute>> = vec![
-                        lazy_codex_session_route(Arc::new(admission), self.service_id.clone()),
-                    ];
-                    routes.extend(self.providers.iter().map(|provider| {
-                        let route = ProviderAcpSessionRoute::new(
-                            provider.endpoint.clone(),
-                            Arc::clone(&provider.commands),
-                            Arc::clone(&provider.events),
-                            Arc::clone(&provider.clock),
-                        );
-                        Box::new(route) as Box<dyn AcpSessionRoute>
-                    }));
+                    let Ok(pre_auth_permit) = Arc::clone(&self.pre_auth_permits).try_acquire_owned() else { continue; };
+                    let permits = Arc::clone(&self.permits);
+                    let service_id = self.service_id.clone();
+                    let generations = self.generations.clone();
+                    let stored_sessions = Arc::clone(&self.stored_sessions);
+                    let holder = Arc::clone(&self.holder);
+                    let recorder = Arc::clone(&self.recorder);
+                    let scratch_scopes = Arc::clone(&self.scratch_scopes);
+                    let turn_observer = self.codex_turn_observer.clone();
+                    let providers = self.providers.clone();
                     let stop = connections_stop.child_token();
+                    let policy = self.own_program_policy.clone();
+                    let peer_tracker = Arc::clone(&self.peer_tracker);
                     #[cfg(test)]
                     let probe = codex_acp_adapter::test_support::binding_preservation::current()
                         .filter(|probe| probe.is_armed());
+                    #[cfg(all(test, target_os = "macos"))]
+                    let initial_peer_admitted = self.initial_peer_admitted.clone();
                     tasks.spawn(async move {
-                        let _permit = permit;
-                        let connection = serve_acp_router_connection_until(stream, routes, stop);
+                        let initial_peer = crate::verify_unix_socket_peer(
+                            stream.as_fd().try_clone_to_owned(),
+                            policy.clone(),
+                            &OwnProgram::ALL,
+                            "codex-acp.sock",
+                            &peer_tracker,
+                        )
+                        .await;
+                        drop(pre_auth_permit);
+                        if initial_peer.is_none() {
+                            return Ok(());
+                        }
+                        #[cfg(all(test, target_os = "macos"))]
+                        if let Some(sender) = &initial_peer_admitted {
+                            sender.send_modify(|count| *count += 1);
+                        }
+                        let Ok(_permit) = permits.try_acquire_owned() else {
+                            return Ok(());
+                        };
+                        let admission = GateCodexAdmissionSource {
+                            generations,
+                            stored_sessions,
+                            holder,
+                            recorder,
+                            scratch_scopes,
+                            turn_observer,
+                        };
+                        let mut routes: Vec<Box<dyn AcpSessionRoute>> = vec![
+                            lazy_codex_session_route(Arc::new(admission), service_id),
+                        ];
+                        routes.extend(providers.into_iter().map(|provider| {
+                            let route = ProviderAcpSessionRoute::new(
+                                provider.endpoint,
+                                provider.commands,
+                                provider.events,
+                                provider.clock,
+                            );
+                            Box::new(route) as Box<dyn AcpSessionRoute>
+                        }));
+                        let peer_fd = stream.as_fd().try_clone_to_owned();
+                        let gate: AcpFirstRequestGate = Box::new(move || {
+                            Box::pin(async move {
+                                crate::verify_unix_socket_peer(
+                                    peer_fd,
+                                    policy,
+                                    &OwnProgram::ALL,
+                                    "codex-acp.sock",
+                                    &peer_tracker,
+                                )
+                                .await
+                                .is_some()
+                            })
+                        });
+                        let connection = serve_acp_router_connection_until_with_gate(
+                            stream,
+                            routes,
+                            stop,
+                            Some(gate),
+                        );
                         #[cfg(test)]
                         let connection = codex_acp_adapter::test_support::binding_preservation::scope(probe, connection);
                         connection.await
@@ -153,6 +230,7 @@ impl AcpChannelListener {
     }
 }
 
+#[derive(Clone)]
 struct ProviderRouteBackend {
     endpoint: SessionEndpointRef,
     commands: Arc<dyn SessionCommandPort>,
@@ -257,5 +335,24 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) fn test_acp_policy() -> OwnProgramPolicy {
+    #[cfg(target_os = "macos")]
+    {
+        OwnProgramPolicy::pinned_test(vec![
+            switchboard_local_peer_auth::PinnedTestProgram::current_process(OwnProgram::Router)
+                .expect("test binary must be signed to pin Router"),
+        ])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        OwnProgramPolicy::for_current_build()
+    }
+}
+
+#[cfg(test)]
 #[path = "acp_channel_binding_preservation_test.rs"]
 mod binding_preservation_tests;
+
+#[cfg(test)]
+#[path = "acp_channel_listener_peer_auth_test.rs"]
+mod peer_auth_tests;

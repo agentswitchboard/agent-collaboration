@@ -191,6 +191,7 @@ rustix = { workspace = true, features = ["event", "pipe"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+switchboard-local-peer-auth.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-payloads.workspace = true
 switchboard-outbound-tls.workspace = true

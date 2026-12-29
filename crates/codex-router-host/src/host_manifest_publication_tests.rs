@@ -77,6 +77,7 @@ async fn host_startup_publishes_the_configured_router_proxy_port() {
             collaboration_runtime: runtime_inputs(root.path()),
             harness_accounts_v2: false,
             provider_operation_retention_days: None,
+            own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
             router_proxy_endpoint,
         },
         Vec::new(),
@@ -156,6 +157,8 @@ async fn host_discovers_and_closes_its_stores_without_touching_predecessor_mail(
                 collaboration_runtime: runtime_inputs(root.path()),
                 harness_accounts_v2: false,
                 provider_operation_retention_days: None,
+                own_program_policy:
+                    switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
                 router_proxy_endpoint: SocketAddr::from(([127, 0, 0, 1], 18787)),
             },
             Vec::new(),

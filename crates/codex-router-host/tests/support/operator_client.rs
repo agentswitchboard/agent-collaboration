@@ -11,6 +11,35 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
+pub(crate) fn test_own_program_policy() -> switchboard_local_peer_auth::OwnProgramPolicy {
+    #[cfg(target_os = "macos")]
+    {
+        let mut pins = Vec::new();
+        for program in [
+            switchboard_local_peer_auth::OwnProgram::Router,
+            switchboard_local_peer_auth::OwnProgram::Gateway,
+        ] {
+            if let Ok(pin) =
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(program)
+            {
+                pins.push(pin);
+            }
+        }
+        #[cfg(debug_assertions)]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(pins)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+    }
+}
+
 pub(crate) async fn send_operator_request(
     socket: &Path,
     request: OperatorRequest,

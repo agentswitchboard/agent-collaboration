@@ -172,6 +172,18 @@ async fn run_acceptance_host() -> Result<(), Box<dyn std::error::Error>> {
         Some(directory) => config.with_collaboration_peer_registry_directory(directory.clone()),
         None => config,
     };
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let config = {
+        let mut pins = Vec::new();
+        if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        ) {
+            pins.push(self_pin);
+        }
+        config.with_own_program_policy(
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins),
+        )
+    };
     let config = options.attach_provider(
         config,
         std::env::var_os("CLAUDE_CODE_EXECUTABLE").map(PathBuf::from),

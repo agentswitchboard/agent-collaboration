@@ -284,6 +284,18 @@ pub(super) async fn compose_host(
     ))
     .with_message_system_fixture(message_system(mac, started))
     .with_session_key_custody_fixture(HostSessionKeyCustodyFixture::new(custody));
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let mut config = {
+        let mut pins = Vec::new();
+        if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        ) {
+            pins.push(self_pin);
+        }
+        config.with_own_program_policy(
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins),
+        )
+    };
     for startup in provider_startups(launch, &bridge)? {
         config = config.with_external_provider_startup(startup);
     }

@@ -16,7 +16,7 @@ async fn connect(
     tokio::task::JoinHandle<Result<(), AppServerConnectionError>>,
 )> {
     let (client, server) = UnixStream::pair()?;
-    let task = tokio::spawn(serve_router_session_app_server_connection(server, context));
+    let task = tokio::spawn(serve_test_app_server_connection(server, context));
     Ok((client_async("ws://localhost/rpc", client).await?.0, task))
 }
 

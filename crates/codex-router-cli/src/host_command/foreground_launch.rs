@@ -36,11 +36,11 @@ use router_child_command::{RouterChildCommandInputs, router_child_command};
 #[cfg(test)]
 mod tailnet_replacement_tests;
 
-struct HostPreExecTelemetry(crate::telemetry::TelemetryShutdownHandle);
+struct HostPreExecTelemetry(crate::telemetry::TelemetryFlushHandle);
 
 impl PreExecTelemetry for HostPreExecTelemetry {
-    fn flush_and_shutdown(&self) {
-        self.0.flush_and_shutdown();
+    fn flush(&self) {
+        self.0.flush();
     }
 }
 
@@ -61,7 +61,7 @@ pub(super) struct ForegroundHostInputs {
 pub(super) async fn run_foreground_host(
     inputs: ForegroundHostInputs,
     context: &CliContext,
-    telemetry: Option<crate::telemetry::TelemetryShutdownHandle>,
+    telemetry: Option<crate::telemetry::TelemetryFlushHandle>,
 ) -> Result<(), HostCommandError> {
     let ForegroundHostInputs {
         owner_human_id,

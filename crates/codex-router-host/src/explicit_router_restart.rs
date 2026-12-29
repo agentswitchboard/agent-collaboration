@@ -19,12 +19,14 @@ pub(crate) type RouterRestartFuture =
 pub(crate) struct RouterRestartCompletion {
     pub(crate) child: Option<RouterChild>,
     pub(crate) succeeded: bool,
+    pub(crate) verified_executable: Option<std::path::PathBuf>,
     pub(crate) message: &'static str,
 }
 
 pub(crate) fn restart_router(
     config: HostConfig,
     command: ChildCommandSpec,
+    last_good_executable: Option<std::path::PathBuf>,
     current_child: Option<RouterChild>,
     stop_intent: StopIntent,
     progress: mpsc::Sender<OperatorFrame>,
@@ -40,6 +42,7 @@ pub(crate) fn restart_router(
                     return RouterRestartCompletion {
                         child: Some(current_child),
                         succeeded: false,
+                        verified_executable: None,
                         message: "owned router shutdown timed out or failed",
                     };
                 }
@@ -50,6 +53,7 @@ pub(crate) fn restart_router(
             return RouterRestartCompletion {
                 child: None,
                 succeeded: false,
+                verified_executable: None,
                 message: "foreground stop cancelled router replacement",
             };
         }
@@ -58,21 +62,41 @@ pub(crate) fn restart_router(
             return RouterRestartCompletion {
                 child: None,
                 succeeded: false,
+                verified_executable: None,
                 message: "router secret root is unavailable for credential migration",
             };
         };
         crate::router_credential_migration::migrate_before_router_spawn(&secret_root).await;
 
+        let verified = match crate::lifecycle_owner::select_verified_router_executable(
+            command.executable().to_path_buf(),
+            last_good_executable,
+            config.own_program_policy().clone(),
+        )
+        .await
+        {
+            Ok(verified) => verified,
+            Err(reason) => {
+                return RouterRestartCompletion {
+                    child: None,
+                    succeeded: false,
+                    verified_executable: None,
+                    message: reason,
+                };
+            }
+        };
+
         let _ = progress
             .send(OperatorFrame::Progress(HostProgress::StartingRouter))
             .await;
-        let mut replacement_command = command.command();
+        let mut replacement_command = command.command_for_executable(verified.launch_path());
         let mut replacement = match RouterChild::spawn(&mut replacement_command) {
             Ok(child) => child,
             Err(_error) => {
                 return RouterRestartCompletion {
                     child: None,
                     succeeded: false,
+                    verified_executable: None,
                     message: "replacement router failed to start",
                 };
             }
@@ -83,6 +107,7 @@ pub(crate) fn restart_router(
             Ok(RouterProbeResult::Compatible) => RouterRestartCompletion {
                 child: Some(replacement),
                 succeeded: true,
+                verified_executable: Some(verified.resolved_path().to_path_buf()),
                 message: "owned router restarted",
             },
             Ok(
@@ -99,6 +124,7 @@ pub(crate) fn restart_router(
                 RouterRestartCompletion {
                     child,
                     succeeded: false,
+                    verified_executable: None,
                     message: "replacement router compatibility failed",
                 }
             }
@@ -153,6 +179,7 @@ mod tests {
         let completion = restart_router(
             config,
             ChildCommandSpec::new(std::path::PathBuf::from("/must-not-spawn")),
+            None,
             None,
             stop_intent,
             progress,

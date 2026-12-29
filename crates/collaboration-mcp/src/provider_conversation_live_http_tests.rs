@@ -178,7 +178,7 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
             .expect("private runtime root");
     }
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_with_external_providers_and_policy(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
             directory: root.path().to_owned(),
@@ -191,6 +191,21 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
             owner_human_id: None,
         },
         vec![codex_router_host::ExternalProviderStartup::Launch(binding)],
+        {
+            #[cfg(target_os = "macos")]
+            {
+                switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![
+                    switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                        switchboard_local_peer_auth::OwnProgram::Router,
+                    )
+                    .expect("signed test binary"),
+                ])
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+            }
+        },
     )
     .await
     .expect("collaboration runtime with external provider");

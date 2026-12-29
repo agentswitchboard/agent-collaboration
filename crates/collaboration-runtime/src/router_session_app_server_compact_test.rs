@@ -24,7 +24,7 @@ async fn connect(
         super::test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
     let (client, server) = UnixStream::pair()?;
-    let task = tokio::spawn(serve_router_session_app_server_connection(server, context));
+    let task = tokio::spawn(serve_test_app_server_connection(server, context));
     let (client, _) = client_async("ws://localhost/rpc", client).await?;
     Ok((client, task))
 }

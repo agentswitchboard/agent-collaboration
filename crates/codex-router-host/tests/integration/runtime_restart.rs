@@ -103,7 +103,8 @@ async fn owned_router_restart_replaces_only_router_and_preserves_app_server_stat
             endpoint_inspection: Duration::from_millis(200),
             operator_request: Duration::from_secs(3),
         })?,
-    });
+    })
+    .with_own_program_policy(crate::operator_client::test_own_program_policy());
     let runtime = tokio::spawn(HostRuntime::run(
         config,
         ManagedChildLaunchPlans::new(Some(router_command), app_server),

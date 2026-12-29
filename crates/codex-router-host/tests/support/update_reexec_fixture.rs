@@ -95,7 +95,8 @@ pub(super) async fn run_update_case(
                 endpoint_inspection: Duration::from_millis(200),
                 operator_request: Duration::from_secs(15),
             })?,
-        }),
+        })
+        .with_own_program_policy(crate::operator_client::test_own_program_policy()),
         ManagedChildLaunchPlans::new(None, app_server),
         ManagedUpdateInputs::production()
             .with_updater_command(
@@ -252,7 +253,8 @@ pub(super) async fn run_update_with_blocked_installer_case()
             app_server_socket: app_server_socket.clone(),
             managed_executable,
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(crate::operator_client::test_own_program_policy()),
         ManagedChildLaunchPlans::new(None, app_server),
         ManagedUpdateInputs::production()
             .with_updater_command(updater_command)

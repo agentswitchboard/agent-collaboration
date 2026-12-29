@@ -37,6 +37,7 @@ pub(crate) struct HostCollaborationInputs {
     pub remote_access: Option<crate::RemoteAccess>,
     pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
+    pub own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
 }
 
 mod managed_codex_composition;
@@ -398,7 +399,7 @@ mod session_log_lifecycle;
 #[path = "collaboration_runtime/session_read_composition.rs"]
 pub(crate) mod session_read_composition;
 #[path = "collaboration_runtime/startup_composition.rs"]
-mod startup_composition;
+pub(crate) mod startup_composition;
 
 impl Drop for CollaborationRuntime {
     fn drop(&mut self) {

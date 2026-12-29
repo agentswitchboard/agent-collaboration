@@ -50,7 +50,8 @@ pub async fn run_replacement_proof(
                 .join("tmp")
                 .join(format!("acp-replacement-{}.stderr", std::process::id())),
         )?;
-    let mut child = Command::new("node")
+    let mut node_command = Command::new("node");
+    node_command
         .kill_on_drop(true)
         .arg(
             request
@@ -63,8 +64,17 @@ pub async fn run_replacement_proof(
         .arg(request.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(diagnostics))
-        .spawn()?;
+        .stderr(Stdio::from(diagnostics));
+    if let Some(bridge) = std::env::var_os("CODEX_ROUTER_ACP_PROOF_BRIDGE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let sibling = request.router_cli.parent()?.join("agent-collaboration");
+            sibling.is_file().then_some(sibling)
+        })
+    {
+        node_command.env("CODEX_ROUTER_ACP_PROOF_BRIDGE", bridge);
+    }
+    let mut child = node_command.spawn()?;
     let mut input = child.stdin.take().ok_or("ACP client stdin missing")?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("ACP client stdout missing")?).lines();
     let ready = read_record(&mut lines, "restartRequested").await?;
