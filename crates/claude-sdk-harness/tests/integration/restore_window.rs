@@ -1,6 +1,80 @@
 use super::*;
+use claude_sdk_harness::session_controls::Controls;
 use provider_session_machines::ProviderSettingsCatalog;
 use tokio::sync::Notify;
+
+fn restore_setup() -> OpenSetup {
+    OpenSetup {
+        cwd: "/work".into(),
+        work_roots: Default::default(),
+        scratch_folder: None,
+        mcp_session_auth: None,
+    }
+}
+
+async fn assert_auto_restore(session: HarnessSessionId, via: RestoreVia) {
+    let mut fixture = Fixture::new();
+    let (reply, response) = channel();
+    let request = OpenRequest::Restore {
+        owner: fixture.owner,
+        run: fixture.run,
+        session,
+        via,
+        setup: restore_setup(),
+        requested_mode: None,
+        requested_model: None,
+        requested_effort: None,
+    };
+    fixture
+        .binding
+        .open(request, reply, fixture.events.clone(), live())
+        .unwrap();
+    let OpeningFact::Restored { run, opening } = response.await.unwrap() else {
+        panic!("{via:?} failed without a recorded mode")
+    };
+    assert_eq!(run, fixture.run);
+    let readback = match (via, opening) {
+        (RestoreVia::Load, RestoredOpening::Loaded { readback, .. })
+        | (RestoreVia::Resume, RestoredOpening::Resumed { readback, .. }) => readback,
+        _ => panic!("unexpected restore path for {via:?}"),
+    };
+    fixture.stop().await;
+    let observed = ProviderSettingsCatalog::from_record(readback.catalogue).effective_settings();
+    assert_eq!(observed.mode.as_deref(), Some("auto"), "{via:?}");
+    assert!(readback.router_auto_requested, "{via:?}");
+}
+
+#[tokio::test]
+async fn saved_session_without_a_mode_loads_in_auto() {
+    assert_auto_restore(HarnessSessionId(id()), RestoreVia::Load).await;
+}
+
+#[tokio::test]
+async fn saved_session_without_a_mode_resumes_in_auto() {
+    assert_auto_restore(HarnessSessionId(id()), RestoreVia::Resume).await;
+}
+
+#[tokio::test]
+async fn fork_without_a_recorded_mode_loads_in_auto() {
+    let controls = Controls {
+        launch: launch(),
+        clock: clock(),
+    };
+    let parent = HarnessSessionId(id());
+    let reply = controls
+        .fork(ForkOpening {
+            parent: parent.clone(),
+            setup: restore_setup(),
+            mode: "auto".into(),
+            cut_message_id: None,
+        })
+        .await;
+    let ForkReply::Created(child) = reply else {
+        panic!("fork was not created")
+    };
+    assert_ne!(child, parent);
+    assert_auto_restore(child, RestoreVia::Load).await;
+}
 
 struct ReplayGate {
     entered: Notify,

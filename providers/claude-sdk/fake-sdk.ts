@@ -11,15 +11,23 @@ import type {
 type Json = Record<string, unknown>;
 export function resolveSettings({ cwd }: { cwd: string }): object {
   if (cwd === "/settings-threw") throw Error("could not read settings");
+  const projectBypass = cwd === "/project-unsafe";
   return {
     machinePolicy: { didNotLoad: cwd === "/policy-failed" ? ["file"] : false },
+    projectBypass,
     effective: {
-      permissions: { defaultMode: cwd === "/unsafe" ? "bypassPermissions" : "default" },
+      permissions:
+        cwd === "/no-default"
+          ? {}
+          : { defaultMode: cwd === "/unsafe" || projectBypass ? "bypassPermissions" : "default" },
     },
   };
 }
-export function filterEscalatingDefaultMode(r: { effective: object }): object {
-  return r.effective;
+export function filterEscalatingDefaultMode(r: {
+  effective: object;
+  projectBypass: boolean;
+}): object {
+  return r.projectBypass ? { permissions: {} } : r.effective;
 }
 const child = "01900000-0000-7000-8000-000000000099";
 export function forkSession(): object {
@@ -104,6 +112,8 @@ export function query({
     o.mcpServersDelivery !== "initialize" ||
     o.cwd === "/settings-threw" ||
     o.cwd === "/policy-failed" ||
+    o.cwd === "/project-unsafe" ||
+    (o.cwd === "/auto-unavailable" && o.permissionMode !== "auto") ||
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
@@ -142,6 +152,7 @@ export function query({
       setPermissionMode(m: PermissionMode): object {
         if (o.cwd === "/before-plan" && !baseModelRead) throw Error("missing base model readback");
         mode = o.cwd === "/unsafe-confirmation" ? "bypassPermissions" : m;
+        if (o.cwd === "/auto-unavailable" && m === "auto") mode = "acceptEdits";
         return { mode };
       },
       applyFlagSettings(p: Parameters<Query["applyFlagSettings"]>[0]): void {

@@ -320,15 +320,15 @@ async function modeForOpen(sdk: Sdk, p: Open): Promise<PermissionMode> {
     if (resolved.machinePolicy?.didNotLoad) throw new Refusal("settings_unavailable");
     const filtered = sdk.filterEscalatingDefaultMode(resolved);
     const effective = p.permissionMode ?? resolved.effective.permissions?.defaultMode;
-    const mode = permissionMode.parse(
-      p.permissionMode ?? filtered.permissions?.defaultMode ?? "default",
-    );
+    const filteredDefault = filtered.permissions?.defaultMode;
+    // An explicit safe mode overrides settings. Neither settings source can grant full access.
     if (
-      (effective === "bypassPermissions" || mode === "bypassPermissions") &&
+      (effective === "bypassPermissions" ||
+        (p.permissionMode === undefined && filteredDefault === "bypassPermissions")) &&
       !(p.permissionMode === "bypassPermissions" && p.allowDangerouslySkipPermissions)
     )
       throw new Refusal(blocked);
-    return mode;
+    return permissionMode.parse(p.permissionMode ?? "auto");
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw new Refusal("settings_unavailable");
@@ -366,7 +366,7 @@ async function applyOpeningSettings(
   const confirmation = await session.query.setPermissionMode(mode);
   if (!confirmation?.mode) throw new Refusal("mode_unconfirmed");
   if (confirmation.mode === "bypassPermissions" && !session.authorised) throw new Refusal(blocked);
-  if (p.kind !== "create" && (p.permissionMode || mode === "plan") && confirmation.mode !== mode)
+  if (p.kind !== "create" && p.permissionMode !== undefined && confirmation.mode !== mode)
     throw new Refusal("not_restored");
   session.mode = confirmation.mode;
   const model =

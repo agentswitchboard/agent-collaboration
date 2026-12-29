@@ -151,6 +151,66 @@ test("real bridge, ordered replay, steering, asks, drift and fork custody", asyn
     );
 });
 
+for (const [cwd, setting] of [
+  ["/no-default", "absent"],
+  ["/work", "default"],
+] as const) {
+  test(`load without a saved mode requests auto when defaultMode is ${setting}`, async (t) => {
+    const { rpc, uid } = connect(t);
+    const opened = await rpc("session/open", { kind: "load", sessionId: uid(), cwd });
+    assert.equal(opened.result?.permissionMode, "auto");
+  });
+}
+
+test("a fork loaded without a recorded mode opens in auto", async (t) => {
+  const { rpc, uid } = connect(t);
+  const cwd = "/work";
+  const parentSessionId = uid();
+  const fork = await rpc("session/fork", { parentSessionId, cwd });
+  const sessionId = z.string().min(1).parse(fork.result?.sessionId);
+  assert.notEqual(sessionId, parentSessionId);
+  const opened = await rpc("session/open", { kind: "load", sessionId, cwd });
+  assert.equal(opened.result?.sessionId, sessionId);
+  assert.equal(opened.result?.permissionMode, "auto");
+});
+
+test("implicit auto refuses full access from settings or SDK confirmation", async (t) => {
+  const { rpc, uid } = connect(t);
+  for (const cwd of ["/unsafe", "/project-unsafe", "/unsafe-confirmation"]) {
+    const opened = await rpc("session/open", {
+      kind: "load",
+      sessionId: uid(),
+      cwd,
+      allowDangerouslySkipPermissions: true,
+    });
+    assert.equal(opened.error?.code, "unauthorized_full_access", cwd);
+  }
+});
+
+test("an explicit full-access request still needs approval at open", async (t) => {
+  const { rpc, uid } = connect(t);
+  const opened = await rpc("session/open", {
+    kind: "load",
+    sessionId: uid(),
+    cwd: "/work",
+    permissionMode: "bypassPermissions",
+  });
+  assert.equal(opened.error?.code, "unauthorized_full_access");
+});
+
+test("only implicit auto can restore with a different safe confirmation", async (t) => {
+  const { rpc, uid } = connect(t);
+  const params = { kind: "resume", cwd: "/auto-unavailable" };
+  const implicit = await rpc("session/open", { ...params, sessionId: uid() });
+  assert.equal(implicit.result?.permissionMode, "acceptEdits");
+  const explicit = await rpc("session/open", {
+    ...params,
+    sessionId: uid(),
+    permissionMode: "auto",
+  });
+  assert.equal(explicit.error?.code, "not_restored");
+});
+
 test("explicit safe mode overrides unsafe defaults, privilege needs a separate grant", async (t) => {
   const { uid, rpc, until } = connect(t);
   const sessionId = uid();
