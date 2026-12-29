@@ -237,6 +237,9 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
     fixture.wait_mac_event_count(after, 2).await?;
     fixture.set_wall_millis(cutoff - 1).await?;
 
+    fixture
+        .wait_missed_offer_log_count(&id, missed_initial + 1)
+        .await?;
     let missed_before = fixture.missed_offer_log_count(&id)?;
     assert_eq!(
         missed_before,

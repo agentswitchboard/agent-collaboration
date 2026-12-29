@@ -83,12 +83,18 @@ async fn hold_workspace_drain(
 }
 
 #[tokio::test]
-async fn workerd_live_and_renewed_approval_endings_finish_during_a_blocked_drain() -> Result<()> {
+async fn workerd_live_and_renewed_approval_endings_finish_during_a_blocked_drain() {
     use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::approvals_during_blocked_drain;
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
     let runtime = fixture.runtime();
-    let mut link = ConnectedLink::open_with_session(&fixture).await?;
-    let (id, held) = hold_workspace_drain(&fixture, &mut link).await?;
+    let mut link = ConnectedLink::open_with_session(&fixture)
+        .await
+        .expect("connect session");
+    let (id, held) = hold_workspace_drain(&fixture, &mut link)
+        .await
+        .expect("hold drain");
     let observed = approvals_during_blocked_drain(&fixture, &mut link.socket, &id, async || {
         runtime.release_engine(held).await;
         let settled: bool = runtime.control("until-reply-drains-settle", &()).await?;
@@ -96,7 +102,7 @@ async fn workerd_live_and_renewed_approval_endings_finish_during_a_blocked_drain
         Ok(())
     })
     .await;
-    link.close().await?;
-    fixture.close().await?;
-    observed
+    link.close().await.expect("close link");
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
