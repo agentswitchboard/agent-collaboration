@@ -399,7 +399,11 @@ impl ProviderOperationStore {
             .stored_uncertain_operations(binding)
             .await?
             .into_iter()
-            .filter(|row| row.stage != ProviderOperationStage::Terminal || !row.kind.is_restore())
+            .filter(|row| {
+                row.unreadable
+                    || row.stage != ProviderOperationStage::Terminal
+                    || !row.kind.is_restore()
+            })
             .map(|row| (row.operation, row.target))
             .collect())
     }

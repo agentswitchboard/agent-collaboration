@@ -493,3 +493,24 @@ async fn full_disk_credential_save_recovers_without_reopening_the_store() {
         &[7; 32]
     );
 }
+
+#[tokio::test]
+async fn reconnect_refuses_a_replaced_credentials_file() {
+    use sqlx::Connection as _;
+    let root = private_dir();
+    let path = root.path().join(CREDENTIALS_DATABASE);
+    let mut store = CredentialsStore::open(&path).await.unwrap();
+    store.connection.take().unwrap().close().await.unwrap();
+    std::fs::rename(&path, root.path().join("original")).unwrap();
+    CredentialsStore::open(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.connection_mut().await,
+        Err(sqlx::Error::Protocol(_))
+    ));
+    assert!(store.connection.is_none());
+}

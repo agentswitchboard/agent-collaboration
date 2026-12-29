@@ -180,3 +180,70 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
     }
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn two_corrupt_ids_keep_distinct_blockers_after_reopening() {
+    for same_session in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("operations.sqlite");
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        let target = |name: &str| -> collaboration_protocol::SessionRef {
+            serde_json::from_value(json!({"endpoint":{"endpointId":"claude-local","serviceId":"019abcde-f001-7a23-8b45-6789abcdef20"},"sessionId":name})).unwrap()
+        };
+        let a = target("session-a");
+        let b = if same_session {
+            a.clone()
+        } else {
+            target("session-b")
+        };
+        let binding = crate::write_fixture::prompt_admission(&a, 1).binding;
+        let binding = binding.external_provider().unwrap();
+        for (n, session) in [(1, &a), (2, &b)] {
+            let row = crate::write_fixture::prompt_admission(session, n);
+            let id = row.operation_id.clone();
+            store
+                .admit_with_target(row, Some(session), Some(2), None, || true)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE provider_operations SET operation_id=? WHERE operation_id=?")
+                .bind(format!("broken-{n}"))
+                .bind(id.as_str())
+                .execute(store.connection_mut().await.unwrap())
+                .await
+                .unwrap();
+        }
+        store.close().await.unwrap();
+        let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
+        let blockers = reopened.unknown_operations(binding).await.unwrap();
+        assert_eq!(blockers.len(), 2);
+        assert_ne!(blockers[0].0, blockers[1].0);
+        assert_eq!(blockers[0].1.as_ref(), Some(&a));
+        assert_eq!(blockers[1].1.as_ref(), Some(&b));
+        assert_eq!(
+            reopened.unknown_operations(binding).await.unwrap(),
+            blockers
+        );
+        for target in [&a, &b] {
+            let expected: Vec<_> = blockers
+                .iter()
+                .filter(|(_, held)| held.as_ref() == Some(target))
+                .map(|(id, _)| id.clone())
+                .collect();
+            assert_eq!(
+                reopened
+                    .blocking_uncertain_operation_ids(binding, Some(target))
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(
+            reopened
+                .blocking_uncertain_operation_ids(binding, Some(&target("other")))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

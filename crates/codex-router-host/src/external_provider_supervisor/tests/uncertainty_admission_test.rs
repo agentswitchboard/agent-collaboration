@@ -163,6 +163,17 @@ async fn unreadable_unknown_blocks_only_its_own_session() {
         .await
         .unwrap()
         .unwrap();
+    let healthy = OperationId::generate();
+    store
+        .admit(ProviderOperationAdmission {
+            operation_id: healthy.clone(),
+            operation_kind: ProviderOperationKind::ConversationPrompt,
+            binding: ConversationBindingIdentity::ExternalProvider { binding: binding() },
+            admitted_at_ms: 3,
+        })
+        .await
+        .unwrap();
+    store.close().await.unwrap();
     let mut damage = sqlx::SqliteConnection::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
     )
@@ -174,6 +185,11 @@ async fn unreadable_unknown_blocks_only_its_own_session() {
         .await
         .unwrap();
     damage.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.inspect(&healthy).await.unwrap().unwrap().operation_id,
+        healthy
+    );
     let backend = ExternalProviderSupervisor::new(
         vec![runtime.into_binding(binding())],
         Arc::new(Mutex::new(store)),

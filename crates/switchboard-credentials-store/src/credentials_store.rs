@@ -219,8 +219,12 @@ impl CredentialsStore {
         verify_post_open_identity(&self.database_path, self.expected_identity)
             .map_err(|_| sqlx::Error::Protocol("credentials database identity changed".into()))?;
         let connection = SqliteConnection::connect_with(&self.reconnect_options).await?;
-        verify_post_open_identity(&self.database_path, self.expected_identity)
-            .map_err(|_| sqlx::Error::Protocol("credentials database identity changed".into()))?;
+        if verify_post_open_identity(&self.database_path, self.expected_identity).is_err() {
+            let _ = connection.close().await;
+            return Err(sqlx::Error::Protocol(
+                "credentials database identity changed".into(),
+            ));
+        }
 
         #[cfg(any(test, feature = "test-support"))]
         let connection = {

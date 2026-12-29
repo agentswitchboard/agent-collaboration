@@ -129,7 +129,7 @@ impl MachineLocalStore {
             }
         }
 
-        let connection = connect_machine_database(&self.reconnect_options, || {}).await?;
+        let connection = SqliteConnection::connect_with(&self.reconnect_options).await?;
 
         #[cfg(any(test, feature = "test-support"))]
         let connection = {

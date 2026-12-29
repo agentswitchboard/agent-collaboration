@@ -393,3 +393,47 @@ async fn incremental_vacuum_removes_at_most_one_bounded_page_batch() -> Result<(
     }
     Ok(())
 }
+
+/// UW-22 removal witness. No after-release guard on this one-connection pool.
+#[tokio::test]
+async fn stock_pool_stays_poisoned_after_full_disk_cap_is_lifted() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE sample(payload BLOB)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let original: i64 = sqlx::query_scalar("PRAGMA max_page_count")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA max_page_count = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let error = sqlx::query("INSERT INTO sample VALUES(zeroblob(131072))")
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("13")
+    );
+    drop(tx);
+    let restored: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "PRAGMA max_page_count = {original}"
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(restored, original);
+    assert!(matches!(
+        pool.begin_with("BEGIN IMMEDIATE").await,
+        Err(sqlx::Error::InvalidSavePointStatement)
+    ));
+    pool.close().await;
+}
