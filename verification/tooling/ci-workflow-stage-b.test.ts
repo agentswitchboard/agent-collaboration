@@ -211,6 +211,89 @@ function step(body: string, marker: string): string {
   return `${selected.trimEnd()}\n`;
 }
 
+const clippyJob = job("checks-clippy-ts");
+const verificationNodeChecks = [
+  "Check agent skills and CLI guidance drift",
+  "Check embedded Claude SDK bridge",
+  "Check review checks package",
+];
+const tuiCheck = "Check Quota and Sessions verification TypeScript";
+const harnessCheck = "Check and test TypeScript verification harness";
+const earlyScripts = [
+  ...verificationNodeChecks,
+  tuiCheck,
+  "Test main cache pruning",
+  "Test release cache pruning",
+  "Test cargo debug signing runner",
+];
+const rustOnly = "if: needs.plan.outputs.run_rust == 'true'";
+
+function clippyStep(name: string): string {
+  return step(clippyJob, `name: ${name}\n`);
+}
+
+test("Clippy starts all eight script checks in the background before linting", (): void => {
+  const lint = clippyJob.indexOf(clippyStep("Lint Rust workspace"));
+  for (const name of [...earlyScripts, harnessCheck]) {
+    const script = clippyStep(name);
+    assert.match(script, /^        background: true$/mu, name);
+    assert.ok(clippyJob.indexOf(script) < lint, name);
+  }
+});
+
+test("Clippy waits for disk cleanup after pnpm restore and before launching scripts", (): void => {
+  const cleanup = clippyStep("Wait for runner disk cleanup");
+  assert.ok(cleanup.includes(`\n        ${rustOnly}\n`));
+  assert.match(cleanup, /^        wait-all:$/mu);
+  assert.ok(clippyJob.indexOf(clippyStep("Restore pnpm store")) < clippyJob.indexOf(cleanup));
+  for (const name of earlyScripts)
+    assert.ok(clippyJob.indexOf(cleanup) < clippyJob.indexOf(clippyStep(name)), name);
+  assert.equal(clippyJob.match(/^ +(?:- )?wait-all:/gmu)?.length, 2);
+});
+
+test("Clippy preserves verification Node before switching to TUI Node", (): void => {
+  const setup = step(clippyJob, "uses: actions/setup-node@v4");
+  const store = clippyStep("Locate pnpm store");
+  const tuiNode = step(clippyJob, `${rustOnly}\n        uses: actions/setup-node@v5`);
+  assert.match(setup, /^          node-version-file: verification\/package\.json$/mu);
+  assert.ok(clippyJob.indexOf(setup) < clippyJob.indexOf(store));
+  assert.ok(store.includes('node_26_11_bin="$(dirname "$(command -v node)")"'));
+  assert.ok(store.includes('echo "NODE_26_11_BIN=$node_26_11_bin" >> "$GITHUB_ENV"'));
+  assert.ok(clippyJob.indexOf(store) < clippyJob.indexOf(tuiNode));
+  assert.match(tuiNode, /^          node-version: '26\.13\.0'$/mu);
+  assert.ok(clippyJob.indexOf(tuiNode) < clippyJob.indexOf(clippyStep(tuiCheck)));
+  const pinnedPath = 'run: |\n          export PATH="$NODE_26_11_BIN:$PATH"\n';
+  for (const name of [...verificationNodeChecks, harnessCheck])
+    assert.ok(clippyStep(name).includes(pinnedPath), name);
+  assert.doesNotMatch(clippyStep(tuiCheck), /NODE_26_11_BIN|\bnice\b/u);
+});
+
+test("Clippy starts TUI before Rust setup and the unconditional harness before mbx", (): void => {
+  const rust = step(clippyJob, `${rustOnly}\n        uses: dtolnay/rust-toolchain@stable`);
+  const mbx = step(clippyJob, `${rustOnly}\n        uses: jdx/mr-boxington-action@`);
+  assert.match(clippyStep(tuiCheck), /^        id: tui_verification$/mu);
+  for (const name of earlyScripts)
+    assert.ok(clippyJob.indexOf(clippyStep(name)) < clippyJob.indexOf(rust), name);
+  const harness = clippyStep(harnessCheck);
+  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(harness));
+  assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
+  assert.match(harness, /^        id: verification_tests$/mu);
+  assert.doesNotMatch(harness, /^        if:/mu);
+  assert.match(harness, /^          nice -n 10 pnpm --dir verification test$/mu);
+});
+
+test("Clippy always joins background checks after linting and before cache writes", (): void => {
+  const wait = clippyStep("Wait for background static checks");
+  assert.match(wait, /^        wait-all:$/mu);
+  assert.doesNotMatch(wait, /^        if:/mu);
+  const lastLint = clippyJob.lastIndexOf("mbx clippy ");
+  assert.ok(lastLint >= 0 && lastLint < clippyJob.indexOf(wait));
+  const afterWait = clippyJob.slice(clippyJob.indexOf(wait));
+  assert.ok(afterWait.includes(clippyStep("Measure pinned tool cache footprint")));
+  assert.ok(afterWait.includes(clippyStep("Save pinned Rust tools")));
+  assert.ok(afterWait.includes(clippyStep("Save pnpm store")));
+});
+
 test("worker-shards hash partitions the workerd storage cases three ways", (): void => {
   const shards = job("worker-shards");
   const storage = step(shards, "name: Run storage boundary cases in workerd");
