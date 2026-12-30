@@ -8,12 +8,13 @@
 use super::SessionSetupError;
 use codex_native_integration::{
     READ_ONLY_INSIDE_TOOL_LOCATIONS, RESTRICTED_TOOL_LOCATIONS, SYSTEM_TMP_ROOT,
-    WORKSPACE_TOOL_LOCATIONS, current_effective_uid, prepare_session_temp,
+    WORKSPACE_TOOL_LOCATIONS, current_effective_uid, prepare_scratch_scope, prepare_session_temp,
     restricted_uid_tool_locations, session_temp_dir_for_scratch, verified_pnpm_lock_directories,
 };
 use collaboration_protocol::{PermissionDifference, RouterAccess};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub(super) const fn profile_name(access: RouterAccess) -> &'static str {
@@ -231,6 +232,42 @@ async fn scratch_root_for_native(scratch: &Path) -> PathBuf {
     scratch.to_path_buf()
 }
 
+async fn prepare_workspace_scratch(folder: &Path) -> io::Result<()> {
+    let invalid_path = || io::Error::other("unsafe workspace scratch directory");
+    match tokio::fs::symlink_metadata(folder).await {
+        Ok(meta) => {
+            if !meta.is_dir() || tokio::fs::canonicalize(folder).await? != folder {
+                return Err(invalid_path());
+            }
+            let folder = folder.to_owned();
+            tokio::task::spawn_blocking(move || prepare_session_temp(&folder)).await?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A swept scope retains its recorded grant. Check the closest existing
+            // ancestor before creating even the lock directory under scratch.
+            for ancestor in folder.ancestors().skip(1) {
+                match tokio::fs::symlink_metadata(ancestor).await {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                    Ok(meta) => {
+                        if !meta.is_dir() || tokio::fs::canonicalize(ancestor).await? != ancestor {
+                            return Err(invalid_path());
+                        }
+                        break;
+                    }
+                }
+            }
+            let scope = folder.to_owned();
+            tokio::task::spawn_blocking(move || prepare_scratch_scope(&scope)).await??;
+            if tokio::fs::canonicalize(folder).await? != folder {
+                return Err(invalid_path());
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl RouterSessionProfile {
     /// Resolves the profile for a session against the host's home and temporary directories.
     pub(crate) async fn for_session(
@@ -252,21 +289,11 @@ impl RouterSessionProfile {
         if access == RouterAccess::WorkspaceWrite
             && session_temp_dir_for_scratch(&scratch_root).is_some()
         {
-            let folder = scratch_root.clone();
-            let unavailable = || SessionSetupError::HostLocationsUnavailable {
-                location: "session temporary directory".to_owned(),
-            };
-            if tokio::fs::canonicalize(&folder)
+            Box::pin(prepare_workspace_scratch(&scratch_root))
                 .await
-                .map_err(|_| unavailable())?
-                != folder
-            {
-                return Err(unavailable());
-            }
-            tokio::task::spawn_blocking(move || prepare_session_temp(&folder))
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
+                .map_err(|_| SessionSetupError::HostLocationsUnavailable {
+                    location: "session temporary directory".to_owned(),
+                })?;
         }
         Ok(Self::with_host(access, cwd, &scratch_root, &host))
     }

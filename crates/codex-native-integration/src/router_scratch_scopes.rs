@@ -50,15 +50,14 @@ pub fn session_temp_dir_for_scratch(folder: &Path) -> Option<PathBuf> {
     Some(paired_root(root)?.join(session_temp_dir_name(scope)))
 }
 
-fn verify_private_directory(path: &Path) -> io::Result<()> {
+// Sweeping requires ownership and a real directory. Only granting the path
+// for another session requires restoring its privacy first.
+fn owned_temp_metadata(path: &Path, uid: u32) -> io::Result<std::fs::Metadata> {
     let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_dir()
-        || meta.mode() & 0o7777 != 0o700
-        || meta.uid() != crate::current_effective_uid()
-    {
+    if !meta.is_dir() || meta.uid() != uid {
         return Err(io::Error::other("unsafe session temporary directory"));
     }
-    Ok(())
+    Ok(meta)
 }
 
 fn ensure_private_directory(path: &Path) -> io::Result<()> {
@@ -67,7 +66,16 @@ fn ensure_private_directory(path: &Path) -> io::Result<()> {
     {
         return Err(error);
     }
-    verify_private_directory(path)
+    let uid = crate::current_effective_uid();
+    if owned_temp_metadata(path, uid)?.mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        if owned_temp_metadata(path, uid)?.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "session temporary directory is not private",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn prepare_temp_locked(folder: &Path) -> io::Result<()> {
@@ -95,8 +103,8 @@ pub fn checked_temp_root(scratch_root: &Path) -> io::Result<Option<PathBuf>> {
     let Some(root) = paired_root(scratch_root) else {
         return Ok(None);
     };
-    match verify_private_directory(&root) {
-        Ok(()) => Ok(Some(root)),
+    match owned_temp_metadata(&root, crate::current_effective_uid()) {
+        Ok(_) => Ok(Some(root)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -108,8 +116,8 @@ fn existing_temp(folder: &Path) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     };
     let temp = root.join(session_temp_dir_name(scope));
-    match verify_private_directory(&temp) {
-        Ok(()) => Ok(Some(temp)),
+    match owned_temp_metadata(&temp, crate::current_effective_uid()) {
+        Ok(_) => Ok(Some(temp)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }

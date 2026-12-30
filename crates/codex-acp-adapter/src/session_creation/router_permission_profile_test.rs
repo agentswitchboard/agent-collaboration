@@ -98,6 +98,85 @@ async fn both_profiles_include_only_real_default_and_explicit_skill_roots_as_rea
 }
 
 #[tokio::test]
+async fn managed_resume_recreates_a_swept_workspace_scope_and_short_temp() {
+    use codex_native_integration::{
+        prepare_scratch_scope, rename_scope_pair, try_lock_scratch_scope_exclusively,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let scratch_root = root.join("scratch");
+    let scratch = scratch_root.join("abc");
+    let temp = root.join("t/ddaf35a19361");
+    prepare_scratch_scope(&scratch).unwrap();
+    let servers = crate::RouterThreadServers {
+        grant: Some(crate::RouterThreadGrant {
+            access: RouterAccess::WorkspaceWrite,
+            working_directory: root.clone(),
+            scratch_folder: scratch.clone(),
+        }),
+        servers: Vec::new(),
+        settings: Map::new(),
+    };
+    let lock = try_lock_scratch_scope_exclusively(&scratch_root, "abc")
+        .unwrap()
+        .unwrap();
+    rename_scope_pair(&lock, &scratch, &scratch_root.join(".removing-abc"))
+        .unwrap()
+        .unwrap();
+    drop(lock);
+    assert!(!scratch.try_exists().unwrap() && !temp.try_exists().unwrap());
+
+    let mut catalog = crate::AcpSchemaCatalog::load().unwrap();
+    let resume = servers
+        .native_resume_config(&mut catalog, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resume.config["shell_environment_policy.set.TMPDIR"],
+        json!(temp)
+    );
+    let grants = filesystem(&resume.config, "router-workspace-write");
+    for path in [&scratch, &temp] {
+        let meta = path.symlink_metadata().unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o700);
+        assert_eq!(grants[path.to_str().unwrap()], "write");
+    }
+    assert!(scratch.join(".last-used").is_file());
+}
+
+#[tokio::test]
+async fn missing_scope_rejects_symlinked_scratch_parent_or_router_root_before_writes() {
+    for alias in ["scratch", "router"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let router = root.join("router");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        if alias == "scratch" {
+            std::fs::create_dir(&router).unwrap();
+            symlink(&elsewhere, router.join("scratch")).unwrap();
+        } else {
+            symlink(&elsewhere, &router).unwrap();
+        }
+
+        let result = RouterSessionProfile::for_session_with_skill_roots(
+            RouterAccess::WorkspaceWrite,
+            &root,
+            &router.join("scratch/abc"),
+            &[],
+        )
+        .await;
+        assert!(
+            matches!(result, Err(SessionSetupError::HostLocationsUnavailable { location }) if location == "session temporary directory")
+        );
+        assert!(!router.join("t").try_exists().unwrap());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
 async fn workspace_rejects_symlinked_scratch_before_creating_temp() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();

@@ -86,6 +86,41 @@ fn guardian_decision_survives_turn_end_and_only_allow_dispatches_once() {
 }
 
 #[test]
+fn guardian_wait_expiry_after_turn_end_clears_the_slot_without_dispatch() {
+    use crate::test_support::native_approval_peer::NativeApprovalPeer;
+    let registry = CodexApprovals::default();
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2030-01-01T10:00:00Z".parse().unwrap(),
+    ));
+    let mut custody = NativeApprovalPeer::attach(&registry, clock);
+    let (sender, mut commands) = mpsc::unbounded_channel();
+    registry.attach_guardian_dispatcher(sender).unwrap();
+    let generation = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":1})).unwrap();
+    let mut reader = registry.accept_turn(&generation, THREAD, TURN).unwrap();
+    CodexTurn::observe_guardian_review(Some(&mut reader), &guardian_notice());
+    let ask = custody.asks.try_recv().unwrap();
+    reader.completed();
+    drop(reader);
+    let harness = &registry.0.attachment.get().unwrap().1.harness;
+    assert!(harness.owns_wait(ask.waiting_request()));
+
+    // The custody peer delivers Central's terminal timeout without a parent decision.
+    assert_eq!(
+        custody.expire(&ask),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert!(!harness.owns_wait(ask.waiting_request()));
+    assert_eq!(
+        custody.decide(&ask, 1),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
 fn new_generation_revokes_denials_and_rejects_stale_notifications() {
     let (mut reader, custody) = fixture();
     let (sender, mut commands) = mpsc::unbounded_channel();

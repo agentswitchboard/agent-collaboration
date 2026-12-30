@@ -15,8 +15,56 @@ fn preparing_a_scope_creates_a_short_private_temp_directory_and_rejects_aliases(
 
     let elsewhere = root.path().join("elsewhere");
     std::fs::rename(&temp, &elsewhere).unwrap();
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &temp).unwrap();
     assert!(prepare_scratch_scope(&scratch).is_err());
+    assert!(prepare_session_temp(&scratch).is_err());
+    assert!(scope_pair_last_change(&scratch).is_err());
+    assert_eq!(elsewhere.metadata().unwrap().mode() & 0o7777, 0o755);
+}
+
+#[test]
+fn temp_ownership_check_rejects_a_different_uid_even_for_a_private_directory() {
+    let root = scratch_root();
+    let folder = root.path().join("private");
+    ensure_private_directory(&folder).unwrap();
+    let uid = crate::current_effective_uid();
+    assert!(owned_temp_metadata(&folder, uid).is_ok());
+    assert!(owned_temp_metadata(&folder, uid.wrapping_add(1)).is_err());
+}
+
+#[test]
+fn resume_repairs_exposed_temp_permissions_but_preserves_private_modes() {
+    let root = scratch_root();
+    let scratch = root.path().join("scratch/abc");
+    let temp = root.path().join("t/ddaf35a19361");
+    prepare_scratch_scope(&scratch).unwrap();
+    for (mode, expected) in [(0o755, 0o700), (0o500, 0o500)] {
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(mode)).unwrap();
+        prepare_session_temp(&scratch).unwrap();
+        assert_eq!(temp.symlink_metadata().unwrap().mode() & 0o7777, expected);
+    }
+}
+
+#[test]
+fn widened_temp_permissions_do_not_block_sweep_or_paired_rename() {
+    let root = scratch_root();
+    let parent = root.path().join("scratch");
+    let scratch = parent.join("abc");
+    let temp = root.path().join("t/ddaf35a19361");
+    prepare_scratch_scope(&scratch).unwrap();
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let lock = try_lock_scratch_scope_exclusively(&parent, "abc")
+        .unwrap()
+        .unwrap();
+    assert!(scope_pair_last_change(&scratch).unwrap() >= modified(&temp));
+    let hidden = parent.join(".removing-abc");
+    let detached = rename_scope_pair(&lock, &scratch, &hidden)
+        .unwrap()
+        .unwrap();
+    assert!(hidden.is_dir() && detached.is_dir());
+    assert!(!scratch.try_exists().unwrap() && !temp.try_exists().unwrap());
 }
 
 fn scratch_root() -> tempfile::TempDir {
