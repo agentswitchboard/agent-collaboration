@@ -9,100 +9,38 @@ import {
   guardSettings,
   loadLedger,
   main,
-  measureJobs,
   runGuard,
-  type GitHubGuardClient,
   type GuardJob,
   type GuardLedger,
 } from "./runner-cap-guard.ts";
 
-const nowMs = Date.parse("2026-12-19T12:00:00Z");
-const standard = "ubicloud-standard-8";
+import {
+  writeEnv,
+  apiEnv,
+  settings,
+  usageFor,
+  exercise,
+  nowMs,
+  standard,
+  updatedAt,
+  ciRun,
+  job,
+  queued,
+  inventory,
+  jobPage,
+} from "./runner-cap-guard.fixtures.ts";
+
 const x64Runners = ["ubicloud-standard-2", "ubicloud-standard-4", standard, "ubicloud-standard-16"];
 const runnerChange = ["TEST_BUILDER_RUNNER", "ubuntu-latest"];
 const monthChange = ["UBICLOUD_CAP_TRIPPED_MONTH", "2026-12"];
-const writeEnv = { CAP_GUARD_GH_TOKEN: "variable-fixture", UBICLOUD_TEST_BUILDER_RUNNER: standard };
-const apiEnv = { ...writeEnv, GITHUB_REPOSITORY: "example/repo", GITHUB_TOKEN: "actions-fixture" };
-const settings = guardSettings(writeEnv);
 const priorTrip = {
   ...writeEnv,
   UBICLOUD_TEST_BUILDER_RUNNER: "ubuntu-latest",
   UBICLOUD_PREFERRED_RUNNER: standard,
   UBICLOUD_CAP_TRIPPED_MONTH: "2026-11",
 };
-const updatedAt = "2026-12-18T12:00:00Z";
-
-function ciRun(id: number, status = "completed", updated_at = updatedAt, event = "pull_request") {
-  const path = ".github/workflows/ci.yml";
-  return { id, status, event, created_at: updated_at, updated_at, path };
-}
-
-function usageFor(jobs: GuardJob[], now = nowMs, config = settings) {
-  return {
-    ...measureJobs(jobs, now, config),
-    stuckMergeGroupRunIds: [],
-    ledger: loadLedger(undefined, now),
-    partialBackfill: false,
-  };
-}
-
 function evaluateJobs(jobs: GuardJob[], now: number, config: typeof settings) {
   return evaluateGuard(usageFor(jobs, now, config), now, config);
-}
-
-function job(seconds: number, overrides: Partial<GuardJob> = {}): GuardJob {
-  const start = new Date(nowMs - seconds * 1000).toISOString();
-  return {
-    run_id: 17,
-    labels: [standard],
-    status: "completed",
-    conclusion: "success",
-    created_at: start,
-    started_at: start,
-    completed_at: new Date(nowMs).toISOString(),
-    ...overrides,
-  };
-}
-
-function queued(age: number, runId = 17): GuardJob {
-  return job(age, {
-    run_id: runId,
-    status: "queued",
-    started_at: null,
-    completed_at: null,
-    conclusion: null,
-    labels: ["linux", standard],
-  });
-}
-
-async function exercise(
-  source: GuardJob[] | typeof fetch,
-  env: NodeJS.ProcessEnv = writeEnv,
-  failOn?: "UBICLOUD_CAP_TRIPPED_MONTH" | number,
-) {
-  const calls: (string | number)[][] = [];
-  const client: GitHubGuardClient = {
-    listMonthlyUsage:
-      typeof source === "function"
-        ? githubClient(apiEnv, () => nowMs, source).listMonthlyUsage
-        : async (now, config) => {
-            assert.equal(now, nowMs);
-            return usageFor(source, now, config);
-          },
-    async setVariable(name, value) {
-      calls.push([name, value]);
-      if (name === failOn) throw new Error("unavailable");
-    },
-    async deleteVariable(name) {
-      calls.push(["delete", name]);
-    },
-    async cancelAndRerun(runId) {
-      calls.push(["recover", runId]);
-      if (runId === failOn) throw new Error("pending cancellation");
-    },
-  };
-  const result = await runGuard(client, nowMs, guardSettings(env));
-  return { ...result, calls };
 }
 
 test("rounds each started job up separately, including partial minutes and active jobs", () => {
@@ -630,43 +568,6 @@ test("read-only budget alerts stop on fallback unless a job is stuck", async () 
   }
 });
 
-function inventory(
-  runs: ReturnType<typeof ciRun>[],
-  jobs: (id: number) => Response,
-  remaining = 1000,
-) {
-  const fetched: number[] = [];
-  const request: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    assert.equal(init?.method, "GET");
-    const page = Number(url.searchParams.get("page"));
-    if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
-      const created = url.searchParams.get("created") ?? "";
-      const [from, to] = created.replace(/^>=/, "").split("..");
-      const window = runs.filter(
-        (run) => run.created_at >= (from ?? "") && (!to || run.created_at <= to),
-      );
-      const workflow_runs = window.slice((page - 1) * 100, page * 100);
-      return inventoryPage({ total_count: window.length, workflow_runs }, remaining);
-    }
-    const match = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
-    assert.ok(match);
-    assert.equal(url.searchParams.get("filter"), "all");
-    const id = Number(match[1]);
-    fetched.push(id);
-    return jobs(id);
-  };
-  return { request, fetched };
-}
-
-function inventoryPage(body: object, remaining: number): Response {
-  return Response.json(body, { headers: { "x-ratelimit-remaining": String(remaining) } });
-}
-
-function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length): Response {
-  return inventoryPage({ total_count: total, jobs }, remaining);
-}
-
 test("workflow runs require a non-empty string event before recovery", async (): Promise<void> => {
   for (const event of [undefined, "", 42]) {
     const run = { ...ciRun(17, "queued"), event };
@@ -974,7 +875,7 @@ test("invalid, corrupt or prior-month ledgers reset as a whole", (t) => {
   }
 });
 
-test("three historical 503 responses fail the guard but atomically retain the first settled run", async (t) => {
+test("a forbidden attempt after three 503s fails the guard but atomically retains settled runs", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "guard-retry-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "ledger.json"),
@@ -984,7 +885,10 @@ test("three historical 503 responses fail the guard but atomically retain the fi
   linkSync(output, original);
   const { request, fetched } = inventory(
     [ciRun(1, "completed", "2026-12-19T00:00:00Z"), ciRun(2)],
-    (id) => (id === 1 ? jobPage([job(60, { run_id: id })]) : new Response(null, { status: 503 })),
+    (id, attempt) =>
+      id === 1
+        ? jobPage([job(60, { run_id: id })])
+        : new Response(null, { status: attempt === 1 ? 403 : 503 }),
   );
   const code = await main(
     { ...apiEnv, UBICLOUD_GUARD_LEDGER_OUT: output, GITHUB_STEP_SUMMARY: summary },
@@ -993,8 +897,72 @@ test("three historical 503 responses fail the guard but atomically retain the fi
     async () => {},
   );
   assert.equal(code, 1);
-  assert.deepEqual(fetched, [1, 2, 2, 2]);
+  assert.deepEqual(fetched, [1, 2, 2, 2, 2]);
   assert.equal(readFileSync(original, "utf8"), "prior");
   assert.deepEqual(Object.keys(loadLedger(output, nowMs).settledRuns), ["1"]);
-  assert.match(readFileSync(summary, "utf8"), /guard failed.*HTTP 503.*Saved partial ledger/s);
+  assert.match(readFileSync(summary, "utf8"), /guard failed.*HTTP 403.*Saved partial ledger/s);
+});
+
+test("a persistent filter=all 502 recovers every attempt and page exactly once", async (): Promise<void> => {
+  const run = { ...ciRun(17), run_attempt: 5 };
+  const reads: (number | undefined)[] = [];
+  const { request } = inventory([run], (_, attempt, page) => {
+    reads.push(attempt);
+    if (!attempt) return new Response(null, { status: 502 });
+    return jobPage([job(attempt * 60)], 1000, attempt === 1 && page === 1 ? 2 : 1);
+  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    request,
+    async () => {},
+  );
+  const result = await runGuard(client, nowMs, settings);
+  assert.deepEqual(reads, [undefined, undefined, undefined, 1, 1, 2, 3, 4, 5]);
+  assert.equal(result.microUsd, 80_000);
+  assert.deepEqual(result.ledger.settledRuns[17], { updatedAt, microUsd: 80_000, warnings: [] });
+  assert.equal(result.partialBackfill, false);
+});
+
+test("persistent attempt 502s cache a visible warning and let older runs settle", async (): Promise<void> => {
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const { request, fetched } = inventory([run, ciRun(16), ciRun(15)], (id, attempt) => {
+    if (id !== 17 || attempt === 1) return jobPage([job(60, { run_id: id })]);
+    return new Response(null, { status: 502 });
+  });
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    request,
+    async () => {},
+  );
+  const result = await runGuard(client, nowMs, settings);
+  assert.match(result.summary, /Warning: Skipped unreadable run 17 after retries: .*HTTP 502/);
+  assert.equal(result.microUsd, 10_000);
+  assert.deepEqual(result.ledger.settledRuns[17], {
+    updatedAt,
+    microUsd: 0,
+    warnings: result.warnings,
+  });
+  const next = await runGuard(client, nowMs, settings, result.ledger);
+  assert.equal(next.summary, result.summary);
+  assert.deepEqual(fetched, [17, 17, 17, 17, 17, 17, 17, 16, 15]);
+});
+
+test("quota exhaustion during fallback leaves the whole run unsettled", async (): Promise<void> => {
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const { request, fetched } = inventory([run], (_, attempt) =>
+    attempt ? jobPage([job(60)], 199) : new Response(null, { status: 504 }),
+  );
+  const client = githubClient(
+    apiEnv,
+    () => nowMs,
+    request,
+    async () => {},
+  );
+  const result = await runGuard(client, nowMs, guardSettings(priorTrip));
+  assert.deepEqual(fetched, [17, 17, 17, 17]);
+  assert.equal(result.partialBackfill, true);
+  assert.equal(result.restore, false);
+  assert.deepEqual(result.ledger.settledRuns, {});
 });

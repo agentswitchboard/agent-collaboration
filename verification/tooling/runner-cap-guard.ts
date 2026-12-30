@@ -372,7 +372,8 @@ async function listPages(
 ) {
   const entries: unknown[] = [];
   for (let page = 1; ; page++) {
-    const data = await get(`${query}&per_page=100&page=${page}`, allowPage);
+    const separator = query.includes("?") ? "&" : "?";
+    const data = await get(`${query}${separator}per_page=100&page=${page}`, allowPage);
     if (allowPage && data === undefined) return null;
     if (
       !isRecord(data) ||
@@ -392,6 +393,7 @@ async function listPages(
 
 interface CiRun {
   readonly id: number;
+  readonly runAttempt: number;
   readonly event: string;
   readonly status: string;
   readonly updatedAt: string;
@@ -436,9 +438,40 @@ async function listCiRuns(
     }
     if (run.path && run.path !== ".github/workflows/ci.yml" && run.name !== "Validate changes")
       continue;
-    summaries.push({ id: run.id, event: run.event, status: run.status, updatedAt: run.updated_at });
+    const attempt = run.run_attempt;
+    summaries.push({
+      id: run.id,
+      runAttempt:
+        typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1,
+      event: run.event,
+      status: run.status,
+      updatedAt: run.updated_at,
+    });
   }
   return summaries;
+}
+
+class ExhaustedGatewayRead extends Error {}
+
+async function listHistoricalJobs(
+  get: GetJson,
+  run: CiRun,
+  allowPage: () => boolean,
+): Promise<unknown[] | null> {
+  const base = `/actions/runs/${run.id}`;
+  try {
+    return await listPages(get, `${base}/jobs?filter=all`, "jobs", allowPage);
+  } catch (error) {
+    if (!(error instanceof ExhaustedGatewayRead)) throw error;
+  }
+  // Start over so pages fetched before the gateway failure aren't counted twice.
+  const jobs: unknown[] = [];
+  for (let attempt = 1; attempt <= run.runAttempt; attempt++) {
+    const rows = await listPages(get, `${base}/attempts/${attempt}/jobs`, "jobs", allowPage);
+    if (!rows) return null;
+    jobs.push(...rows);
+  }
+  return jobs;
 }
 
 class PartialBackfillError extends Error {
@@ -479,15 +512,17 @@ async function listMonthlyUsage(
   }
 
   // Check the last response before each historical request, including later pages.
-  // Never settle an incomplete run or combine a rerun with its old attempts.
+  // A budget stop must never settle an incomplete inventory.
   let fetches = 0;
-  function allowBackfillPage(): boolean {
-    if (
+  function budgetExhausted(): boolean {
+    return (
       clock() >= deadlineMs ||
       remaining() < settings.minRateLimitRemaining ||
       fetches >= maxJobFetchesPerTick
-    )
-      return false;
+    );
+  }
+  function allowBackfillPage(): boolean {
+    if (budgetExhausted()) return false;
     fetches++;
     return true;
   }
@@ -495,16 +530,24 @@ async function listMonthlyUsage(
   pending.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id);
   try {
     for (const run of pending) {
-      if (clock() >= deadlineMs) {
-        partialBackfill = true;
-        break;
+      let rows: unknown[] | null;
+      try {
+        rows = await listHistoricalJobs(get, run, allowBackfillPage);
+      } catch (error) {
+        if (!(error instanceof ExhaustedGatewayRead)) throw error;
+        if (budgetExhausted()) {
+          partialBackfill = true;
+          break;
+        }
+        ledger.settledRuns[run.id] = {
+          updatedAt: run.updatedAt,
+          microUsd: 0,
+          warnings: [
+            `Skipped unreadable run ${run.id} after retries: ${error.message}. Spend is a lower bound.`,
+          ],
+        };
+        continue;
       }
-      const rows = await listPages(
-        get,
-        `/actions/runs/${run.id}/jobs?filter=all`,
-        "jobs",
-        allowBackfillPage,
-      );
       if (!rows) {
         partialBackfill = true;
         break;
@@ -569,8 +612,10 @@ export function githubClient(
         const count = Number(header);
         remaining = Number.isSafeInteger(count) ? Math.min(remaining, count) : 0;
       }
-      if (method === "GET" && attempt < 3 && [502, 503, 504].includes(response.status)) {
+      if (method === "GET" && [502, 503, 504].includes(response.status)) {
         await response.body?.cancel();
+        if (attempt === 3)
+          throw new ExhaustedGatewayRead(`GitHub GET ${path} returned HTTP ${response.status}`);
         await pause();
         continue;
       }
