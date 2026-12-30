@@ -99,14 +99,20 @@ impl HostSupervisor {
     ) {
         self.services.central_start_admission.get_or_init(|| {
             let workspace = Some(crate::router_settings::workspace_preferences(router_root));
-            ProviderSessionRegistration::new(
+            let registration = ProviderSessionRegistration::new(
                 calls,
                 custody,
                 store,
                 credentials,
                 self.services.clock.clone(),
                 workspace,
-            )
+            );
+            match self.services.owner_hub.session_log() {
+                Some(log) => registration.with_session_header_recorder(Arc::new(
+                    crate::session_authority_adapters::SessionLogHeaderAdapter(log.clone()),
+                )),
+                None => registration,
+            }
         });
     }
 
