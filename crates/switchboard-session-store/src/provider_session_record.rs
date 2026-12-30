@@ -403,13 +403,15 @@ impl ProviderOperationStore {
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
-        use sqlx::FromRow;
+        use sqlx::{FromRow, Row};
         let rows = sqlx::query(include_str!("queries/list_provider_sessions.sql"))
             .bind(target_service_id)
-            .bind(target_endpoint_id)
+            .bind(&target_endpoint_id)
             .fetch_all(&mut self.connection)
             .await?;
         let mut sessions = Vec::new();
+        let mut skipped_ids = Vec::new();
+        let mut count = 0usize;
         for row in rows {
             match ListedSessionRow::from_row(&row)
                 .map_err(ProviderOperationStoreError::from)
@@ -417,12 +419,26 @@ impl ProviderOperationStore {
             {
                 Ok(Some(record)) => sessions.push(record),
                 Ok(None) => {}
-                Err(_) => tracing::warn!(
-                    table = "provider_session_records",
-                    row_id = "unreadable",
-                    reason = "invalid_session"
-                ),
+                Err(_) => {
+                    count += 1;
+                    if skipped_ids.len() < 20 {
+                        let stored_id = row
+                            .try_get::<String, _>("target_session_id")
+                            .ok()
+                            .filter(|id| id.parse::<workspace_ids::SessionId>().is_ok())
+                            .unwrap_or_else(|| "unreadable".to_owned());
+                        skipped_ids.push(stored_id);
+                    }
+                }
             }
+        }
+        if count > 0 {
+            tracing::error!(
+                agent_program = ?target_endpoint_id,
+                count,
+                ?skipped_ids,
+                "skipping unreadable provider sessions"
+            );
         }
         Ok(sessions)
     }

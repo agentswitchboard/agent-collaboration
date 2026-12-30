@@ -308,7 +308,7 @@ async fn invalid_interactive_generations_fail_closed_in_both_reads() {
     assert!(rig.directory.locate(&id).await.is_none());
     assert!(rig.workspaces().await.is_empty());
 
-    // A damaged credential must not withdraw another session's binding.
+    // A healthy session stays readable by ID, but the broker needs a complete inventory.
     let neighbor = credential_write(
         "019abcde-f001-7a23-8b45-6789abcdef26",
         "neighbor",
@@ -337,10 +337,13 @@ async fn invalid_interactive_generations_fail_closed_in_both_reads() {
         .unwrap();
         assert_eq!(changed.rows_affected(), 1);
         assert!(rig.directory.locate(&id).await.is_none());
-        let rows = rig.workspaces().await;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].session_id, "neighbor");
-        assert_eq!(rows[0].attachment_generation, 1);
+        assert!(rig.directory.locate(&read_id("neighbor")).await.is_some());
+        assert!(
+            rig.directory
+                .registered_workspaces(&MACHINE.parse().unwrap(), ORG)
+                .await
+                .is_none()
+        );
     }
 
     // A failed query still fences the whole feed.
