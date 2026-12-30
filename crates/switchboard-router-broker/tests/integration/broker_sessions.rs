@@ -1,5 +1,6 @@
 mod binding_feed;
 mod binding_stores;
+mod detached_refresh;
 mod local_enrollment;
 mod owner_sign_in;
 
@@ -476,7 +477,7 @@ async fn both_endpoints_drop_idle_openings_on_their_injected_deadline() {
     use router_clock::ClockNow;
     let root = private_root();
     let pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
-    for (name, seconds) in [("mint.sock", 2), ("broker.sock", 5)] {
+    for (name, seconds) in [("mint.sock", 15), ("broker.sock", 5)] {
         let mut socket = UnixStream::connect(pair.gateway.path().join(name))
             .await
             .unwrap();
@@ -501,7 +502,7 @@ async fn live_mint_listener_sheds_excess_connections_and_bursts() {
     }
     let mut extra = UnixStream::connect(&path).await.unwrap();
     assert_eq!(extra.read(&mut [0]).await.unwrap(), 0);
-    pair.clock.advance(Duration::from_secs(2)).unwrap();
+    pair.clock.advance(Duration::from_secs(15)).unwrap();
     for mut stream in idle {
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0)
     }

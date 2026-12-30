@@ -370,10 +370,45 @@ async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failur
     assert_eq!(rows.first().unwrap().approval_id, waiting.approval_id);
 }
 
+#[test]
+fn link_change_is_transient_but_enrollment_mismatch_is_permanent() {
+    use crate::machine_workspace_read::link_error;
+    use switchboard_message_system::CentralWorkRefusalStatus as Status;
+
+    assert_eq!(
+        link_error(Status::EnrollmentMismatch),
+        Selection::EnrollmentMismatch
+    );
+    assert_eq!(
+        link_error(Status::LinkChanged),
+        Selection::CentralLinkUnavailable
+    );
+}
+
+enum LinkChange {
+    Retiring,
+    Replaced,
+}
+
+#[tokio::test]
+async fn retiring_socket_mid_claim_preserves_approval_until_reconnect() {
+    check_claim_with_link_change(Response::Approved, 0, Some(LinkChange::Retiring)).await;
+}
+
+#[tokio::test]
+async fn replaced_socket_mid_claim_preserves_approval_until_reconnect() {
+    check_claim_with_link_change(Response::Approved, 0, Some(LinkChange::Replaced)).await;
+}
+
 async fn check_claim(response: Response, age: i64) {
-    let fixture = RegistrationFixture::new().await;
+    check_claim_with_link_change(response, age, None).await;
+}
+
+async fn check_claim_with_link_change(response: Response, age: i64, change: Option<LinkChange>) {
+    let mut fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
-    let clock = fixture.clock.as_ref();
+    let manual_clock = fixture.clock.clone();
+    let clock = manual_clock.as_ref();
     let now = clock.utc_now();
     let root = tempfile::tempdir().unwrap();
     let bearers = Arc::new(RecordingBearers::default());
@@ -497,9 +532,59 @@ async fn check_claim(response: Response, age: i64) {
         return;
     }
     let mut schedule = ClaimSchedule::default();
+    let mut trigger = ClaimTrigger::Queued;
+    if let Some(change) = change {
+        let original = fixture.link();
+        {
+            // Deliver the approved card, then change the socket before the reader resumes.
+            let answered = tokio::sync::Notify::new();
+            let mut sweep = Box::pin(schedule.sweep(queue, &service, clock, trigger));
+            tokio::select! {
+                biased;
+                () = answered.notified() => {}
+                result = fixture.drive(&mut sweep, |call| {
+                    let CentralCall::SessionActionApproval(call) = call else {
+                        panic!("expected admission card read")
+                    };
+                    answered.notify_one();
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: call.target.clone(),
+                        body: SessionActionApprovalReply::Status { approval: Box::new(approval.clone()) },
+                    })
+                }) => panic!("claim finished before the link changed: {result:?}"),
+            }
+            match change {
+                LinkChange::Retiring => {
+                    fixture.request_retirement(&original);
+                    assert!(
+                        matches!(credentials.calls.registered_link(), Err(r) if r.status == switchboard_message_system::CentralWorkRefusalStatus::LinkChanged)
+                    );
+                }
+                LinkChange::Replaced => {
+                    fixture.disconnect();
+                    fixture.connect();
+                }
+            }
+            fixture.drive(sweep, no_central_call).await.unwrap();
+        }
+        assert_eq!(queue.unexpired(now).await.unwrap(), before);
+        assert!(
+            !credentials
+                .holds_credential(&agent_session_id)
+                .await
+                .unwrap()
+        );
+        if matches!(change, LinkChange::Retiring) {
+            fixture.disconnect();
+            fixture.connect();
+        }
+        assert_ne!(fixture.link(), original);
+        assert_eq!(fixture.link().enrollment(), original.enrollment());
+        trigger = ClaimTrigger::Reconnected;
+    }
     let mut registrations = 0;
     let mut checks = 0;
-    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, ClaimTrigger::Queued), |call| match call {
+    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, trigger), |call| match call {
         CentralCall::SessionActionApproval(call) => {
             checks += 1;
             assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &approval.approval_id));

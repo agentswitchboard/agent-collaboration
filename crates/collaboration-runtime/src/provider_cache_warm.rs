@@ -37,13 +37,13 @@ pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 /// cannot saturate the shared 8-slot machine-link Central call lane.
 const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
 
-/// Central's compiled Claude cadence. A managed timer still needs a confirmed policy.
+/// Claude fallback until Central first confirms a policy.
 pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(55 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),
 };
 
-/// Central's compiled Antigravity cadence. A managed timer still needs a confirmed policy.
+/// Antigravity fallback until Central first confirms a policy.
 pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(25 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),

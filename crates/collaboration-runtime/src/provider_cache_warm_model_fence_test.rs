@@ -146,6 +146,63 @@ async fn a_model_change_disarms_the_cached_deadline_before_fire() {
 }
 
 #[tokio::test]
+async fn fallback_timer_rechecks_the_model_before_submitting() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    let harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    confirm_model(&harness, MODEL_A);
+    harness.real_turn(SESSION, "first");
+    harness.settle().await;
+    for seconds in [5, 30] {
+        harness.advance(Duration::from_secs(seconds)).await;
+    }
+    assert!(
+        lock(&lock(&harness.warm.inner.sessions).sessions[SESSION])
+            .timer_task
+            .is_some()
+    );
+
+    // Change only the ledger so cancellation cannot mask a missing check at fire time.
+    assert!(harness.warm.session_models().record_for_run(
+        &endpoint(),
+        SESSION,
+        fixture_run(),
+        Some(SettingValueId(MODEL_B.to_owned())),
+    ));
+    harness.advance(Duration::from_secs(55 * 60)).await;
+    assert_eq!(harness.attempts(), 0);
+    assert_eq!(resolver.calls().len(), 3);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_model_change_cannot_reuse_a_confirmed_cadence_or_fallback() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    let harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    confirm_model(&harness, MODEL_A);
+    harness.real_turn(SESSION, "turn-1");
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 1);
+
+    resolver.set(None);
+    confirm_model(&harness, MODEL_B);
+    harness.settle().await;
+    for seconds in [5, 30, 4 * 60, 55 * 60] {
+        harness.advance(Duration::from_secs(seconds)).await;
+        assert_eq!(harness.attempts(), 0);
+    }
+    assert_eq!(resolver.calls().len(), 4);
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_same_model_confirmed_again_keeps_its_armed_warm_prompt() {
     // Arrange: model A is answered every time.
     let resolver = ModelGatedResolver::answering_model_a(64);

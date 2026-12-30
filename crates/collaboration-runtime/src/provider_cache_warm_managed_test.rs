@@ -291,7 +291,7 @@ async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fall
 }
 
 #[tokio::test]
-async fn scoped_refresh_only_warms_confirmed_sessions_after_an_outage() {
+async fn scoped_refresh_suppresses_fallback_only_for_matching_sessions() {
     let resolver = ScriptedPolicyResolver::new(None);
     resolver.register_scope("local-a", scope("central-a", "mac-1"));
     resolver.register_scope("local-b", scope("central-b", "mac-1"));
@@ -327,11 +327,15 @@ async fn scoped_refresh_only_warms_confirmed_sessions_after_an_outage() {
     harness.end_turn("local-c", "turn-c");
     harness.settle().await;
 
-    // Advance 55m: no unconfirmed session may send a prompt.
-    for seconds in [5, 30, 3300] {
+    for seconds in [5, 30, 3300 - 35] {
         harness.advance(Duration::from_secs(seconds)).await;
     }
-    assert_eq!(harness.attempts(), 0);
+    let mut warmed = Vec::new();
+    while let Some((target, _)) = harness.next_sent() {
+        warmed.push(String::from(target.session_id));
+    }
+    warmed.sort();
+    assert_eq!(warmed, ["local-b", "local-c"]);
     assert_eq!(resolver.calls().len(), 9);
     resolver.set(Some(Some(cadence(4, 2))));
     harness.warm.notify_policy_changed(&WarmChangeNotice {
@@ -532,7 +536,7 @@ async fn mid_idle_central_disable_and_cadence_increase_are_respected_at_fire_tim
 }
 
 #[tokio::test]
-async fn offline_resolver_never_authorizes_a_prompt_without_a_confirmed_policy() {
+async fn offline_resolver_falls_back_to_compiled_defaults_when_never_resolved() {
     let claude_resolver = ScriptedPolicyResolver::new(None);
     let mut claude = managed_harness(
         WarmHarness::Claude,
@@ -541,21 +545,39 @@ async fn offline_resolver_never_authorizes_a_prompt_without_a_confirmed_policy()
     );
     claude.real_turn("session-claude", "turn-1");
     claude.settle().await;
-    for _ in 0..11 {
-        claude.advance(Duration::from_secs(5 * 60)).await;
+    assert_eq!(claude_resolver.calls().len(), 1);
+    for (seconds, calls) in [(4, 1), (1, 2), (29, 2), (1, 3), (55 * 60 - 36, 3)] {
+        claude.advance(Duration::from_secs(seconds)).await;
+        assert_eq!(claude_resolver.calls().len(), calls);
+        assert_eq!(claude.attempts(), 0);
     }
+    claude.advance(Duration::from_secs(1)).await;
+    let (_, input) = claude.next_sent().expect("Claude fallback at 55 minutes");
     assert_eq!(claude_resolver.calls().len(), 3);
-    assert_eq!(claude.attempts(), 0);
+    assert!(
+        lock(&lock(&claude.warm.inner.sessions).sessions["session-claude"])
+            .resolved_model
+            .is_none()
+    );
+
+    claude_resolver.set(Some(None));
+    claude.warm_turn("session-claude", "warm-1", &input);
+    claude.settle().await;
+    assert_eq!(claude_resolver.calls().len(), 4);
+    claude.advance(Duration::from_secs(55 * 60)).await;
+    assert_eq!(claude.attempts(), 1);
     assert!(claude.next_sent().is_none());
     claude.warm.shutdown().await;
 
     let cursor_resolver = ScriptedPolicyResolver::new(None);
-    let mut cursor = managed_harness(WarmHarness::Cursor, None, cursor_resolver);
+    let mut cursor = managed_harness(WarmHarness::Cursor, None, cursor_resolver.clone());
     cursor.real_turn("session-cursor", "turn-1");
     cursor.settle().await;
-    for _ in 0..12 {
-        cursor.advance(Duration::from_secs(5 * 60)).await;
+    for seconds in [5, 30, 3600] {
+        cursor.advance(Duration::from_secs(seconds)).await;
     }
+    assert_eq!(cursor_resolver.calls().len(), 3);
+    assert_eq!(cursor.attempts(), 0);
     assert!(cursor.next_sent().is_none());
     cursor.warm.shutdown().await;
 }
@@ -601,7 +623,7 @@ async fn unavailable_policy_retries_once_then_arms_the_confirmed_cadence() {
 #[tokio::test]
 async fn unavailable_policy_parks_without_fallback_until_a_new_turn() {
     let resolver = ScriptedPolicyResolver::new(None);
-    let mut harness = managed_harness(WarmHarness::Claude, Some(cadence(1, 2)), resolver.clone());
+    let mut harness = managed_harness(WarmHarness::Claude, None, resolver.clone());
     harness.real_turn("session-claude", "first");
     harness.settle().await;
     for (seconds, count) in [(5, 2), (29, 2), (1, 3), (600, 3)] {
@@ -620,6 +642,68 @@ async fn unavailable_policy_parks_without_fallback_until_a_new_turn() {
     assert_eq!(resolver.calls().len(), 4);
     harness.advance(Duration::from_secs(240)).await;
     assert!(harness.next_sent().is_some());
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn confirmed_disable_survives_an_unavailable_policy_refresh() {
+    let resolver = ScriptedPolicyResolver::new(Some(None));
+    let harness = managed_harness(
+        WarmHarness::Claude,
+        Some(CLAUDE_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-claude", "first");
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 1);
+
+    resolver.set(None);
+    resolver.changes.send_replace(());
+    harness.settle().await;
+    for (seconds, count) in [(5, 3), (30, 4), (55 * 60, 4)] {
+        harness.advance(Duration::from_secs(seconds)).await;
+        assert_eq!(resolver.calls().len(), count);
+        assert_eq!(harness.attempts(), 0);
+    }
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn policy_push_disables_an_armed_antigravity_fallback() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    let mut harness = managed_harness(
+        WarmHarness::Antigravity,
+        Some(crate::provider_cache_warm::ANTIGRAVITY_DEFAULT_POLICY_CADENCE),
+        resolver.clone(),
+    );
+    harness.real_turn("session-ag", "first");
+    harness.settle().await;
+    for seconds in [5, 30, 25 * 60 - 36] {
+        harness.advance(Duration::from_secs(seconds)).await;
+        assert_eq!(harness.attempts(), 0);
+    }
+    harness.advance(Duration::from_secs(1)).await;
+    let (_, input) = harness
+        .next_sent()
+        .expect("Antigravity fallback at 25 minutes");
+    assert_eq!(resolver.calls().len(), 3);
+
+    harness.warm_turn("session-ag", "warm-1", &input);
+    harness.settle().await;
+    for seconds in [5, 30] {
+        harness.advance(Duration::from_secs(seconds)).await;
+    }
+    assert!(
+        lock(&lock(&harness.warm.inner.sessions).sessions["session-ag"])
+            .timer_task
+            .is_some()
+    );
+    resolver.set(Some(None));
+    resolver.changes.send_replace(());
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 7);
+    harness.advance(Duration::from_secs(25 * 60)).await;
+    assert_eq!(harness.attempts(), 1);
     harness.warm.shutdown().await;
 }
 

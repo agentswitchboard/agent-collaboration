@@ -6,6 +6,13 @@ use super::{
     WarmRun, WarmScheduleDecision, WarmTimerKind, lock, machine_instant,
 };
 
+struct ManagedWarmTimer {
+    epoch: u64,
+    kind: WarmTimerKind,
+    deadline: ClockInstant,
+    model: WarmModelFence,
+}
+
 async fn wait_policy_retry(
     clock: &dyn router_clock::RuntimeClock,
     shutdown: &CancellationToken,
@@ -185,11 +192,12 @@ impl WarmInner {
                 }
                 // A reply for a model the session no longer runs answers nothing; the model
                 // change already marked the policy stale and queued a refresh for the new one.
-                let cadence = if cell.managed.epoch() == epoch
-                    && self.still_runs(&session_id, run, asked_model.as_ref())
-                {
-                    cell.resolved_model = matches!(resolved, WarmPolicyLookup::Resolved(_))
-                        .then_some(WarmModelFence::Authorized(asked_model));
+                let current = cell.managed.epoch() == epoch
+                    && self.still_runs(&session_id, run, asked_model.as_ref());
+                let model = WarmModelFence::Authorized(asked_model);
+                let cadence = if current {
+                    cell.resolved_model =
+                        matches!(resolved, WarmPolicyLookup::Resolved(_)).then(|| model.clone());
                     Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes)
                 } else {
                     None
@@ -200,9 +208,11 @@ impl WarmInner {
                 match decision {
                     WarmScheduleDecision::IgnoreStale => {}
                     WarmScheduleDecision::Disarm => cell.disarm(),
-                    // An unresolved cell can suggest its compiled fallback. Only
-                    // a confirmed model authorizes a managed warm prompt.
-                    WarmScheduleDecision::Arm { .. } if cell.resolved_model.is_none() => {
+                    // A first lookup outage can arm the compiled cadence for this model.
+                    // Only a Central answer can be reused at the next turn end.
+                    WarmScheduleDecision::Arm { .. }
+                        if !current || (cell.ever_confirmed && cell.resolved_model.is_none()) =>
+                    {
                         cell.disarm()
                     }
                     WarmScheduleDecision::Arm { at, kind, epoch } => {
@@ -212,6 +222,7 @@ impl WarmInner {
                             epoch,
                             kind,
                             super::warm_history::deadline(at),
+                            model,
                         );
                     }
                 }
@@ -238,13 +249,16 @@ impl WarmInner {
         now: provider_session_machines::MonotonicInstant,
     ) {
         let (schedule, _) = cell.managed.apply_resolved_policy(epoch, now, None);
-        if let WarmScheduleDecision::Arm { at, kind, epoch } = schedule {
+        if let WarmScheduleDecision::Arm { at, kind, epoch } = schedule
+            && let Some(model) = cell.resolved_model.clone()
+        {
             self.arm_managed_timer(
                 cell,
                 session_id,
                 epoch,
                 kind,
                 super::warm_history::deadline(at),
+                model,
             );
         }
     }
@@ -256,6 +270,7 @@ impl WarmInner {
         epoch: u64,
         kind: WarmTimerKind,
         deadline: ClockInstant,
+        model: WarmModelFence,
     ) {
         cell.disarm();
         let timer = self.shutdown.child_token();
@@ -263,10 +278,13 @@ impl WarmInner {
         let task = tokio::spawn(Arc::clone(self).run_managed_timer(
             session_id.to_owned(),
             cell.run,
-            epoch,
-            kind,
+            ManagedWarmTimer {
+                epoch,
+                kind,
+                deadline,
+                model,
+            },
             timer,
-            deadline,
         ));
         #[cfg(test)]
         {
@@ -279,11 +297,15 @@ impl WarmInner {
         self: Arc<Self>,
         session_id: String,
         run: WarmRun,
-        epoch: u64,
-        kind: WarmTimerKind,
+        schedule: ManagedWarmTimer,
         timer: CancellationToken,
-        deadline: ClockInstant,
     ) {
+        let ManagedWarmTimer {
+            epoch,
+            kind,
+            deadline,
+            model,
+        } = schedule;
         tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return,
@@ -299,9 +321,6 @@ impl WarmInner {
             if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
                 return;
             }
-            let Some(model) = cell.resolved_model.clone() else {
-                return;
-            };
             if !model.admits(
                 self.models
                     .model_for_run(&self.endpoint, &session_id, run)
@@ -326,6 +345,7 @@ impl WarmInner {
                                 epoch,
                                 kind,
                                 super::warm_history::deadline(at),
+                                model,
                             );
                             None
                         }
@@ -340,8 +360,7 @@ impl WarmInner {
         let Some((input_id, attempt_id, fence, model)) = submission else {
             return;
         };
-        // Central authorized this prompt for the model the lookup asked about; the owner
-        // admits it only while it still confirms that model.
+        // The owner rechecks the timer's model at submission, including for fallback prompts.
         self.submit_warm(&session_id, run, attempt_id, input_id, fence, model)
             .await;
     }
@@ -430,8 +449,7 @@ impl WarmInner {
         .await;
     }
 
-    /// `model` is the Central-authorized model for a managed prompt, or any model
-    /// for a standalone one.
+    /// Managed prompts are fenced to the model at lookup. Standalone prompts allow any model.
     async fn submit_warm(
         self: &Arc<Self>,
         session_id: &str,

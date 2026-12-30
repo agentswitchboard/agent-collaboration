@@ -92,7 +92,7 @@ fn policy_cadence_from_setting(setting: CacheWarmSetting) -> Option<PolicyWarmCa
     })
 }
 
-/// The local cadence supplied to the policy cell. Only Central can authorize a managed prompt.
+/// Local or compiled cadence for sessions whose policy Central has never confirmed.
 fn managed_fallback(
     harness: WarmHarness,
     setting: Option<CacheWarmSetting>,
