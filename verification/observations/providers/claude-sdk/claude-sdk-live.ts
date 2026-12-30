@@ -381,6 +381,7 @@ async function main(argv: readonly string[]): Promise<number> {
   const evidenceDir = resolve(values.evidence ?? makeTempDir("sb-sdk-evidence-"));
   const routerBinary = join(repoRoot, "target/debug/codex-router");
   const cliBinary = join(repoRoot, "target/debug/agent-collaboration");
+  const projectorBinary = join(repoRoot, "target/debug/examples/project_m3_examples");
   const bridgePath = join(repoRoot, "crates/claude-sdk-harness/src/claude_sdk_bridge.mjs");
 
   const rows: LiveCheckRow[] = [];
@@ -403,6 +404,7 @@ async function main(argv: readonly string[]): Promise<number> {
         bridgePath,
         sdkEntryPath: sdk.canonicalEntryPath,
         claudeExecutable,
+        projectorBinary,
         evidenceDir,
         exportM3Path: values["export-m3"] === undefined ? undefined : resolve(values["export-m3"]),
       })),

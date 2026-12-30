@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib";
-import { ClaudeSdkBridgeClient, newUuidV7 } from "./bridge-client.ts";
+import { BridgeRpcError, ClaudeSdkBridgeClient, newUuidV7 } from "./bridge-client.ts";
 import type { BridgeLiveOptions, LiveCheckRow } from "./bridge-journeys.ts";
 
 const CRC32_TABLE = (() => {
@@ -274,6 +274,76 @@ export async function checkOmittedModeAutoAndFork(
     }
     wireLog.push(...fresh.notifications);
     await fresh.stop();
+  }
+  return rows;
+}
+
+export async function checkLiveBypassElevation(
+  bridge: ClaudeSdkBridgeClient,
+  workDir: string,
+): Promise<LiveCheckRow[]> {
+  const rows: LiveCheckRow[] = [];
+  const opened = await bridge.request<{
+    readonly sessionId: string;
+    readonly permissionMode: string;
+  }>("session/open", {
+    kind: "create",
+    cwd: workDir,
+    model: "haiku",
+    permissionMode: "default",
+  });
+  try {
+    try {
+      await bridge.request("session/set_setting", {
+        sessionId: opened.sessionId,
+        kind: "mode",
+        value: "bypassPermissions",
+        allowDangerouslySkipPermissions: false,
+      });
+      rows.push({
+        id: "b6-unapproved-live-bypass-refused",
+        status: "failed",
+        detail: "expected unauthorized_full_access refusal for unapproved elevation",
+      });
+    } catch (error) {
+      const ok = error instanceof BridgeRpcError && error.code === "unauthorized_full_access";
+      rows.push({
+        id: "b6-unapproved-live-bypass-refused",
+        status: ok ? "passed" : "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      const elevated = await bridge.request<{
+        readonly applied: boolean;
+        readonly value?: string;
+        readonly mode?: string;
+      }>("session/set_setting", {
+        sessionId: opened.sessionId,
+        kind: "mode",
+        value: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+      });
+      rows.push({
+        id: "b6-approved-live-bypass-elevation",
+        status:
+          elevated.applied &&
+          elevated.value === "bypassPermissions" &&
+          elevated.mode === "bypassPermissions"
+            ? "passed"
+            : "failed",
+        detail: JSON.stringify(elevated),
+      });
+    } catch (error) {
+      rows.push({
+        id: "b6-approved-live-bypass-elevation",
+        status: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } finally {
+    await bridge.request("session/close", { sessionId: opened.sessionId });
   }
   return rows;
 }

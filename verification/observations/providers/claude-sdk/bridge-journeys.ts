@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -8,13 +9,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { Item } from "../../../../crates/switchboard-session-payloads/contracts/session-read-contract.ts";
 import {
   BridgeRpcError,
   ClaudeSdkBridgeClient,
   newUuidV7,
-  projectLiveNotificationsToM3Items,
+  type BridgeNotification,
 } from "./bridge-client.ts";
 import {
+  checkLiveBypassElevation,
   checkLiveImageAttachment,
   checkLivePdfAndTextAttachment,
   checkOmittedModeAutoAndFork,
@@ -30,6 +33,7 @@ export interface BridgeLiveOptions {
   readonly bridgePath: string;
   readonly sdkEntryPath: string;
   readonly claudeExecutable: string;
+  readonly projectorBinary: string;
   readonly evidenceDir: string;
   readonly exportM3Path: string | undefined;
 }
@@ -130,11 +134,86 @@ async function checkUnsupportedEffort(
   }
 }
 
+function exportM3ThroughProductProjector(input: {
+  readonly projectorBinary: string;
+  readonly workDir: string;
+  readonly exportM3Path: string | undefined;
+  readonly turnId: string;
+  readonly promptText: string;
+  readonly firstSeenAtMs: number;
+  readonly notifications: readonly BridgeNotification[];
+}): LiveCheckRow {
+  const rawInputPath = join(input.workDir, "m3-turn-notifications.jsonl");
+  const targetOutputPath = input.exportM3Path ?? join(input.workDir, "m3-projected-items.jsonl");
+  writeFileSync(
+    rawInputPath,
+    `${input.notifications.map((note) => JSON.stringify(note)).join("\n")}\n`,
+    { mode: 0o600 },
+  );
+  mkdirSync(dirname(targetOutputPath), { recursive: true });
+  const projected = spawnSync(
+    input.projectorBinary,
+    [
+      rawInputPath,
+      targetOutputPath,
+      "--turn-id",
+      input.turnId,
+      "--prompt-text",
+      input.promptText,
+      "--first-seen-ms",
+      String(input.firstSeenAtMs),
+    ],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  if (projected.status !== 0) {
+    return {
+      id: "d107-live-m3-items-exported",
+      status: "failed",
+      detail: `project_m3_examples exit=${String(projected.status)} stderr=${projected.stderr.trim()}`,
+    };
+  }
+  const m3Items = readFileSync(targetOutputPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as Item);
+  const hasUser = m3Items.some((item) => item.body.kind === "user");
+  const hasTool = m3Items.some(
+    (item) =>
+      item.body.kind === "assistant" &&
+      item.body.body.kind === "toolCall" &&
+      item.body.body.call.state.kind === "completed",
+  );
+  const hasMessage = m3Items.some(
+    (item) => item.body.kind === "assistant" && item.body.body.kind === "message",
+  );
+  const hasSessionCost = m3Items.some(
+    (item) =>
+      item.body.kind === "session" &&
+      item.body.body.kind === "usage" &&
+      item.body.body.reading.scope === "session" &&
+      item.body.body.reading.metric.kind === "cost",
+  );
+  const hasInputTokens = m3Items.some(
+    (item) =>
+      item.body.kind === "session" &&
+      item.body.body.kind === "usage" &&
+      item.body.body.reading.scope === "turn" &&
+      item.body.body.reading.metric.kind === "inputTokens",
+  );
+  return {
+    id: "d107-live-m3-items-exported",
+    status:
+      hasUser && hasTool && hasMessage && hasSessionCost && hasInputTokens ? "passed" : "failed",
+    detail: `items=${m3Items.length} sessionCost=${String(hasSessionCost)} inputTokens=${String(hasInputTokens)} exported=${targetOutputPath}`,
+  };
+}
+
 async function checkApprovalsAndExportM3(
   bridge: ClaudeSdkBridgeClient,
   sessionId: string,
   workDir: string,
-  exportM3Path: string | undefined,
+  options: Pick<BridgeLiveOptions, "projectorBinary" | "exportM3Path">,
 ): Promise<LiveCheckRow[]> {
   const rows: LiveCheckRow[] = [];
   const denyMarker = join(workDir, "deny-marker.txt");
@@ -208,26 +287,17 @@ async function checkApprovalsAndExportM3(
   const turnNotes = bridge.notifications
     .slice(allowStart)
     .filter((note) => note.params["sessionId"] === sessionId);
-  const m3Items = projectLiveNotificationsToM3Items({
-    turnId: allowPromptId,
-    promptText: allowPromptText,
-    notifications: turnNotes,
-    firstSeenAtMs: allowStartMs,
-  });
-  if (exportM3Path !== undefined && m3Items.length > 0) {
-    mkdirSync(dirname(exportM3Path), { recursive: true });
-    writeFileSync(exportM3Path, `${m3Items.map((item) => JSON.stringify(item)).join("\n")}\n`);
-  }
-  const hasAll =
-    m3Items.some((item) => item.body.kind === "user") &&
-    m3Items.some((item) => item.body.kind === "assistant" && item.body.body.kind === "toolCall") &&
-    m3Items.some((item) => item.body.kind === "assistant" && item.body.body.kind === "message") &&
-    m3Items.some((item) => item.body.kind === "session" && item.body.body.kind === "usage");
-  rows.push({
-    id: "d107-live-m3-items-exported",
-    status: hasAll ? "passed" : "failed",
-    detail: `items=${m3Items.length} exported=${String(exportM3Path ?? "none")}`,
-  });
+  rows.push(
+    exportM3ThroughProductProjector({
+      projectorBinary: options.projectorBinary,
+      workDir,
+      exportM3Path: options.exportM3Path,
+      turnId: allowPromptId,
+      promptText: allowPromptText,
+      firstSeenAtMs: allowStartMs,
+      notifications: turnNotes,
+    }),
+  );
   return rows;
 }
 
@@ -643,8 +713,7 @@ async function checkReloadAcrossBridgeRestart(
   return [defaultRow, planRow, ...autoRows];
 }
 
-export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<LiveCheckRow[]> {
-  const rows: LiveCheckRow[] = [];
+function prepareTempWorkspaces(): { readonly workDir: string; readonly unsafeDir: string } {
   const workDir = makeTempDir("sb-sdk-live-");
   mkdirSync(join(workDir, ".claude", "skills", "verifier-ping"), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -659,7 +728,24 @@ export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<L
     JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }),
     { mode: 0o600 },
   );
+  return { workDir, unsafeDir };
+}
 
+function checkStateChangedEvents(bridge: ClaudeSdkBridgeClient, sessionId: string): LiveCheckRow {
+  const stateEvents = bridge.notifications.filter(
+    (note) => note.method === "session/state_changed" && note.params["sessionId"] === sessionId,
+  );
+  const states = [...new Set(stateEvents.map((note) => String(note.params["state"] ?? "")))];
+  return {
+    id: "b5-live-state-changed-events",
+    status: states.includes("running") && states.includes("idle") ? "passed" : "failed",
+    detail: `count=${stateEvents.length} states=${JSON.stringify(states)}`,
+  };
+}
+
+export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<LiveCheckRow[]> {
+  const rows: LiveCheckRow[] = [];
+  const { workDir, unsafeDir } = prepareTempWorkspaces();
   const wireLog: unknown[] = [];
   const bridge = ClaudeSdkBridgeClient.start({
     bridgePath: options.bridgePath,
@@ -675,6 +761,7 @@ export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<L
       detail: JSON.stringify(init),
     });
     rows.push(...(await checkFailClosedBypass(bridge, unsafeDir)));
+    rows.push(...(await checkLiveBypassElevation(bridge, workDir)));
 
     const opened = await bridge.request<{
       readonly sessionId: string;
@@ -717,12 +804,16 @@ export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<L
     rows.push(await checkLiveImageAttachment(bridge, sessionId));
     rows.push(await checkLivePdfAndTextAttachment(bridge, sessionId));
     rows.push(
-      ...(await checkApprovalsAndExportM3(bridge, sessionId, workDir, options.exportM3Path)),
+      ...(await checkApprovalsAndExportM3(bridge, sessionId, workDir, {
+        projectorBinary: options.projectorBinary,
+        exportM3Path: options.exportM3Path,
+      })),
     );
     rows.push(...(await checkMidTurnSteer(bridge, sessionId, workDir)));
     rows.push(await checkAskUserQuestion(bridge, sessionId));
     rows.push(...(await checkPlanModelTruthAndBtw(bridge, sessionId, workDir)));
     rows.push(await checkInterrupt(bridge, sessionId));
+    rows.push(checkStateChangedEvents(bridge, sessionId));
     rows.push(
       ...(await checkReloadAcrossBridgeRestart(bridge, sessionId, workDir, options, wireLog)),
     );
