@@ -71,9 +71,7 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
             .expect("board endpoint");
     let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match fixture {
         AgentFixture::Behavior { .. } => Arc::new(acp_provider_adapters::CursorAcpBehavior),
-        AgentFixture::TurnFollowUp(_) => Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        AgentFixture::TurnFollowUp(_) => Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
         AgentFixture::ScriptedSteering | AgentFixture::LiteralSteering(_) => {
             Arc::new(acp_provider_adapters::StandardAcpBehavior)
         }

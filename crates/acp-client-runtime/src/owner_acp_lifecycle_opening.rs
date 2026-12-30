@@ -120,6 +120,7 @@ impl OwnerOpenings {
                 via,
                 setup,
                 requested_mode,
+                ..
             } if owner == self.owner => self.open_restore(
                 RestoreOpening {
                     run,

@@ -1,6 +1,5 @@
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
 };
 use collaboration_client::CollaborationClient;
 use collaboration_protocol::{
@@ -50,16 +49,10 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(provider, Vec::new())
-                .expect("provider binding");
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                root.path(),
-                &mut binding.launch.environment,
-            )
-            .expect("declare test-owned global Claude executable");
-            binding
-        })],
+        vec![ExternalProviderStartup::Launch(
+            crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
+                .expect("provider binding"),
+        )],
     )
     .await
     .expect("collaboration runtime");
@@ -70,7 +63,7 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
     let provider_endpoint = inventory
         .endpoints
         .iter()
-        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "cursor-local")
         .expect("provider endpoint");
     let generation_number = provider_endpoint
         .channels
@@ -88,8 +81,7 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
             )
         });
     // R7: the endpoint list says how this agent's auto mode treats outside
-    // actions, from the binding's own behaviour (Claude's own auto: not
-    // established, D1 Change 1).
+    // actions, from the binding's own behaviour (the scripted peer reports unknown).
     assert!(
         provider_endpoint.channels.iter().any(|channel| matches!(
             channel,
@@ -236,19 +228,13 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(
+        vec![ExternalProviderStartup::Launch(
+            crate::provider_fixture_launch::scripted_acp(
                 provider,
                 vec![barrier_path.display().to_string()],
             )
-            .expect("binding");
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                root.path(),
-                &mut binding.launch.environment,
-            )
-            .expect("declare test-owned global Claude executable");
-            binding
-        })],
+            .expect("binding"),
+        )],
     );
     tokio::pin!(start);
     let (provider_barrier, _) = tokio::select! {
@@ -288,7 +274,7 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
                 inventory = client.list_endpoints() => inventory.expect("inventory"),
             };
             if let Some(endpoint) = inventory.endpoints.into_iter().find(|endpoint| {
-                String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local"
+                String::from(endpoint.endpoint.endpoint_id.clone()) == "cursor-local"
                     && matches!(
                         endpoint.availability,
                         EndpointAvailability::Unavailable { .. }
@@ -352,7 +338,7 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
         matches!(
             &failure,
             collaboration_client::ConversationClientError::UnavailableEndpoint { endpoint, .. }
-                if String::from(endpoint.endpoint_id.clone()) == "claude-local"
+                if String::from(endpoint.endpoint_id.clone()) == "cursor-local"
         ),
         "{failure:?}"
     );
@@ -364,7 +350,7 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
         inventory = surviving_client.list_endpoints() => inventory.expect("the API remains usable"),
     };
     assert!(inventory.endpoints.iter().any(|endpoint| {
-        String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local"
+        String::from(endpoint.endpoint.endpoint_id.clone()) == "cursor-local"
             && matches!(
                 endpoint.availability,
                 EndpointAvailability::Unavailable { .. }

@@ -6,7 +6,8 @@ Run with the feature set used by the main workspace CI job:
 cargo nextest run --locked --profile ci -p codex-router-cli --features keychain-test-support
 ```
 
-`integration/main.rs` covers account and recovery commands, debug isolation and
+`integration/main.rs` covers Claude SDK discovery through doctor with real Node and a fixture SDK,
+account and recovery commands, debug isolation and
 logging, compiled enrollment help, argument refusal and read-only status with an open WAL,
 compiled Host lifecycle and proxy overload, and the compiled `central workspace`
 membership subcommands (help, role refusal, target read before any call). The retired

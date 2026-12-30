@@ -412,7 +412,7 @@ async fn prompt_to_a_busy_non_steering_agent_says_cannot_steer_or_queues_when_as
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prompt_to_a_busy_steering_agent_steers() {
     let host = ComposedHost::start(
-        ExternalProviderLaunchBinding::claude(
+        crate::provider_fixture_launch::scripted_acp(
             node_test_fixture::node_executable().expect("Node"),
             vec![
                 node_test_fixture::fixture_program("provider-steering-agent.ts")
@@ -421,8 +421,8 @@ async fn prompt_to_a_busy_steering_agent_steers() {
                 "injected".to_owned(),
             ],
         )
-        .expect("Claude binding"),
-        "claude-local",
+        .expect("Cursor binding"),
+        "cursor-local",
     )
     .await;
     let approver_a = ComposedHost::human("approver-a");

@@ -78,7 +78,9 @@ fn default_file_selects_both_providers_without_flags() {
     let ExternalProviderStartup::Launch(claude) = &startups[0] else {
         panic!("Claude should launch")
     };
-    assert_eq!(claude.launch.executable, PathBuf::from("claude-agent-acp"));
+    assert_eq!(claude.launch.executable, PathBuf::from("node"));
+    assert!(claude.launch.arguments.is_empty());
+    assert!(claude.launch.environment.is_empty());
     let ExternalProviderStartup::Launch(cursor) = &startups[1] else {
         panic!("Cursor should launch")
     };
@@ -96,22 +98,19 @@ fn flag_overrides_disabled_entry_for_one_start_only() {
   "providers": {"version":1,"providers":{"claude":{"enabled":false,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":"/configured/agent","arguments":["acp"]}}},
 }"#;
     std::fs::write(&path, bytes).expect("configuration");
-    let explicit = ExternalProviderLaunchBinding::claude(
-        PathBuf::from("/override/claude-agent-acp"),
-        vec!["--flag".to_owned()],
-    )
-    .expect("explicit launch");
+    let explicit = claude_sdk_launch(Path::new("/override/sdk.mjs")).expect("explicit launch");
 
     let startups = configured_provider_startups(root.path(), &[explicit]).expect("merged");
 
     let ExternalProviderStartup::Launch(claude) = &startups[0] else {
         panic!("explicit Claude should launch")
     };
+    assert_eq!(claude.launch.executable, Path::new("node"));
     assert_eq!(
-        claude.launch.executable,
-        PathBuf::from("/override/claude-agent-acp")
+        claude.launch.environment,
+        [(SDK_PATH_ENV.into(), "/override/sdk.mjs".into())]
     );
-    assert_eq!(claude.launch.arguments, vec!["--flag"]);
+    assert!(claude.launch.arguments.is_empty());
     let ExternalProviderStartup::Launch(cursor) = &startups[1] else {
         panic!("configured Cursor should launch")
     };
@@ -181,7 +180,7 @@ fn duplicate_member_inside_providers_marks_both_unavailable_naming_the_section()
 #[test]
 fn broken_ports_section_keeps_configured_providers_launchable() {
     let root = tempfile::tempdir().expect("router root");
-    let bytes = br#"{"ports": {"router": "not-a-port"}, "providers": {"version":1,"providers":{"claude":{"enabled":true,"executable":"/configured/claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+    let bytes = br#"{"ports": {"router": "not-a-port"}, "providers": {"version":1,"providers":{"claude":{"enabled":true,"sdkPath":"/configured/sdk.mjs","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
     std::fs::write(root.path().join("settings.jsonc"), bytes).expect("settings");
 
     let startups = configured_provider_startups(root.path(), &[]).expect("providers");
@@ -189,9 +188,10 @@ fn broken_ports_section_keeps_configured_providers_launchable() {
     let ExternalProviderStartup::Launch(claude) = &startups[0] else {
         panic!("Claude should launch from its own valid section")
     };
+    assert_eq!(claude.launch.executable, Path::new("node"));
     assert_eq!(
-        claude.launch.executable,
-        PathBuf::from("/configured/claude-agent-acp")
+        claude.launch.environment,
+        [(SDK_PATH_ENV.into(), "/configured/sdk.mjs".into())]
     );
 }
 
@@ -393,4 +393,112 @@ fn claude_without_the_setting_carries_the_default_on_55_and_3_and_cursor_stays_o
         })
     );
     assert_eq!(cursor.cache_warm, None, "Cursor is off unless configured");
+}
+
+#[test]
+fn claude_sdk_path_from_settings_yields_to_one_start_flag() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.jsonc");
+    let bytes=br#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"arguments":[],"sdkPath":"/configured/sdk.mjs"},"cursor":{"enabled":true,"arguments":["acp"]}}}}"#;
+    std::fs::write(&path, bytes).unwrap();
+    let explicit = claude_sdk_launch(Path::new("/explicit/sdk.mjs")).unwrap();
+    for (overrides, expected) in [
+        (vec![], "/configured/sdk.mjs"),
+        (vec![explicit], "/explicit/sdk.mjs"),
+    ] {
+        let startups = configured_provider_startups(root.path(), &overrides).unwrap();
+        let ExternalProviderStartup::Launch(binding) = &startups[0] else {
+            panic!("expected a Claude launch")
+        };
+        assert_eq!(binding.launch.executable, Path::new("node"));
+        assert_eq!(
+            binding.launch.environment,
+            vec![(SDK_PATH_ENV.to_owned(), expected.to_owned())]
+        );
+        assert!(binding.launch.arguments.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn legacy_claude_acp_defaults_upgrade_to_node_without_rewriting_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.jsonc");
+    let homebrew = r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":"/opt/homebrew/bin/claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+    for settings in [
+        homebrew.to_owned(),
+        homebrew.replace("/opt/homebrew/bin/", ""),
+    ] {
+        std::fs::write(&path, &settings).unwrap();
+
+        let startups = configured_provider_startups(root.path(), &[]).unwrap();
+
+        let [
+            ExternalProviderStartup::Launch(claude),
+            ExternalProviderStartup::Launch(cursor),
+        ] = startups.as_slice()
+        else {
+            panic!("expected both providers to launch: {startups:?}")
+        };
+        assert_eq!(claude.provider(), ProviderKind::ClaudeCode);
+        assert_eq!(claude.launch.executable, Path::new("node"));
+        assert!(claude.launch.arguments.is_empty());
+        assert!(claude.launch.environment.is_empty());
+        assert_eq!(cursor.provider(), ProviderKind::Cursor);
+        assert_eq!(cursor.launch.arguments, ["acp"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), settings);
+    }
+}
+
+#[test]
+fn retired_claude_settings_disable_only_claude_until_sdk_path_is_selected() {
+    for (executable, arguments) in [
+        (Some("/usr/local/bin/custom-claude-wrapper"), vec![]),
+        (Some("claude-agent-acp"), vec!["--stdio"]),
+        (
+            Some("/opt/homebrew/bin/claude-agent-acp"),
+            vec!["--dangerously-skip-permissions"],
+        ),
+        (None, vec!["--permission-mode", "plan"]),
+        (Some("/custom/adapter"), vec!["--inspect"]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.jsonc");
+        let mut settings = serde_json::json!({"providers":{"version":1,"providers":{
+            "claude":{"enabled":true,"executable":executable,"arguments":arguments},
+            "cursor":{"enabled":true,"arguments":["acp"]}
+        }}});
+        let original = settings.to_string();
+        std::fs::write(&path, &original).unwrap();
+        let startups = configured_provider_startups(root.path(), &[]).unwrap();
+        let [
+            ExternalProviderStartup::Unavailable {
+                provider: ProviderKind::ClaudeCode,
+                fix,
+                ..
+            },
+            ExternalProviderStartup::Launch(cursor),
+        ] = startups.as_slice()
+        else {
+            panic!("expected isolated Claude refusal: {startups:?}")
+        };
+        assert_eq!(cursor.provider(), ProviderKind::Cursor);
+        assert_eq!(
+            String::from(fix.clone()),
+            "claude-agent-acp is retired; remove executable/arguments from providers.claude in settings.jsonc (or set sdkPath) and restart the Host"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        settings["providers"]["providers"]["claude"]["sdkPath"] = "/configured/sdk.mjs".into();
+        std::fs::write(&path, settings.to_string()).unwrap();
+        let startups = configured_provider_startups(root.path(), &[]).unwrap();
+        let ExternalProviderStartup::Launch(binding) = &startups[0] else {
+            panic!("expected SDK path override")
+        };
+        assert_eq!(binding.launch.executable, Path::new("node"));
+        assert!(binding.launch.arguments.is_empty());
+        assert_eq!(
+            binding.launch.environment,
+            [(SDK_PATH_ENV.into(), "/configured/sdk.mjs".into())]
+        );
+    }
 }

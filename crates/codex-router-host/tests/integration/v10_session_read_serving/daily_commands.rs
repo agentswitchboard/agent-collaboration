@@ -58,7 +58,10 @@ async fn count(stack: &V10Stack) -> usize {
 }
 
 async fn live() -> (V10Stack, String, String) {
-    let mut stack = V10Stack::start_daily().await;
+    with_live_session(V10Stack::start_daily().await).await
+}
+
+async fn with_live_session(mut stack: V10Stack) -> (V10Stack, String, String) {
     let ticket = ticket_credential(&stack.owner_ticket().await);
     // Owner enrollment enables the broker. Ticketed direct calls use the control socket.
     assert_eq!(stack.inspect(Some(&ticket)).await.status, 401);
@@ -159,14 +162,35 @@ async fn close_is_reloadable_and_archive_replays_across_host_restart() {
 }
 
 #[tokio::test]
-async fn claude_without_a_skill_source_refuses_compact() {
+async fn acp_peer_without_compaction_or_embedded_context_refuses_both() {
+    use serde_json::json;
+
+    let stack = Box::pin(V10Stack::start_daily_acp("agent-receipt")).await;
+    let (mut stack, ticket, session) = Box::pin(with_live_session(stack)).await;
+    let before = count(&stack).await;
+    let compact = submit(&stack, &ticket, &session, 12, Action::CompactSession).await;
+    assert_eq!(compact["reason"], "compactUnsupported", "{compact}");
+    let piece = "JVBERi0=";
+    let stage = stack.reader.call("session_command_stage_begin", &json!({
+        "address":stack.address_of(&session),"readVersion":2,"requestId":request_id(52),
+        "expiresAtMs":u64::MAX,"verb":{"kind":"attachment"},"settings":{},
+        "encodedLen":piece.len(),"sha256Hex":switchboard_session_command_service::sha256_hex(piece.as_bytes()),
+        "mediaType":"application/pdf","name":"book.pdf","isText":false
+    }),Some(&ticket)).await.expect("stage unsupported PDF").structured();
+    assert_eq!(
+        stage["response"]["ending"]["reason"], "contentUnsupported",
+        "{stage}"
+    );
+    assert_eq!(count(&stack).await, before);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn claude_sdk_starts_native_compaction() {
     let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let compact = submit(&stack, &ticket, &parent, 12, Action::CompactSession).await;
-    assert_eq!(
-        compact["reason"], "compactUnsupported",
-        "unqualified Claude fixture has no skill source: {compact}"
-    );
+    assert_eq!(compact["kind"], "compactionStarted", "{compact}");
     assert_eq!(count(&stack).await, before);
     stack.stop().await;
 }
@@ -278,14 +302,14 @@ async fn a_stalled_fork_releases_the_parent_then_registers_and_replays_once() {
     assert_eq!(
         methods
             .iter()
-            .filter(|f| f["method"] == "session/fork")
+            .filter(|f| f["method"] == "forkSession")
             .count(),
         1
     );
     assert!(
         !methods
             .iter()
-            .any(|f| f["method"] == "session/close" && f["sessionId"] == child)
+            .any(|f| f["method"] == "deleteSession" && f["sessionId"] == child)
     );
     assert_eq!(count(&stack).await, before + 1);
     stack.stop().await;
@@ -457,7 +481,7 @@ async fn restored_cursor_repopulates_start_options_and_distinguishes_commands() 
 }
 
 #[tokio::test]
-async fn claude_attachment_at_ten_mib_crosses_acp_and_pdf_is_refused() {
+async fn claude_sdk_delivers_a_ten_mib_image_and_pdf() {
     let (mut stack, ticket, session) = Box::pin(live()).await;
     Box::pin(verify_file_delivery(
         &stack, &ticket, &session, false, false,
@@ -490,7 +514,7 @@ async fn cursor_attachment_keeps_the_image_and_pdf_over_acp() {
 }
 
 #[tokio::test]
-async fn upload_to_a_saved_fork_restores_before_staging_and_delivers_over_acp() {
+async fn upload_to_a_saved_fork_restores_before_staging_and_delivers_over_sdk() {
     let (mut stack, ticket, parent) = Box::pin(live()).await;
     let fork = submit(
         &stack,
@@ -564,13 +588,6 @@ async fn verify_file_delivery(
             "address":address,"readVersion":2,"requestId":request_id,"expiresAtMs":u64::MAX,"verb":{"kind":"attachment"},
             "settings":{},"encodedLen":piece.len(),"sha256Hex":switchboard_session_command_service::sha256_hex(piece.as_bytes()),"mediaType":media,"name":name,"isText":false
         })).await;
-        if media == "application/pdf" && !cursor {
-            assert_eq!(
-                stage["response"]["ending"]["reason"], "contentUnsupported",
-                "{stage}"
-            );
-            continue;
-        }
         assert_eq!(stage["kind"], "staging", "{stage}");
         if parts.is_empty() {
             let loaded = call("session_capabilities", inspect.clone()).await;
@@ -581,7 +598,7 @@ async fn verify_file_delivery(
             let types = loaded["attachments"]["mediaTypes"]
                 .as_array()
                 .expect("types");
-            assert_eq!(types.contains(&json!("application/pdf")), cursor);
+            assert!(types.contains(&json!("application/pdf")));
         }
         let mut offset = 0;
         for chunk in piece
@@ -656,20 +673,30 @@ async fn verify_file_delivery(
     };
     let frame = frames
         .into_iter()
-        .find(|row| row["method"] == "fixture/file-prompt")
+        .find(|row| {
+            if cursor {
+                row["method"] == "fixture/file-prompt"
+            } else {
+                row["method"] == "prompt" && row["prompt"][0]["text"] == "verify the attached pair"
+            }
+        })
         .expect("agent received the prompt");
     let blocks = &frame["prompt"];
     assert_eq!(blocks[0]["text"], "verify the attached pair");
     assert_eq!(blocks[1]["type"], "image");
     if large {
         assert_eq!(blocks[1]["verifiedBytes"], 10 * 1024 * 1024);
-    } else {
+    } else if cursor {
         assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
+    } else {
+        assert_eq!(blocks[1]["source"]["data"], "iVBORw0KGgo=");
     }
     if cursor {
         assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
     } else {
-        assert_eq!(blocks.as_array().expect("blocks").len(), 2);
+        assert_eq!(blocks[2]["type"], "document");
+        assert_eq!(blocks[2]["source"]["media_type"], "application/pdf");
+        assert_eq!(blocks[2]["source"]["data"], "JVBERi0=");
     }
 }
 
@@ -830,6 +857,18 @@ async fn auto_reports_the_realized_mode_through_each_adapter() {
             endpoint,
         )
         .await;
+        // Unlike the ACP offers, an SDK query can open without an initial item.
+        // Give the SDK session a history before the ticketed settings request.
+        if endpoint == "claude-local" {
+            prompt(
+                &stack,
+                &target,
+                "019f0000-0000-7000-8000-00000000df72",
+                "first exchange",
+            )
+            .await;
+            stack.runtime().until_session_log_idle_for_test().await;
+        }
         let ticket = ticket_credential(&stack.owner_ticket().await);
         stack.reader = super::read_client::DirectReader::unix_socket(
             &stack.work_directory().join("c/control.sock"),

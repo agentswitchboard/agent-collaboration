@@ -1,20 +1,13 @@
 //! Accepted debug launch options and their existing Host configuration projection.
+pub(super) use crate::provider_command::ProviderCommand;
 use codex_router_host::{
     ChildCommandSpec, ChildOutput, ExternalProviderLaunchBinding, ExternalProviderStartup,
     HostConfig, HostCoordinationPaths,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ProviderCommand {
-    pub(super) executable: PathBuf,
-    pub(super) arguments: Vec<String>,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RunDirectoryAdmission {
@@ -48,15 +41,14 @@ pub(super) fn parse_options_from(
     let mut port = 18787;
     let mut router_root = None;
     let mut collaboration_directory = None::<PathBuf>;
-    let mut claude_executable = None;
-    let mut claude_arguments = Vec::new();
+    let mut claude_sdk_path = None;
     let mut cursor_executable = None;
     let mut cursor_arguments = Vec::new();
     let mut peer_registry_directory = None;
     while let Some(flag) = arguments.next() {
         if flag == "--help" || flag == "-h" {
             println!(
-                "automation-debug-host (--run-directory /tmp/NEW-DIRECTORY | --resume-run-directory /tmp/OWNED-DIRECTORY) --router-binary /ABSOLUTE/target/debug/codex-router [--port 18787] [--router-root /ABSOLUTE/ISOLATED-ROOT] [--collaboration-directory /ABSOLUTE/ISOLATED-ROOT/agent-communication] [--claude-acp-executable /ABSOLUTE/ACP --claude-acp-arguments ARG ...] [--cursor-acp-executable /ABSOLUTE/ACP --cursor-acp-arguments ARG ...] [--peer-registry-directory /tmp/NEW-DIRECTORY/peer-registry]\n\nOpt-in real acceptance Host. Uses the existing codex-router-debug profile with an in-memory Luna override. Fresh mode creates runtime/workspace directories. Resume mode reopens only a stopped Host's validated private directory. Starts only its own debug router and app-server and shuts its children down on SIGTERM. Never use production paths or ports. Keep this process running while the acceptance runner connects."
+                "automation-debug-host (--run-directory /tmp/NEW-DIRECTORY | --resume-run-directory /tmp/OWNED-DIRECTORY) --router-binary /ABSOLUTE/target/debug/codex-router [--port 18787] [--router-root /ABSOLUTE/ISOLATED-ROOT] [--collaboration-directory /ABSOLUTE/ISOLATED-ROOT/agent-communication] [--claude-sdk-path /ABSOLUTE/SDK] [--cursor-acp-executable /ABSOLUTE/ACP --cursor-acp-arguments ARG ...] [--peer-registry-directory /tmp/NEW-DIRECTORY/peer-registry]\n\nOpt-in real acceptance Host. Uses the existing codex-router-debug profile with an in-memory Luna override. Fresh mode creates runtime/workspace directories. Resume mode reopens only a stopped Host's validated private directory. Starts only its own debug router and app-server and shuts its children down on SIGTERM. Never use production paths or ports. Keep this process running while the acceptance runner connects."
             );
             return Ok(None);
         }
@@ -80,12 +72,7 @@ pub(super) fn parse_options_from(
             Some("--peer-registry-directory") => {
                 peer_registry_directory = Some(PathBuf::from(value))
             }
-            Some("--claude-acp-executable") => claude_executable = Some(PathBuf::from(value)),
-            Some("--claude-acp-arguments") => claude_arguments.push(
-                value
-                    .into_string()
-                    .map_err(|_| "ACP argument is not UTF-8")?,
-            ),
+            Some("--claude-sdk-path") => claude_sdk_path = Some(PathBuf::from(value)),
             Some("--cursor-acp-executable") => cursor_executable = Some(PathBuf::from(value)),
             Some("--cursor-acp-arguments") => cursor_arguments.push(
                 value
@@ -109,28 +96,12 @@ pub(super) fn parse_options_from(
             "peer registry must be exactly the selected run directory's peer-registry child".into(),
         );
     }
-    let claude_provider = match claude_executable {
-        Some(executable) => {
-            if !executable.is_absolute()
-                || !router_root
-                    .as_ref()
-                    .is_some_and(|root: &PathBuf| root.is_absolute())
-            {
-                return Err(
-                    "ACP proof requires an absolute executable and explicit absolute --router-root"
-                        .into(),
-                );
-            }
-            Some(ProviderCommand {
-                executable,
-                arguments: claude_arguments,
-            })
-        }
-        None if !claude_arguments.is_empty() => {
-            return Err("--claude-acp-arguments requires --claude-acp-executable".into());
-        }
-        None => None,
-    };
+    let claude_provider = claude_sdk_path
+        .map(ProviderCommand::claude_sdk)
+        .transpose()?;
+    if claude_provider.is_some() && router_root.is_none() {
+        return Err("Claude SDK proof requires explicit absolute --router-root".into());
+    }
     let cursor_provider = match cursor_executable {
         Some(executable) => {
             if !executable.is_absolute()
@@ -228,15 +199,8 @@ impl DebugHostOptions {
             ]);
         }
         if let Some(provider) = &self.claude_provider {
-            arguments.extend([
-                OsString::from("--claude-acp-executable"),
-                provider.executable.as_os_str().to_owned(),
-            ]);
-            for argument in &provider.arguments {
-                arguments.extend([
-                    OsString::from("--claude-acp-arguments"),
-                    OsString::from(argument),
-                ]);
+            for path in &provider.arguments {
+                arguments.extend([OsString::from("--claude-sdk-path"), OsString::from(path)]);
             }
         }
         if let Some(provider) = &self.cursor_provider {
@@ -280,12 +244,10 @@ impl DebugHostOptions {
     ) -> Result<HostConfig, Box<dyn std::error::Error>> {
         let mut config = config;
         if let Some(provider) = &self.claude_provider {
-            let mut binding = ExternalProviderLaunchBinding::claude(
-                provider.executable.clone(),
-                provider.arguments.clone(),
+            let mut binding = provider.claude_binding()?;
+            let executable = global_claude_executable.ok_or(
+                "Claude SDK proof requires the existing global CLAUDE_CODE_EXECUTABLE selector",
             )?;
-            let executable = global_claude_executable
-                .ok_or("ACP proof requires the existing global CLAUDE_CODE_EXECUTABLE selector")?;
             if !executable.is_absolute() {
                 return Err("global Claude selector must be absolute".into());
             }

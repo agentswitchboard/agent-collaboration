@@ -9,7 +9,7 @@ use router_clock::RuntimeClock;
 use std::path::Path;
 use switchboard_account_store::AccountStore;
 
-/// Which fixture agent the wrapper starts.
+/// Behavior of the local Agent SDK package.
 #[derive(Clone, Copy)]
 pub(super) enum Agent {
     Starts,
@@ -54,7 +54,7 @@ pub(super) struct Boot {
     pub(super) client: collaboration_client::CollaborationClient,
     pub(super) runtime: CollaborationRuntime,
     pub(super) available: bool,
-    /// The environment the launched child saw, if a child was launched.
+    /// Selected environment entries recorded by the startup probe.
     child_environment: Option<Vec<(String, String)>>,
 }
 
@@ -88,70 +88,27 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
-/// A provider executable that records its whole environment, then becomes the agent.
-fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
-    let fixture = root.join("fixture-agent.ts");
-    let (program, configuration) = match agent {
-        Agent::Starts => (
-            "host-composition-agent.ts",
-            serde_json::json!({ "mode": "startup" }),
-        ),
-        Agent::FailsToInitialize => (
-            "host-composition-agent.ts",
-            serde_json::json!({ "mode": "failure" }),
-        ),
-        Agent::RejectsUsage => (
-            "claude-usage-agent.ts",
-            serde_json::json!({ "resetsAt": RATE_LIMIT_RESET_SECONDS }),
-        ),
-        Agent::HoldsUsageReport => (
-            "claude-usage-agent.ts",
-            serde_json::json!({
-                "resetsAt": RATE_LIMIT_RESET_SECONDS,
-                "holdReport": root.join(HELD_REPORT),
-            }),
-        ),
-        Agent::HoldsLoads => (
-            "claude-usage-agent.ts",
-            serde_json::json!({
-                "resetsAt": RATE_LIMIT_RESET_SECONDS,
-                "holdLoad": root.join(HELD_LOADS),
-            }),
-        ),
+fn recording_sdk(root: &Path, agent: Agent) -> PathBuf {
+    let module = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/integration/harness_accounts/claude-account-sdk.ts");
+    let config = match agent {
+        Agent::Starts => serde_json::json!({}),
+        Agent::FailsToInitialize => serde_json::json!({ "fail": true }),
+        Agent::RejectsUsage => serde_json::json!({"resetsAt": RATE_LIMIT_RESET_SECONDS}),
+        Agent::HoldsUsageReport => serde_json::json!({
+            "resetsAt": RATE_LIMIT_RESET_SECONDS,
+            "holdReport": root.join(HELD_REPORT),
+        }),
+        Agent::HoldsLoads => serde_json::json!({ "holdLoad": root.join(HELD_LOADS) }),
     };
-    node_test_fixture::write_node_fixture(&fixture, program, &configuration).unwrap();
-    let wrapper = root.join("claude-agent-acp");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\n/usr/bin/env -0 > '{}'\nexec '{}'\n",
-            root.join("child-env").display(),
-            fixture.display()
+    crate::provider_fixture_launch::sdk_package(
+        root,
+        &format!(
+            "export * from {module}; import {{ configure }} from {module}; configure({receipt}, {config});",
+            module = serde_json::json!(module),
+            receipt = serde_json::json!(root.join("child-env")),
         ),
     )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-    wrapper
-}
-
-/// The global `claude` the boot worker binds, signed in for any isolated profile:
-/// account sign-in probes run this same executable.
-fn declare_signed_in_global_claude(root: &Path, environment: &mut Vec<(String, String)>) {
-    let directory = root.join("global-claude");
-    std::fs::create_dir_all(&directory).unwrap();
-    let claude = directory.join("claude");
-    std::fs::write(
-        &claude,
-        "#!/bin/sh\nif [ \"$1 $2 $3\" != \"auth status --json\" ]; then exit 2; fi\n\
-         printf '{\"loggedIn\":true,\"authMethod\":\"oauth_token\",\"apiProvider\":\"firstParty\",\"configDirectory\":\"%s\"}\\n' \"$CLAUDE_CONFIG_DIR\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let inherited = std::env::var("PATH").unwrap_or_default();
-    environment.push((
-        "PATH".to_owned(),
-        format!("{}:{inherited}", directory.display()),
-    ));
 }
 
 pub(super) async fn boot(
@@ -181,9 +138,21 @@ pub(super) async fn boot_in(
         }
         store.close().await.unwrap();
     }
-    let mut binding =
-        ExternalProviderLaunchBinding::claude(recording_agent(&root, agent), Vec::new()).unwrap();
-    declare_signed_in_global_claude(&root, &mut binding.launch.environment);
+    let sdk = recording_sdk(&root, agent);
+    let mut binding = ExternalProviderLaunchBinding::claude(
+        node_test_fixture::node_executable().unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    binding.launch.environment.push((
+        "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+        sdk.to_str().unwrap().to_owned(),
+    ));
+    codex_router_test_support::global_claude_fixture::declare_signed_in_claude_fixture(
+        &root,
+        &mut binding.launch.environment,
+    )
+    .unwrap();
     // The legacy loopback proxy pair, as the accounts-off Host configures it.
     binding.launch.environment.extend([
         (
@@ -237,17 +206,9 @@ pub(super) async fn boot_in(
             )
         })
         .unwrap();
-    let child_environment = std::fs::read(root.join("child-env")).ok().map(|bytes| {
-        bytes
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| {
-                let text = String::from_utf8_lossy(entry);
-                let (name, value) = text.split_once('=').unwrap();
-                (name.to_owned(), value.to_owned())
-            })
-            .collect()
-    });
+    let child_environment = std::fs::read(root.join("child-env"))
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap());
     Boot {
         home,
         root,

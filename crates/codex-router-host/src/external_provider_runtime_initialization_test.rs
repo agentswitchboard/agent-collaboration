@@ -216,12 +216,10 @@ async fn initialization_authentication_deadline_cancels_and_settles_the_owned_co
 }
 
 #[tokio::test]
-async fn initialization_authentication_not_requested_preserves_claude_and_standard_connections()
+async fn initialization_authentication_not_requested_preserves_antigravity_and_standard_connections()
 -> TestResult {
     let policies: [Arc<dyn acp_client_runtime::ProviderBehavior>; 2] = [
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
     ];
     for policy in policies {

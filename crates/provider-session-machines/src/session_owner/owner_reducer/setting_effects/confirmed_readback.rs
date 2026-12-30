@@ -57,15 +57,15 @@ impl OwnerTransition {
         self.publish_accepted_catalogue(setting.change.generation, catalogue);
         if setting.kind == ProviderSettingKind::Mode {
             self.next.ports.mode_reason = mode_reason;
+        }
+        if setting.kind == ProviderSettingKind::Model && self.next.cell.keep_fast_off {
+            self.next.ports.model_fast_readback = Some((setting, fast));
+        }
+        if setting.kind != ProviderSettingKind::Fast {
             self.release(SessionOwnerEffect::Store(
                 SessionStoreRequest::RecordConfirmedSetting { setting, value },
             ));
             self.wait_for_setting(setting, SettingWait::Store);
-        } else if setting.kind == ProviderSettingKind::Model
-            && self.next.cell.keep_fast_off
-            && self.is_live(setting.change.generation)
-        {
-            self.finish_model_with_fast(setting, fast)?;
         } else {
             self.reply_setting(setting, RemoteEffect::Applied, false);
         }
@@ -100,7 +100,11 @@ impl OwnerTransition {
         );
     }
 
-    fn finish_model_with_fast(&mut self, model: OwnerSetting, fast: FastReadback) -> OwnerResult {
+    pub(super) fn finish_model_with_fast(
+        &mut self,
+        model: OwnerSetting,
+        fast: FastReadback,
+    ) -> OwnerResult {
         match fast {
             FastReadback::NotOffered => self.reply_model_fast(model, ModelFastOutcome::NotOffered),
             FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff),

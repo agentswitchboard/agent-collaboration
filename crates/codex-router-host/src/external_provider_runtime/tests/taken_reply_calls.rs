@@ -443,6 +443,8 @@ fn take_open(
                         RestoreVia::Resume
                     },
                     requested_mode: None,
+                    requested_model: None,
+                    requested_effort: None,
                 },
             )
         }

@@ -96,12 +96,10 @@ fn operator_deadlines_cover_their_owned_lifecycle_bounds() {
 }
 
 #[test]
-fn provider_launch_arguments_require_and_retain_explicit_executables() {
+fn sdk_path_and_cursor_arguments_select_independent_providers() {
     let command = HostCommand::parse(vec![
-        OsString::from("--claude-acp-executable"),
-        OsString::from("/tmp/claude-agent-acp"),
-        OsString::from("--claude-acp-arguments"),
-        OsString::from("--permission-mode"),
+        OsString::from("--claude-sdk-path"),
+        OsString::from("/tmp/sdk.mjs"),
         OsString::from("--cursor-acp-executable"),
         OsString::from("/tmp/agent"),
         OsString::from("--cursor-acp-arguments"),
@@ -111,8 +109,35 @@ fn provider_launch_arguments_require_and_retain_explicit_executables() {
 
     let launches = external_provider_launches(&command).expect("validated launches");
     assert_eq!(launches.len(), 2);
-    assert_eq!(launches[0].launch.arguments, vec!["--permission-mode"]);
+    assert_eq!(launches[0].launch.executable, Path::new("node"));
+    assert!(launches[0].launch.arguments.is_empty());
     assert_eq!(launches[1].launch.arguments, vec!["acp"]);
+}
+
+#[test]
+fn retired_claude_flags_report_the_sdk_migration_and_are_hidden_from_help() {
+    for args in [
+        &["--claude-acp-executable", "/tmp/adapter"][..],
+        &["--claude-acp-arguments", "--permission-mode"],
+        &["--claude-acp-arguments=dlx"],
+        &["--claude-acp-executable"],
+        &["--claude-sdk-path", "/sdk", "--claude-acp-arguments", "acp"],
+        &[
+            "app-server",
+            "restart",
+            "--claude-acp-executable",
+            "/tmp/adapter",
+        ],
+    ] {
+        let error = HostCommand::parse(args.iter().map(OsString::from).collect()).unwrap_err();
+        assert_eq!(
+            error,
+            "--claude-acp-executable and --claude-acp-arguments have been retired; Claude now runs through the native Claude Agent SDK. Use --claude-sdk-path or providers.claude.sdkPath in settings.jsonc."
+        );
+    }
+    let help = HostCommand::parse(vec!["--help".into()]).unwrap_err();
+    assert!(help.contains("--claude-sdk-path"));
+    assert!(!help.contains("--claude-acp-"));
 }
 
 #[test]
@@ -263,13 +288,8 @@ fn host_subcommands_reject_start_only_flags_instead_of_silently_discarding_them(
         ),
         (&["router", "restart", "--port=9999"][..], "--port"),
         (
-            &[
-                "app-server",
-                "restart",
-                "--claude-acp-executable",
-                "/tmp/claude",
-            ][..],
-            "--claude-acp-executable",
+            &["app-server", "restart", "--claude-sdk-path", "/tmp/sdk.mjs"][..],
+            "--claude-sdk-path",
         ),
         (
             &[
@@ -337,5 +357,34 @@ fn harness_accounts_v2_is_only_an_explicit_start_option() {
     for action in ["status", "stop", "restart"] {
         assert!(HostCommand::parse(vec![action.into(), "--harness-accounts-v2".into()]).is_err());
         assert!(HostCommand::parse(vec!["--harness-accounts-v2".into(), action.into()]).is_err());
+    }
+}
+
+#[test]
+fn claude_sdk_path_is_start_only_and_cannot_be_mixed_with_acp() {
+    let parse = |args: &[&str]| HostCommand::parse(args.iter().map(OsString::from).collect());
+    let command = parse(&["--claude-sdk-path", "/opt/sdk path/sdk.mjs"]).unwrap();
+    let launches = external_provider_launches(&command).unwrap();
+    assert_eq!(
+        launches[0].launch.environment,
+        vec![(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+            "/opt/sdk path/sdk.mjs".into()
+        )]
+    );
+    assert!(
+        parse(&[
+            "--claude-sdk-path",
+            "/sdk",
+            "--claude-acp-executable",
+            "/acp"
+        ])
+        .is_err()
+    );
+    for args in [
+        ["status", "--claude-sdk-path", "/sdk"],
+        ["--claude-sdk-path", "/sdk", "restart"],
+    ] {
+        assert!(parse(&args).unwrap_err().contains("--claude-sdk-path"));
     }
 }

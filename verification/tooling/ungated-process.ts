@@ -1,5 +1,5 @@
 import { constants } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 /**
  * The raw process spawner under `process-command.ts`'s gated `runProcess`.
@@ -22,6 +22,37 @@ export interface CommandResult {
 }
 
 export type CommandRunner = (command: readonly string[], options: CommandOptions) => CommandResult;
+
+export type AsyncCommandRunner = (
+  command: readonly string[],
+  options: CommandOptions,
+) => Promise<CommandResult>;
+
+export const runUngatedProcessAsync: AsyncCommandRunner = (command, options) =>
+  new Promise((resolve, reject) => {
+    const [executable, ...arguments_] = command;
+    if (executable === undefined) throw new Error("command must name an executable");
+    const child = spawn(executable, arguments_, {
+      ...options,
+      stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", reject);
+    child.once("close", (code, signal) =>
+      resolve({
+        status: code ?? (signal === null ? 1 : -constants.signals[signal]),
+        stdout: stdout.replace(/\r\n|\r/g, "\n"),
+        stderr: stderr.replace(/\r\n|\r/g, "\n"),
+      }),
+    );
+  });
 
 export const runUngatedProcess: CommandRunner = (command, options): CommandResult => {
   const [executable, ...arguments_] = command;

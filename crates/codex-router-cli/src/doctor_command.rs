@@ -10,9 +10,9 @@ use std::{
 
 use clap::Parser;
 use codex_router_host::{
-    ExternalProviderLaunchBinding, HostCoordinationPaths, HostPortOverrides, HostedReadiness,
-    OperatorFrame, OperatorRequest, ProviderConfigurationEntries, ProviderConfigurationEntry,
-    RexPanesReport, read_provider_settings, resolve_host_ports, router_settings_path,
+    HostCoordinationPaths, HostPortOverrides, HostedReadiness, OperatorFrame, OperatorRequest,
+    ProviderConfigurationEntries, ProviderConfigurationEntry, RexPanesReport,
+    read_provider_settings, resolve_host_ports, router_settings_path,
 };
 use collaboration_protocol::ProviderKind;
 use serde::Serialize;
@@ -43,8 +43,8 @@ pub(crate) const DOCTOR_HELP: &str = "\
 Usage: codex-router doctor [--router-root <path>] [--json]
 
 Diagnose local Router setup: version, router root permissions, Host status,
-enrollment metadata, settings.jsonc, configured provider binaries, and the chats
-that run in Rex.
+enrollment metadata, settings.jsonc, configured providers, Node and Claude SDK
+prerequisites, and the chats that run in Rex.
 ";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -93,6 +93,8 @@ pub(crate) struct LocalDoctorReport {
     pub enrollment: EnrollmentDoctorReport,
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_sdk: Option<ClaudeSdkReport>,
     pub rex: RexDoctorReport,
     pub agent_skills: AgentSkillDoctorReport,
 }
@@ -189,16 +191,16 @@ pub(crate) struct ProviderBinaryReport {
     pub executable: String,
     pub found: bool,
     pub resolved_path: Option<String>,
-    /// The installed adapter package release, when one is readable (Claude only).
+    /// The installed SDK package release, when one is readable (Claude only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed_version: Option<String>,
-    /// The adapter release this Router qualifies (Claude only).
+    /// The SDK release this Router qualifies (Claude only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualified_version: Option<&'static str>,
-    /// The installed release against the qualified one, for a found Claude adapter.
+    /// The installed release against the qualified one, including a missing SDK.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_status: Option<ProviderVersionStatus>,
-    /// What to do about an unqualified adapter, with the command that pins it.
+    /// How to install the qualified SDK when this one is missing or unqualified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_warning: Option<String>,
 }
@@ -228,7 +230,8 @@ pub(crate) async fn collect_doctor_report(
     let host = inspect_host_status(router_root).await;
     let enrollment = inspect_enrollment(router_root).await;
     let (settings, entries) = inspect_settings(router_root);
-    let providers = inspect_providers(&entries, context.env_var("PATH"));
+    let claude_sdk = inspect_claude_sdk(entries.claude(), context).await;
+    let providers = inspect_providers(&entries, context.env_var("PATH"), &claude_sdk);
     let rex = inspect_rex_panes(router_root).await;
     LocalDoctorReport {
         version: env!("CARGO_PKG_VERSION"),
@@ -237,6 +240,7 @@ pub(crate) async fn collect_doctor_report(
         enrollment,
         settings,
         providers,
+        claude_sdk: Some(claude_sdk),
         rex,
         agent_skills: inspect_agent_skills(router_root, context),
     }
@@ -417,9 +421,74 @@ fn load_settings_entries(router_root: &Path) -> Result<ProviderConfigurationEntr
     Ok(entries)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ClaudeSdkReport {
+    pub global_claude: Option<PathBuf>,
+    pub node_version: Option<String>,
+    pub installed_version: Option<String>,
+    pub sdk_path: Option<PathBuf>,
+    pub warning: Option<String>,
+}
+
+async fn inspect_claude_sdk(
+    entry: &ProviderConfigurationEntry,
+    context: &CliContext,
+) -> ClaudeSdkReport {
+    let path = context.env_var("PATH");
+    let global_claude = codex_router_host::resolve_bound_claude_executable(&[(
+        "PATH".to_owned(),
+        path.unwrap_or_default().to_owned(),
+    )]);
+    let mut report = ClaudeSdkReport {
+        global_claude,
+        node_version: None,
+        installed_version: None,
+        sdk_path: None,
+        warning: None,
+    };
+    if crate::host_command::retired_claude_launch(entry) {
+        report.warning = Some(crate::host_command::RETIRED_CLAUDE_FIX.to_owned());
+        return report;
+    }
+    let sdk_path = entry.sdk_path.clone().or_else(|| {
+        context
+            .env_var("SWITCHBOARD_CLAUDE_SDK_PATH")
+            .map(PathBuf::from)
+    });
+    let executable =
+        crate::host_command::configured_executable(ProviderKind::ClaudeCode, Some(entry));
+    let installation = codex_router_host::inspect_claude_sdk_for_doctor(
+        resolve_executable(&executable, path),
+        sdk_path,
+        path,
+        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+    )
+    .await;
+    match installation {
+        Ok(found) => {
+            report.node_version = Some(found.node_version.to_string());
+            report.installed_version = Some(found.version.to_string());
+            report.sdk_path = Some(found.launch.sdk);
+        }
+        Err(failure) => {
+            report.node_version = failure.node_version.map(|version| version.to_string());
+            if let Some((path, version)) = failure.package {
+                report.installed_version = Some(version.to_string());
+                report.sdk_path = Some(path);
+            }
+            report.warning = Some(format!(
+                "{}. Check Node >= 22 and providers.claude.sdkPath in settings.jsonc.",
+                failure.error
+            ));
+        }
+    }
+    report
+}
+
 fn inspect_providers(
     entries: &ProviderConfigurationEntries,
     path_env: Option<&str>,
+    claude_sdk: &ClaudeSdkReport,
 ) -> Vec<ProviderBinaryReport> {
     [
         ("claude", ProviderKind::ClaudeCode, Some(entries.claude())),
@@ -431,7 +500,12 @@ fn inspect_providers(
         ),
     ]
     .into_iter()
-    .map(|(name, provider, entry)| inspect_provider_entry(name, provider, entry, path_env))
+    .map(|(name, provider, entry)| {
+        let version = (provider == ProviderKind::ClaudeCode).then(|| {
+            provider_version::classify_claude_sdk_version(claude_sdk.installed_version.clone())
+        });
+        inspect_provider_entry(name, provider, entry, path_env, version)
+    })
     .collect()
 }
 
@@ -440,19 +514,10 @@ fn inspect_provider_entry(
     provider: ProviderKind,
     entry: Option<&ProviderConfigurationEntry>,
     path_env: Option<&str>,
+    version: Option<provider_version::ClaudeSdkVersionReport>,
 ) -> ProviderBinaryReport {
-    let executable = entry
-        .and_then(|item| item.executable.clone())
-        .unwrap_or_else(|| {
-            PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
-        });
+    let executable = crate::host_command::configured_executable(provider, entry);
     let resolved_path = resolve_executable(&executable, path_env);
-    let version = match (provider, &resolved_path) {
-        (ProviderKind::ClaudeCode, Some(resolved)) => {
-            Some(provider_version::inspect_claude_acp_version(resolved))
-        }
-        _ => None,
-    };
     ProviderBinaryReport {
         provider: name,
         configured: entry.is_some(),

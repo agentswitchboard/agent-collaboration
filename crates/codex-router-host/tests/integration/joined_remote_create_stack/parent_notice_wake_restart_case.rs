@@ -47,9 +47,7 @@ async fn after_a_router_restart_reconnecting_central_offers_unread_approval_and_
         peer_launch(&restarted_capture, &restarted_tap_path),
         ProviderModelPicker::Standard,
         vec![McpHttpServer::new("router-session", mcp_session_url)],
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
         clock.clone(),
     )
     .await
