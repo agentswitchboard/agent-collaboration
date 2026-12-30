@@ -368,8 +368,8 @@ test("Clippy limits harness workers and lowers CPU and I/O priority only on Rust
   `;
   const commands = ["run check", "run lint", "run format:check", "test"];
   for (const [RUN_RUST, IO, prefix, limit] of [
-    ["true", "yes", "nice -n 19 ionice -c 3 ", "2"],
-    ["true", "no", "nice -n 19 ", "2"],
+    ["true", "yes", "nice -n 10 ionice -c 3 ", "2"],
+    ["true", "no", "nice -n 10 ", "2"],
     ["false", "yes", "", "unset"],
   ] as const) {
     const result = spawnSync("bash", ["-ec", script], { env: { RUN_RUST, IO }, encoding: "utf8" });
