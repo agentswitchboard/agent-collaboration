@@ -113,6 +113,23 @@ impl LedgerFixture for Fixture {
             })
             .count())
     }
+    async fn wait_missed_offer_log_count(
+        &self,
+        request_id: &workspace_ids::ApprovalRequestId,
+        count: usize,
+    ) -> Result<()> {
+        self.host
+            .wait_for_logs(|logs| {
+                logs.iter()
+                    .filter(|line| {
+                        line.contains("approval offer missed") && line.contains(request_id.as_str())
+                    })
+                    .count()
+                    >= count
+            })
+            .await;
+        Ok(())
+    }
     async fn mac_timer_waits(&self) -> Result<u64> {
         Ok(self.runtime().control::<u64>("mac-call-waits", &()).await?)
     }
@@ -359,10 +376,12 @@ async fn hold_turn_across_write_deadline(fixture: &Fixture) -> Result<()> {
 }
 
 #[tokio::test]
-async fn workerd_idle_renewal_leaves_approval_storage_and_retained_alarm_unchanged() -> Result<()> {
+async fn workerd_idle_renewal_leaves_approval_storage_and_retained_alarm_unchanged() {
     use collaboration_central_conformance::approval_dispatch_rollback::ApprovalWriteTrace;
 
-    let fixture = Fixture::with_production_dispatcher().await?;
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
     let runtime = fixture.runtime();
     // A publication that writes back the same deadline is invisible here.
     let alarm = async || -> Result<(Option<i64>, u64)> {
@@ -388,8 +407,8 @@ async fn workerd_idle_renewal_leaves_approval_storage_and_retained_alarm_unchang
             Ok(())
         },
     ).await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
 
 #[tokio::test]

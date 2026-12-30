@@ -141,7 +141,6 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::Read;
 use std::io::Write;

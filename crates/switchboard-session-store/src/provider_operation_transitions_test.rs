@@ -40,7 +40,7 @@ async fn settle(store: &mut ProviderOperationStore, id: &str, at: &str, resolved
     .bind(encode_enum(ProviderOperationStage::Terminal).expect("stage"))
     .bind(encode_enum(ProviderOperationEffect::Applied).expect("effect"))
     .bind(encode_enum(reconciliation).expect("reconciliation"))
-    .execute(&mut store.connection)
+    .execute(store.connection_mut().await.unwrap())
     .await
     .expect("settled row");
 }
@@ -48,7 +48,7 @@ async fn settle(store: &mut ProviderOperationStore, id: &str, at: &str, resolved
 /// The stored ids as bytes, because some of them are not text.
 async fn stored_ids(store: &mut ProviderOperationStore) -> Vec<String> {
     sqlx::query_scalar("SELECT hex(operation_id) FROM provider_operations ORDER BY 1")
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .expect("ids")
 }
@@ -104,7 +104,7 @@ async fn more_than_a_batch_of_unreadable_ids_at_one_time_does_not_hide_the_opera
              FROM counted, provider_operations WHERE operation_id = ''"
         )))
         .bind(bad_count)
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .expect("a batch of bad ids");
         // Same time as the bad ids, and one day after them.

@@ -81,7 +81,9 @@ async fn exercise_sessions_and_setting(
 #[tokio::test]
 async fn initialization_authentication_holds_discovery_and_readiness_until_the_reply() -> TestResult
 {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let release = tokio::net::UnixListener::bind(root.path().join("release.sock"))?;
     let initializing = ExternalProviderRuntime::initialize_with_timeout(
         launch_authentication_fixture(root.path(), "held"),
@@ -126,7 +128,9 @@ async fn initialization_authentication_holds_discovery_and_readiness_until_the_r
 async fn initialization_authentication_rejection_malformed_reply_and_connection_close_never_admit()
 -> TestResult {
     for scenario in ["reject", "malformed", "close"] {
-        let root = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let initialized = ExternalProviderRuntime::initialize_with_timeout(
             launch_authentication_fixture(root.path(), scenario),
             STARTUP_BOUND,
@@ -159,7 +163,9 @@ async fn initialization_authentication_rejection_malformed_reply_and_connection_
 #[tokio::test]
 async fn initialization_authentication_deadline_cancels_and_settles_the_owned_connection()
 -> TestResult {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let release = tokio::net::UnixListener::bind(root.path().join("release.sock"))?;
     use router_clock::RuntimeClock as _;
     let clock = acp_scripted_fixture::manual_clock();
@@ -217,7 +223,9 @@ async fn initialization_authentication_not_requested_preserves_antigravity_and_s
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
     ];
     for policy in policies {
-        let root = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let runtime = ExternalProviderRuntime::initialize_with_timeout(
             launch_authentication_fixture(root.path(), "not-requested"),
             STARTUP_BOUND,
@@ -241,7 +249,9 @@ async fn initialization_authentication_not_requested_preserves_antigravity_and_s
 async fn initialization_authentication_is_required_again_on_a_replacement_connection() -> TestResult
 {
     for _connection in 0..2 {
-        let root = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let runtime = ExternalProviderRuntime::initialize_with_timeout(
             launch_authentication_fixture(root.path(), "success"),
             STARTUP_BOUND,

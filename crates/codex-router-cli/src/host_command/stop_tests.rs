@@ -19,7 +19,10 @@ fn stop_parses_default_and_explicit_router_roots() {
 
 #[tokio::test]
 async fn stop_absent_host_succeeds_without_creating_router_state() {
-    let directory = tempfile::tempdir().expect("fixture");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let root = directory.path().join("absent-router");
     let command = HostCommand::parse(vec![
         "stop".into(),
@@ -37,7 +40,10 @@ async fn stop_absent_host_succeeds_without_creating_router_state() {
 
 #[tokio::test]
 async fn stop_does_not_report_absent_while_an_owner_holds_the_lock() {
-    let directory = tempfile::tempdir().expect("fixture");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let paths = HostCoordinationPaths::for_router_root(directory.path());
     let _owner = HostInstanceLock::acquire(&paths).expect("retained owner");
     let command = HostCommand::parse(vec![
@@ -62,7 +68,10 @@ async fn stop_does_not_report_absent_while_an_owner_holds_the_lock() {
 async fn stop_times_out_without_claiming_success_or_signalling_an_unresponsive_peer() {
     use tokio::io::AsyncReadExt;
 
-    let directory = tempfile::tempdir().expect("fixture");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let paths = HostCoordinationPaths::for_router_root(directory.path());
     let _owner = HostInstanceLock::acquire(&paths).expect("retained owner");
     let listener = tokio::net::UnixListener::bind(directory.path().join("host.sock"))
@@ -99,7 +108,10 @@ tokio::task_local! {
 #[tokio::test]
 async fn operator_stop_late_accept_verifies_the_caller_until_the_command_ends() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let _owner = HostInstanceLock::acquire(&paths).unwrap();
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
@@ -179,7 +191,10 @@ fn refused_stop_frame(message: &str) -> Vec<u8> {
 async fn stop_shows_failed_terminal_refusal_at_once_without_waiting_for_deadline() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let root = tempfile::tempdir_in("/tmp").expect("fixture");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let _owner = HostInstanceLock::acquire(&paths).expect("retained owner");
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).expect("listener");
@@ -210,7 +225,10 @@ async fn stop_shows_failed_terminal_refusal_at_once_without_waiting_for_deadline
 async fn stop_shows_refusal_when_peer_rejects_and_closes_before_reading_request() {
     use tokio::io::AsyncWriteExt;
 
-    let root = tempfile::tempdir_in("/tmp").expect("fixture");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let _owner = HostInstanceLock::acquire(&paths).expect("retained owner");
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).expect("listener");
@@ -240,7 +258,10 @@ async fn stop_shows_refusal_when_peer_rejects_and_closes_before_reading_request(
 async fn stop_keeps_waiting_for_host_exit_after_eof_without_a_frame() {
     use tokio::io::AsyncReadExt;
 
-    let root = tempfile::tempdir_in("/tmp").expect("fixture");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture");
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let _owner = HostInstanceLock::acquire(&paths).expect("retained owner");
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).expect("listener");

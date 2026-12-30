@@ -23,7 +23,10 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 #[tokio::test]
 async fn host_router_selects_peer_and_provider_without_cross_loading() {
-    let root = tempfile::tempdir().expect("Host root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private Host root");
     let registry = root.path().join("peer-registry");

@@ -99,6 +99,7 @@ impl Owner {
             key,
             turn,
             Work {
+                observed_work: false,
                 reply,
                 method: if turn.is_some() {
                     Method::Prompt
@@ -223,6 +224,7 @@ impl<C> HarnessBinding for ClaudeSdkOwnerBinding<C> {
             a,
             None,
             Work {
+                observed_work: false,
                 reply,
                 params,
                 method: Method::SetSetting,

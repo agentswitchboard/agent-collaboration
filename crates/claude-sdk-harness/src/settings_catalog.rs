@@ -30,7 +30,7 @@ pub struct Settings {
     pub fast_mode_state: Option<String>,
     pub models: Vec<ModelInfo>,
 }
-fn is_model_name(value: &str) -> bool {
+pub(crate) fn is_model_name(value: &str) -> bool {
     let name = value.trim();
     !(name.is_empty() || name.starts_with('<') && name.ends_with('>'))
 }

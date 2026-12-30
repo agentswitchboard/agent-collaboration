@@ -57,7 +57,10 @@ async fn corrupt_settings_leave_the_healthy_profile_available_for_new_sessions()
 
 #[tokio::test]
 async fn zero_profiles_publish_guidance_without_launching_the_default_agent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     let marker = path.join("launch-attempts");

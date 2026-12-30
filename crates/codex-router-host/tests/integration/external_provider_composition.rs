@@ -21,7 +21,10 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
         .with_max_level(tracing::Level::WARN)
         .with_test_writer()
         .try_init();
-    let root = tempfile::tempdir().expect("runtime root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     let provider = root.path().join("provider.ts");
@@ -196,7 +199,10 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
         .with_max_level(tracing::Level::WARN)
         .with_test_writer()
         .try_init();
-    let root = tempfile::tempdir().expect("runtime root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     let provider = root.path().join("exit-provider.ts");

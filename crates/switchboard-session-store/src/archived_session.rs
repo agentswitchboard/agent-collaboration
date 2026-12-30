@@ -72,7 +72,7 @@ impl ProviderOperationStore {
              LIMIT 2",
             target_session_id,
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection_mut().await?)
         .await?;
         let mut rows = rows.into_iter();
         let (Some(row), None) = (rows.next(), rows.next()) else {

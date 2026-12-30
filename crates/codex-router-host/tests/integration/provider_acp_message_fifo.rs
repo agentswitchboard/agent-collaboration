@@ -24,7 +24,10 @@ use provider_acp_message_fifo_support::{
 #[tokio::test]
 async fn typed_queue_keeps_blocks_and_input_identity_through_fifo() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let event_socket = root.path().join("prompt-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let target = target();
@@ -181,7 +184,10 @@ async fn typed_queue_keeps_blocks_and_input_identity_through_fifo() {
 #[tokio::test]
 async fn cursor_queue_drains_after_control_prompt_settles() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let event_socket = root.path().join("prompt-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let target = target();
@@ -417,7 +423,10 @@ async fn cursor_queue_drains_after_control_prompt_settles() {
 
 #[tokio::test]
 async fn permanent_queued_load_failure_is_inspectable_and_does_not_stop_fifo() {
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let load_marker = root.path().join("load-marker.txt");
     let target = target();
     let binding = provider_binding(&target);

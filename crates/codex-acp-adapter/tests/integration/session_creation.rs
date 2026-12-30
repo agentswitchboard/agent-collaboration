@@ -20,20 +20,12 @@ use tokio_tungstenite::{
 #[path = "../session_creation/private_scratch_alias.rs"]
 mod private_scratch_alias;
 
-const TEST_SCRATCH: &str =
-    "/tmp/router-acp-tests/scratch/session-00000000-0000-4000-8000-000000000099";
-fn ensure_test_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(std::fs::create_dir_all(TEST_SCRATCH).is_ok());
-    assert!(std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).is_ok());
-}
-
 #[tokio::test]
 async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd() {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     for (creating, effective_cwd, effective_reviewer) in [
-        (true, "/work/project", "user"),
-        (true, "/wrong/project", "user"),
+        (true, "/work/project", "auto_review"),
+        (true, "/wrong/project", "auto_review"),
         (false, "/work/project", "user"),
         (false, "/wrong/project", "user"),
     ] {
@@ -77,6 +69,7 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
         let connection = NativeProtocolConnection::from_websocket(
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
         );
+        let expected_scratch = scratch.clone();
         let fixture = tokio::spawn(async move {
             let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
             let frame = server
@@ -105,7 +98,7 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
                     request["params"]["config"]["permissions.router-write-restricted.extends"],
                     ":read-only"
                 );
-                let canonical_scratch = std::fs::canonicalize(TEST_SCRATCH)
+                let canonical_scratch = std::fs::canonicalize(expected_scratch)
                     .unwrap_or_else(|error| panic!("canonical scratch: {error}"))
                     .to_string_lossy()
                     .into_owned();
@@ -121,7 +114,7 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
                 );
                 assert!(request["params"].get("sandbox").is_none());
                 assert!(request["params"].get("approvalPolicy").is_none());
-                assert_eq!(request["params"]["approvalsReviewer"], "user");
+                assert_eq!(request["params"]["approvalsReviewer"], "auto_review");
                 assert_eq!(
                     request["params"]["config"]["mcp_servers"]["notes"]["args"],
                     json!(["--stdio"])
@@ -150,7 +143,7 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                         connection,
                         schemas,
                         generation: generation.clone(),
-                        params: json!({"cwd":"/work/project","mcpServers":[server_config],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"write-restricted","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
+                        params: json!({"cwd":"/work/project","mcpServers":[server_config],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"write-restricted","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
                     },
                 )
                 .await
@@ -330,7 +323,7 @@ async fn aggregate_cold_load_skips_history_larger_than_adapter_replay_capacity()
 
 #[tokio::test]
 async fn fork_session_sends_exact_model_choice_to_native_runtime() {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     // The second case omits both choices: the source thread's own values govern.
     for explicit_choice in [true, false] {
         let mut catalog =
@@ -420,7 +413,7 @@ async fn fork_session_sends_exact_model_choice_to_native_runtime() {
             assert_eq!(request["params"]["permissions"], "router-workspace-write");
             assert!(request["params"].get("sandbox").is_none());
             assert!(request["params"].get("approvalPolicy").is_none());
-            assert_eq!(request["params"]["approvalsReviewer"], "user");
+            assert_eq!(request["params"]["approvalsReviewer"], "auto_review");
             let mut sandbox = applied_router_sandbox(&request);
             sandbox["writableRoots"]
                 .as_array_mut()
@@ -473,14 +466,14 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                         "effort": "high",
                         "access": "workspace-write",
                         "scratchScope":"session-00000000-0000-4000-8000-000000000099",
-                        "scratchPath":TEST_SCRATCH,
+                        "scratchPath":scratch,
                         "createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},
                         "approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},
                         "forkThreadId": "source-thread"
                     }) } else { json!({
                         "access": "workspace-write",
                         "scratchScope":"session-00000000-0000-4000-8000-000000000099",
-                        "scratchPath":TEST_SCRATCH,
+                        "scratchPath":scratch,
                         "createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},
                         "approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},
                         "forkThreadId": "source-thread"
@@ -506,7 +499,7 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             json!({"access":"workspace-write","actual":"workspace-write","reason":"autoNotApplied"})
         );
         use crate::recording_scratch_scopes::ScratchScopeEvent::{Closed, Opened};
-        let scope = std::path::PathBuf::from(TEST_SCRATCH);
+        let scope = scratch.clone();
         assert_eq!(
             scratch_scopes.events(),
             vec![Opened(scope.clone())],

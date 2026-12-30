@@ -31,8 +31,7 @@ impl UnmaterializedBindingStore for TestBindingHolder {
         tokio_util::task::TaskTracker::new()
     }
 }
-const TEST_SCRATCH: &str =
-    "/tmp/router-acp-tests/scratch/session-00000000-0000-4000-8000-000000000099";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FinalReplyFixture {
     Available,
@@ -71,15 +70,9 @@ fn prompt_metadata(effort: Option<&str>) -> Value {
     effort.map_or_else(|| json!({}), |effort| json!({"effort": effort}))
 }
 
-fn ensure_test_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(std::fs::create_dir_all(TEST_SCRATCH).is_ok());
-    assert!(std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).is_ok());
-}
-
 #[tokio::test]
 async fn prompt_buffers_early_output_and_settles_native_completion_once() {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     // The fourth case omits effort; the fifth resumes with the inherited
     // effort. Later cases cover unavailable and plan-only final output.
     for (use_task, malformed_callback, requested_effort, resumed, reply, cancel) in [
@@ -372,7 +365,7 @@ async fn prompt_buffers_early_output_and_settles_native_completion_once() {
             params: if resumed {
                 json!({"sessionId":"thread-a","cwd":"/work","mcpServers":[]})
             } else {
-                json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}})
+                json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}})
             },
         };
         let session = if resumed {

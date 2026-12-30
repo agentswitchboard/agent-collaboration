@@ -29,7 +29,7 @@ impl ProviderOperationStore {
              WHERE central_session_id = ? AND registration_phase = 'registered'",
             key
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);
@@ -86,7 +86,7 @@ impl ProviderOperationStore {
             endpoint,
             session
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);

@@ -14,6 +14,7 @@ import {
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
 import { targetSchema } from "../observations/features/target.ts";
 import { requestIdentity } from "../clients/request-identity.ts";
@@ -171,6 +172,16 @@ test("a fresh Mac names only its own ports and starts no program", () => {
     parse(readFileSync(join(plan.codexHome, "codex-router-debug.config.toml"), "utf8")),
   );
   assert.match(profile, /127\.0\.0\.1:45001\/v1/u);
+  const config = parse(readFileSync(join(plan.codexHome, "config.toml"), "utf8"));
+  assert.deepEqual(structuredClone(config["mcp_servers"]), {
+    "agent-router-session": { url: "http://127.0.0.1:45002/mcp/session" },
+    "agent-router-coordination": { url: "http://127.0.0.1:45002/mcp/coordination" },
+    "agent-router-workspace": { url: "http://127.0.0.1:45002/mcp/workspace" },
+    "preview-person-question": {
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../fixtures/person-question-mcp.ts", import.meta.url))],
+    },
+  });
   assert.ok(!existsSync(join(plan.codexHome, "auth.json")), "no login is copied");
 });
 
@@ -256,7 +267,13 @@ test("a lasting home keeps what a sign-in wrote and gets this run's ports", () =
 test("the target is one that the feature checks accept, with each program's own start", () => {
   const target = targetSchema.parse(featureTarget(addresses(), "/checkout/agent-collaboration"));
   const starts = Object.fromEntries(target.programs.map((one) => [one.name, one]));
-  assert.deepEqual(starts["Codex"]?.asking, { model: "gpt-6-luna", effort: "low" });
+  assert.equal(starts["Codex"]?.asking, undefined);
+  assert.deepEqual(starts["Codex"]?.auto, { mode: "auto", model: "gpt-6-luna", effort: "low" });
+  assert.deepEqual(starts["Codex"]?.questionTool, {
+    server: "preview-person-question",
+    tool: "ask_person_choice",
+    choice: "cobalt",
+  });
   assert.deepEqual(starts["Cursor"]?.auto, { mode: "auto" });
   assert.deepEqual(starts["Cursor"]?.asking, { mode: "agent" });
   assert.equal(starts["Antigravity"]?.auto.effort, undefined);

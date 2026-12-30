@@ -253,8 +253,9 @@ export async function runGuard(
     }
     const protectedRuns = new Set(usage.stuckMergeGroupRunIds);
     if (protectedRuns.size > 0) {
+      exitCode = 1;
       lines.push(
-        `Skipped automatic cancellation for merge_group runs ${usage.stuckMergeGroupRunIds.join(", ")}. TEST_BUILDER_RUNNER switched to ubuntu-latest so GitHub Merge Queue can handle re-entry.`,
+        `Skipped automatic cancellation for merge_group runs ${usage.stuckMergeGroupRunIds.join(", ")}. TEST_BUILDER_RUNNER switched to ubuntu-latest; queued merge_group jobs keep their assigned runner until GitHub Merge Queue times them out or an operator manually re-queues them.`,
       );
     }
     for (const runId of stuckRunIds) {

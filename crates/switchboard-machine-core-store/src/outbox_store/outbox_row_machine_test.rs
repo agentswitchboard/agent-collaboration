@@ -440,7 +440,7 @@ async fn stored(
     database: &mut MachineLocalStore,
     item: &NewOutboxItem,
 ) -> (OutboxRowState, String) {
-    let raw = read_row(&mut database.connection, &item.request)
+    let raw = read_row(database.connection_mut().await.unwrap(), &item.request)
         .await
         .unwrap()
         .unwrap();

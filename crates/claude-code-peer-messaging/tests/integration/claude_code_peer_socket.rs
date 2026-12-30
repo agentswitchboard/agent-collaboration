@@ -44,7 +44,10 @@ fn publish_fixture_key(root: &Path, record: &PeerSessionRecord) {
 
 #[tokio::test]
 async fn full_auth_and_user_frames_report_written_without_acceptance_claim() {
-    let root = tempfile::tempdir().expect("peer root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("peer root");
     let record = fixture_record(root.path());
     publish_fixture_key(root.path(), &record);
     let listener = tokio::net::UnixListener::bind(&record.socket_path).expect("peer listener");
@@ -76,7 +79,10 @@ async fn full_auth_and_user_frames_report_written_without_acceptance_claim() {
 
 #[tokio::test]
 async fn refused_peer_socket_is_known_not_submitted() {
-    let root = tempfile::tempdir().expect("peer root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("peer root");
     let record = fixture_record(root.path());
     publish_fixture_key(root.path(), &record);
 
@@ -95,7 +101,10 @@ async fn refused_peer_socket_is_known_not_submitted() {
 
 #[tokio::test]
 async fn missing_published_key_is_known_not_submitted() {
-    let root = tempfile::tempdir().expect("peer root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("peer root");
     let record = fixture_record(root.path());
 
     let outcome = ClaudeCodePeerSocket::new(root.path().to_owned())
@@ -109,7 +118,10 @@ async fn missing_published_key_is_known_not_submitted() {
 
 #[tokio::test]
 async fn interrupted_write_after_user_bytes_is_unknown() {
-    let root = tempfile::tempdir().expect("peer root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("peer root");
     let record = fixture_record(root.path());
     publish_fixture_key(root.path(), &record);
     let listener = tokio::net::UnixListener::bind(&record.socket_path).expect("peer listener");

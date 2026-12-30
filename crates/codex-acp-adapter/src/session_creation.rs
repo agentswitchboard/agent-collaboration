@@ -232,9 +232,8 @@ impl AcpSessionBinding {
         )
         .await?;
         fields.insert("permissions".into(), json!(profile.name()));
-        // Actions outside the sandbox come to the Router as approvals (R6);
-        // Codex's automatic reviewer would refuse them with no question asked.
-        fields.insert("approvalsReviewer".into(), json!("user"));
+        // Codex reviews actions first. Requests that still need a person reach the Router.
+        codex_native_integration::set_router_approvals_reviewer(fields);
         if let Some(config) = configuration.native_overrides(server_settings) {
             let target = fields
                 .get_mut("config")

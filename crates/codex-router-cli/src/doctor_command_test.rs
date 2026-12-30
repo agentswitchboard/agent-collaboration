@@ -88,7 +88,10 @@ async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
             r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":0,"forHours":2}}}}}"#,
         ),
     ] {
-        let temp = tempfile::tempdir().expect("temp dir");
+        let temp = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
         fs::write(temp.path().join("settings.jsonc"), settings_jsonc).expect("write settings");
         let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
         assert!(
@@ -101,7 +104,10 @@ async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
 
 #[tokio::test]
 async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let absent_root = temp.path().join("absent-router-root");
     let bin_dir = temp.path().join("bin");
     fs::create_dir(&bin_dir).expect("create bin dir");
@@ -216,7 +222,10 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
 
 #[tokio::test]
 async fn doctor_tells_for_each_program_how_its_skill_stands() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let home = temp.path().join("home");
     fs::create_dir_all(home.join(".codex")).expect("a program was used");
     let context = CliContext::new(vec![("HOME".to_owned(), home.display().to_string())]);
@@ -270,7 +279,10 @@ fn install_sdk_fixture(root: &Path, version: &str) -> PathBuf {
 async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
     use std::os::unix::fs::symlink;
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).unwrap();
     symlink(
@@ -312,7 +324,10 @@ async fn doctor_compares_the_configured_claude_sdk_release_with_the_qualified_on
         ("0.3.341", "qualified", false),
         ("0.3.342", "unqualified_newer", true),
     ] {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let sdk = install_sdk_fixture(temp.path(), version);
         // An explicit settings path wins even if an environment override is broken.
         let context = CliContext::new(vec![
@@ -410,7 +425,10 @@ async fn doctor_compares_the_configured_claude_sdk_release_with_the_qualified_on
 
 #[tokio::test]
 async fn doctor_reports_unknown_for_a_missing_or_unrelated_sdk_even_when_node_is_found() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let node = node_test_fixture::node_executable().unwrap();
     let context = CliContext::new(vec![(
         "PATH".to_owned(),
@@ -446,7 +464,10 @@ async fn doctor_reports_unknown_for_a_missing_or_unrelated_sdk_even_when_node_is
 
 #[tokio::test]
 async fn doctor_keeps_the_sdk_package_version_when_node_cannot_run_it() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let module = install_sdk_fixture(temp.path(), "0.3.342").join("sdk.mjs");
     let context = CliContext::new(vec![(
         "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
@@ -467,7 +488,10 @@ async fn doctor_keeps_the_sdk_package_version_when_node_cannot_run_it() {
 
 #[tokio::test]
 async fn doctor_reports_retired_launch_settings_without_invoking_the_legacy_executable() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let settings = serde_json::json!({"providers": {"version":1, "providers": {
         "claude": {"enabled":true,"arguments":["--old-option"]},
         "cursor": {"enabled":true,"arguments":["acp"]}
@@ -505,7 +529,10 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     const SIGN_IN: &str = "https://signin.example/";
     const NOW_MS: i64 = 1_790_000_000_000;
 
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let router_root = temp.path().join("doctor-router");
     fs::DirBuilder::new()
         .mode(0o700)

@@ -79,7 +79,11 @@ struct SdkResult<'a> {
     errors: Option<Vec<&'a str>>,
 }
 
-fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> DispatchResult {
+fn prompt_result(
+    authorization: DispatchAuthorization,
+    data: &Value,
+    observed_work: bool,
+) -> DispatchResult {
     let Ok(result) = SdkResult::deserialize(data) else {
         warn_bridge("invalid_result", "Malformed Claude result fields");
         return DispatchResult::PromptFinished {
@@ -89,6 +93,13 @@ fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> Dispatch
     };
     let terminal = result.terminal_reason;
     let status = result.api_error_status;
+    let error_text = result
+        .errors
+        .iter()
+        .flatten()
+        .copied()
+        .chain(result.result.filter(|_| result.is_error == Some(true)))
+        .find(|text| !text.trim().is_empty());
     let rejected = |kind, code, error: &str| {
         let detail = format!(
             "terminal_reason={} api_error_status={status:?} errors={}",
@@ -108,16 +119,24 @@ fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> Dispatch
         }
         _ if status == Some(401) || terminal == Some("authentication_failed") => {
             return rejected(
-                ProviderWireFailureKind::AuthenticationRequired,
+                if observed_work {
+                    ProviderWireFailureKind::Rejected
+                } else {
+                    ProviderWireFailureKind::AuthenticationRequired
+                },
                 -32001,
-                "sign in required",
+                error_text.unwrap_or("sign in required"),
             );
         }
         _ if status == Some(429) => {
             return rejected(
-                ProviderWireFailureKind::QuotaExhausted,
+                if observed_work {
+                    ProviderWireFailureKind::Rejected
+                } else {
+                    ProviderWireFailureKind::QuotaExhausted
+                },
                 429,
-                "rate limit exceeded",
+                error_text.unwrap_or("rate limit exceeded"),
             );
         }
         _ if result.subtype == Some("error_max_turns") || terminal == Some("max_turns") => {
@@ -129,14 +148,7 @@ fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> Dispatch
             || terminal == Some("api_error")
             || status.is_some_and(|s| s >= 400) =>
         {
-            let error = result
-                .errors
-                .iter()
-                .flatten()
-                .copied()
-                .chain(result.result.filter(|_| result.is_error == Some(true)))
-                .find(|text| !text.trim().is_empty());
-            if let Some(error) = error {
+            if let Some(error) = error_text {
                 return rejected(ProviderWireFailureKind::Rejected, -32000, error);
             }
             warn_bridge(
@@ -162,37 +174,135 @@ fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> Dispatch
     }
 }
 
-fn complete(owner: &Owner, run: TransportRun, data: &Value) {
-    let mut state = locked(&owner.state);
-    let Some(route) = state.routes.get_mut(&run) else {
-        return;
-    };
-    let Some(key) = route
-        .pending
-        .iter()
-        .find(|(_, w)| {
-            matches!(w.method, Method::Prompt)
-                && (data.get("user_message_uuid") == w.params.get("messageUuid")
-                    || data["user_message_uuids"].as_array().is_some_and(|ids| {
-                        w.params
-                            .get("messageUuid")
-                            .is_some_and(|id| ids.contains(id))
-                    })
-                    || (data.get("origin").is_none_or(Value::is_null)
-                        || data.pointer("/origin/kind").and_then(Value::as_str) == Some("human"))
-                        && data.get("user_message_uuid").is_none()
-                        && data.get("user_message_uuids").is_none())
-        })
-        .map(|(k, _)| k.clone())
-    else {
-        return;
-    };
-    let Some(work) = route.pending.remove(&key) else {
-        return;
-    };
-    work.reply
-        .send(WorkReply::Dispatch(prompt_result(key, data)));
+fn observed_work(note: &Notification) -> bool {
+    let data = &note.params;
+    if data
+        .get("parent_tool_use_id")
+        .is_some_and(|id| !id.is_null())
+        || data.get("agent_id").is_some_and(|id| !id.is_null())
+        || data
+            .pointer("/origin/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| origin != "human")
+    {
+        return false;
+    }
+    let content = data.pointer("/message/content");
+    match note.method {
+        Notice::Assistant => {
+            // API error placeholders are not answers or evidence of execution.
+            if data
+                .pointer("/message/model")
+                .and_then(Value::as_str)
+                .is_some_and(|model| !crate::settings_catalog::is_model_name(model))
+            {
+                return false;
+            }
+            content.is_some_and(|value| {
+                value.as_str().is_some_and(|text| !text.is_empty())
+                    || value.as_array().is_some_and(|blocks| !blocks.is_empty())
+            })
+        }
+        Notice::User => content.and_then(Value::as_array).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+        }),
+        Notice::Progress => data.get("task_id").is_none_or(Value::is_null),
+        Notice::Partial => {
+            data.pointer("/event/delta").is_some()
+                || data
+                    .pointer("/event/content_block/type")
+                    .and_then(Value::as_str)
+                    == Some("tool_use")
+        }
+        Notice::Init
+        | Notice::ConversationReset
+        | Notice::Replay
+        | Notice::StateChanged
+        | Notice::Result
+        | Notice::Task
+        | Notice::Compact
+        | Notice::Commands
+        | Notice::RateLimit
+        | Notice::Approval
+        | Notice::Question
+        | Notice::Withdrawn
+        | Notice::Unauthorized
+        | Notice::ForkCreated
+        | Notice::ForkDeleted
+        | Notice::Ended => false,
+    }
 }
+
+fn credits_prompt(data: &Value, input: &Value) -> bool {
+    let foreground = data.get("origin").is_none_or(Value::is_null)
+        || data.pointer("/origin/kind").and_then(Value::as_str) == Some("human");
+    let id = data.get("user_message_uuid");
+    let ids = data.get("user_message_uuids");
+    id == Some(input)
+        || ids
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.contains(input))
+        || (foreground && id.is_none() && ids.is_none())
+}
+
+fn matching_prompt(route: &super::Route, data: &Value) -> Option<DispatchAuthorization> {
+    route.pending.iter().find_map(|(key, work)| {
+        let input = work.params.get("messageUuid")?;
+        (matches!(work.method, Method::Prompt) && credits_prompt(data, input)).then(|| key.clone())
+    })
+}
+
+async fn complete(
+    owner: &Owner,
+    run: TransportRun,
+    data: &Value,
+    result_events: Option<&SessionLifecyclePort>,
+) -> Result<(), EventRefusal> {
+    let (key, last_prompt) = {
+        let state = locked(&owner.state);
+        let route = state.routes.get(&run).ok_or(EventRefusal::Retired)?;
+        let Some(key) = matching_prompt(route, data) else {
+            return Ok(());
+        };
+        let last = !route
+            .pending
+            .iter()
+            .any(|(other, work)| other != &key && matches!(work.method, Method::Prompt));
+        (key, last)
+    };
+    // Claude can stay running for background agents. Enqueue foreground idle
+    // before the reply releases the caller. Retirement still owns the pending
+    // reply if sending this fact is cancelled.
+    if let Some(events) = result_events
+        && last_prompt
+        && data
+            .get("queued_turn_count")
+            .is_none_or(|count| count.as_u64() == Some(0))
+    {
+        events
+            .send(SessionLifecycleFact::ObservedActivity {
+                run: run.generation,
+                activity: ObservedRunActivity::Idle,
+            })
+            .await?;
+    }
+    let mut state = locked(&owner.state);
+    if let Some(work) = state
+        .routes
+        .get_mut(&run)
+        .and_then(|route| route.pending.remove(&key))
+    {
+        work.reply.send(WorkReply::Dispatch(prompt_result(
+            key,
+            data,
+            work.observed_work,
+        )));
+    }
+    Ok(())
+}
+
 fn admit(owner: &Owner, run: TransportRun, n: &Notification) -> bool {
     let state = locked(&owner.state);
     let Some(r) = state.routes.get(&run) else {
@@ -242,6 +352,17 @@ async fn publish(
                 return Ok(());
             }
         };
+        // A background-only running transition must not block a new foreground prompt.
+        if activity == ObservedRunActivity::Running
+            && !locked(&owner.state).routes.get(&run).is_some_and(|route| {
+                route
+                    .pending
+                    .values()
+                    .any(|work| matches!(work.method, Method::Prompt))
+            })
+        {
+            return Ok(());
+        }
         if activity == ObservedRunActivity::Idle {
             // A delayed idle must never settle a new prompt dispatched after the previous result.
             for id in n
@@ -255,7 +376,9 @@ async fn publish(
                     owner,
                     run,
                     &serde_json::json!({"is_error":true,"user_message_uuid":id}),
-                );
+                    None,
+                )
+                .await?;
             }
             finish_own_turn(own_turn, run, events).await?;
         }
@@ -279,6 +402,12 @@ async fn publish(
     let update = {
         let mut state = locked(&owner.state);
         let r = state.routes.get_mut(&run).ok_or(EventRefusal::Retired)?;
+        if observed_work(&n)
+            && let Some(key) = matching_prompt(r, &n.params)
+            && let Some(work) = r.pending.get_mut(&key)
+        {
+            work.observed_work = true;
+        }
         r.settings.reconcile(&n).then(|| r.settings.catalogue())
     };
     let mut observations = session.projection.observe(&n);
@@ -339,7 +468,7 @@ async fn publish(
         if n.params.get("origin").is_some_and(Value::is_object) {
             finish_own_turn(own_turn, run, events).await?;
         }
-        complete(owner, run, &n.params);
+        complete(owner, run, &n.params, Some(events)).await?;
     }
     Ok(())
 }

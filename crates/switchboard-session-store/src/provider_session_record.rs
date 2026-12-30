@@ -322,7 +322,7 @@ impl ProviderOperationStore {
             String::from(target.endpoint.endpoint_id.clone()),
             String::from(target.session_id.clone()),
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?)
     }
 
@@ -372,7 +372,7 @@ impl ProviderOperationStore {
             target_service_id,
             target_endpoint_id,
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection_mut().await?)
         .await?;
         let mut sessions = Vec::new();
         let mut skipped_ids = Vec::new();

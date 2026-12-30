@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { z } from "zod";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
-import { approvalCommandPrompt } from "./approvals.ts";
+import { approvalCommandPrompt, checkApprovals } from "./approvals.ts";
+import { targetSchema } from "./target.ts";
 import {
   type ApprovalOfferView,
   findAllowOnceAndDecline,
@@ -9,6 +16,8 @@ import {
   matchesScopedRouterToolOffer,
   offerSearchText,
   readApprovalOffer,
+  readQuestionOffer,
+  findQuestionChoice,
   withRouterToolApprovals,
 } from "./approval-watcher.ts";
 import { checkSessions, isRemoteProgramUnavailable } from "./sessions.ts";
@@ -551,10 +560,333 @@ void test("only Codex asks for escalation and uses the absolute path", () => {
     approvalCommandPrompt({ ...program, endpoint }, "check.txt", "/fixture/check.txt");
   assert.match(
     prompt("codex-local"),
-    /requesting escalated permissions.*read-only: touch \/fixture\/check\.txt   Then/u,
+    /requesting escalated permissions because the sandbox is read-only: touch \/fixture\/check\.txt   Then/u,
   );
-  for (const endpoint of ["claude-local", "antigravity-local"]) {
+  for (const endpoint of ["claude-local", "antigravity-local", "cursor-local"]) {
     assert.match(prompt(endpoint), /once: touch check\.txt   Then/u);
     assert.doesNotMatch(prompt(endpoint), /escalated/u);
   }
 });
+
+const codex = { name: "Codex", endpoint: "codex-local", auto: { mode: "auto" } };
+const questionTool = {
+  server: "preview-person-question",
+  tool: "ask_person_choice",
+  choice: "cobalt",
+};
+
+function completedCodexTurn(sessionId: string, text: string): unknown {
+  return {
+    kind: "promptResult",
+    target: { endpoint: { serviceId: "test", endpointId: codex.endpoint }, sessionId },
+    settlement: { stopReason: "completed", detail: { output: { text } } },
+  };
+}
+
+function waitingPage(...ids: string[]): unknown {
+  const state = { kind: "waiting" };
+  const items = ids.map((requestId) => ({ requestId, sessionId: "caller", state }));
+  return { value: { items } };
+}
+
+void test("Codex auto review accepts either file outcome, ignores legacy asking and cleans up", async (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "auto-review-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  context.mock.method(runtimeClock, "delay", () => Promise.withResolvers<void>().promise);
+  for (const created of [true, false]) {
+    let path = "";
+    let lists = 0;
+    const closed: string[] = [];
+    const cli = stubCli((args) => {
+      if (args[1] === "list") {
+        lists++;
+        return waitingPage();
+      }
+      if (args[1] === "close") {
+        closed.push(args[3] ?? "");
+        return {};
+      }
+      assert.equal(args[1], "prompt");
+      assert.equal(args[args.indexOf("--mode") + 1], "auto");
+      assert.equal(args[args.indexOf("--access") + 1], "write-restricted");
+      const file = args[args.indexOf("--text") + 1]?.match(/auto-review-[a-f0-9]+\.txt/u)?.[0];
+      assert.ok(file);
+      path = join(folder, file);
+      if (created) writeFileSync(path, "");
+      return completedCodexTurn("write", "finished");
+    });
+    cli.target.folder = folder;
+    cli.target.programs = [created ? { ...codex, asking: { mode: "legacy" } } : codex];
+    const rows = await checkApprovals(cli);
+    assert.deepEqual(
+      rows.map(({ status }) => status),
+      ["passed", "passed"],
+    );
+    assert.ok(lists > 0);
+    assert.match(
+      rows[0]?.observed ?? "",
+      created ? /file created.*finished/u : /file not created.*finished/u,
+    );
+    assert.equal(existsSync(path), false);
+    assert.equal(closed.length, 1);
+    assert.match(closed[0] ?? "", /"sessionId":"write"/u);
+  }
+});
+
+void test("a leaked Codex write fails and only its own request is declined", async (context) => {
+  let polls = 0;
+  context.mock.method(runtimeClock, "delay", () => Promise.resolve());
+  const turn = Promise.withResolvers<unknown>();
+  const decisions: string[][] = [];
+  let file = "";
+  const cli = stubCli((args) => {
+    if (args[1] === "prompt") {
+      file = args[args.indexOf("--text") + 1]?.match(/auto-review-[a-f0-9]+\.txt/u)?.[0] ?? "";
+      return turn.promise;
+    }
+    if (args[1] === "list") {
+      polls++;
+      if (polls > 2) throw new Error("polled after the decision");
+      return polls === 1 ? waitingPage() : waitingPage("other", "leak");
+    }
+    if (args[1] === "read") {
+      const title = args[2] === "leak" ? `touch /fixture/${file}` : "touch /fixture/unrelated";
+      return { value: { view: { offer: { title, options } } } };
+    }
+    if (args[1] === "decide") {
+      decisions.push([...args]);
+      turn.resolve(completedCodexTurn("leaked", "declined"));
+    }
+    return {};
+  });
+  cli.target.programs = [codex];
+  const rows = await checkApprovals(cli);
+  assert.deepEqual(
+    rows.map(({ status }) => status),
+    ["failed", "passed"],
+  );
+  assert.match(rows[0]?.observed ?? "", /asked the caller unexpectedly: leak/u);
+  assert.deepEqual(decisions, [["approval", "decide", "leak", "--option", "2"]]);
+  assert.equal(polls, 2);
+});
+
+void test("a late list response cannot hide a leaked request or a failed observation", async () => {
+  for (const failure of ["approval list unavailable", "asked the caller unexpectedly: late"]) {
+    let command = "";
+    const cli = stubCli(async (args) => {
+      if (args[1] === "prompt") {
+        command = args[args.indexOf("--text") + 1] ?? "";
+        return completedCodexTurn("write", "done");
+      }
+      if (args[1] === "list") {
+        if (failure === "approval list unavailable") throw new Error(failure);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return waitingPage("late");
+      }
+      if (args[1] === "read") return { value: { view: { offer: { title: command, options } } } };
+      assert.equal(args[1], "close");
+      return {};
+    });
+    cli.target.programs = [codex];
+    const rows = await checkApprovals(cli);
+    assert.deepEqual(
+      rows.map(({ status }) => status),
+      ["failed", "passed"],
+    );
+    assert.equal(rows[0]?.observed, failure);
+  }
+});
+
+void test("only waiting provider questions with a matching single choice can be answered", async () => {
+  const field = { kind: "singleChoice", fieldId: 1, options: [{ optionId: 2, label: "cobalt" }] };
+  const offer = { prompt: "pick", fields: [field] };
+  const question = { kind: "providerQuestion", state: { kind: "waiting" }, offer };
+  for (const view of [
+    { ...question, kind: "approval" },
+    { ...question, state: { kind: "ended" } },
+    { ...question, offer: { ...offer, fields: [{ ...field, kind: "text" }] } },
+  ]) {
+    const cli = stubCli(() => ({ value: { view } }));
+    assert.equal(await readQuestionOffer(cli, "id"), undefined);
+  }
+  const cli = stubCli(() => ({ value: { view: question } }));
+  const parsed = await readQuestionOffer(cli, "id");
+  assert.ok(parsed);
+  assert.equal(findQuestionChoice(parsed, "amber"), undefined);
+});
+
+void test("a marked Codex question uses offered IDs and checks the answer before closing", async (context) => {
+  context.mock.method(runtimeClock, "delay", () => Promise.withResolvers<void>().promise);
+  for (const reply of ["COBALT", "amber", "early"]) {
+    const question = Promise.withResolvers<unknown>();
+    const closed: string[] = [];
+    const decisions: string[][] = [];
+    let mark = "";
+    const cli = stubCli((args) => {
+      if (args[1] === "prompt") {
+        const text = args[args.indexOf("--text") + 1] ?? "";
+        if (text.includes("touch")) return completedCodexTurn("write", "done");
+        assert.ok(text.includes(questionTool.server) && text.includes(questionTool.tool));
+        assert.ok(!text.includes(questionTool.choice));
+        assert.equal(args[args.indexOf("--access") + 1], "write-restricted");
+        mark = text.match(/question-[0-9a-f]+/u)?.[0] ?? "";
+        assert.ok(mark);
+        return reply === "early" ? completedCodexTurn("question", reply) : question.promise;
+      }
+      if (args[1] === "list")
+        return mark && reply !== "early" ? waitingPage("other", "mine") : waitingPage();
+      if (args[1] === "read") {
+        const prompt = `Pick a verification choice for ${args[2] === "mine" ? mark : "other"}.`;
+        const fields = [
+          {
+            kind: "singleChoice",
+            fieldId: 7,
+            options: [
+              { optionId: 3, label: "amber" },
+              { optionId: 9, label: "cobalt" },
+            ],
+          },
+        ];
+        return {
+          value: {
+            view: {
+              kind: "providerQuestion",
+              state: { kind: "waiting" },
+              offer: { prompt, fields },
+            },
+          },
+        };
+      }
+      if (args[1] === "decide") {
+        decisions.push([...args]);
+        question.resolve(completedCodexTurn("question", reply));
+      }
+      if (args[1] === "close") closed.push(args[3] ?? "");
+      return {};
+    });
+    cli.target.programs = [{ ...codex, questionTool }];
+    const rows = await checkApprovals(cli);
+    assert.deepEqual(
+      rows.map(({ status }) => status),
+      [
+        "passed",
+        "passed",
+        reply === "early" ? "failed" : "passed",
+        reply === "early" ? "notRun" : reply === "amber" ? "failed" : "passed",
+        "passed",
+      ],
+    );
+    assert.equal(closed.length, 2);
+    assert.match(closed[1] ?? "", /"sessionId":"question"/u);
+    const fields = [{ fieldId: 7, value: { kind: "selectedOptions", selectedOptionIds: [9] } }];
+    const answer = JSON.stringify({ kind: "answered", fields });
+    const decision = ["approval", "decide", "mine", "--question-json", answer];
+    assert.deepEqual(decisions, reply === "early" ? [] : [decision]);
+  }
+});
+
+void test("a target may name a question tool but never an empty choice", () => {
+  const { target } = stubCli(() => undefined);
+  const withChoice = (choice: string): unknown => ({
+    ...target,
+    programs: [{ ...codex, questionTool: { ...questionTool, choice } }],
+  });
+  assert.equal(targetSchema.safeParse(withChoice("cobalt")).success, true);
+  assert.equal(targetSchema.safeParse(withChoice("")).success, false);
+});
+
+void test(
+  "the preview question fixture returns the elicited choice over stdio",
+  { timeout: 10_000 },
+  async (context) => {
+    const fixture = join(import.meta.dirname, "../../fixtures/person-question-mcp.ts");
+    const child = spawn(process.execPath, [fixture], { stdio: ["pipe", "pipe", "inherit"] });
+    context.after(() => {
+      child.stdin.end();
+      child.kill();
+    });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    async function exchange(message: unknown): Promise<Record<string, unknown>> {
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+      const line = await lines.next();
+      assert.ok(!line.done, "fixture ended before replying");
+      return z.record(z.string(), z.unknown()).parse(JSON.parse(line.value));
+    }
+    const protocolVersion = "2025-06-18";
+    const init = await exchange({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion },
+    });
+    assert.deepEqual(init.result, {
+      protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "preview-person-question", version: "0.1.0" },
+    });
+    const list = await exchange({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const [tool] = z
+      .object({
+        tools: z
+          .array(
+            z.object({
+              name: z.string(),
+              annotations: z.unknown(),
+              inputSchema: z.unknown(),
+            }),
+          )
+          .length(1),
+      })
+      .parse(list.result).tools;
+    assert.equal(tool?.name, "ask_person_choice");
+    assert.deepEqual(tool?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+    assert.deepEqual(tool?.inputSchema, {
+      type: "object",
+      required: ["mark"],
+      additionalProperties: false,
+      properties: {
+        mark: {
+          type: "string",
+          description: "Unique verification mark echoed into the question prompt",
+        },
+      },
+    });
+    const ask = await exchange({
+      jsonrpc: "2.0",
+      id: "call",
+      method: "tools/call",
+      params: { name: "ask_person_choice", arguments: { mark: "  probe  " } },
+    });
+    assert.equal(ask.method, "elicitation/create");
+    assert.ok(typeof ask.id === "number" || typeof ask.id === "string");
+    assert.deepEqual(ask.params, {
+      mode: "form",
+      message: "Pick a verification choice for probe.",
+      requestedSchema: {
+        type: "object",
+        required: ["choice"],
+        properties: {
+          choice: {
+            type: "string",
+            title: "Choice",
+            description: "Choose amber or cobalt",
+            enum: ["amber", "cobalt"],
+          },
+        },
+      },
+    });
+    const result = { action: "accept", content: { choice: "cobalt" } };
+    const answer = await exchange({ jsonrpc: "2.0", id: ask.id, result });
+    assert.deepEqual(answer, {
+      jsonrpc: "2.0",
+      id: "call",
+      result: {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      },
+    });
+  },
+);

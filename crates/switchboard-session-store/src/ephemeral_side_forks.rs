@@ -70,7 +70,7 @@ impl ProviderOperationStore {
         let service = String::from(endpoint.service_id.clone());
         let adapter = String::from(endpoint.endpoint_id.clone());
         sqlx::query_file!("src/queries/pending_ephemeral_forks.sql", service, adapter)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?
             .into_iter()
             .map(|row| harness_id(row.harness_session_id))

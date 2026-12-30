@@ -10,7 +10,9 @@ pub(super) struct NativeDeliveryFixture {
 
 impl NativeDeliveryFixture {
     pub(super) fn create() -> Result<Self, TestError> {
-        let directory = tempfile::tempdir()?;
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         let (backend, generation, endpoint) = backend(directory.path());
         Ok(Self {
             directory,

@@ -66,6 +66,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_elevation_policy(|_| false)
+    }
+    fn with_elevation_policy(authorize: fn(&DispatchAuthorization) -> bool) -> Self {
         let (values, answers, owner_values) = approval_value_builders();
         let harness = Arc::new(ClaudeSdkApprovalHarness::new(values));
         let (tx, asks) = mpsc::unbounded_channel();
@@ -84,7 +87,7 @@ impl Fixture {
                 tasks: tasks.clone(),
                 setup: Arc::new(|_| json!({})),
                 authorize_full_access: Arc::new(|_| false),
-                authorize_elevation: Arc::new(|_| false),
+                authorize_elevation: Arc::new(authorize),
             },
             Arc::new(|c: &LocalSessionBindingId| Some(c.clone())),
         );

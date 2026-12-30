@@ -15,6 +15,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fastrand = "2.5.0"
 approval-request-protocol.workspace = true
 central-engine-model.workspace = true
 fleet-approvals.workspace = true

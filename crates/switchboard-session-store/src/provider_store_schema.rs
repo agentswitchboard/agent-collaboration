@@ -32,7 +32,7 @@ const EXPECTED_COLUMNS: [&str; 18] = [
 
 pub(super) async fn open_migrated_connection(
     path: &Path,
-) -> Result<SqliteConnection, ProviderOperationStoreError> {
+) -> Result<(SqliteConnection, SqliteConnectOptions), ProviderOperationStoreError> {
     let options = configure_new_database_options(
         SqliteConnectOptions::new()
             .filename(path)
@@ -74,7 +74,7 @@ pub(super) async fn open_migrated_connection(
         scrub_dropped_credential_pages(&mut connection).await?;
     }
     validate_schema(&mut connection).await?;
-    Ok(connection)
+    Ok((connection, options))
 }
 
 async fn scrub_dropped_credential_pages(

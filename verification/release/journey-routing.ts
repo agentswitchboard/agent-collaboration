@@ -231,7 +231,7 @@ export function routerRoute(path: string, versionBumpOnly = false): Route<Featur
   )
     return nonProduct;
   if (
-    /^(?:\.cargo\/config\.toml|rust-toolchain\.toml|scripts\/cargo_debug_signing_runner\.sh)$/u.test(
+    /^(?:\.cargo\/config\.toml|rust-toolchain\.toml|scripts\/cargo_(?:debug_signing|linux_test)_runner\.sh)$/u.test(
       path,
     )
   )

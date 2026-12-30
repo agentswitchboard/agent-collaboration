@@ -17,7 +17,7 @@ pub struct InboxSeed<'store>(Transaction<'store, Sqlite>);
 
 impl<'store> InboxSeed<'store> {
     pub async fn begin(store: &'store mut InboxStore) -> Result<Self, InboxStoreError> {
-        Ok(Self(store.test_connection().begin().await?))
+        Ok(Self(store.test_connection().await?.begin().await?))
     }
 
     pub async fn insert(&mut self, row: &StoredRow) -> Result<(), InboxStoreError> {
@@ -74,7 +74,7 @@ impl<'store> InboxSeed<'store> {
 
 pub async fn snapshot(store: &mut InboxStore) -> Result<Vec<StoredRow>, InboxStoreError> {
     sqlx::query("SELECT * FROM inbox_messages ORDER BY message_id")
-        .fetch_all(store.test_connection())
+        .fetch_all(store.test_connection().await?)
         .await?
         .into_iter()
         .map(|row| {
@@ -94,7 +94,7 @@ pub async fn damage_state(store: &mut InboxStore, id: &str) -> Result<u64, Inbox
     Ok(
         sqlx::query("UPDATE inbox_messages SET delivery_state_json='{' WHERE message_id=?")
             .bind(id)
-            .execute(store.test_connection())
+            .execute(store.test_connection().await?)
             .await?
             .rows_affected(),
     )
@@ -103,7 +103,7 @@ pub async fn damage_state(store: &mut InboxStore, id: &str) -> Result<u64, Inbox
 pub async fn delete_row(store: &mut InboxStore, id: &str) -> Result<u64, InboxStoreError> {
     Ok(sqlx::query("DELETE FROM inbox_messages WHERE message_id=?")
         .bind(id)
-        .execute(store.test_connection())
+        .execute(store.test_connection().await?)
         .await?
         .rows_affected())
 }
@@ -115,7 +115,7 @@ pub async fn copy_database(
 ) -> Result<(), InboxStoreError> {
     sqlx::query("VACUUM INTO ?")
         .bind(destination)
-        .execute(store.test_connection())
+        .execute(store.test_connection().await?)
         .await?;
     Ok(())
 }

@@ -8,12 +8,13 @@ use std::sync::{
 
 pub async fn count_sqlite_steps<Store, Output>(
     store: &mut Store,
-    connection: fn(&mut Store) -> &mut SqliteConnection,
+    connection: impl for<'a> AsyncFn(&'a mut Store) -> Result<&'a mut SqliteConnection, sqlx::Error>,
     call: impl AsyncFnOnce(&mut Store) -> Output,
 ) -> Result<(Output, usize), sqlx::Error> {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&steps);
     connection(store)
+        .await?
         .lock_handle()
         .await?
         .set_progress_handler(1, move || {
@@ -22,6 +23,7 @@ pub async fn count_sqlite_steps<Store, Output>(
         });
     let output = call(store).await;
     connection(store)
+        .await?
         .lock_handle()
         .await?
         .remove_progress_handler();

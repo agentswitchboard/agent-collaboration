@@ -14,7 +14,10 @@ const TEST_ROUTER_READY_CONTROL_ENV: &str = "CODEX_ROUTER_HOST_TEST_READY_CONTRO
 async fn owned_router_startup_provisions_once_before_router_and_claude_sdk_launches() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let fixture_clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
-    let router_root = tempfile::tempdir().expect("isolated Router root");
+    let router_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("isolated Router root");
     let ready_path = router_root.path().join("ready.sock");
     let ready_control = tokio::net::UnixListener::bind(&ready_path).expect("readiness control");
     let secret_root = router_root.path().join("secrets");
@@ -202,7 +205,10 @@ async fn router_health_fixture_consumes_headers_before_closing() {
 
     // A legal header spans more than the fixture's old single-read buffer.
     // The real TCP peer must consume it before closing its response socket.
-    let router_root = tempfile::tempdir().expect("isolated Router root");
+    let router_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("isolated Router root");
     let secret_root = router_root.path().join("secrets");
     provision_local_router_token(&secret_root).expect("provision fixture token");
     let endpoint = unused_loopback_endpoint();

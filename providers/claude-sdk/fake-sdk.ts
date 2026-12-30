@@ -1,3 +1,4 @@
+import { TurnInterrupt, failedTurn } from "./fake-foreground.ts";
 import { z } from "zod";
 import type {
   Options as SdkOptions,
@@ -94,65 +95,6 @@ function* stateEvents(
   for (const state of states) yield { type: "system", subtype: "session_state_changed", state };
 }
 
-// An interrupt must wake the reader even when the SDK is waiting for another input.
-class TurnInterrupt {
-  private controller = new AbortController();
-
-  get signal(): AbortSignal {
-    return this.controller.signal;
-  }
-
-  interrupt(): void {
-    this.controller.abort();
-  }
-
-  async *read(stream: AsyncIterable<unknown>): AsyncGenerator<z.infer<typeof input> | null> {
-    const inputs = stream[Symbol.asyncIterator]();
-    let next = inputs.next();
-    for (;;) {
-      const interrupted = Promise.withResolvers<null>();
-      const abort = (): void => interrupted.resolve(null);
-      const signal = this.signal;
-      signal.addEventListener("abort", abort, { once: true });
-      const frame = signal.aborted ? null : await Promise.race([next, interrupted.promise]);
-      signal.removeEventListener("abort", abort);
-      if (frame === null) {
-        this.controller = new AbortController();
-        yield null;
-      } else {
-        if (frame.done) return;
-        yield input.parse(frame.value);
-        next = inputs.next();
-      }
-    }
-  }
-}
-
-function* failedTurn(uuid: string, interrupted: boolean): Generator<Json> {
-  if (!interrupted)
-    yield {
-      type: "assistant",
-      uuid,
-      parent_tool_use_id: null,
-      message: {
-        id: uuid,
-        model: "<synthetic>",
-        content: [{ type: "text", text: "Sign in required" }],
-      },
-    };
-  yield {
-    type: "result",
-    subtype: "error_during_execution",
-    is_error: true,
-    stop_reason: null,
-    terminal_reason: interrupted ? "aborted_streaming" : "api_error",
-    ...(interrupted ? {} : { api_error_status: 401, modelUsage: { "<synthetic>": {} } }),
-    errors: [interrupted ? "Interrupted" : "Invalid API key"],
-    user_message_uuid: uuid,
-    user_message_uuids: [uuid],
-  };
-}
-
 function sideQuestion(prompt: string, o: Options): object {
   if (
     o.permissionMode !== "plan" ||
@@ -225,10 +167,16 @@ export function query({
       },
       setModel(m: string): void {
         if (o.cwd === "/reject-model") throw Error("model refused");
+        if (m === "unsupported") throw Error("Unsupported model");
+        if (m === "lost") throw Error("Model setter failed: connection refused");
         if (o.cwd !== "/ignore-model") model = m;
       },
       setPermissionMode(m: PermissionMode): object {
         if (o.cwd === "/before-plan" && !baseModelRead) throw Error("missing base model readback");
+        if (m === "bypassPermissions" && o.cwd === "/bypass-disabled")
+          throw Error(
+            "Cannot set permission mode to bypassPermissions because it is disabled by settings",
+          );
         if (m === "bypassPermissions" && o.allowDangerouslySkipPermissions !== true)
           throw Error(
             "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions",
@@ -242,14 +190,16 @@ export function query({
         return { mode };
       },
       applyFlagSettings(p: Parameters<Query["applyFlagSettings"]>[0]): void {
+        if (o.cwd === "/bypass-disabled" && p.fastMode) throw Error("Fast mode is not supported");
+        if (o.cwd === "/bypass-disabled" && p.effortLevel === "max")
+          throw Error("Invalid effort level");
         if ("effortLevel" in p) effort = p.effortLevel ?? undefined;
         if ("fastMode" in p) fast = p.fastMode === true;
       },
       rewindFiles: (): object => ({ canRewind: true }),
-      interrupt: (): object => {
-        signal.interrupt();
-        return { still_queued: [] };
-      },
+      interrupt: (): object => signal.receipt(),
+      cancelAsyncMessage:
+        o.cwd === "/missing-cancel" ? undefined : (uuid: string) => signal.cancelAsyncMessage(uuid),
       close(): void {
         signal.interrupt();
       },
@@ -328,7 +278,73 @@ function* successfulTurn({
     structured_output: { ok: true },
     usage: { input_tokens: 1, output_tokens: 2 },
     user_message_uuids: held ? [held, uuid] : [uuid],
+    ...(text === "bg-queued" ? { queued_turn_count: 1 } : {}),
   };
+}
+
+function orphanWork(type: string, uuid: string): Json {
+  if (type === "init") return { type: "system", subtype: "init", model: "haiku" };
+  if (type === "user")
+    return { type, uuid, parent_tool_use_id: null, message: { role: "user", content: "echo" } };
+  if (type === "assistant")
+    return {
+      type,
+      user_message_uuid: uuid,
+      parent_tool_use_id: null,
+      message: { model: "haiku", content: [{ type: "text", text: "part" }] },
+    };
+  if (type === "tool_progress")
+    return { type, parent_tool_use_id: null, tool_name: "Bash", tool_use_id: uuid };
+  return {
+    type,
+    user_message_uuid: uuid,
+    parent_tool_use_id: null,
+    event: { delta: { type: "text_delta", text: "part" } },
+  };
+}
+
+function* authFailure(uuid: string, model: string, afterTool: boolean): Generator<Json> {
+  if (afterTool) {
+    yield {
+      type: "assistant",
+      parent_tool_use_id: null,
+      user_message_uuid: uuid,
+      message: {
+        id: uuid,
+        model,
+        content: [{ type: "tool_use", name: "Bash", id: uuid, input: { command: "echo hi" } }],
+      },
+    };
+    yield foregroundResult(uuid, false);
+  }
+  yield* failedTurn(uuid, false);
+}
+
+function* finishForegroundTool(held: string, priority: string): Generator<Json> {
+  yield foregroundResult(held, priority === "now");
+  if (priority === "now") {
+    yield {
+      type: "result",
+      subtype: "success",
+      stop_reason: "tool_use",
+      result: "",
+      is_error: false,
+      user_message_uuids: [held],
+    };
+  }
+}
+
+function* backgroundEvents(o: Options): Generator<Json> {
+  yield { type: "stream_event", parent_tool_use_id: "agent" };
+  yield { type: "assistant", user_message_uuid: child, message: { model: "sonnet" } };
+  yield {
+    type: "assistant",
+    agent_id: "child",
+    parent_tool_use_id: null,
+    message: { model: "sonnet" },
+  };
+  yield { type: "system", subtype: "task_notification" };
+  yield* stateEvents(o, "idle");
 }
 
 async function* run(
@@ -342,10 +358,15 @@ async function* run(
     yield { type: "system", subtype: "init", permissionMode: "bypassPermissions" };
   if (o.cwd === "/reset-at-open") yield { ...initEvent(current(), undefined), session_id: child };
   let delayedIdle = false;
+  let backgroundAgent = false;
   for await (const raw of signal.read(stream)) {
     if (raw === null) {
       if (held) {
-        yield* failedTurn(held, true);
+        yield* failedTurn(held, true, o.cwd === "/queued-steer");
+        for (const [id, text] of signal.queued) {
+          signal.queued.delete(id);
+          yield* successfulTurn({ uuid: id, result: text, mode: current().mode });
+        }
         held = undefined;
         yield* stateEvents(o, "idle");
       }
@@ -357,7 +378,7 @@ async function* run(
     }
     if (o.cwd === "/stream-error") throw Error("stream dropped\nAuthorization: Bearer CANARY");
     if (!o.canUseTool) throw Error("missing tool callback");
-    const { uuid, message, priority } = raw;
+    const { uuid, message, priority } = input.parse(raw);
     const text =
       typeof message.content === "string"
         ? message.content
@@ -365,25 +386,27 @@ async function* run(
     if (held) {
       if (priority !== "next" && priority !== "now")
         throw Error("active steer requires next priority");
-      yield foregroundResult(held, priority === "now");
-      if (priority === "now") {
-        yield {
-          type: "result",
-          subtype: "success",
-          stop_reason: "tool_use",
-          result: "",
-          is_error: false,
-          user_message_uuids: [held],
-        };
-        held = undefined;
+      if (o.cwd === "/queued-steer" || o.cwd === "/missing-cancel") {
+        signal.queued.set(uuid, text ?? "");
+        yield { type: "system", subtype: "task_progress" };
+        continue;
       }
+      yield* finishForegroundTool(held, priority);
+      if (priority === "now") held = undefined;
     }
+    if (backgroundAgent && text?.startsWith("bg-orphan ")) {
+      yield orphanWork(text.slice("bg-orphan ".length), uuid);
+      yield* stateEvents(o, "idle");
+      backgroundAgent = false;
+      continue;
+    }
+    if (text === "bg-distractor") yield* backgroundEvents(o);
     if (!held) {
       yield* openingEvents(current(), text, o);
-      yield* stateEvents(o, "running");
+      if (!backgroundAgent) yield* stateEvents(o, "running");
     }
-    if (text === "auth failure") {
-      yield* failedTurn(uuid, false);
+    if (text === "auth failure" || text === "auth after tool") {
+      yield* authFailure(uuid, current().model, text === "auth after tool");
       yield* stateEvents(o, "idle");
       continue;
     }
@@ -394,6 +417,7 @@ async function* run(
     yield { type: "stream_event", event: { delta: { type: "text_delta", text: "part" } } };
     if (text === "hold") {
       held = uuid;
+      if (o.cwd === "/local-steer") await signal.waitForInterrupt();
       if (o.cwd === "/background")
         yield { type: "result", subtype: "success", origin: { kind: "task-notification" } };
       continue;
@@ -410,7 +434,8 @@ async function* run(
     yield* successfulTurn({ uuid, held, result, text, mode: current().mode });
     held = undefined;
     delayedIdle = text === "delay idle";
-    if (!delayedIdle) yield* stateEvents(o, "idle");
+    backgroundAgent = text === "bg-agent" || text === "bg-queued";
+    if (!delayedIdle && !backgroundAgent) yield* stateEvents(o, "idle");
   }
 }
 

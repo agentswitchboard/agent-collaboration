@@ -185,7 +185,10 @@ async fn scheduled_codex_run_reports_start_and_end_to_helper_turn_notifier() {
     let (notifier, task_worker) = HelperTurnNotifier::pair(ports.clone());
     let worker = tokio::spawn(task_worker.run());
 
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path().join("n");
     let listener = UnixListener::bind(&path).unwrap();
     let backend = test_support::backend(root.path().to_owned(), path, schemas());
@@ -237,7 +240,10 @@ async fn scheduled_codex_run_reports_stop_completion_after_refusal_and_clean_rou
         });
         let (notifier, task_worker) = HelperTurnNotifier::pair(ports.clone());
         let worker = tokio::spawn(task_worker.run());
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = root.path().join("n");
         let listener = UnixListener::bind(&path).unwrap();
         let backend = test_support::backend(root.path().to_owned(), path, schemas());
@@ -294,7 +300,10 @@ async fn scheduled_codex_run_reports_stop_completion_after_refusal_and_clean_rou
         });
         let (notifier, task_worker) = HelperTurnNotifier::pair(ports.clone());
         let worker = tokio::spawn(task_worker.run());
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = root.path().join("n");
         let listener = UnixListener::bind(&path).unwrap();
         let backend = test_support::backend(root.path().to_owned(), path, schemas());

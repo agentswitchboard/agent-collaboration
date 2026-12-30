@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { runChecked, runProcess, type CommandRunner } from "./process-command.ts";
+import { parseReleaseKind, verifyReleaseRef } from "./validate-release-ref.ts";
 import { updateFormulaFile } from "./update-homebrew-formula.ts";
 
 export const repository = "ShravanSunder/codex-router";
@@ -49,21 +50,26 @@ export function verifyTaggedCommit(
   repositoryRoot: string,
   tag: string,
   runner: CommandRunner = runProcess,
+  options: { releaseKind?: "normal" | "hotfix"; baseTag?: string } = {},
 ): string {
-  runChecked(["git", "fetch", "--quiet", "--tags", "origin"], { cwd: repositoryRoot }, runner);
-  const commit = runChecked(
-    ["git", "rev-parse", `${tag}^{commit}`],
-    { cwd: repositoryRoot },
-    runner,
-  );
-  if (
-    runner(["git", "merge-base", "--is-ancestor", commit, "origin/main"], {
-      cwd: repositoryRoot,
-      inherit: true,
-    }).status !== 0
-  )
-    throw new PublishError(`${tag} (${commit}) is not on origin/main`);
-  return commit;
+  try {
+    return verifyReleaseRef(
+      {
+        repositoryRoot,
+        tag,
+        releaseKind: options.releaseKind ?? "normal",
+        baseTag: options.baseTag ?? "",
+        fetchOrigin: true,
+        dryRun: false,
+        requireHeadMatch: false,
+      },
+      (args, cwd) => runner(["git", ...args], { cwd }),
+    ).sourceCommit;
+  } catch (error) {
+    throw new PublishError(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
 }
 
 export function downloadVerifiedAsset(
@@ -198,11 +204,18 @@ export function commitAndPushFormula(
 
 export function main(): number {
   if (process.argv.slice(2).some((argument) => argument === "--help" || argument === "-h")) {
-    console.log("usage: publish-homebrew-tap-local.ts [--version VERSION] [--no-push]");
+    console.log(
+      "usage: publish-homebrew-tap-local.ts [--version VERSION] [--release-kind normal|hotfix] [--base-tag vVERSION] [--no-push]",
+    );
     return 0;
   }
   const { values } = parseArgs({
-    options: { version: { type: "string" }, "no-push": { type: "boolean", default: false } },
+    options: {
+      "release-kind": { type: "string", default: "normal" },
+      "base-tag": { type: "string", default: "" },
+      version: { type: "string" },
+      "no-push": { type: "boolean", default: false },
+    },
   });
   const repositoryRoot = resolve(import.meta.dirname, "../..");
   let tapPath: string | undefined;
@@ -211,8 +224,11 @@ export function main(): number {
     const version =
       values.version || workspaceVersion(readFileSync(join(repositoryRoot, "Cargo.toml"), "utf8"));
     const tag = `v${version}`;
+    const commit = verifyTaggedCommit(repositoryRoot, tag, runProcess, {
+      releaseKind: parseReleaseKind(values["release-kind"]),
+      baseTag: values["base-tag"],
+    });
     tapPath = runChecked(["brew", "--repository", tapName]);
-    const commit = verifyTaggedCommit(repositoryRoot, tag);
     const directory = mkdtempSync(join(tmpdir(), "codex-router-release-"));
     let sha256: string;
     try {

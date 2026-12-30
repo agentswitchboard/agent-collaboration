@@ -133,6 +133,7 @@ impl Route {
     }
 }
 struct Work {
+    observed_work: bool,
     reply: ReservedWorkReply,
     method: Method,
     params: Value,

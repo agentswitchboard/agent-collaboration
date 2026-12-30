@@ -74,7 +74,7 @@ impl DaemonPeerGenerationStore {
         &mut self,
         machine: &MachineId,
     ) -> Result<Option<u64>, GenerationError> {
-        read_generation(&mut self.0.connection, machine)
+        read_generation(self.0.connection_mut().await?, machine)
             .await?
             .map(u64::try_from)
             .transpose()

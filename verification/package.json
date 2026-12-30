@@ -15,6 +15,7 @@
     "test:fixtures": "node --test \"fixtures/**/*.test.ts\"",
     "test:observations": "node --test \"observations/**/*.test.ts\"",
     "preview": "node preview/preview.ts",
+    "release:version": "node tooling/set-release-version.ts",
     "release:changes": "node release/release-changes.ts",
     "release:run-features": "node release/release-run-features.ts",
     "release:promote": "node release/release-promote.ts",

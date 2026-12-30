@@ -1,7 +1,5 @@
 use super::*;
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 pub(super) fn local_auth_gate() -> ProxyLocalAuthGate {
     let current =
         LocalRouterTokenRecord::new(SecretString::new("current-token"), TokenGeneration::new(1));
@@ -27,26 +25,16 @@ pub(super) fn selector_reset_seconds(limit_window_seconds: u64) -> u64 {
 
 pub(super) struct ProxyTestTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl ProxyTestTempDir {
-    pub(super) fn new(name: &str) -> Self {
-        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "codex-router-proxy-{name}-{}-{unique}",
-            std::process::id()
-        ));
-        if path.exists() {
-            remove_dir_all(&path);
+    pub(super) fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
         }
-        if let Err(error) = fs::create_dir(&path) {
-            panic!(
-                "failed to create test directory {}: {error}",
-                path.display()
-            );
-        }
-
-        Self { path }
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -54,26 +42,9 @@ impl ProxyTestTempDir {
     }
 }
 
-impl Drop for ProxyTestTempDir {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            remove_dir_all(&self.path);
-        }
-    }
-}
-
 pub(super) fn must_ok<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
         Err(error) => panic!("expected Ok, got error: {error}"),
-    }
-}
-
-fn remove_dir_all(path: &Path) {
-    if let Err(error) = fs::remove_dir_all(path) {
-        panic!(
-            "failed to remove test directory {}: {error}",
-            path.display()
-        );
     }
 }

@@ -1,7 +1,7 @@
 use codex_router_host::{CollaborationRuntime, CollaborationRuntimeInputs};
 use collaboration_client::CollaborationClient;
 use collaboration_protocol::{EndpointAvailability, ObservationTimestamp};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 /// Returns the UUID version of an id the Host minted.
 #[expect(clippy::panic, reason = "An id that is not a UUID fails the test.")]
@@ -14,7 +14,10 @@ fn minted_version(id: &collaboration_protocol::UuidIdentity) -> usize {
 #[tokio::test]
 async fn host_without_provider_faces_does_not_require_owner_lookup()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let runtime = CollaborationRuntime::start(CollaborationRuntimeInputs {
         mcp_stdio_bridge: None,
@@ -40,7 +43,11 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     // Arrange
-    let root = tempfile::tempdir().expect("temporary runtime root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     let inputs = CollaborationRuntimeInputs {
@@ -114,7 +121,11 @@ async fn host_serves_the_stateless_collaboration_api_at_the_manifest_url() {
 
 #[tokio::test]
 async fn post_bind_manifest_failure_releases_mcp_port() {
-    let root = tempfile::tempdir().expect("temporary runtime root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     std::fs::create_dir(root.path().join("service.json")).expect("blocking manifest destination");
@@ -144,11 +155,12 @@ async fn post_bind_manifest_failure_releases_mcp_port() {
 
 #[tokio::test]
 async fn host_composes_discovery_and_retires_only_owned_communication_sockets() {
-    let root = std::path::PathBuf::from(format!("/tmp/host-collaboration-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|e| panic!("directory: {e}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let executable = root.join("schema-generator");
     let mut definitions = serde_json::Map::new();
     for name in [
@@ -430,7 +442,6 @@ async fn host_composes_discovery_and_retires_only_owned_communication_sockets() 
     assert!(!root.join("session-log.sqlite-wal").exists());
     std::fs::remove_file(root.join(switchboard_session_events::SESSION_LOG_FILE_NAME))
         .unwrap_or_else(|error| panic!("session log cleanup: {error}"));
-    std::fs::remove_dir(root).unwrap_or_else(|e| panic!("directory cleanup: {e}"));
 }
 
 #[expect(
@@ -478,7 +489,11 @@ async fn serve_empty_loaded_list(stream: tokio::net::UnixStream) {
 
 #[tokio::test]
 async fn occupied_mcp_port_is_a_visible_startup_failure_without_fallback() {
-    let root = tempfile::tempdir().expect("temporary runtime root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .expect("temporary runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupied listener");

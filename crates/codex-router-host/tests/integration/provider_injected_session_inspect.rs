@@ -237,7 +237,10 @@ fn assert_observations(root: &Path, target: &SessionRef, generation: &CodexGener
 
 #[tokio::test]
 async fn launched_provider_inspects_native_thread_only_through_injected_session_endpoint() {
-    let private = tempfile::tempdir().expect("private test root");
+    let private = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private test root");
     let root = private.path().join("host");
     fs::create_dir(&root).expect("Host directory");
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private Host");

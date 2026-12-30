@@ -37,6 +37,31 @@ export function sanitizeErrorMessage(error: unknown): string {
   return Array.from(message.slice(0, 1024)).slice(0, 512).join("") || "Unknown SDK error";
 }
 
+// Keep a failed readback or transport failure distinct from an explicit setter rejection.
+export async function applySdkSetting<T>(setter: () => Promise<T>): Promise<T> {
+  try {
+    return await setter();
+  } catch (error) {
+    const detail = sanitizeErrorMessage(error);
+    if (
+      /\b(?:connection|socket|transport|timeout|timed out|disconnected|ECONN\w*|EPIPE)\b/i.test(
+        detail,
+      )
+    )
+      throw error;
+    if (
+      /\b(?:unsupported|invalid|unknown|disallowed|disabled|unrecognized) (?:permission mode|mode|model|effort|fast mode|flag settings?)\b/i.test(
+        detail,
+      ) ||
+      /\b(?:bypassPermissions|bypass permissions|permission mode|mode|model|effort|fast mode|settings?)\b.*\b(?:disabled|refused|rejected|not allowed|not supported|unsupported|disallowed|prohibited)\b/i.test(
+        detail,
+      )
+    )
+      throw new Refusal("setting_refused", detail);
+    throw error;
+  }
+}
+
 export function classifyBridgeError(error: unknown): { code: string; message: string } {
   if (error instanceof Refusal)
     return { code: error.code, message: sanitizeErrorMessage(error.detail ?? error.code) };

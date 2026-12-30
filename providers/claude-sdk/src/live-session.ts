@@ -18,7 +18,7 @@ import {
   type Request,
   type Sdk,
 } from "./wire-schema.ts";
-import { Refusal, sanitizeErrorMessage } from "./bridge-errors.ts";
+import { Refusal, applySdkSetting, sanitizeErrorMessage } from "./bridge-errors.ts";
 
 function usableModel(model: string | undefined): model is string {
   return Boolean(model && !/^<.*>$/.test(model));
@@ -53,13 +53,15 @@ export class LiveSession {
   private pendingResetTrigger?: string;
   private wake?: () => void;
   private queue: SDKUserMessage[] = [];
-  private uncredited = new Map<string, "queued" | "running">();
+  private uncredited = new Map<string, "local" | "queued" | "running">();
   private asks = new Set<string>();
   private async *inputs(): AsyncGenerator<SDKUserMessage> {
     while (!this.closed) {
       const next = this.queue.shift();
-      if (next) yield next;
-      else
+      if (next) {
+        if (next.uuid) this.uncredited.set(next.uuid, "queued");
+        yield next;
+      } else
         await new Promise<void>((resolve) => {
           this.wake = resolve;
         });
@@ -137,6 +139,39 @@ export class LiveSession {
       waits.get(requestId)?.finish({ behavior: "deny", message: "Session ended" });
     this.query.close();
   }
+  async interrupt(): Promise<{ stillQueued: string[]; cancelled: string[] }> {
+    const cancelled = new Set<string>();
+    const remove = (id: string): void => {
+      this.uncredited.delete(id);
+      cancelled.add(id);
+    };
+    for (const message of this.queue.splice(0)) {
+      if (message.uuid) remove(message.uuid);
+    }
+    const receipt = await this.query.interrupt();
+    if (!receipt) throw new Refusal("no_interrupt_receipt");
+    for (const id of receipt.cancelled ?? []) remove(id);
+    // SDK 0.3.341 exposes this control on its runtime query but omits it from Query.
+    const query: Query & { cancelAsyncMessage?: (id: string) => Promise<boolean | void> } =
+      this.query;
+    const stillQueued: string[] = [];
+    for (const id of new Set(receipt.still_queued ?? [])) {
+      if (cancelled.has(id)) continue;
+      try {
+        if (
+          typeof query.cancelAsyncMessage === "function" &&
+          (await query.cancelAsyncMessage(id)) !== false
+        ) {
+          remove(id);
+          continue;
+        }
+      } catch {
+        // A failed cancellation must leave this ID visible and allow the others to be tried.
+      }
+      stillQueued.push(id);
+    }
+    return { stillQueued, cancelled: [...cancelled] };
+  }
   private observeMode(mode?: PermissionMode): void {
     if (mode === "bypassPermissions" && !this.authorised) {
       this.unauthorized = true;
@@ -148,7 +183,7 @@ export class LiveSession {
   }
   async applyMode(wanted: PermissionMode, approved: boolean): Promise<PermissionMode | undefined> {
     if (wanted === "bypassPermissions" && !approved) throw new Refusal(blocked);
-    const confirmation = await this.query.setPermissionMode(wanted);
+    const confirmation = await applySdkSetting(() => this.query.setPermissionMode(wanted));
     this.authorised = wanted === "bypassPermissions" && approved && confirmation?.mode === wanted;
     this.observeMode(confirmation?.mode);
     return confirmation?.mode;
@@ -168,6 +203,11 @@ export class LiveSession {
     if (!this.closed) {
       this.close();
       notify("ended", { sessionId: this.id, error: detail });
+    }
+  }
+  private markRunning(ids?: readonly string[]): void {
+    for (const id of ids ?? this.uncredited.keys()) {
+      if (this.uncredited.get(id) === "queued") this.uncredited.set(id, "running");
     }
   }
   private finishRunningInputs(): string[] {
@@ -199,6 +239,7 @@ export class LiveSession {
           this.observeMode(event.permissionMode);
         switch (event.subtype) {
           case "init":
+            this.markRunning();
             this.observeTranscript(event.session_id);
             if (usableModel(event.model)) this.model = event.model;
             this.level = event.effort;
@@ -213,7 +254,7 @@ export class LiveSession {
             return;
           case "session_state_changed": {
             if (event.state === "running" || event.state === "requires_action") {
-              for (const id of this.uncredited.keys()) this.uncredited.set(id, "running");
+              this.markRunning();
             }
             // An idle following a completed turn can arrive after the next input was queued.
             const orphanedMessageUuids = event.state === "idle" ? this.finishRunningInputs() : [];
@@ -242,10 +283,20 @@ export class LiveSession {
             return;
         }
       }
+      case "stream_event":
       case "assistant":
-        if (event.parent_tool_use_id == null && usableModel(event.message.model))
-          this.model = event.message.model;
-        return "assistant";
+        if (event.parent_tool_use_id == null && !("agent_id" in event && event.agent_id)) {
+          this.markRunning(
+            event.user_message_uuids?.length
+              ? event.user_message_uuids
+              : event.user_message_uuid
+                ? [event.user_message_uuid]
+                : undefined,
+          );
+          if (event.type === "assistant" && usableModel(event.message.model))
+            this.model = event.message.model;
+        }
+        return event.type === "assistant" ? "assistant" : "partial";
       case "result": {
         const ids = event.user_message_uuids?.length
           ? event.user_message_uuids
@@ -260,12 +311,19 @@ export class LiveSession {
         if (!this.model && models.length === 1) this.model = models[0];
         return "result";
       }
-      case "stream_event":
-        return "partial";
       case "rate_limit_event":
         return "rate_limit";
       case "user":
+        if (
+          event.parent_tool_use_id == null &&
+          !("agent_id" in event && event.agent_id) &&
+          !event.isSynthetic &&
+          (!event.origin || event.origin.kind === "human")
+        )
+          this.markRunning(event.uuid ? [event.uuid] : undefined);
+        return event.type;
       case "tool_progress":
+        if (event.parent_tool_use_id == null && !event.task_id) this.markRunning();
         return event.type;
       default:
         return;
@@ -290,7 +348,7 @@ export class LiveSession {
         z.string(),
       ])
       .parse(p.messageUuid);
-    this.uncredited.set(uuid, "queued");
+    this.uncredited.set(uuid, "local");
     this.queue.push({
       type: "user",
       session_id: this.id,
@@ -307,7 +365,9 @@ export class LiveSession {
       : { accepted: true, messageUuid: uuid };
   }
   async setEffort(wanted: z.infer<typeof effort>): Promise<void> {
-    await this.query.applyFlagSettings({ effortLevel: wanted === "default" ? null : wanted });
+    await applySdkSetting(() =>
+      this.query.applyFlagSettings({ effortLevel: wanted === "default" ? null : wanted }),
+    );
     this.level = wanted;
   }
   async settings(p: Setting): Promise<object> {
@@ -320,7 +380,7 @@ export class LiveSession {
         );
         break;
       case "model":
-        await this.query.setModel(z.string().parse(p.value));
+        await applySdkSetting(() => this.query.setModel(z.string().parse(p.value)));
         value = (await this.query.getContextUsage({ detail: "summary" })).model;
         if (usableModel(value)) this.model = value;
         else value = undefined;
@@ -332,11 +392,13 @@ export class LiveSession {
         break;
       }
       case "fast":
-        await this.query.applyFlagSettings({
-          fastMode: z
-            .union([z.boolean(), z.enum(["on", "off"]).transform((v) => v === "on")])
-            .parse(p.value),
-        });
+        await applySdkSetting(() =>
+          this.query.applyFlagSettings({
+            fastMode: z
+              .union([z.boolean(), z.enum(["on", "off"]).transform((v) => v === "on")])
+              .parse(p.value),
+          }),
+        );
         this.fast = (await this.query.reinitialize()).fast_mode_state;
         value = this.fast;
         break;

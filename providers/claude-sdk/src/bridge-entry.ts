@@ -113,11 +113,8 @@ async function dispatch(r: Request, id: string): Promise<unknown> {
       return session.settings(r.params);
     case "session/rewind":
       return session.query.rewindFiles(r.params.userMessageId, { dryRun: r.params.dryRun });
-    case "session/interrupt": {
-      const receipt = await session.query.interrupt();
-      if (!receipt) throw new Refusal("no_interrupt_receipt");
-      return { stillQueued: receipt.still_queued, cancelled: receipt.cancelled ?? [] };
-    }
+    case "session/interrupt":
+      return session.interrupt();
   }
 }
 async function handle(line: string): Promise<void> {

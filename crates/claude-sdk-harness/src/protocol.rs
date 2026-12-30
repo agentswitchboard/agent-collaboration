@@ -144,7 +144,10 @@ impl Failure {
             .message
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&self.code);
+            .unwrap_or(match self.code.as_str() {
+                "setting_refused" => "Claude refused the requested setting",
+                other => other,
+            });
         let detail = sanitized_detail(message, 512);
         warn_bridge(&self.code, &detail);
         match self.code.as_str() {

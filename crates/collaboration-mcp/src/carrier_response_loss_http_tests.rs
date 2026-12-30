@@ -66,7 +66,10 @@ async fn stateless_http_resumed_prompt_load_rejection_retains_target_code_and_da
 }
 
 async fn run_stateless_mcp_resumed_prompt_after_load(load_error: Option<Value>) -> Value {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -226,7 +229,10 @@ async fn stateless_http_fork_response_loss_is_not_replayed() {
 
 #[tokio::test]
 async fn stateless_http_observation_attach_failure_retains_target_and_pre_dispatch_effect() {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -268,7 +274,10 @@ async fn stateless_http_observation_attach_failure_retains_target_and_pre_dispat
 
 #[tokio::test]
 async fn stateless_http_observation_resume_response_loss_retains_target_and_unknown_effect() {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -360,7 +369,10 @@ async fn run_stateless_mcp_create_response_loss(
     initialize_outcome: InitializeOutcome,
     fork: bool,
 ) -> Value {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -114,7 +114,7 @@ async fn credential_writes_signal_on_failed_commit_but_not_failed_statement() {
                 SELECT RAISE(ABORT, 'credential statement refused');
              END;",
         )
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
 
@@ -131,7 +131,7 @@ async fn credential_writes_signal_on_failed_commit_but_not_failed_statement() {
         );
 
         sqlx::query("DROP TRIGGER fail_statement")
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let revision = *commits.borrow();
@@ -156,7 +156,7 @@ async fn credential_writes_signal_on_failed_commit_but_not_failed_statement() {
         sqlx::raw_sql(
             "DROP TRIGGER fail_save; DROP TRIGGER fail_update; DROP TRIGGER fail_delete;",
         )
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
         let retry = store.subscribe_commits();

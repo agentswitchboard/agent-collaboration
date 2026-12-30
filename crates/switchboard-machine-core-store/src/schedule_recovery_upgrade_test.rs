@@ -57,7 +57,7 @@ async fn filled_upgrade_recovers_acknowledged_acceptance_only() {
     let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
     let flags: Vec<i64> =
         sqlx::query_scalar("SELECT recovery_pending FROM schedule_run_attempts ORDER BY run_id")
-            .fetch_all(&mut store.0.connection)
+            .fetch_all(store.0.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(flags, [1, 0, 0]);

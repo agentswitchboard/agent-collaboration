@@ -80,3 +80,25 @@ async fn signed_out_turn_preserves_the_selected_model_and_allows_a_later_prompt(
     assert_eq!(host.completed(next).await, "done");
     host.supervisor.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn background_agent_does_not_hold_the_next_foreground_prompt() {
+    let host = Host::start(false).await;
+    let target = host.create().await;
+    let first = host
+        .submit(&target, "bg-agent", MessageDelivery::Auto)
+        .await
+        .unwrap();
+    assert_eq!(host.completed(first).await, "done");
+    // This agent never reports idle until the next prompt runs.
+    assert_eq!(
+        host.supervisor.owner_session_activity(&target),
+        ProviderSessionActivity::Idle
+    );
+    let second = host
+        .submit(&target, "continue", MessageDelivery::Auto)
+        .await
+        .unwrap();
+    assert_eq!(host.completed(second).await, "done");
+    host.supervisor.shutdown().await.unwrap();
+}

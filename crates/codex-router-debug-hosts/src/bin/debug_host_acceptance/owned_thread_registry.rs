@@ -1,5 +1,5 @@
 //! Acceptance targets are fresh starts or children of this run's owned native parents.
-use codex_native_integration::NativeProtocolConnection;
+use codex_native_integration::{NativeProtocolConnection, ROUTER_APPROVALS_REVIEWER};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, error::Error, path::Path};
 
@@ -23,11 +23,11 @@ impl OwnedThreadRegistry {
         cwd: &Path,
     ) -> Result<String, Box<dyn Error>> {
         self.require_owned(parent)?;
-        // No policy/config/model override: the native fork inherits its owned parent.
+        // The fork inherits its parent's model, sandbox and approval policy.
         let response = client
             .request(
                 "thread/fork",
-                json!({"threadId":parent,"cwd":cwd,"deferGoalContinuation":true}),
+                json!({"threadId":parent,"cwd":cwd,"deferGoalContinuation":true,"approvalsReviewer":ROUTER_APPROVALS_REVIEWER}),
             )
             .await?;
         let child = response
@@ -44,7 +44,8 @@ impl OwnedThreadRegistry {
             || response.get("reasoningEffort").and_then(Value::as_str) != Some(PROOF_EFFORT)
             || response.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
             || response.get("approvalPolicy").and_then(Value::as_str) != Some("never")
-            || response.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
+            || response.get("approvalsReviewer").and_then(Value::as_str)
+                != Some(ROUTER_APPROVALS_REVIEWER)
             || response.get("cwd").and_then(Value::as_str) != cwd.to_str()
         {
             return Err("owned fork did not preserve source cwd/model/read-only policy".into());
@@ -65,7 +66,7 @@ impl OwnedThreadRegistry {
         configuration: Option<Value>,
         approval_policy: &str,
     ) -> Result<String, Box<dyn Error>> {
-        let mut parameters = json!({"cwd":cwd,"model":PROOF_MODEL,"experimentalRawEvents":false,"approvalPolicy":approval_policy,"approvalsReviewer":"user"});
+        let mut parameters = json!({"cwd":cwd,"model":PROOF_MODEL,"experimentalRawEvents":false,"approvalPolicy":approval_policy,"approvalsReviewer":ROUTER_APPROVALS_REVIEWER});
         let fields = parameters
             .as_object_mut()
             .ok_or("invalid creation parameters")?;
@@ -121,10 +122,11 @@ impl OwnedThreadRegistry {
         }
         if response.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
             || response.get("approvalPolicy").and_then(Value::as_str) != Some(approval_policy)
-            || response.get("approvalsReviewer").and_then(Value::as_str) != Some("user")
+            || response.get("approvalsReviewer").and_then(Value::as_str)
+                != Some(ROUTER_APPROVALS_REVIEWER)
         {
             return Err(
-                "proof thread did not retain read-only and explicit user-review policy".into(),
+                "proof thread did not retain its read-only sandbox and automatic reviewer".into(),
             );
         }
         if !self.threads.insert(id.clone()) {
@@ -159,7 +161,7 @@ impl OwnedThreadRegistry {
         let response = client
             .request(
                 "turn/start",
-                json!({"threadId":id,"model":PROOF_MODEL,"effort":PROOF_EFFORT,"input":[{"type":"text","text":text}]}),
+                json!({"threadId":id,"model":PROOF_MODEL,"effort":PROOF_EFFORT,"approvalsReviewer":ROUTER_APPROVALS_REVIEWER,"input":[{"type":"text","text":text}]}),
             )
             .await?;
         let turn = response

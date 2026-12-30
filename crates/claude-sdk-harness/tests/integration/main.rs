@@ -208,3 +208,66 @@ mod m3_examples;
 mod owner;
 
 mod transport_bounds;
+
+#[tokio::test]
+async fn interrupt_removes_the_sdk_queued_steer_before_the_next_prompt() {
+    let mut bridge = client().await;
+    let session = id();
+    bridge
+        .call(
+            Method::Open,
+            json!({"kind":"create","sessionId":session,"cwd":"/queued-steer"}),
+        )
+        .await
+        .unwrap();
+    let held = bridge
+        .call(Method::Prompt, prompt(&session, "hold"))
+        .await
+        .unwrap();
+    while bridge.next_event().await.unwrap().method != Notice::Partial {}
+    let steer = bridge
+        .call(Method::Steer, prompt(&session, "deferred"))
+        .await
+        .unwrap();
+    assert_eq!(steer["outcome"], "enqueued");
+    let queued = bridge.next_event().await.unwrap();
+    assert_eq!(queued.method, Notice::Task);
+    assert_eq!(queued.params["subtype"], "task_progress");
+
+    let receipt = bridge
+        .call(Method::Interrupt, json!({"sessionId": session}))
+        .await
+        .unwrap();
+    assert_eq!(receipt["stillQueued"], json!([]));
+    assert_eq!(receipt["cancelled"], json!([steer["messageUuid"]]));
+    loop {
+        let event = bridge.next_event().await.unwrap();
+        if event.method == Notice::Result {
+            assert_eq!(event.params["terminal_reason"], "aborted_tools");
+            assert_eq!(
+                event.params["user_message_uuids"],
+                json!([held["messageUuid"]])
+            );
+            break;
+        }
+    }
+    let next = bridge
+        .call(Method::Prompt, prompt(&session, "continue"))
+        .await
+        .unwrap();
+    loop {
+        let event = bridge.next_event().await.unwrap();
+        if event.method == Notice::StateChanged && event.params["state"] == "idle" {
+            assert_eq!(event.params["orphanedMessageUuids"], json!([]));
+        }
+        if event.method == Notice::Result {
+            assert_eq!(
+                event.params["user_message_uuids"],
+                json!([next["messageUuid"]])
+            );
+            assert_eq!(event.params["result"], "done");
+            break;
+        }
+    }
+    bridge.shutdown().await;
+}

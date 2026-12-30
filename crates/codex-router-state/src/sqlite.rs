@@ -302,6 +302,13 @@ impl AsyncSqliteStateStore {
                 .journal_mode(SqliteJournalMode::Wal),
         )?;
         let pool = SqlitePoolOptions::new()
+            .after_release(|connection, _| {
+                Box::pin(
+                    sqlite_storage_maintenance::is_pool_connection_healthy_after_release(
+                        connection,
+                    ),
+                )
+            })
             .max_connections(1)
             .connect_with(options)
             .await
@@ -407,14 +414,17 @@ impl AsyncSqliteStateStore {
 
     /// Closes the underlying SQLx pool and waits for checked-in connections to close.
     pub async fn close(&self) -> Result<(), StateStoreError> {
-        if !self.read_only {
+        let checkpoint = if self.read_only {
+            Ok(())
+        } else {
             sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
                 .execute(&self.pool)
                 .await
-                .map_err(sqlx_error)?;
-        }
+                .map(|_| ())
+                .map_err(sqlx_error)
+        };
         self.pool.close().await;
-        Ok(())
+        checkpoint
     }
 
     /// Returns the active schema version.

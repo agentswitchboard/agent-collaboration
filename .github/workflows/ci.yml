@@ -293,6 +293,11 @@ jobs:
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo clippy --workspace --all-targets -- -D warnings
           mbx clippy --workspace --all-targets -- -D warnings
+      - name: Lint Worker integration tests
+        if: needs.plan.outputs.run_rust == 'true'
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings
+          mbx clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings
       - name: Lint the non-default sign-in launcher
         if: needs.plan.outputs.run_rust == 'true'
         run: |

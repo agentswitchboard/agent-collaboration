@@ -415,3 +415,65 @@ async fn a_close_before_load_settlement_rejects_the_stale_write_atomically() {
         ProviderOperationStage::Terminal
     );
 }
+
+#[tokio::test]
+async fn full_disk_recovers_admission_terminal_and_session_hook() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let record = managed_session_record().unwrap();
+    let writes = store.session_row_writes();
+    let admission = crate::write_fixture::prompt_admission(&record.target, 1);
+    let id = admission.operation_id.clone();
+    store.force_full_on("INSERT ON provider_operations").await;
+    assert!(
+        matches!(store.admit_with_target(admission.clone(),Some(&record.target),Some(2),None,|| true).await, Err(ProviderOperationStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.release_full_disk().await;
+    assert!(store.inspect(&id).await.unwrap().is_none());
+    store
+        .admit_with_target(
+            admission.clone(),
+            Some(&record.target),
+            Some(2),
+            None,
+            || true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store.force_full_on("UPDATE ON provider_operations").await;
+    assert!(
+        matches!(store.record_terminal(&id,ProviderOperationEffect::Applied,ProviderReconciliationState::Confirmed,None,4).await, Err(ProviderOperationStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.release_full_disk().await;
+    assert_eq!(
+        store.inspect(&id).await.unwrap().unwrap().stage,
+        ProviderOperationStage::MayHaveDispatched
+    );
+    store
+        .record_terminal(
+            &id,
+            ProviderOperationEffect::Applied,
+            ProviderReconciliationState::Confirmed,
+            None,
+            4,
+        )
+        .await
+        .unwrap();
+    store
+        .force_full_on("INSERT ON provider_session_records")
+        .await;
+    assert!(
+        matches!(store.record_session(&record).await, Err(ProviderOperationStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.release_full_disk().await;
+    let before = writes.load(std::sync::atomic::Ordering::Relaxed);
+    store.record_session(&record).await.unwrap();
+    assert!(writes.load(std::sync::atomic::Ordering::Relaxed) > before);
+    assert_eq!(
+        store.inspect(&id).await.unwrap().unwrap().stage,
+        ProviderOperationStage::Terminal
+    );
+}

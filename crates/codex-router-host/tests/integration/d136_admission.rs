@@ -365,7 +365,9 @@ async fn lose_raise_terminal(
         io::{AsyncReadExt, AsyncWriteExt},
         net::{UnixListener, UnixStream},
     };
-    let relay = tempfile::tempdir()?;
+    let relay = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let listener =
         UnixListener::bind(HostCoordinationPaths::for_router_root(relay.path()).operator_socket())?;
     let child = command(relay.path(), &["admit", "--session", "lost-raise"])?

@@ -51,7 +51,7 @@ async fn seed_history(store: &mut ProviderOperationStore, size: i64, target: &Se
          SELECT printf('019f0000-0000-7000-8000-%012x',1000+n),
             '019f0000-0000-7000-8000-000000000001','codex-local','other-'||n,n,n FROM ids",
     ] {
-        let seeded = sqlx::query(statement).bind(size).execute(&mut store.connection).await.unwrap();
+        let seeded = sqlx::query(statement).bind(size).execute(store.connection_mut().await.unwrap()).await.unwrap();
         assert_eq!(seeded.rows_affected(), u64::try_from(size).unwrap());
     }
 }
@@ -75,7 +75,7 @@ fn assert_search(rows: &[sqlx::sqlite::SqliteRow], expected: &str) {
 }
 
 async fn check_plans(store: &mut ProviderOperationStore) {
-    let db = &mut store.connection;
+    let db = store.connection_mut().await.unwrap();
     let explain = |sql: &str| sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
     let warm = explain(include_str!("queries/record_last_real_turn_ended_at.sql"))
         .bind(42_i64)
@@ -199,7 +199,9 @@ async fn measure(size: i64) -> [usize; 15] {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
@@ -304,7 +306,7 @@ async fn measure(size: i64) -> [usize; 15] {
     .bind(SERVICE)
     .bind("claude-local")
     .bind("first")
-    .fetch_one(&mut store.connection)
+    .fetch_one(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(saved, (FIRST.to_owned(), 10, 12));
@@ -314,7 +316,9 @@ async fn measure(size: i64) -> [usize; 15] {
     store.clear_ephemeral_fork(endpoint, "first").await.unwrap();
     let miss = measured();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
@@ -395,7 +399,7 @@ async fn taking_pending_restart_turns_skips_and_clears_a_damaged_row() {
         "UPDATE provider_session_records SET pending_restart_turn_id = '',
          pending_restart_recorded_at_ms = 43 WHERE target_session_id = 'other-1'",
     )
-    .execute(&mut store.connection)
+    .execute(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(damaged.rows_affected(), 1);
@@ -414,7 +418,7 @@ async fn taking_pending_restart_turns_skips_and_clears_a_damaged_row() {
     let remaining: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM provider_session_records WHERE pending_restart_turn_id IS NOT NULL",
     )
-    .fetch_one(&mut store.connection)
+    .fetch_one(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(remaining, 0);

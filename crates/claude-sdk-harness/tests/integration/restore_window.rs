@@ -392,3 +392,94 @@ async fn sdk_idle_releases_running_activity_and_keeps_orphaned_delivery_unknown(
     ));
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn foreground_result_releases_activity_without_waiting_for_a_background_agent() {
+    assert_eq!(
+        activity_at_result("bg-agent").await,
+        [ObservedRunActivity::Running, ObservedRunActivity::Idle]
+    );
+}
+
+#[tokio::test]
+async fn foreground_result_with_a_queued_turn_keeps_activity_running() {
+    assert_eq!(
+        activity_at_result("bg-queued").await,
+        [ObservedRunActivity::Running]
+    );
+}
+
+async fn activity_at_result(text: &str) -> Vec<ObservedRunActivity> {
+    let mut fixture = Fixture::new();
+    fixture.activate().await;
+    let (reply, _lease) = fixture.prompt(text);
+    assert!(matches!(
+        reply.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    let mut activity = Vec::new();
+    while let Ok(fact) = fixture.facts.try_recv() {
+        if let SessionLifecycleFact::ObservedActivity {
+            run,
+            activity: value,
+        } = fact
+        {
+            assert_eq!(run, fixture.run.generation);
+            activity.push(value);
+        }
+    }
+    fixture.stop().await;
+    activity
+}
+
+#[tokio::test]
+async fn authentication_failure_after_tool_use_cannot_guarantee_no_effect() {
+    let mut fixture = Fixture::new();
+    fixture.activate().await;
+    let (reply, _lease) = fixture.prompt("auth after tool");
+    let WorkReply::Dispatch(DispatchResult::PromptFailed { failure, .. }) = reply.await.unwrap()
+    else {
+        panic!("expected failed prompt")
+    };
+    fixture.stop().await;
+    assert_eq!(failure.kind, ProviderWireFailureKind::Rejected);
+    assert!(!failure.definitely_no_effect());
+}
+
+#[tokio::test]
+async fn disabled_bypass_after_owner_approval_is_a_definite_setting_refusal() {
+    let mut fixture = Fixture::with_elevation_policy(|_| true);
+    fixture.activate_at("/bypass-disabled").await;
+    let key = DispatchAuthorization {
+        incarnation: fixture.owner.incarnation,
+        run: fixture.run.generation,
+        input_id: InputId::generate(),
+        authorization_seq: 1,
+        target: AuthorizationTarget::Session,
+    };
+    let (reply, outcome) = channel();
+    assert_eq!(
+        fixture.binding.offer_setting(
+            key.clone(),
+            ProviderSettingKind::Mode,
+            SettingValueId("bypassPermissions".into()),
+            reply
+        ),
+        Ok(SettingOffer::Offered)
+    );
+    assert_eq!(
+        fixture.binding.hand_over(&key, &mut || true).unwrap(),
+        DispatchResult::Taken(key.clone())
+    );
+    let settled = outcome.await.unwrap();
+    fixture.stop().await;
+    assert!(
+        matches!(settled, WorkReply::Dispatch(DispatchResult::SettingFinished {
+            authorization,
+            observation: SettingObservation::Refused { .. },
+        }) if authorization == key)
+    );
+}

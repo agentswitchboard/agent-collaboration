@@ -6,7 +6,17 @@
 node verification/observations/features/run.ts approvals --target "$TARGET" --evidence "$EVIDENCE"
 ```
 
-Each program is started in the mode that asks. It is told to create one file with a name that exists nowhere else. The check answers only a request that names this file. It allows the first one and declines the second, each for that one time.
+## Codex
+
+Router starts every Codex session with `auto_review`. Codex has no asking mode. The check uses `auto` with `write-restricted` access and requests an escalated `touch` of a uniquely named file in the target folder. Codex can approve that write without asking the caller, even with this access level.
+
+The turn must finish with zero matching caller requests. The check declines any unexpected matching request and fails with its ID. It records whether the file exists and what Codex said, then closes the session and removes the marker. Either file outcome is allowed. This observation alone cannot establish which verdict Codex issued.
+
+When the target provides a `questionTool`, as preview does, a second session calls that tool with a unique mark. The caller answers only the waiting question containing that mark, using the IDs offered for the configured choice. Check that the answer reaches the session in its reply and the session closes. A target without this tool exercises only the escalated write.
+
+## Claude, Antigravity and Cursor
+
+Each program starts in its asking mode. It is told to create one file with a name that exists nowhere else. The check answers only a request that names this file. It allows the first one and declines the second, each for that one time.
 
 | Check | It passes when |
 | --- | --- |
@@ -16,4 +26,4 @@ Each program is started in the mode that asks. It is told to create one file wit
 | then the command does not run | the file does not exist |
 | each session can be closed | the close is accepted |
 
-**It does not show:** an answer on the website, a request that is passed on to a person, a caller that is asleep, or a program's own question. For the website, use the approvals check of the Switchboard repository's `verify-auth` skill.
+The checks do not cover an answer on the website, a request passed on to a person or a caller that is asleep. For the website, use the approvals check of the Switchboard repository's `verify-auth` skill.

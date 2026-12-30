@@ -36,7 +36,9 @@ Keep it outside Git; it names your workspace and your Macs. `verification/observ
 
 - **The installed Router:** leave out `serviceDirectory` and `callerSessionId`. The caller is the chat you run in.
 - **A debug, preview or staging Router:** name both. The Router needs its real agent programs switched on, a person's usual settings, and a chat admitted in it. A Router with its programs off cannot pass any feature but `board` and `upgrade`.
-- **Programs:** list all four, Claude, Codex, Antigravity and Cursor. Leaving one out is a gap to report, not a way to pass. `auto` works without asking; `asking` asks before a command. Codex takes `model` and `effort` and no `mode`; the others take a `mode`.
+- **Programs** include Claude, Codex, Antigravity and Cursor. Report any omission as a gap. For Claude, Antigravity and Cursor, provide both `auto` and `asking` settings. The approvals check uses their asking mode to allow one command and decline another.
+- **Codex** uses `auto` with a model and effort. Preview sets `"mode": "auto"` and omits `asking`. Older targets may still contain `asking`, which Codex ignores. Every Router-started Codex session uses `auto_review`. The [approvals check](feature-approvals.md) requests an escalated write with `write-restricted` access and expects zero caller requests.
+- **Optional Codex question tool** adds a person-required question and checks that the caller's answer reaches the session. Include it only where the server is available. Preview configures `"questionTool": {"server":"preview-person-question","tool":"ask_person_choice","choice":"cobalt"}` on its Codex program and installs the fixture in its isolated Codex configuration.
 - **`otherMac`:** without it the sessions check reports the other Mac as not run.
 
 ## When a check fails

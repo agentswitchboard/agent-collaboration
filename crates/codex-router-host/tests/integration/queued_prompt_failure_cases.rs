@@ -1,7 +1,7 @@
 #[tokio::test]
 async fn failed_queued_prompt_advances_to_the_next_accepted_item() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp").expect("provider root");
     let event_socket = root.path().join("prompt-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let target = target();
@@ -205,7 +205,7 @@ async fn failed_queued_prompt_advances_to_the_next_accepted_item() {
 #[tokio::test]
 async fn provider_retirement_marks_queued_items_not_submitted() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp").expect("provider root");
     let event_socket = root.path().join("prompt-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let target = target();

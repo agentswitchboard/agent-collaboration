@@ -320,12 +320,18 @@ function writeCodexHome(plan: Omit<MacPlan, "configurations">, codexRelease: str
     config,
     stringify({
       projects,
-      mcp_servers: Object.fromEntries(
-        routerServers.map((name) => [
-          `agent-router-${name}`,
-          { url: `http://127.0.0.1:${plan.mcpPort}/mcp/${name}` },
-        ]),
-      ),
+      mcp_servers: {
+        ...Object.fromEntries(
+          routerServers.map((name) => [
+            `agent-router-${name}`,
+            { url: `http://127.0.0.1:${plan.mcpPort}/mcp/${name}` },
+          ]),
+        ),
+        "preview-person-question": {
+          command: process.execPath,
+          args: [fileURLToPath(new URL("../fixtures/person-question-mcp.ts", import.meta.url))],
+        },
+      },
     }),
   );
   const current = join(plan.codexHome, "packages", "standalone", "current");
@@ -417,7 +423,11 @@ const programs: Target["programs"] = [
     name: "Codex",
     endpoint: "codex-local",
     auto: { mode: "auto", model: "gpt-6-luna", effort: "low" },
-    asking: { model: "gpt-6-luna", effort: "low" },
+    questionTool: {
+      server: "preview-person-question",
+      tool: "ask_person_choice",
+      choice: "cobalt",
+    },
   },
   {
     name: "Cursor",

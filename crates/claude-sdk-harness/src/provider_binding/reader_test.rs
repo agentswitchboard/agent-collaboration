@@ -52,7 +52,7 @@ fn terminal_results_confirm_the_stop_reason_even_when_the_sdk_reports_an_error()
         let mut frame = fields;
         frame["result"] = json!("partial answer");
         assert_eq!(
-            prompt_result(key.clone(), &frame),
+            prompt_result(key.clone(), &frame, false),
             DispatchResult::PromptFinished {
                 authorization: key,
                 outcome: WireOutcome::Confirmed(PromptCompletion {
@@ -105,7 +105,7 @@ fn coded_prompt_failures_preserve_whether_the_provider_guarantees_no_effect() {
         let DispatchResult::PromptFailed {
             authorization,
             failure,
-        } = prompt_result(key.clone(), &frame)
+        } = prompt_result(key.clone(), &frame, false)
         else {
             panic!("expected prompt failure for {frame}");
         };
@@ -127,11 +127,95 @@ fn orphaned_or_malformed_results_never_claim_a_confirmed_completion() {
     ] {
         let key = authorization();
         assert_eq!(
-            prompt_result(key.clone(), &frame),
+            prompt_result(key.clone(), &frame, false),
             DispatchResult::PromptFinished {
                 authorization: key,
                 outcome: WireOutcome::Unknown,
             }
         );
+    }
+}
+
+#[test]
+fn authentication_and_quota_failures_after_work_do_not_promise_safe_retry() {
+    use super::{Notice, Notification, observed_work};
+    use ProviderWireFailureKind::{AuthenticationRequired, QuotaExhausted, Rejected};
+    let tool = Notification {
+        method: Notice::Assistant,
+        params: json!({"message":{"model":"haiku","content":[{"type":"tool_use","name":"Write"}]}}),
+    };
+    let synthetic = Notification {
+        method: Notice::Assistant,
+        params: json!({"message":{"model":"<synthetic>","content":[{"type":"text","text":"Sign in required"}]}}),
+    };
+    assert!(!observed_work(&synthetic));
+    assert!(observed_work(&tool));
+    for (status, kind) in [(401, AuthenticationRequired), (429, QuotaExhausted)] {
+        let data = json!({"is_error":true,"terminal_reason":"api_error","api_error_status":status,"errors":["Claude refused the request"]});
+        for (note, expected) in [(&synthetic, kind), (&tool, Rejected)] {
+            let DispatchResult::PromptFailed { failure, .. } =
+                prompt_result(authorization(), &data, observed_work(note))
+            else {
+                panic!("missing failure for {status}")
+            };
+            assert_eq!(failure.kind, expected);
+            assert_eq!(failure.definitely_no_effect(), expected != Rejected);
+        }
+    }
+}
+
+#[test]
+fn only_foreground_work_is_evidence_for_the_current_prompt() {
+    use super::{Notice, Notification, observed_work};
+    for (method, params, expected) in [
+        (
+            Notice::User,
+            json!({"message":{"content":[{"type":"tool_result"}]}}),
+            true,
+        ),
+        (
+            Notice::User,
+            json!({"message":{"content":[{"type":"text","text":"echo"}]}}),
+            false,
+        ),
+        (
+            Notice::Assistant,
+            json!({"message":{"content":[{"type":"text","text":"answer"}]}}),
+            true,
+        ),
+        (
+            Notice::Assistant,
+            json!({"parent_tool_use_id":"task","message":{"content":[{"type":"text","text":"other"}]}}),
+            false,
+        ),
+        (
+            Notice::Partial,
+            json!({"event":{"delta":{"type":"text_delta","text":"answer"}}}),
+            true,
+        ),
+        (Notice::Task, json!({"subtype":"task_notification"}), false),
+    ] {
+        assert_eq!(
+            observed_work(&Notification { method, params }),
+            expected,
+            "{method:?}"
+        );
+    }
+}
+
+#[test]
+fn late_or_background_events_cannot_credit_an_unrelated_prompt() {
+    let current = json!(uuid::Uuid::now_v7());
+    let prior = json!(uuid::Uuid::now_v7());
+    for (event, expected) in [
+        (json!({"user_message_uuid": prior}), false),
+        (json!({"user_message_uuids": [prior]}), false),
+        (json!({"user_message_uuids": [prior, current]}), true),
+        (json!({"user_message_uuids": "invalid"}), false),
+        (json!({"origin":{"kind":"task-notification"}}), false),
+        (json!({"origin":{"kind":"human"}}), true),
+        (json!({}), true),
+    ] {
+        assert_eq!(super::credits_prompt(&event, &current), expected, "{event}");
     }
 }
