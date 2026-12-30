@@ -12,7 +12,7 @@ Source locations below refer to the audited revision. Pending hints and correlat
 | # | Area | Exact Anchor | Previous Limit / Rule | Failure Mode | `DEL-19` Repair |
 |---|---|---|---|---|---|
 | 1 | Rex fallback nudge channel & pending queues | `crates/switchboard-rex-delivery/src/worker.rs:28-29,48-56,68-74,130-132` | `mpsc::channel(256)` + `try_send`; `pending_approvals` capped at `64` (`pop_front`); `inbox` capped at `256` (`pop_front`) | Silently drops Rex hints on full channel (`"Rex hint dropped"`), silently evicts oldest pending approvals >64 and inbox IDs >256 | Unbounded `mpsc` channel (keeping `256` only as per-tick fairness drain slice); unbounded pending `pending_approvals` and `inbox` (dedup history only stays bounded) |
-| 2 | Agent-output correlation ("seen at agent") | `crates/switchboard-session-command-service/src/agent_output_correlation.rs:24,26,95-97,108-111` | `MAX_AWAITED_PROMPTS = 256` (`pop_front`); `REMEMBERED_OUTPUT_TURNS = 64` (`pop_front`) | Silently evicts oldest placed prompt >256 so it is never marked seen at agent; evicts older turn outputs | Remove both silent evictions (`awaited` drains naturally on agent output; `output_turns` resets on `view_attached`) |
+| 2 | Agent-output correlation ("seen at agent") | `crates/switchboard-session-command-service/src/agent_output_correlation.rs:24,26,95-97,108-111` | `MAX_AWAITED_PROMPTS = 256` (`pop_front`); `REMEMBERED_OUTPUT_TURNS = 64` (`pop_front`) | Silently evicts oldest placed prompt >256 so it is never marked seen at agent; evicts older turn outputs | Awaited prompts clear when matching agent output arrives on their turn. A turn ending without output leaves its prompt in memory until the correlation state is reset or Router restarts. Reattaching a view clears output positions only. |
 | 3 | Remote prompt settlement retention | `crates/switchboard-session-registration/src/remote_prompt_state.rs:18-20,322-345` | `MAX_RETAINED_SETTLEMENTS = 256` with `.unwrap_or(0)` fallback | Silently evicts oldest **undelivered** (`fully_delivered: false`) settled remote prompt outcome when >256 results exist | Evict ONLY `fully_delivered: true` entries; retain all undelivered outcomes until delivered, then trim excess delivered entries |
 | 4 | Native user receipts | `crates/collaboration-runtime/src/native_user_receipts.rs:14-56` | 128 outstanding inputs | Evicting the oldest lost its client ID before completion | D204 keeps correlations until delivery or refusal |
 | 5 | Turn event observation | `crates/collaboration-runtime/src/turn_observation.rs:9,58-60` | `MAX_EPOCH_REATTACHES = 8` cumulative lifetime counter | Silently returns `None` after 8 legitimate hub epoch resets during a long turn | Allow eight reattachments without progress across resync, lag and closure. A new event sequence resets the count. |
@@ -25,6 +25,8 @@ These limits remain in force. The two flagged policies require owner review befo
 
 | Area | Anchor | Value | Behavior | Governing Authority / Note |
 |---|---|---|---|---|
+| Session inventory | `agent-session-inventory/src/session_commands/native_inventory_pager.rs:138–141`, `provider_picker_inventory.rs:159–162`, `configured_inventory_loader.rs:453–455` | 4,096 rows per inventory | Row 4,097 returns a protocol error (native or provider) or InvalidInventory (configured source). The listing fails explicitly. | D204 owner visibility. Explicit work refusal. |
+| Prompt output | `acp-client-runtime/src/owner_wire/owner_session_stream.rs:157–169`, `provider_text_projection.rs:47–61` | 1 MiB | The stream cuts off at a UTF-8 boundary and reports OutputOverflow. Projection rejects excess text with OutputLimit. | D204 owner visibility. The reply can be incomplete. |
 | Approval custody | `crates/switchboard-approval-custody/src/approval_retry.rs:92-106`, `executor.rs:596-602` | Immediate, +5s, +30s, then `NextEvent` | Warn and keep the work in state.waits until renewal or a new connection | initiative/D203 and initiative/D205 forbid recurring calls and retain failed work |
 | Busy approval notice batch | `crates/provider-session-machines/src/approval_notice_queue.rs:28,53-62` & `approval_notice_wake.rs:21` | `MAX_BUSY_NOTICES = 64`; `WAKE_EXPIRY_WINDOW = 1h` | Sets explicit `overflowed = true` directing parent to `approval_list` (Central keeps all rows durably) | Governed by `approvals/R53`; not silent |
 | Central engine default retirement | `crates/central-engine-model/src/attempts.rs:11-12` & `collaboration-central-core/src/workspace_runtime/engine_dispatch.rs:102,168-195` | `RetirementThreshold::DEFAULT = After(2)` (vs `NOTICE_UNITS = 60d`) | Retires failing timed subject after 2 failures 5 min apart | Governed by `central-foundation` R4/R9. **Owner flag:** consider whether `ItemFailureClass::OtherStoreUnavailable` should retry longer than 2 attempts in a dedicated design decision |
@@ -70,6 +72,11 @@ These limits remain in force. The two flagged policies require owner review befo
   - Engine/vacuum batch chunking (non-losing): `due_batch_policy` (`4` batches, `250/kind`, `50s` look-ahead), `DRAIN_PAGE_LIMIT = 250`, `WELCOME_PAGE_SIZE = 250`, `INCREMENTAL_VACUUM_PAGE_LIMIT = 64`.
 
 ## Declaration locations at the audited revision
+
+- `MAX_INVENTORY_ROWS` in `crates/agent-session-inventory/src/session_commands/native_inventory_pager.rs:9`
+- `MAX_RUNTIME_ROWS` in `crates/agent-session-inventory/src/session_commands/picker_runtime_inventory.rs:17`
+- `MAX_SOURCE_ROWS` in `crates/agent-session-inventory/src/session_commands/configured_inventory_loader.rs:31`
+- `MAX_PROMPT_OUTPUT_BYTES` in `crates/acp-client-runtime/src/provider_client_contract.rs:14`
 
 - `ANSWERED_RETENTION_MILLIS` in `crates/switchboard-machine-core-store/src/outbox_store.rs:112`
 - `APPROVAL_OFFER_MAX_BYTES` in `crates/approval-request-protocol/src/approval_values.rs:30`

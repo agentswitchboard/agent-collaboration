@@ -225,3 +225,69 @@ async fn unreadable_unknown_blocks_only_its_own_session() {
     }
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn damaged_unknown_creates_do_not_prevent_healthy_prompt_admission_after_restart() {
+    for (broken_binding, target_endpoint, target_session) in [
+        (true, None, None),
+        (true, Some("cursor-local"), Some("healthy")),
+        (false, None, Some("partial")),
+        (false, Some("claude-local"), Some("healthy")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("operations.sqlite");
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        let record = switchboard_session_store::write_fixture::seed_damaged_create(
+            &mut store,
+            &binding(),
+            broken_binding,
+            target_endpoint,
+            target_session,
+        )
+        .await;
+        let target = record.target;
+        store.close().await.unwrap();
+
+        let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
+        assert_eq!(
+            reopened
+                .session_record(&target)
+                .await
+                .unwrap()
+                .unwrap()
+                .target,
+            target
+        );
+        let runtime = ExternalProviderRuntime::initialize(
+            create_fixture(),
+            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+            crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+        )
+        .await
+        .unwrap();
+        let backend = ExternalProviderSupervisor::new(
+            vec![runtime.into_binding(binding())],
+            Arc::new(Mutex::new(reopened)),
+            crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+        )
+        .unwrap();
+        let requested = OperationId::generate();
+        let admission = backend
+            .prepare_operation_for_test(
+                backend.admission_deadline_for_test(),
+                requested.clone(),
+                ProviderOperationKind::ConversationPrompt,
+                binding(),
+                Some(&target),
+            )
+            .await;
+        let Ok(PreparedOperation::Admitted { live, .. }) = admission else {
+            panic!(
+                "damaged create prevented admission: {broken_binding} {target_endpoint:?} {target_session:?}"
+            );
+        };
+        live.finish_write(CustodyEnd::NoWrite);
+        *live.result.lock().await = Some(Err(unavailable_failure(requested, None)));
+        backend.shutdown().await.unwrap();
+    }
+}

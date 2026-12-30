@@ -33,6 +33,13 @@ impl ProviderOperationStore {
         let mut rows = Vec::new();
         let mut surrogate = 0_u64;
         for candidate in candidates {
+            let kind = decode_enum::<ProviderOperationKind>(candidate.operation_kind);
+            if kind
+                .as_ref()
+                .is_ok_and(|kind| !kind.unknown_outcome_blocks())
+            {
+                continue;
+            }
             let identity = decode_binding(&candidate.binding_json);
             match &identity {
                 Ok(ConversationBindingIdentity::CodexAcp { .. }) => continue,
@@ -51,7 +58,6 @@ impl ProviderOperationStore {
                 candidate.target_endpoint_id,
                 candidate.target_session_id,
             )?;
-            let kind = decode_enum::<ProviderOperationKind>(candidate.operation_kind);
             // Offline saved operations have no runtime binding. Validate against
             // their own recorded endpoint even during a different runtime's scan.
             if let Ok(saved @ ConversationBindingIdentity::SavedSession { .. }) = &identity {
@@ -75,13 +81,6 @@ impl ProviderOperationStore {
                 return Err(ProviderOperationStoreError::InvalidRecord);
             }
 
-            if kind
-                .as_ref()
-                .is_ok_and(|kind| !kind.unknown_outcome_blocks())
-                && identity.is_ok()
-            {
-                continue;
-            }
             let operation =
                 collaboration_protocol::OperationId::try_from(candidate.operation_id).ok();
             let metadata = (|| -> Result<_, ProviderOperationStoreError> {

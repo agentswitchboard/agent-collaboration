@@ -247,3 +247,75 @@ async fn two_corrupt_ids_keep_distinct_blockers_after_reopening() {
         );
     }
 }
+
+async fn check_damaged_create(broken_binding: bool, endpoint: Option<&str>, session: Option<&str>) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let target: collaboration_protocol::SessionRef = serde_json::from_value(json!({
+        "endpoint":{"endpointId":"cursor-local","serviceId":"019abcde-f001-7a23-8b45-6789abcdef20"},
+        "sessionId":"healthy"
+    }))
+    .unwrap();
+    let prompt = crate::write_fixture::prompt_admission(&target, 2);
+    let binding = prompt.binding.external_provider().unwrap().clone();
+    let record = crate::write_fixture::seed_damaged_create(
+        &mut store,
+        &binding,
+        broken_binding,
+        endpoint,
+        session,
+    )
+    .await;
+    store.close().await.unwrap();
+
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(store.session_record(&target).await.unwrap(), Some(record));
+    let mut other = binding.clone();
+    other.endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+    for runtime in [&binding, &other] {
+        assert!(
+            store
+                .stored_uncertain_operations(runtime)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.unknown_operations(runtime).await.unwrap().is_empty());
+        assert!(
+            store
+                .blocking_uncertain_operation_ids(runtime, Some(&target))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let prompt_id = prompt.operation_id.clone();
+    store
+        .admit_with_target(prompt, Some(&target), Some(12), None, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.inspect(&prompt_id).await.unwrap().unwrap().target,
+        Some(target)
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn damaged_create_with_unreadable_binding_and_no_target_is_nonblocking() {
+    check_damaged_create(true, None, None).await;
+}
+#[tokio::test]
+async fn damaged_create_with_unreadable_binding_and_local_target_is_nonblocking() {
+    check_damaged_create(true, Some("cursor-local"), Some("healthy")).await;
+}
+#[tokio::test]
+async fn damaged_create_with_partial_target_is_nonblocking() {
+    check_damaged_create(false, None, Some("partial")).await;
+}
+#[tokio::test]
+async fn damaged_create_with_mismatched_target_is_nonblocking() {
+    check_damaged_create(false, Some("claude-local"), Some("healthy")).await;
+}

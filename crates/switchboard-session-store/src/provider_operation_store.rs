@@ -185,7 +185,6 @@ impl ProviderOperationStore {
         SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await
     }
 
-    /// A receiver that wakes after each committed transaction that changed rows.
     async fn ensure_connection(&mut self) -> Result<(), sqlx::Error> {
         if let Some(connection) = self.connection.as_mut() {
             if !sqlite_storage_maintenance::is_connection_stuck_in_transaction(connection).await? {
@@ -220,6 +219,7 @@ impl ProviderOperationStore {
         self.connection.as_mut().ok_or(sqlx::Error::PoolClosed)
     }
 
+    /// A receiver that wakes after each committed transaction that changed rows.
     #[must_use]
     pub fn subscribe_commits(&self) -> tokio::sync::watch::Receiver<u64> {
         self.commits.subscribe()
