@@ -9,6 +9,19 @@ pub struct NativeInputSubmission<'a> {
     pub client_user_message_id: Option<&'a str>,
 }
 impl NativeInputSubmission<'_> {
+    /// Only turn/start on a Router-owned thread may override the saved reviewer.
+    pub fn start_parameters(&self, router_owned: bool) -> Result<Value, NativeConnectionError> {
+        let mut params = self.parameters()?;
+        if router_owned {
+            crate::set_router_approvals_reviewer(
+                params
+                    .as_object_mut()
+                    .ok_or(NativeConnectionError::Protocol)?,
+            );
+        }
+        Ok(params)
+    }
+
     fn parameters(&self) -> Result<Value, NativeConnectionError> {
         if self.thread_id.is_empty()
             || self.thread_id.len() > 4096

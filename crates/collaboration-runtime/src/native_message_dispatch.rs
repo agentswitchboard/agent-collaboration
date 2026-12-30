@@ -462,7 +462,7 @@ impl MessageSession<'_> {
             Some(self.read_thread_status(request.thread_id).await?)
         };
         let rendered = render_native_message(&request.params.body);
-        let input = json!([{"type":"text","text":rendered.text}]);
+        let input = [json!({"type":"text","text":rendered.text})];
         let status = thread_snapshot
             .as_ref()
             .map_or(NativeThreadStatus::Idle, |snapshot| snapshot.status);
@@ -500,6 +500,7 @@ impl MessageSession<'_> {
                 submission_id: None,
             });
         }
+        let mut router_owned = request.held_unmaterialized;
         if let Some(holder) = request.holder
             && !request.held_unmaterialized
         {
@@ -512,6 +513,7 @@ impl MessageSession<'_> {
                 self.effects
                     .failure(NativeFailureKind::Unavailable, "resume")
             })?;
+            router_owned = config.is_some();
             let response = self
                 .call(
                     NativeOperation::ResumeThread,
@@ -525,12 +527,22 @@ impl MessageSession<'_> {
                 return Err(self.effects.failure(NativeFailureKind::Unavailable, "resume"));
             }
         }
-        let result = self
-            .call(
-                NativeOperation::StartTurn,
-                json!({"threadId":request.thread_id,"input":input,"clientUserMessageId":request.correlation}),
+        let params = codex_native_integration::NativeInputSubmission {
+            thread_id: request.thread_id,
+            input: &input,
+            client_user_message_id: Some(request.correlation),
+        }
+        .start_parameters(router_owned)
+        .map_err(|_| {
+            self.effects.local_rejection(
+                "turn/start",
                 "start",
+                NativeDeliveryFailureCause::InvalidNativeRequest,
+                collaboration_contracts::UnsentCause::ProcessingFailure,
             )
+        })?;
+        let result = self
+            .call(NativeOperation::StartTurn, params, "start")
             .await?;
         Ok(NativeSendAcceptance::NativeInputAccepted {
             operation: NativeInputOperation::TurnStart,

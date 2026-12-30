@@ -233,6 +233,7 @@ impl NativeScheduledPromptRunner {
                         binding.connection_mut(),
                         Machine::new(Entry::HeldUnmaterialized),
                         instruction,
+                        true,
                     )
                     .await;
                 if matches!(result, Err((_, Held::Restore))) {
@@ -259,18 +260,11 @@ impl NativeScheduledPromptRunner {
                     Ok(config) => config,
                     Err(error) => return Err(attempt.refusal_without_tools(&error).await),
                 };
-                let mut params =
-                    serde_json::Map::from_iter([("threadId".to_owned(), json!(thread))]);
-                if let Some(resume) = config {
-                    if let Some(permissions) = resume.permissions {
-                        params.insert("permissions".to_owned(), Value::String(permissions));
-                    }
-                    if !resume.config.is_empty() {
-                        params.insert("config".to_owned(), Value::Object(resume.config));
-                    }
-                }
+                let router_owned = config.is_some();
+                let params =
+                    crate::native_message_dispatch::observer::resume_params(&thread, config);
                 let resume = attempt
-                    .request(&mut connection, Op::ResumeThread, Value::Object(params))
+                    .request(&mut connection, Op::ResumeThread, params)
                     .await;
                 if resume.is_err()
                     && let Some(reason) = connection
@@ -283,7 +277,7 @@ impl NativeScheduledPromptRunner {
                 }
                 machine.on_resume_thread(resume_status(resume, &thread))?;
                 attempt
-                    .submit(&mut connection, machine, instruction)
+                    .submit(&mut connection, machine, instruction, router_owned)
                     .await
                     .map_err(|(reason, _)| reason)
             }
@@ -318,6 +312,7 @@ impl Attempt<'_> {
         connection: &mut Connection,
         mut machine: Machine,
         instruction: &str,
+        router_owned: bool,
     ) -> Result<ManagedPromptOutcome, (Refusal, Held)> {
         require_schedulable(self.holder, self.thread, self.clock, self.deadline)
             .await
@@ -334,11 +329,14 @@ impl Attempt<'_> {
             now.timestamp_subsec_nanos(),
         ));
         let mut params = json!({"threadId":self.thread,"input":[{"type":"text","text":instruction}],"clientUserMessageId":message_id.to_string()});
+        let fields = params
+            .as_object_mut()
+            .ok_or((Refusal::SessionBlocked, Held::Restore))?;
+        if router_owned {
+            codex_native_integration::set_router_approvals_reviewer(fields);
+        }
         if let Some(effort) = self.effort {
-            params
-                .as_object_mut()
-                .ok_or((Refusal::SessionBlocked, Held::Restore))?
-                .insert("effort".into(), json!(effort));
+            fields.insert("effort".into(), json!(effort));
         }
         if self.retired.is_cancelled()
             || self.clock.monotonic_now() >= self.deadline

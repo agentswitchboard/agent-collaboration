@@ -52,7 +52,7 @@ async fn proof_creation_selects_luna_and_rejects_model_substitution() {
         request
             .pointer("/params/approvalsReviewer")
             .and_then(Value::as_str),
-        Some("user")
+        Some("auto_review")
     );
     assert_eq!(
         request.pointer("/params/config/features.hooks"),
@@ -101,9 +101,9 @@ async fn owned_fork_preserves_source_contract_and_rejects_wrong_child_policy() {
             assert_eq!(request["method"], "thread/fork");
             assert_eq!(
                 request["params"],
-                json!({"threadId":"owned-parent","cwd":"/source/fixture","deferGoalContinuation":true})
+                json!({"threadId":"owned-parent","cwd":"/source/fixture","deferGoalContinuation":true,"approvalsReviewer":"auto_review"})
             );
-            server.send(tokio_tungstenite::tungstenite::Message::Text(json!({"id":request["id"],"result":{"thread":{"id":"owned-child"},"model":PROOF_MODEL,"reasoningEffort":effort,"modelProvider":"codex-router-debug","cwd":"/source/fixture","sandbox":{"type":sandbox},"approvalPolicy":"never","approvalsReviewer":"user"}}).to_string().into())).await.unwrap();
+            server.send(tokio_tungstenite::tungstenite::Message::Text(json!({"id":request["id"],"result":{"thread":{"id":"owned-child"},"model":PROOF_MODEL,"reasoningEffort":effort,"modelProvider":"codex-router-debug","cwd":"/source/fixture","sandbox":{"type":sandbox},"approvalPolicy":"never","approvalsReviewer":"auto_review"}}).to_string().into())).await.unwrap();
         });
         let mut client = NativeProtocolConnection::from_websocket(wire);
         let mut registry = OwnedThreadRegistry {
@@ -231,7 +231,7 @@ async fn owned_creation_rejects_missing_or_substituted_effort_before_any_turn() 
             server.send(tokio_tungstenite::tungstenite::Message::Text(json!({"id":request["id"], "result":{
                 "thread":{"id":"proof-child"}, "model":"gpt-6-luna", "reasoningEffort":effort,
                 "modelProvider":"codex-router-debug", "sandbox":{"type":"readOnly"},
-                "approvalPolicy":"never", "approvalsReviewer":"user"
+                "approvalPolicy":"never", "approvalsReviewer":"auto_review"
             }}).to_string().into())).await.unwrap();
         });
         let mut client = NativeProtocolConnection::from_websocket(wire);
@@ -264,7 +264,7 @@ async fn owned_turn_serializes_current_model_and_explicit_effort() {
         assert_eq!(request["method"], "turn/start");
         assert_eq!(
             request["params"],
-            json!({"threadId":"owned-parent", "model":"gpt-6-luna", "effort":"medium", "input":[{"type":"text", "text":"marker"}]})
+            json!({"threadId":"owned-parent", "model":"gpt-6-luna", "effort":"medium", "approvalsReviewer":"auto_review", "input":[{"type":"text", "text":"marker"}]})
         );
         server
             .send(tokio_tungstenite::tungstenite::Message::Text(
