@@ -9,6 +9,8 @@ import { countPhysicalLines } from "./check-rust-file-size.ts";
 import { updateCodexRouterFormula, updateFormulaFile } from "./update-homebrew-formula.ts";
 import {
   installAction,
+  PublishError,
+  verifyTaggedCommit,
   publishedAssetSha256,
   releaseAssetName,
   releaseSignatureProblem,
@@ -195,4 +197,24 @@ test("installation validation checks each of the three current executable versio
     if (installedVersion === "0.1.102") validateInstallation("0.1.102", runner);
     else assert.throws(() => validateInstallation("0.1.102", runner), /agent-sessions/);
   }
+});
+
+test("publisher fetches main and tags and wraps policy refusals before publication", (): void => {
+  const calls: string[][] = [];
+  const runner: CommandRunner = (command, options) => {
+    assert.equal(options.cwd, "/repo");
+    calls.push([...command]);
+    return { status: command[1] === "merge-base" ? 1 : 0, stdout: "abc\n", stderr: "" };
+  };
+  assert.throws(
+    () => verifyTaggedCommit("/repo", "v1.0.1", runner),
+    (error: unknown) =>
+      error instanceof PublishError && error.message.includes("not on origin/main"),
+  );
+  assert.deepEqual(calls[0], ["git", "fetch", "--quiet", "--tags", "origin", "main"]);
+  assert.throws(
+    () =>
+      verifyTaggedCommit("/repo", "v1.0.1", runner, { releaseKind: "hotfix", baseTag: "v1.0.0" }),
+    /v1\.0\.0 .*not on origin\/main/u,
+  );
 });

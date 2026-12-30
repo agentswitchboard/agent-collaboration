@@ -24,3 +24,11 @@ The file-backed checks cap the page count during a group save, a body write, a h
 If depth remains nonzero, the connection owner closes the stale writer before reopening the existing file with the same settings. The exclusive store borrow spans this operation. The new connection runs neither migrations nor startup repair. If reopening fails, the next access must reopen successfully before it can use the store. Test builds reapply the page cap. The original operation returns its own error, and the next borrower sees any recovery error.
 
 Recheck when SQLx changes. If the isolated test fails because SQLx now accepts the second begin, remove the reconnect workaround in a candidate and run all file recovery cases plus the session log and events suites. Retire this entry only when those pass without it.
+
+## Other SQLite owners
+
+The machine, operation and credentials stores check SQLx transaction depth between borrows. A stale connection is closed and replaced with an existing-file connection without migrations. The operation store installs the session row update hook again. Credentials must match the original file identity before and after reconnect. A failed reopen leaves the writer unavailable and the next borrow retries.
+
+The state and policy mutation pools, UI preferences and Tokio object storage discard stuck writers on release. The standalone account profile store performs autocommit writes after its initial migration. It keeps the same connection.
+
+Run nextest with the `full_disk` filter across these packages. The fixtures cap SQLite pages, force a write to exceed the cap, then retry through the same store and check database integrity. They model SQLite allocation failure, not physical filesystem exhaustion. Remove the guards only after both the upstream reproducer and all store recovery cases pass without them.

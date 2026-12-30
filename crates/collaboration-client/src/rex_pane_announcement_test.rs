@@ -100,11 +100,9 @@ fn pane() -> RexPaneOfChat {
 }
 
 fn operator_socket_root() -> tempfile::TempDir {
-    // Leave room for host.sock under the same deep temp roots as the CLI tests.
     tempfile::Builder::new()
-        .prefix("")
-        .rand_bytes(4)
-        .tempdir()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
         .unwrap()
 }
 

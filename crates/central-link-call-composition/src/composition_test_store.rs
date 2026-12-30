@@ -6,7 +6,6 @@
 use std::{
     convert::Infallible,
     future::Future,
-    path::PathBuf,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -70,27 +69,20 @@ INSERT INTO login_machine_approvals (
     '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
 );";
 
-static NEXT_STORE: AtomicU64 = AtomicU64::new(1);
-
 pub(crate) fn organization() -> OrganizationId {
     OrganizationId::try_from(ORGANIZATION.to_owned()).unwrap()
 }
 
 pub(crate) struct CompositionStore {
-    directory: Option<PathBuf>,
+    _directory: Option<tempfile::TempDir>,
     pool: SqlitePool,
 }
 
 impl CompositionStore {
     pub(crate) async fn open() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "central-link-composition-{}-{}",
-            std::process::id(),
-            NEXT_STORE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&directory).unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let options = SqliteConnectOptions::new()
-            .filename(directory.join("central.sqlite"))
+            .filename(directory.path().join("central.sqlite"))
             .create_if_missing(true)
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
@@ -104,7 +96,7 @@ impl CompositionStore {
             .unwrap();
         sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
         Self {
-            directory: Some(directory),
+            _directory: Some(directory),
             pool,
         }
     }
@@ -126,7 +118,7 @@ impl CompositionStore {
             .unwrap();
         sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
         Self {
-            directory: None,
+            _directory: None,
             pool,
         }
     }
@@ -373,14 +365,6 @@ impl TestLoan {
 impl crate::EngineAlarmMarking for TestLoan {
     fn mark_engine_alarm_dirty(&mut self) {
         self.alarm_marked = true;
-    }
-}
-
-impl Drop for CompositionStore {
-    fn drop(&mut self) {
-        if let Some(directory) = &self.directory {
-            let _ = std::fs::remove_dir_all(directory);
-        }
     }
 }
 

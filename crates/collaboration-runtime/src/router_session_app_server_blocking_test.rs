@@ -38,7 +38,9 @@ impl crate::SessionModelCatalog for HeldModelCatalog {
 async fn model_catalog_wait_does_not_block_other_native_requests()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio_tungstenite::{client_async, tungstenite::Message};
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let path = root.path().join("models.sock");
     let listener = tokio::net::UnixListener::bind(&path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -140,7 +142,9 @@ impl CodexProjectTrustLookup for RecordingTrustLookup {
 )]
 async fn config_read_runs_filesystem_trust_lookup_off_the_executor()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let backend = ScriptedSessionBackend::new()?;
     let lookup = Arc::new(RecordingTrustLookup {
         observed_thread: Mutex::new(None),

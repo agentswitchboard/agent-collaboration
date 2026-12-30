@@ -219,9 +219,11 @@ async fn verify_no_slot_lost(
 }
 
 #[tokio::test]
-async fn workerd_wake_reconciles_in_flight_ending_claim() -> Result<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = async {
+async fn workerd_wake_reconciles_in_flight_ending_claim() {
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
+    let observed: Result<()> = async {
         let (holder, mut socket, parent, child) = open_parent_child_socket(
             &fixture,
             vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding],
@@ -318,14 +320,16 @@ async fn workerd_wake_reconciles_in_flight_ending_claim() -> Result<()> {
         Ok(())
     }
     .await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
 
 #[tokio::test]
-async fn workerd_wake_reconciles_in_flight_notice_claim() -> Result<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = async {
+async fn workerd_wake_reconciles_in_flight_notice_claim() {
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
+    let observed: Result<()> = async {
         let (holder, mut socket, parent, child) = open_parent_child_socket(
             &fixture,
             vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding],
@@ -350,6 +354,9 @@ async fn workerd_wake_reconciles_in_flight_notice_claim() -> Result<()> {
             fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, initial_after + 1),
         )
         .await?;
+        fixture
+            .wait_missed_offer_log_count(request.request_id(), missed_initial + 1)
+            .await?;
         assert_eq!(
             fixture.missed_offer_log_count(request.request_id())?,
             missed_initial + 1,
@@ -415,14 +422,16 @@ async fn workerd_wake_reconciles_in_flight_notice_claim() -> Result<()> {
         Ok(())
     }
     .await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
 
 #[tokio::test]
-async fn workerd_wake_reconciles_settled_in_flight_ending_claim() -> Result<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = async {
+async fn workerd_wake_reconciles_settled_in_flight_ending_claim() {
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
+    let observed: Result<()> = async {
         let (holder, mut socket, parent, child) = open_parent_child_socket(
             &fixture,
             vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding],
@@ -494,14 +503,16 @@ async fn workerd_wake_reconciles_settled_in_flight_ending_claim() -> Result<()> 
         Ok(())
     }
     .await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
 
 #[tokio::test]
-async fn workerd_wake_drops_expired_in_flight_notice_claim() -> Result<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = async {
+async fn workerd_wake_drops_expired_in_flight_notice_claim() {
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
+    let observed: Result<()> = async {
         let (holder, mut socket, parent, child) =
             open_parent_child_socket(&fixture, vec![]).await?;
         let request = provider_raise(&holder, &child, 740, ProviderAsk::Approval)?;
@@ -555,6 +566,6 @@ async fn workerd_wake_drops_expired_in_flight_notice_claim() -> Result<()> {
         Ok(())
     }
     .await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }

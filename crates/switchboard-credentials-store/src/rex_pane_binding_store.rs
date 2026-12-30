@@ -66,7 +66,7 @@ impl CredentialsStore {
     pub async fn is_rex_pane_saved(&mut self, binding_id: Uuid) -> Result<bool, Error> {
         let binding_id = binding_id.to_string();
         let row = sqlx::query_file!("src/queries/rex_pane_binding_is_saved.sql", binding_id)
-            .fetch_one(&mut self.connection)
+            .fetch_one(self.connection_mut().await?)
             .await?;
         Ok(row.saved == 1)
     }
@@ -74,7 +74,7 @@ impl CredentialsStore {
     /// All saved panes, at most [`MOST_REX_PANES`]. One damaged row does not hide the others.
     pub async fn rex_panes(&mut self) -> Result<StoredRexPanes, Error> {
         let rows = sqlx::query_file_as!(RexPaneRow, "src/queries/rex_pane_bindings.sql")
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let total = rows.len();
         let panes: Vec<_> = rows

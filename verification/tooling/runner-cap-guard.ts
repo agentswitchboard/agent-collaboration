@@ -46,6 +46,7 @@ interface MonthlyUsage {
   readonly partialBackfill: boolean;
   readonly microUsd: number;
   readonly stuckRunIds: readonly number[];
+  readonly stuckMergeGroupRunIds: readonly number[];
   readonly warnings: readonly string[];
 }
 
@@ -73,7 +74,7 @@ export function guardSettings(env: NodeJS.ProcessEnv) {
   const monthlyCapUsd = positiveNumber("UBICLOUD_MONTHLY_CAP_USD", 32);
   const guardFraction = positiveNumber("UBICLOUD_GUARD_FRACTION", 0.85);
   const stuckQueueSeconds = positiveNumber("UBICLOUD_STUCK_QUEUE_SECONDS", 300);
-  const softDeadlineSeconds = positiveNumber("UBICLOUD_SOFT_DEADLINE_SECONDS", 180);
+  const softDeadlineSeconds = positiveNumber("UBICLOUD_SOFT_DEADLINE_SECONDS", 360);
   const minRateLimitRemaining = positiveNumber("UBICLOUD_MIN_RATELIMIT_REMAINING", 200);
   if (!Number.isSafeInteger(minRateLimitRemaining)) {
     throw new Error("UBICLOUD_MIN_RATELIMIT_REMAINING must be a whole number");
@@ -250,7 +251,15 @@ export async function runGuard(
         exitCode = 1;
       }
     }
+    const protectedRuns = new Set(usage.stuckMergeGroupRunIds);
+    if (protectedRuns.size > 0) {
+      exitCode = 1;
+      lines.push(
+        `Skipped automatic cancellation for merge_group runs ${usage.stuckMergeGroupRunIds.join(", ")}. TEST_BUILDER_RUNNER switched to ubuntu-latest; queued merge_group jobs keep their assigned runner until GitHub Merge Queue times them out or an operator manually re-queues them.`,
+      );
+    }
     for (const runId of stuckRunIds) {
+      if (protectedRuns.has(runId)) continue;
       try {
         await client.cancelAndRerun(runId);
         lines.push(`Requested cancellation and rerun of ${runId}.`);
@@ -383,6 +392,7 @@ async function listPages(
 
 interface CiRun {
   readonly id: number;
+  readonly event: string;
   readonly status: string;
   readonly updatedAt: string;
 }
@@ -417,6 +427,8 @@ async function listCiRuns(
       !Number.isSafeInteger(run.id) ||
       run.id <= 0 ||
       !isUtcTimestamp(run.updated_at) ||
+      typeof run.event !== "string" ||
+      run.event.length === 0 ||
       typeof run.status !== "string" ||
       !run.status
     ) {
@@ -424,7 +436,7 @@ async function listCiRuns(
     }
     if (run.path && run.path !== ".github/workflows/ci.yml" && run.name !== "Validate changes")
       continue;
-    summaries.push({ id: run.id, status: run.status, updatedAt: run.updated_at });
+    summaries.push({ id: run.id, event: run.event, status: run.status, updatedAt: run.updated_at });
   }
   return summaries;
 }
@@ -450,10 +462,12 @@ async function listMonthlyUsage(
   const unique = new Map(runs.map((run) => [run.id, run]));
   const ledger = emptyLedger(nowMs);
   const activeJobs: GuardJob[] = [];
+  const activeMergeGroupRunIds = new Set<number>();
   const pending: CiRun[] = [];
   for (const run of unique.values()) {
     const saved = previous.settledRuns[run.id];
     if (run.status !== "completed") {
+      if (run.event === "merge_group") activeMergeGroupRunIds.add(run.id);
       const rows = await listPages(get, `/actions/runs/${run.id}/jobs?filter=all`, "jobs");
       if (!rows) throw new Error("Incomplete active job inventory");
       activeJobs.push(...rows.map((row) => readJob(row, run.id)));
@@ -511,7 +525,8 @@ async function listMonthlyUsage(
     usage.microUsd += entry.microUsd;
     usage.warnings.push(...entry.warnings);
   }
-  return { ...usage, ledger, partialBackfill };
+  const stuckMergeGroupRunIds = usage.stuckRunIds.filter((id) => activeMergeGroupRunIds.has(id));
+  return { ...usage, stuckMergeGroupRunIds, ledger, partialBackfill };
 }
 
 export function githubClient(

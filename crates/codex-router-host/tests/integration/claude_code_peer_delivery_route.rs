@@ -140,7 +140,10 @@ async fn prepared_push_reaches_peer_route_as_the_exact_router_line() {
         MessageDelivery::Queue,
         MessageDelivery::Steer,
     ] {
-        let root = tempfile::tempdir().expect("registry root");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("registry root");
         let socket_path = publish_peer(root.path(), Some("busy"));
         let listener = tokio::net::UnixListener::bind(&socket_path).expect("peer listener");
         let receiver = tokio::spawn(async move {
@@ -214,7 +217,10 @@ async fn prepared_push_reaches_peer_route_as_the_exact_router_line() {
 
 #[tokio::test]
 async fn peer_queue_rejects_but_idle_steer_writes_to_the_live_socket() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let socket_path = publish_peer(root.path(), Some("idle"));
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("peer listener");
     let receiver = tokio::spawn(async move {
@@ -264,7 +270,10 @@ async fn peer_queue_rejects_but_idle_steer_writes_to_the_live_socket() {
 
 #[tokio::test]
 async fn live_unknown_peer_protocol_reports_live_elsewhere() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let socket_path = publish_peer(root.path(), Some("idle"));
     std::fs::write(
         root.path().join(format!("{}.json", std::process::id())),
@@ -318,7 +327,10 @@ async fn live_unknown_peer_protocol_reports_live_elsewhere() {
 
 #[tokio::test]
 async fn registry_read_failure_preserves_the_legacy_receipt_with_processing_failure_cause() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let registry_file = root.path().join("not-a-directory");
     std::fs::write(&registry_file, "registry cannot be a file").expect("forced read error");
     let registry = Arc::new(ClaudeCodeSessionRegistry::new(registry_file));
@@ -384,7 +396,10 @@ async fn registry_read_failure_preserves_the_legacy_receipt_with_processing_fail
 
 #[tokio::test]
 async fn ambiguous_live_peer_claims_are_preserved_in_the_rejection() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let first_process_id = std::process::id();
     let second_process_id = std::os::unix::process::parent_id();
     assert_ne!(first_process_id, second_process_id);
@@ -450,7 +465,10 @@ async fn every_live_registry_status_allows_auto_and_steer_peer_writes() {
         None,
     ] {
         for mode in [MessageDelivery::Auto, MessageDelivery::Steer] {
-            let root = tempfile::tempdir().expect("registry root");
+            let root = tempfile::Builder::new()
+                .prefix("sock-")
+                .tempdir_in("/tmp")
+                .expect("registry root");
             let socket_path = publish_peer(root.path(), status);
             let listener = tokio::net::UnixListener::bind(&socket_path).expect("peer listener");
             let receiver = tokio::spawn(async move {
@@ -501,7 +519,10 @@ async fn every_live_registry_status_allows_auto_and_steer_peer_writes() {
 
 #[tokio::test]
 async fn peer_reconciliation_rejects_evidence_for_another_session() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let route = ClaudeCodePeerDeliveryRoute::new(
         target().endpoint,
         Arc::new(ClaudeCodeSessionRegistry::new(root.path().to_owned())),
@@ -578,7 +599,10 @@ enum PeerGone {
 #[tokio::test]
 async fn a_peer_gone_between_selection_and_its_write_is_refused_as_not_running_and_never_held() {
     for gone in [PeerGone::Exited, PeerGone::SocketClosed] {
-        let root = tempfile::tempdir().expect("registry root");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("registry root");
         let socket_path = publish_peer(root.path(), Some("idle"));
         let listener = tokio::net::UnixListener::bind(&socket_path).expect("peer listener");
         let route = Arc::new(ClaudeCodePeerDeliveryRoute::new(
@@ -651,7 +675,10 @@ async fn a_peer_gone_between_selection_and_its_write_is_refused_as_not_running_a
 
 #[tokio::test]
 async fn a_peer_write_cut_off_after_some_bytes_stays_unknown() {
-    let root = tempfile::tempdir().expect("registry root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("registry root");
     let socket_path = publish_peer(root.path(), Some("idle"));
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("peer listener");
     // The peer reads its auth frame and the start of the message, then goes away.

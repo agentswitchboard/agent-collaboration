@@ -86,7 +86,10 @@ fn control_server(
 #[tokio::test]
 async fn reenable_control_publishes_snapshot_before_releasing_real_removal_owner() {
     // Arrange: park the real owner, so the regression fails on ordering, not SQLite contention.
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let state = OwnedQuotaState::create(Scenario::RemoveRequiresDisabled)
         .await
         .unwrap();
@@ -147,7 +150,10 @@ async fn reenable_control_publishes_snapshot_before_releasing_real_removal_owner
 #[tokio::test]
 async fn reenable_control_flush_failure_keeps_real_removal_owner_held() {
     // Arrange: fail only publication of the mutation after its real database snapshot.
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let state = OwnedQuotaState::create(Scenario::RemoveRequiresDisabled)
         .await
         .unwrap();

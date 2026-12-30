@@ -51,10 +51,10 @@ async fn new_provider_operation_database_uses_incremental_auto_vacuum() -> Resul
     let mut store = ProviderOperationStore::open(&database_path).await?;
 
     let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await?;
     let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await?;
     if mode != 2 {
         return Err(format!("expected PRAGMA auto_vacuum mode 2, got {mode}").into());
@@ -97,7 +97,7 @@ async fn existing_delete_mode_provider_database_reopens_in_wal_mode() -> Result<
 
     let mut store = ProviderOperationStore::open(&database_path).await?;
     let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await?;
     if journal_mode != "wal" {
         return Err(format!(
@@ -197,12 +197,12 @@ async fn offline_binding_accepts_only_targeted_close_and_reopen_across_restart()
             "UPDATE provider_operations SET operation_kind='conversationPrompt' WHERE operation_id=?",
         ] {
             sqlx::query("SAVEPOINT invalid_binding")
-                .execute(&mut store.connection)
+                .execute(store.connection_mut().await.unwrap())
                 .await
                 .unwrap();
             sqlx::query(damage)
                 .bind(id.as_str())
-                .execute(&mut store.connection)
+                .execute(store.connection_mut().await.unwrap())
                 .await
                 .unwrap();
             assert!(
@@ -220,13 +220,32 @@ async fn offline_binding_accepts_only_targeted_close_and_reopen_across_restart()
                 "{damage}"
             );
             sqlx::query("ROLLBACK TO invalid_binding")
-                .execute(&mut store.connection)
+                .execute(store.connection_mut().await.unwrap())
                 .await
                 .unwrap();
             sqlx::query("RELEASE invalid_binding")
-                .execute(&mut store.connection)
+                .execute(store.connection_mut().await.unwrap())
                 .await
                 .unwrap();
         }
+    }
+}
+
+impl ProviderOperationStore {
+    pub(crate) async fn force_full_on(&mut self, action: &'static str) {
+        let db = self.connection_mut().await.unwrap();
+        self.page_limit = Some(
+            sqlite_storage_maintenance::full_disk_fixture::cap_write(db, action)
+                .await
+                .unwrap(),
+        );
+    }
+
+    pub(crate) async fn release_full_disk(&mut self) {
+        self.page_limit = None;
+        let db = self.connection_mut().await.unwrap();
+        sqlite_storage_maintenance::full_disk_fixture::lift_cap_and_check_rollback(db)
+            .await
+            .unwrap();
     }
 }

@@ -1,6 +1,4 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use codex_router_core::provider::Provider;
 
@@ -15,32 +13,22 @@ use super::WindowRejection;
 use super::WindowRejectionProps;
 use super::calculate_window_observation_fresh_until_unix_seconds;
 
-static NEXT_TEMP_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
-
 struct WindowStateTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl WindowStateTempDir {
     fn new() -> Self {
-        let unique = NEXT_TEMP_DIRECTORY.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-window-state-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("temporary state directory should be created: {error}"));
-        Self { path }
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 
     fn database_path(&self) -> PathBuf {
         self.path.join("state.sqlite")
-    }
-}
-
-impl Drop for WindowStateTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

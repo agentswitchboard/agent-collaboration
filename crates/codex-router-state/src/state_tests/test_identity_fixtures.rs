@@ -1,8 +1,4 @@
-use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use crate::quota_snapshot::PersistedQuotaHistoryObservation;
 use crate::quota_snapshot::QuotaHistoryRefreshOutcome;
@@ -40,42 +36,22 @@ pub(super) fn expect_error<T, E>(result: Result<T, E>, context: &'static str) ->
     }
 }
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 pub(super) struct TestTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestTempDir {
-    pub(super) fn new(name: &str) -> Self {
-        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "codex-router-state-{name}-{}-{unique}",
-            std::process::id()
-        ));
-        if let Err(error) = fs::create_dir(&path) {
-            panic!(
-                "failed to create test directory {}: {error}",
-                path.display()
-            );
+    pub(super) fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
         }
-
-        Self { path }
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path) {
-            panic!(
-                "failed to remove test directory {}: {error}",
-                self.path.display()
-            );
-        }
     }
 }
 

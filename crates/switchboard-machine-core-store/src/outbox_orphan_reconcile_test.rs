@@ -209,7 +209,7 @@ async fn overdue_orphans_end_at_the_original_deadline_without_ending_live_claims
     let live_updated_at: i64 =
         sqlx::query_scalar("SELECT updated_at FROM outbox_items WHERE request_id = ?")
             .bind(live.request.as_str())
-            .fetch_one(&mut database.connection)
+            .fetch_one(database.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(live_updated_at, MARK);

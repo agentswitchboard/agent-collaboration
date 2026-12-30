@@ -133,7 +133,7 @@ impl ScheduleAttemptStore {
         &mut self,
     ) -> Result<Vec<AcceptedAttemptRow>, ScheduleAttemptStoreError> {
         let rows = sqlx::query(ACCEPTED_WITHOUT_TERMINAL)
-            .fetch_all(&mut self.0.connection)
+            .fetch_all(self.0.connection_mut().await?)
             .await?;
         let mut accepted = Vec::new();
         for row in rows {
@@ -248,7 +248,7 @@ impl ScheduleAttemptStore {
         run_id: &ScheduleRunId,
         attempt: StartAttempt,
     ) -> Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError> {
-        let Some(row) = read(&mut self.0.connection, run_id)
+        let Some(row) = read(self.0.connection_mut().await?, run_id)
             .await?
             .filter(|row| row.attempt == attempt)
         else {
@@ -292,7 +292,7 @@ impl ScheduleAttemptStore {
                      LIMIT ?1",
                 )
                 .bind(limit_i64)
-                .fetch_all(&mut self.0.connection)
+                .fetch_all(self.0.connection_mut().await?)
                 .await?
             }
             Some(cursor) => {
@@ -305,7 +305,7 @@ impl ScheduleAttemptStore {
                 )
                 .bind(cursor.row_id)
                 .bind(limit_i64)
-                .fetch_all(&mut self.0.connection)
+                .fetch_all(self.0.connection_mut().await?)
                 .await?
             }
         };

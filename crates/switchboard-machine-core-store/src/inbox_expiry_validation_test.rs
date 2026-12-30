@@ -179,7 +179,7 @@ async fn replace_expiry(
     sqlx::query("UPDATE inbox_messages SET expires_at = ? WHERE message_id = ?")
         .bind(value)
         .bind(event.message_id.as_str())
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
 }
@@ -269,7 +269,7 @@ async fn an_upgraded_store_reads_fifteen_minute_rows_beside_seven_day_ones() {
     .bind(ARRIVAL_MS)
     .bind(ARRIVAL_MS)
     .bind(ARRIVAL_MS + SHIPPED_WINDOW_MS)
-    .execute(&mut raw.connection)
+    .execute(raw.connection_mut().await.unwrap())
     .await
     .unwrap();
     raw.close().await.unwrap();
@@ -347,7 +347,7 @@ async fn a_retained_payload_with_the_wrong_family_is_reported_by_field() {
     sqlx::query("UPDATE inbox_messages SET message_json = ? WHERE message_id = ?")
         .bind(serde_json::to_string(&system_message(1)).unwrap())
         .bind(direct.message_id.as_str())
-        .execute(&mut raw.connection)
+        .execute(raw.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -390,7 +390,7 @@ async fn historical_payloads_are_skipped_until_a_confirmed_row_is_due() {
         .unwrap();
     sqlx::query("UPDATE inbox_messages SET message_json = '{' WHERE message_id = ?")
         .bind(direct.message_id.as_str())
-        .execute(&mut raw.connection)
+        .execute(raw.connection_mut().await.unwrap())
         .await
         .unwrap();
 

@@ -20,8 +20,10 @@ function main(): number {
   const args = process.argv.slice(2);
   appendFileSync(fixture.log, `${JSON.stringify({ tool, args })}\n`);
   if (tool === "git") {
-    if (args[0] === "rev-parse") console.log(fixture.commit);
-    if (args[0] === "diff") console.log("Formula/codex-router.rb");
+    if (args[0] === "rev-parse")
+      console.log(args[1] === "refs/tags/v0.1.101^{commit}" ? "a".repeat(40) : fixture.commit);
+    if (args[0] === "diff" && args.includes("-z")) process.stdout.write("src/fix.rs\0");
+    else if (args[0] === "diff") console.log("Formula/codex-router.rb");
   } else if (tool === "gh") {
     const assetName = `codex-router-v${fixture.version}-aarch64-apple-darwin.tar.gz`;
     if (args[0] === "api")

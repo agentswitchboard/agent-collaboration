@@ -136,7 +136,7 @@ fn assert_fake_upstream_received_no_request(
 
 #[test]
 fn loopback_claude_no_enabled_accounts_returns_reason_one() {
-    let database_path = test_database_path("no-accounts");
+    let (_directory, database_path) = test_database_path("no-accounts");
     let secret_root = database_path.with_extension("secrets");
     let (endpoint, probe_start, upstream_probe) = fake_claude_upstream_probe();
     let config =
@@ -169,7 +169,7 @@ async fn add_enabled_account_without_credential(
 
 #[test]
 fn loopback_claude_key_unavailable_returns_reason_two() {
-    let database_path = test_database_path("key-unavailable");
+    let (_directory, database_path) = test_database_path("key-unavailable");
     let secret_root = database_path.with_extension("secrets");
     let setup_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -194,7 +194,7 @@ fn loopback_claude_key_unavailable_returns_reason_two() {
 
 #[test]
 fn loopback_claude_migration_incomplete_returns_reason_two() {
-    let database_path = test_database_path("migration-incomplete");
+    let (_directory, database_path) = test_database_path("migration-incomplete");
     let secret_root = database_path.with_extension("secrets");
     let setup_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -229,7 +229,7 @@ fn loopback_claude_migration_incomplete_returns_reason_two() {
 
 #[test]
 fn loopback_claude_selection_failure_returns_account_login_reason() {
-    let database_path = test_database_path("needs-login");
+    let (_directory, database_path) = test_database_path("needs-login");
     let secret_root = database_path.with_extension("secrets");
     let account_id = account_id("needs-login");
     let setup_runtime = tokio::runtime::Builder::new_current_thread()
@@ -278,7 +278,7 @@ fn loopback_claude_selection_failure_returns_account_login_reason() {
 
 #[test]
 fn loopback_claude_hard_weekly_floor_returns_reason_five() {
-    let database_path = test_database_path("hard-floor");
+    let (_directory, database_path) = test_database_path("hard-floor");
     let secret_root = database_path.with_extension("secrets");
     let account_id = account_id("hard-floor");
     let setup_runtime = tokio::runtime::Builder::new_current_thread()
@@ -355,7 +355,7 @@ fn loopback_claude_hard_weekly_floor_returns_reason_five() {
 
 #[test]
 fn loopback_exhaustion_preserves_provider_attempt_one_usage_limit_response() {
-    let database_path = test_database_path("attempt-one-limit");
+    let (_directory, database_path) = test_database_path("attempt-one-limit");
     let secret_root = database_path.with_extension("secrets");
     let account_id = account_id("attempt-one-limit");
     let credentials =

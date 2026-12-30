@@ -86,7 +86,10 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         )
         .await;
 
-    let host_root = tempfile::tempdir().expect("host root");
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("host root");
     let capture_path = host_root.path().join("acp-capture.jsonl");
     let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",

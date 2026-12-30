@@ -43,7 +43,7 @@ async fn refuses_corruption_and_exhaustion_without_resetting_the_counter() {
     for invalid in ["1.25", "2oops"] {
         sqlx::query("UPDATE daemon_peer_generation SET serving_generation = ?")
             .bind(invalid)
-            .execute(&mut store.0.connection)
+            .execute(store.0.connection_mut().await.unwrap())
             .await
             .unwrap();
         assert!(matches!(
@@ -54,7 +54,7 @@ async fn refuses_corruption_and_exhaustion_without_resetting_the_counter() {
     for value in [-1, 0, i64::MAX] {
         sqlx::query("UPDATE daemon_peer_generation SET serving_generation = ?")
             .bind(value)
-            .execute(&mut store.0.connection)
+            .execute(store.0.connection_mut().await.unwrap())
             .await
             .unwrap();
         let result = store.allocate_next_generation(&machine, 11).await;
@@ -69,7 +69,7 @@ async fn refuses_corruption_and_exhaustion_without_resetting_the_counter() {
         }
     }
     sqlx::query("UPDATE daemon_peer_generation SET id = 'broken', serving_generation = 2")
-        .execute(&mut store.0.connection)
+        .execute(store.0.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert!(matches!(

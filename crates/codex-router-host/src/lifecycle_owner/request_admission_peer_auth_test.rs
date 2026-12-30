@@ -112,7 +112,9 @@ async fn host_sock_answers_status_while_40_silent_foreign_connections_connect()
     use std::os::unix::fs::PermissionsExt as _;
     use tokio::io::AsyncBufReadExt as _;
 
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = root.path().join("host.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
@@ -315,7 +317,9 @@ async fn operator_connection_refuses_handed_on_connection_at_first_request()
     let Some(identity) = require_developer_id_identity()? else {
         return Ok(());
     };
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = root.path().join("host.sock");
     let helper_c = root.path().join("handoff_host_peer.c");

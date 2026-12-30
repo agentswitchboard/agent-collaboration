@@ -30,7 +30,10 @@ fn command(root: &Path) -> Command {
 
 #[tokio::test]
 async fn d136_lost_raise_reports_the_pinned_workspace() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let socket = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
     let child = command(root.path()).spawn().unwrap();
@@ -114,7 +117,10 @@ async fn d136_lost_raise_reports_the_pinned_workspace() {
 
 #[tokio::test]
 async fn d136_losing_the_read_only_selection_never_submits_a_raise() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let paths = HostCoordinationPaths::for_router_root(root.path());
     let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
     let child = command(root.path()).spawn().unwrap();

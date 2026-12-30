@@ -2,7 +2,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -438,6 +437,8 @@ pub(super) fn run_migration_child_to_checkpoint(
     database_path: &Path,
     commit_before_checkpoint: bool,
 ) {
+    static TEMPORARY_DATABASE_COUNTER: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
     let socket_sequence = TEMPORARY_DATABASE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let checkpoint_path = database_path.with_extension(format!("{socket_sequence}.checkpoint"));
     let release_path = database_path.with_extension(format!("{socket_sequence}.release"));
@@ -484,36 +485,22 @@ pub(super) fn run_migration_child_to_checkpoint(
     let _ = std::fs::remove_file(release_path);
 }
 
-static TEMPORARY_DATABASE_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 pub(super) struct TemporaryDatabase {
-    directory_path: PathBuf,
+    _directory: tempfile::TempDir,
     database_path: PathBuf,
 }
 
 impl TemporaryDatabase {
-    pub(super) fn new(label: &str) -> Self {
-        let sequence = TEMPORARY_DATABASE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let directory_path = std::env::temp_dir().join(format!(
-            "codex-router-state-account-migration-{label}-{}-{sequence}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&directory_path)
-            .expect("temporary database directory should be created");
-        let database_path = directory_path.join("state.sqlite");
+    pub(super) fn new(_label: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("state.sqlite");
         Self {
-            directory_path,
+            _directory: directory,
             database_path,
         }
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.database_path
-    }
-}
-
-impl Drop for TemporaryDatabase {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory_path);
     }
 }

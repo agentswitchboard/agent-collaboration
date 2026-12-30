@@ -99,7 +99,10 @@ fn text_prompt_content(text: &str) -> PromptContent {
 /// next explicitly requested turn, even when neither chunk carries messageId.
 #[tokio::test]
 async fn failed_prompt_partial_item_is_not_a_successor_turn_item() {
-    let root = tempfile::tempdir_in("/tmp").expect("private short-path fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private short-path fixture root");
     let control_path = root.path().join("control.sock");
     let receipt_path = root.path().join("wire-prompts.json");
     let control_listener = tokio::net::UnixListener::bind(&control_path).expect("control socket");

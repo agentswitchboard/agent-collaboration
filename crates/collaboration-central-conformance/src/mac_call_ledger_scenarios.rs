@@ -83,6 +83,13 @@ pub trait LedgerFixture: ApprovalLinkFixture {
     ) -> Result<usize> {
         Ok(0)
     }
+    fn wait_missed_offer_log_count(
+        &self,
+        _request_id: &workspace_ids::ApprovalRequestId,
+        _count: usize,
+    ) -> impl Future<Output = Result<()>> {
+        async { Ok(()) }
+    }
     fn mac_timer_waits(&self) -> impl Future<Output = Result<u64>>;
 }
 

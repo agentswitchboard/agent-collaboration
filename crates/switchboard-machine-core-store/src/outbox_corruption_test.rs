@@ -32,7 +32,7 @@ async fn plant_row(
     .bind(CREATED)
     .bind(deadline)
     .bind(MARK)
-    .execute(&mut database.connection)
+    .execute(database.connection_mut().await.unwrap())
     .await
     .unwrap();
 }
@@ -53,7 +53,7 @@ async fn rows(database: &mut MachineLocalStore) -> Vec<RawOutboxSnapshot> {
         "SELECT item_state, payload_json, outcome_json, expires_at_ms, request_id, updated_at
          FROM outbox_items ORDER BY request_id",
     )
-    .fetch_all(&mut database.connection)
+    .fetch_all(database.connection_mut().await.unwrap())
     .await
     .unwrap()
 }
@@ -518,7 +518,7 @@ async fn invalid_utf8_outbox_payload_is_a_row_fault_and_healthy_claims_progress(
         "UPDATE outbox_items SET payload_json = CAST(x'80FF' AS TEXT) WHERE request_id = ?",
     )
     .bind(bad.request.as_str())
-    .execute(&mut database.connection)
+    .execute(database.connection_mut().await.unwrap())
     .await
     .unwrap();
 
@@ -538,7 +538,7 @@ async fn invalid_utf8_outbox_payload_is_a_row_fault_and_healthy_claims_progress(
     let bytes: String =
         sqlx::query_scalar("SELECT hex(payload_json) FROM outbox_items WHERE request_id = ?")
             .bind(bad.request.as_str())
-            .fetch_one(&mut database.connection)
+            .fetch_one(database.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(bytes, "80FF");
@@ -564,7 +564,7 @@ async fn non_integer_creation_stamp_does_not_turn_into_a_valid_expiry() {
     // SQLite can read the text as zero. Give that coerced value an otherwise
     // self-consistent deadline to distinguish the physical validation.
     sqlx::query("UPDATE outbox_items SET created_at = 'invalid', expires_at_ms = 900000 WHERE request_id = ?")
-        .bind(bad.request.as_str()).execute(&mut database.connection).await.unwrap();
+        .bind(bad.request.as_str()).execute(database.connection_mut().await.unwrap()).await.unwrap();
 
     let batch = MacOutbox::new(&mut database)
         .claim_next_batch(MARK, 1, MARK, MARK, &BTreeSet::new())
@@ -584,7 +584,7 @@ async fn non_integer_creation_stamp_does_not_turn_into_a_valid_expiry() {
         "SELECT item_state, CAST(created_at AS TEXT) FROM outbox_items WHERE request_id = ?",
     )
     .bind(bad.request.as_str())
-    .fetch_one(&mut database.connection)
+    .fetch_one(database.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(retained, ("inOutbox".to_owned(), "invalid".to_owned()));
@@ -637,7 +637,7 @@ async fn claim_threshold_still_reports_a_damaged_row_before_selecting_healthy_wo
     let retained: (String, i64) =
         sqlx::query_as("SELECT item_state, expires_at_ms FROM outbox_items WHERE request_id = ?")
             .bind(damaged.request.as_str())
-            .fetch_one(&mut database.connection)
+            .fetch_one(database.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(retained, ("inOutbox".to_owned(), stored_deadline));

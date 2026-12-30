@@ -33,7 +33,9 @@ async fn receive_reply(
 )]
 async fn turn_commands_keep_steer_and_interrupt_arrival_order()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
@@ -174,7 +176,9 @@ async fn turn_commands_keep_steer_and_interrupt_arrival_order()
 )]
 async fn settings_update_settles_before_dependent_turn_on_the_same_socket()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("settings.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;

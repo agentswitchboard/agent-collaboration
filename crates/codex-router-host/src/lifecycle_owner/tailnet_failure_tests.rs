@@ -3,7 +3,10 @@ use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
 async fn tailscale_failure_settles_actual_owned_children_before_returning_host_error() {
-    let directory = tempfile::tempdir_in("/tmp").expect("short control socket");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("short control socket");
     let socket_path = directory.path().join("child.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("readiness listener");
     let child_script = concat!(

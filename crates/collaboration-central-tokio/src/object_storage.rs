@@ -595,3 +595,6 @@ impl ObjectStorage {
 
 #[path = "object_storage_stamp.rs"]
 mod object_storage_stamp;
+
+#[cfg(test)]
+mod full_disk_test;

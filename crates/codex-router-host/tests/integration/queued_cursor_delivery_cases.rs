@@ -1,7 +1,7 @@
 #[tokio::test]
 async fn cursor_auto_queues_a_prepared_push_with_exact_line_and_push_id() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp").expect("provider root");
     let event_socket = root.path().join("prompt-events.sock");
     let captured_prepared_prompt = root.path().join("prepared-prompt.json");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
@@ -178,7 +178,7 @@ async fn cursor_auto_queues_a_prepared_push_with_exact_line_and_push_id() {
 #[tokio::test]
 async fn router_queued_reconciliation_uses_only_the_operation_store() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp").expect("provider root");
     let target = target();
     let binding = provider_binding(&target);
     let store = Arc::new(tokio::sync::Mutex::new(

@@ -14,7 +14,7 @@ async fn opening_and_reopening_the_core_file_has_no_machine_identity_table() {
     let mut reopened = MachineLocalStore::open(&machine_local).await.unwrap();
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .fetch_all(&mut reopened.connection)
+            .fetch_all(reopened.connection_mut().await.unwrap())
             .await
             .unwrap();
     reopened.close().await.unwrap();
@@ -40,7 +40,7 @@ const IDENTITY_TIME: i64 = 1_795_000_000_123;
 async fn assert_current_migrations_without_secrets(store: &mut MachineLocalStore) {
     let (migration_count, last_migration): (i64, Option<i64>) =
         sqlx::query_as("SELECT count(*), max(version) FROM _sqlx_migrations")
-            .fetch_one(&mut store.connection)
+            .fetch_one(store.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(
@@ -50,7 +50,7 @@ async fn assert_current_migrations_without_secrets(store: &mut MachineLocalStore
     let caller_index: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_info('outbox_items_by_caller') ORDER BY seqno",
     )
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(
@@ -61,14 +61,14 @@ async fn assert_current_migrations_without_secrets(store: &mut MachineLocalStore
     let identity_table: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity'",
     )
-    .fetch_one(&mut store.connection)
+    .fetch_one(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(identity_table, 0);
     let expiry_column: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pragma_table_info('inbox_messages') WHERE name = 'expires_at'",
     )
-    .fetch_one(&mut store.connection)
+    .fetch_one(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(expiry_column, 1);
@@ -401,7 +401,7 @@ async fn legacy_scrub_fails_closed_when_wal_checkpoint_is_busy_and_retries_on_ne
     // and leaves zero legacy ciphertext bytes on disk.
     let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
     let cleared_marker: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut upgraded.connection)
+        .fetch_one(upgraded.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(cleared_marker, 0);
@@ -431,3 +431,22 @@ mod wake_not_known_migration_test;
 
 #[path = "inbox_sender_migration_test.rs"]
 mod sender_migration_test;
+
+impl MachineLocalStore {
+    pub(crate) async fn force_full_on(&mut self, action: &'static str) {
+        let db = self.connection_mut().await.unwrap();
+        self.page_limit = Some(
+            sqlite_storage_maintenance::full_disk_fixture::cap_write(db, action)
+                .await
+                .unwrap(),
+        );
+    }
+
+    pub(crate) async fn release_full_disk(&mut self) {
+        self.page_limit = None;
+        let db = self.connection_mut().await.unwrap();
+        sqlite_storage_maintenance::full_disk_fixture::lift_cap_and_check_rollback(db)
+            .await
+            .unwrap();
+    }
+}

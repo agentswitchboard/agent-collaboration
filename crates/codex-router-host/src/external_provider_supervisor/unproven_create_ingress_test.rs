@@ -32,7 +32,10 @@ use crate::{ExternalProviderRuntime, ExternalProviderSupervisor};
 
 async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_registrar: bool) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
-    let host_root = tempfile::tempdir().expect("host root");
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("host root");
     let capture_path = host_root.path().join("acp-capture.jsonl");
     let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000d001",
