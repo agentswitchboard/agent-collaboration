@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -759,6 +759,36 @@ test("release metadata uses dispatch automation for normal and hotfix checkouts"
     "arm64",
   ])
     assert.ok(validation.includes(token), token);
+});
+
+test("only an untagged dry run may adopt the Cargo version", (): void => {
+  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
+  assert.ok(releaseWorkflow.includes("RELEASE_INPUT_TAG: ${{ inputs.tag }}"));
+  assert.ok(validation.includes('tag="${RELEASE_INPUT_TAG}"'));
+  assert.ok(validation.includes('--tag "${tag}"'));
+  assert.ok(validation.includes("jq -er '.version'"));
+  const check = validation.split('\n          )"\n')[1]?.split("\n          {")[0];
+  assert.ok(check, "expected version comparison after Cargo metadata");
+  assert.ok(check.includes('release_version="${cargo_version}"'));
+  for (const [dryRun, tag, releaseVersion, status] of [
+    ["true", "", "", 0],
+    ["true", "v1.0.0", "1.0.0", 0],
+    ["true", "v1.0.1", "1.0.1", 1],
+    ["false", "", "", 1],
+  ] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-c", check], {
+      env: {
+        RELEASE_DRY_RUN: dryRun,
+        RELEASE_INPUT_TAG: tag,
+        RELEASE_KIND: "normal",
+        cargo_version: "1.0.0",
+        release_version: releaseVersion,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, status, result.stderr);
+    if (status === 1) assert.match(result.stderr, /version does not match/u);
+  }
 });
 
 test("only normal releases on main can save and prune Darwin release caches", (): void => {

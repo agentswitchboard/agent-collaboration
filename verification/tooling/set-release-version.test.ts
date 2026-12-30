@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -71,6 +80,48 @@ test("read-only audit of the actual checkout", (): void => {
   assert.match(result.stdout, /matches [1-9]\d* inheriting packages/u);
 });
 
+test("dry run transforms the real compact schema and leaves all release files unchanged", (): void => {
+  const files = ["Cargo.toml", "Cargo.lock", schema].map((path) =>
+    join(import.meta.dirname, "../..", path),
+  );
+  const before = files.map((path) => readFileSync(path));
+  const result = spawnSync(process.execPath, [script, "99.0.0", "--dry-run", "--skip-tag-check"], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Dry run: .* -> 99\.0\.0/u);
+  assert.deepEqual(
+    files.map((path) => readFileSync(path)),
+    before,
+  );
+});
+
+test("release replacements preserve permissions and leave hard-linked originals intact", (t): void => {
+  const { root, run } = fixture(t);
+  const files = ["Cargo.toml", "Cargo.lock", schema].map((path) => join(root, path));
+  for (const path of files) {
+    chmodSync(path, 0o640);
+    linkSync(path, path + ".original");
+  }
+  run(0, "1.1.0", "--skip-tag-check");
+  for (const path of files) assert.equal(statSync(path).mode & 0o777, 0o640);
+  assert.deepEqual(
+    files.map((path) => readFileSync(path + ".original", "utf8")),
+    [manifest, lock, snapshot],
+  );
+  run(0, "--check");
+});
+
+test("tagless checkout warns about remote monotonicity unless tag checks are skipped", (t): void => {
+  const { root, run } = fixture(t);
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
+  assert.match(
+    run(0, "1.1.0", "--dry-run"),
+    /Warning: no local v<major>\.<minor>\.<patch> tags found.*git fetch --tags origin/u,
+  );
+  assert.equal(run(0, "1.1.0", "--dry-run", "--skip-tag-check"), "");
+});
+
 test("dry run and audit leave all bytes alone, a bump changes only the three version surfaces", (t): void => {
   const { run, contents } = fixture(t);
   run(0, "--check");
@@ -112,7 +163,7 @@ test("higher hotfix tag wins over main, non-release tags are ignored", (t): void
   git("switch", "--quiet", "main");
   for (const next of ["1.0.9", "1.0.10"]) assert.match(run(1, next), /greater than tag v1\.0\.10/u);
   assert.deepEqual(contents(), [manifest, lock, snapshot]);
-  run(0, "1.0.11");
+  assert.equal(run(0, "1.0.11"), "");
   run(0, "--check");
 });
 

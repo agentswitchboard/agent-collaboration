@@ -1,10 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { randomUUIDv7 } from "node:crypto";
+import {
+  closeSync,
+  fchmodSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
-import { compareSemver, parseStrictSemver } from "./validate-release-ref.ts";
+import { compareSemver, highestReleaseTag, parseStrictSemver } from "./validate-release-ref.ts";
 import {
   classifyLockfileChange,
   classifyWorkspaceManifestChange,
@@ -72,14 +82,15 @@ function checkIncrease(root: string, current: string, next: string, skipTags: bo
     throw new Error(`Version must be strictly greater than ${current}`);
   if (skipTags) return;
   const tags = execFileSync("git", ["tag", "--list", "v*"], { cwd: root, encoding: "utf8" });
-  let highest = current;
-  for (const tag of tags.split("\n")) {
-    if (!/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(tag)) continue;
-    if (compareSemver(parseStrictSemver(tag.slice(1)), parseStrictSemver(highest)) > 0)
-      highest = tag.slice(1);
+  const highest = highestReleaseTag(tags);
+  if (!highest) {
+    console.warn(
+      "Warning: no local v<major>.<minor>.<patch> tags found; run 'git fetch --tags origin' to verify tag monotonicity against remote releases",
+    );
+    return;
   }
-  if (compareSemver(proposed, parseStrictSemver(highest)) <= 0)
-    throw new Error(`Version must be strictly greater than tag v${highest}`);
+  if (compareSemver(proposed, highest.version) <= 0)
+    throw new Error(`Version must be strictly greater than tag ${highest.tag}`);
 }
 
 function bumpManifest(before: string, current: string, next: string): string {
@@ -138,6 +149,29 @@ function bumpSnapshot(before: string, current: string, next: string): string {
   return after;
 }
 
+function replaceReleaseFiles(files: readonly { path: string; contents: string }[]): void {
+  const staged = new Map<string, string>();
+  try {
+    for (const { path, contents } of files) {
+      const temporary = join(dirname(path), `.${basename(path)}.${randomUUIDv7()}`);
+      const descriptor = openSync(temporary, "wx", 0o600);
+      staged.set(path, temporary);
+      try {
+        writeFileSync(descriptor, contents);
+        fchmodSync(descriptor, statSync(path).mode & 0o7777);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
+    for (const [path, temporary] of staged) {
+      renameSync(temporary, path);
+      staged.delete(path);
+    }
+  } finally {
+    for (const temporary of staged.values()) rmSync(temporary, { force: true });
+  }
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const { values, positionals } = parseArgs({
@@ -179,9 +213,11 @@ function main(): void {
   const nextLock = bumpLock(lock, names, current, next);
   const nextSnapshot = bumpSnapshot(snapshot, current, next);
   if (!values["dry-run"]) {
-    writeFileSync(manifestPath, nextManifest);
-    writeFileSync(lockPath, nextLock);
-    writeFileSync(schemaPath, nextSnapshot);
+    replaceReleaseFiles([
+      { path: manifestPath, contents: nextManifest },
+      { path: lockPath, contents: nextLock },
+      { path: schemaPath, contents: nextSnapshot },
+    ]);
   }
   console.log(
     `${values["dry-run"] ? "Dry run" : "Updated"}: ${current} -> ${next} (${names.size} inheriting packages)`,

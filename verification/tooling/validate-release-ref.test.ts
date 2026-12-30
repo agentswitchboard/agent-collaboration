@@ -16,6 +16,12 @@ const forbidden = [
   "migrations/a.sql",
   "db/legacy-migrations/x.sql",
   "src/object_migrations.rs",
+  "crates/collaboration-central-cloudflare/cloudflare.config.ts",
+  "crates/collaboration-central-cloudflare/cloudflare-link.config.ts",
+  "crates/fleet-storage-schema/src/workspace_migrations.rs",
+  "crates/codex-router-state/src/account_migrations.rs",
+  "crates/codex-router-state/src/sqlite/sync_migrations.rs",
+  "crates/collaboration-central-cloudflare/src/driver_scenarios/schema.sql",
   "wrangler.toml",
   "worker/wrangler.dev.json",
   "wrangler.jsonc",
@@ -56,6 +62,8 @@ test("Class-2 paths and release infrastructure are distinguished from similar na
     "migrations.rs",
     "not-migrations/a",
     "xobject_migrations.rs",
+    "cloudflare.ts",
+    "src/test_schema.sql",
     "wrangler.md",
     "verification/tooling2/x",
   ])
@@ -137,8 +145,46 @@ test("normal publication requires a real main tag, matching checkout and main di
   });
 });
 
-test("hotfix validates off-main source and base even in dry runs and via a standalone CLI", (t): void => {
+test("normal dry runs validate every explicit tag against HEAD and origin/main", (t): void => {
   const { options, baseCommit, commit } = history(t);
+  const dryRun = {
+    ...options,
+    releaseKind: "normal" as const,
+    dryRun: true,
+    baseTag: "",
+    tag: options.baseTag,
+  };
+  assert.deepEqual(verifyReleaseRef(dryRun), {
+    releaseKind: "normal",
+    version: "1.2.9",
+    sourceCommit: baseCommit,
+  });
+  const sourceCommit = commit(["fix"], options.tag);
+  for (const tag of ["", "  "]) {
+    assert.deepEqual(verifyReleaseRef({ ...dryRun, tag, githubRef: "refs/heads/patch" }), {
+      releaseKind: "normal",
+      version: "",
+      sourceCommit,
+    });
+  }
+  assert.throws(() => verifyReleaseRef({ ...dryRun, tag: options.tag }), /not on origin\/main/u);
+  assert.throws(() => verifyReleaseRef(dryRun), /HEAD/u);
+  for (const tag of ["patch", sourceCommit, "v01.2.9"])
+    assert.throws(() => verifyReleaseRef({ ...dryRun, tag }), /major\.minor\.patch|must be v/u);
+});
+
+test("hotfix must exceed every other strict release tag, including newer main releases", (t): void => {
+  const { options, git, commit, baseCommit } = history(t);
+  git("tag", "v1.2.11", baseCommit);
+  commit(["fix"], options.tag);
+  for (const dryRun of [true, false])
+    assert.throws(() => verifyReleaseRef({ ...options, dryRun }), /strictly newer than v1\.2\.11/u);
+});
+
+test("hotfix validates off-main source and base even in dry runs and via a standalone CLI", (t): void => {
+  const { options, baseCommit, commit, git } = history(t);
+  git("tag", "v2.0.0-rc");
+  git("tag", "v02.0.0");
   const sourceCommit = commit(["src/fix.rs"], options.tag);
   const expected = {
     releaseKind: "hotfix",
@@ -186,14 +232,18 @@ test("hotfix validates off-main source and base even in dry runs and via a stand
   }
 });
 
-test("hotfix refuses missing, non-increasing, unrelated and empty releases", (t): void => {
-  const { options, commit, git } = history(t);
+test("hotfix refuses missing, non-increasing and same-commit releases", (t): void => {
+  const { options, git } = history(t);
   for (const baseTag of ["", "1.2.9", "v1.02.9"])
     assert.throws(() => verifyReleaseRef({ ...options, baseTag, dryRun: true }), ReleaseRefError);
   for (const tag of ["v1.2.8", options.baseTag])
     assert.throws(() => verifyReleaseRef({ ...options, tag }), /strictly newer/u);
-  git("tag", "v1.2.11");
-  assert.throws(() => verifyReleaseRef({ ...options, tag: "v1.2.11" }), /strict descendant/u);
+  git("tag", options.tag);
+  assert.throws(() => verifyReleaseRef(options), /strict descendant/u);
+});
+
+test("a newer hotfix cannot reuse the base tree, an off-main base or an unrelated history", (t): void => {
+  const { options, commit, git } = history(t);
   commit([], options.tag);
   assert.throws(() => verifyReleaseRef(options), /Empty/u);
   assert.throws(
@@ -203,7 +253,8 @@ test("hotfix refuses missing, non-increasing, unrelated and empty releases", (t)
   git("switch", "--quiet", "--orphan", "unrelated");
   commit(["other"], "v1.3.0");
   assert.throws(() => verifyReleaseRef({ ...options, tag: "v1.3.0" }), /descend from/u);
-  assert.throws(() => verifyReleaseRef({ ...options, dryRun: true }), /HEAD/u);
+  git("switch", "--quiet", "patch");
+  assert.throws(() => verifyReleaseRef({ ...options, tag: "v1.3.0", dryRun: true }), /HEAD/u);
 });
 
 test("one diff reports every forbidden path and reason even during hotfix dry runs", (t): void => {

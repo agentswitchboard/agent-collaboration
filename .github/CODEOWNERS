@@ -12,6 +12,8 @@
 /verification/tooling/validate-release-ref.ts @ShravanSunder
 /verification/tooling/set-release-version.ts @ShravanSunder
 /verification/tooling/update-homebrew-formula.ts @ShravanSunder
+/verification/tooling/workspace-version-change.ts @ShravanSunder
+/verification/tooling/process-command.ts @ShravanSunder
 /scripts/tooling/ @ShravanSunder
 /RELEASE.md @ShravanSunder
 /REVIEW.md @ShravanSunder

@@ -13,8 +13,10 @@ export type GitRunner = (
 };
 
 type Semver = readonly [number, number, number];
+const strictSemver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+
 export function parseStrictSemver(version: string): Semver {
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.exec(version);
+  const match = strictSemver.exec(version);
   if (!match)
     throw new ReleaseRefError(`Expected strict major.minor.patch version, received ${version}`);
   const parts: Semver = [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -30,11 +32,32 @@ export function compareSemver(a: Semver, b: Semver): -1 | 0 | 1 {
   return 0;
 }
 
+interface ReleaseTag {
+  readonly tag: string;
+  readonly version: Semver;
+}
+
+export function highestReleaseTag(tags: string, exclude?: string): ReleaseTag | undefined {
+  let highest: ReleaseTag | undefined;
+  for (const tag of tags.split("\n")) {
+    if (tag === exclude || !tag.startsWith("v") || !strictSemver.test(tag.slice(1))) continue;
+    const version = parseStrictSemver(tag.slice(1));
+    if (!highest || compareSemver(version, highest.version) > 0) highest = { tag, version };
+  }
+  return highest;
+}
+
 export function isForbiddenHotfixPath(path: string): string | undefined {
   if (/(?:^|\/)(?:legacy-)?migrations\//u.test(path)) return "database migration";
-  if (/(?:^|\/)object_migrations\.rs$/u.test(path)) return "Durable Object class migration";
-  if (/(?:^|\/)wrangler[^/]*\.(?:toml|json|jsonc|ts|js|mjs)$/u.test(path))
-    return "Wrangler or binding configuration";
+  if (/(?:^|\/)(?:object|workspace|account|sync)_migrations\.rs$/u.test(path))
+    return "migration source";
+  if (/(?:^|\/)schema\.sql$/u.test(path)) return "database schema";
+  if (
+    /(?:^|\/)(?:wrangler[^/]*\.(?:toml|json|jsonc|ts|js|mjs)|cloudflare[^/]*\.config\.[^/]+)$/u.test(
+      path,
+    )
+  )
+    return "Wrangler or Cloudflare binding configuration";
   if (/^(?:\.github|verification\/(?:tooling|release)|scripts\/tooling)\//u.test(path))
     return "CI or release automation";
   return undefined;
@@ -104,12 +127,8 @@ export function verifyReleaseRef(
   }
 
   if (options.fetchOrigin) git("fetch", "--quiet", "--tags", "origin", "main");
-  if (releaseKind === "normal" && dryRun) {
-    return {
-      releaseKind,
-      version: tag.startsWith("v") ? tag.slice(1) : "",
-      sourceCommit: resolveCommit("HEAD"),
-    };
+  if (releaseKind === "normal" && dryRun && tag.trim() === "") {
+    return { releaseKind, version: "", sourceCommit: resolveCommit("HEAD") };
   }
   const candidate = tagVersion(tag, "tag");
   const version = tag.slice(1);
@@ -130,6 +149,9 @@ export function verifyReleaseRef(
   }
   if (compareSemver(candidate, tagVersion(baseTag, "base_tag")) <= 0)
     throw new ReleaseRefError(`${tag} must be strictly newer than ${baseTag}`);
+  const highest = highestReleaseTag(git("tag", "--list", "v*"), tag);
+  if (highest && compareSemver(candidate, highest.version) <= 0)
+    throw new ReleaseRefError(`${tag} must be strictly newer than ${highest.tag}`);
   const baseCommit = resolveCommit(`refs/tags/${baseTag}^{commit}`);
   requireAncestor(baseCommit, "origin/main", `${baseTag} (${baseCommit}) is not on origin/main`);
   const sourceCommit = checkedSource();

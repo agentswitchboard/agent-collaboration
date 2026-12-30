@@ -35,7 +35,8 @@ concurrency:
 
 env:
   RELEASE_DRY_RUN: ${{ inputs.dry_run }}
-  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_INPUT_TAG: ${{ inputs.tag }}
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   RELEASE_KIND: ${{ inputs.release_kind }}
   RELEASE_BASE_TAG: ${{ inputs.base_tag }}
   RUST_TOOLCHAIN: 1.98.1
@@ -94,12 +95,14 @@ jobs:
             exit 1
           fi
 
-          args=(--repo . --tag "${RELEASE_TAG}" --release-kind "${RELEASE_KIND}"
-                --base-tag "${RELEASE_BASE_TAG}" --github-ref "${GITHUB_REF}" --require-head-match)
+          args=(--repo . --release-kind "${RELEASE_KIND}" --base-tag "${RELEASE_BASE_TAG}"
+                --github-ref "${GITHUB_REF}" --require-head-match)
+          tag="${RELEASE_TAG}"
           if [[ "${RELEASE_DRY_RUN}" == "true" ]]; then
+            tag="${RELEASE_INPUT_TAG}"
             args+=(--dry-run)
           fi
-          metadata="$(node ../automation/verification/tooling/validate-release-ref.ts "${args[@]}")"
+          metadata="$(node ../automation/verification/tooling/validate-release-ref.ts "${args[@]}" --tag "${tag}")"
           source_commit="$(jq -er '.sourceCommit' <<< "$metadata")"
           release_version="$(jq -er '.version' <<< "$metadata")"
 
@@ -107,7 +110,7 @@ jobs:
             cargo metadata --locked --no-deps --format-version 1 |
               jq -r '.packages[] | select(.name == "codex-router-cli") | .version'
           )"
-          if [[ "${RELEASE_DRY_RUN}" == "true" && "${RELEASE_KIND}" == "normal" ]]; then
+          if [[ "${RELEASE_DRY_RUN}" == "true" && -z "${RELEASE_INPUT_TAG}" ]]; then
             release_version="${cargo_version}"
           fi
           if [[ "${cargo_version}" != "${release_version}" ]]; then
