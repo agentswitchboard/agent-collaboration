@@ -1,4 +1,4 @@
-//! Router-owned environment for Claude ACP launches.
+//! Router-owned environment for Claude SDK launches.
 
 use crate::ExternalProviderStartup;
 use codex_router_core::redaction::SecretString;
@@ -70,7 +70,7 @@ pub(crate) async fn configure_claude_provider_launches(
                     }
                     Err(error) => ExternalProviderStartup::unavailable(
                         ProviderKind::ClaudeCode,
-                        format!("local Router token required for Claude ACP launch: {error}"),
+                        format!("local Router token required for Claude SDK launch: {error}"),
                         "start Router with Claude routing enabled to provision its local token, then restart Host".to_owned(),
                     )
                     .map_err(io::Error::other),
@@ -109,8 +109,8 @@ mod tests {
     fn launch_startups() -> Vec<ExternalProviderStartup> {
         vec![
             ExternalProviderStartup::Launch(
-                ExternalProviderLaunchBinding::claude("claude-agent-acp".into(), Vec::new())
-                    .expect("Claude ACP launch binding"),
+                ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+                    .expect("Claude SDK launch binding"),
             ),
             ExternalProviderStartup::Launch(
                 ExternalProviderLaunchBinding::cursor("agent".into(), vec!["acp".to_owned()])
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_acp_receives_router_url_and_local_token_without_changing_other_launches() {
+    async fn claude_sdk_receives_router_url_and_local_token_without_changing_other_launches() {
         let secrets = tempdir().expect("secret root");
         let store = FileSecretStore::open(secrets.path()).expect("file secret store");
         let token_key = SecretKey::new(LOCAL_ROUTER_TOKEN_KEY).expect("local token key");
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_acp_is_unavailable_when_the_local_token_file_is_missing() {
+    async fn claude_sdk_is_unavailable_when_the_local_token_file_is_missing() {
         let secrets = tempdir().expect("secret root");
         let configured = configure_claude_provider_launches(
             launch_startups(),
@@ -197,7 +197,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_acp_is_unavailable_when_the_local_token_file_is_empty() {
+    async fn claude_sdk_is_unavailable_when_the_local_token_file_is_empty() {
         let secrets = tempdir().expect("secret root");
         let store = FileSecretStore::open(secrets.path()).expect("file secret store");
         let token_key = SecretKey::new(LOCAL_ROUTER_TOKEN_KEY).expect("local token key");

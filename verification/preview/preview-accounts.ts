@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { stringify } from "smol-toml";
 import { z } from "zod";
 import type { Target } from "../observations/features/target.ts";
@@ -122,7 +123,7 @@ interface ProviderSettings {
 export function routerSettings(
   enabled: boolean,
   folder?: string,
-  adapter?: string,
+  proxyNode?: string,
   antigravity = false,
 ): string {
   const program = (args: readonly string[]): ProviderSettings => ({
@@ -134,7 +135,14 @@ export function routerSettings(
   const providers = {
     version: 1,
     providers: {
-      claude: { ...program([]), enabled: enabled || !!adapter, executable: adapter ?? null },
+      claude: {
+        ...program([]),
+        enabled: enabled || !!proxyNode,
+        executable: proxyNode ?? null,
+        sdkPath: proxyNode
+          ? fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"))
+          : undefined,
+      },
       cursor: program(["acp", "--model", "grok-4.7-low"]),
       antigravity: { ...program(["acp"]), enabled: enabled || antigravity },
     },

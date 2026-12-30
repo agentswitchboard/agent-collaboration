@@ -20,7 +20,6 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
-mod claude_launch_log;
 mod claude_sdk_runtime;
 pub use claude_sdk_harness::{
     inspect_claude_sdk_installation, protocol::BridgeError as ClaudeSdkInspectionError,
@@ -116,11 +115,8 @@ mod prompt_session_loader;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
-/// The Claude ACP adapter release this Router qualifies, and a read-only look at
-/// the installed one, for `codex-router doctor`.
-pub use acp_provider_adapters::{
-    CLAUDE_ACP_PACKAGE_NAME, QUALIFIED_CLAUDE_ACP_VERSION, QUALIFIED_CLAUDE_SDK_VERSION,
-    inspect_claude_acp_package_version,
+pub use claude_sdk_harness::sdk_discovery::{
+    QUALIFIED as QUALIFIED_CLAUDE_SDK_VERSION, inspect_claude_sdk_for_doctor,
 };
 pub use external_provider_approval_context::ExternalProviderApprovalContext;
 pub use external_provider_runtime::{

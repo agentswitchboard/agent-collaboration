@@ -402,6 +402,25 @@ test("unsafe confirmation during plan restore closes the session", async (t) => 
   assert.equal((await rpc("session/close", { sessionId })).error?.code, "not_open");
 });
 
+test("a late background result cannot finish a new foreground prompt", async (t) => {
+  const { rpc, uid, until } = connect(t);
+  const sessionId = uid();
+  const input = (text: string): object => ({
+    sessionId,
+    messageUuid: uid(),
+    contentBlocks: [{ type: "text", text }],
+  });
+  assert.ok((await rpc("session/open", { kind: "create", sessionId, cwd: "/background" })).ok);
+  const held = await rpc("session/prompt", input("hold"));
+  assert.deepEqual((await until("result")).params?.origin, { kind: "task-notification" });
+  const steering = await rpc("session/steer", input("continue"));
+  assert.equal(steering.result?.outcome, "enqueued");
+  assert.deepEqual((await until("result")).params?.user_message_uuids, [
+    held.result?.messageUuid,
+    steering.result?.messageUuid,
+  ]);
+});
+
 test("steer waits for the foreground tool and the first result credits both inputs", async (t) => {
   const { rpc, uid, until } = connect(t);
   const sessionId = uid();

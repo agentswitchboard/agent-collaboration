@@ -352,18 +352,19 @@ pub(super) fn host_replacement_command(
         arguments.push(OsString::from("--require-debug-isolation"));
     }
     for binding in external_provider_launches {
-        if binding.provider() == collaboration_protocol::ProviderKind::ClaudeCode
-            && let Some((_, path)) = binding
+        let (executable_flag, argument_flag) = binding.command_flags();
+        let Some(argument_flag) = argument_flag else {
+            if let Some((_, path)) = binding
                 .launch
                 .environment
                 .iter()
                 .find(|(name, _)| name == super::provider_launch_configuration::SDK_PATH_ENV)
-        {
-            arguments.push(OsString::from("--claude-sdk-path"));
-            arguments.push(OsString::from(path));
+            {
+                arguments.push(OsString::from(executable_flag));
+                arguments.push(OsString::from(path));
+            }
             continue;
-        }
-        let (executable_flag, argument_flag) = binding.command_flags();
+        };
         arguments.push(OsString::from(executable_flag));
         arguments.push(binding.launch.executable.clone().into_os_string());
         for argument in &binding.launch.arguments {
@@ -583,6 +584,8 @@ mod tests {
             owner_human_id: None,
             external_provider_launches: &[
                 provider,
+                codex_router_host::ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+                    .unwrap(),
                 crate::host_command::provider_launch_configuration::claude_sdk_launch(
                     std::path::Path::new("/opt/sdk.mjs"),
                 )

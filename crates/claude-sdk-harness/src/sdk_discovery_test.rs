@@ -1,4 +1,6 @@
-use super::{Package, QUALIFIED, SDK, successful_output, validated_version};
+use super::{
+    Package, QUALIFIED, SDK, package_version, successful_output, supports_initialize_delivery,
+};
 #[test]
 fn sdk_floor_requires_initialize_delivery() {
     for (version, supported) in [
@@ -13,10 +15,14 @@ fn sdk_floor_requires_initialize_delivery() {
             name: SDK.into(),
             version: version.into(),
         };
-        assert_eq!(validated_version(&p).is_some(), supported, "{version}");
+        assert_eq!(
+            package_version(&p).is_some_and(|v| supports_initialize_delivery(&v)),
+            supported,
+            "{version}"
+        );
     }
     assert!(
-        validated_version(&Package {
+        package_version(&Package {
             name: "unrelated".into(),
             version: QUALIFIED.into()
         })

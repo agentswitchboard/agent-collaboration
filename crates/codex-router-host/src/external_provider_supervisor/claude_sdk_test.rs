@@ -52,7 +52,7 @@ impl ApprovalCustodyPort for ObserveAsks {
     }
 }
 
-fn sdk_package(root: &Path) -> ExternalProviderLaunchBinding {
+pub(super) fn sdk_package(root: &Path) -> ExternalProviderLaunchBinding {
     let module = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../providers/claude-sdk/fake-sdk.ts")
         .canonicalize()

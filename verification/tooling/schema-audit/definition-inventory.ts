@@ -39,7 +39,6 @@ import { rows as collaborationService } from "./definition-inventory/collaborati
 import { rows as fleetIdentityProtocol } from "./definition-inventory/fleet-identity-protocol.ts";
 import { rows as messageBoard2 } from "./definition-inventory/message-board-2.ts";
 import { rows as messageBoard } from "./definition-inventory/message-board.ts";
-import { rows as providersClaudeAcp } from "./definition-inventory/providers-claude-acp.ts";
 import { rows as sessionEventModel } from "./definition-inventory/session-event-model.ts";
 import { rows as tailnetVerificationHost } from "./definition-inventory/tailnet-verification-host.ts";
 
@@ -78,7 +77,6 @@ export const DEFINITION_INVENTORY: readonly InventoryRow[] = [
   ...fleetIdentityProtocol,
   ...messageBoard,
   ...messageBoard2,
-  ...providersClaudeAcp,
   ...sessionEventModel,
   ...tailnetVerificationHost,
 ];

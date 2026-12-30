@@ -209,8 +209,11 @@ export class LiveSession {
           this.active.delete(id);
           this.uncredited.delete(id);
         }
-        if (!ids.length) this.uncredited.clear();
-        if (!event.queued_turn_count) this.active.clear();
+        // A background result can arrive after a new foreground prompt was accepted.
+        if (ids.length || !event.origin || event.origin.kind === "human") {
+          if (!ids.length) this.uncredited.clear();
+          if (!event.queued_turn_count) this.active.clear();
+        }
         const models = Object.keys(event.modelUsage ?? {});
         if (!this.model && models.length === 1) this.model = models[0];
         return "result";

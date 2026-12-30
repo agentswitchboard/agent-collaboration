@@ -1,13 +1,13 @@
 use super::{
-    BridgeError, DispatchAuthorization, DispatchResult, EventRefusal, HeldSession, MacWaitCause,
-    Method, Notice, Owner, PromptCompletion, ProviderSettingsUpdate, SessionEvent,
-    SessionLifecycleFact, SessionLifecyclePort, SessionObservation, StopReason, StreamTurn,
-    TransportRun, Value, WireOutcome, WorkReply, dispatch, locked,
+    DispatchAuthorization, DispatchResult, EventRefusal, HeldSession, MacWaitCause, Method, Notice,
+    Owner, PromptCompletion, ProviderSettingsUpdate, SessionEvent, SessionLifecycleFact,
+    SessionLifecyclePort, SessionObservation, StopReason, StreamTurn, TransportRun, TurnId, Uuid,
+    Value, WireOutcome, WorkReply, dispatch, locked,
 };
 use crate::protocol::{Notification, Reply};
 use session_event_model::{
     OfferedCommand, ProviderOffers, ProviderSkill, ProviderSkillScope, SkillInvocationName,
-    SkillView,
+    SkillView, TurnOutcome,
 };
 use switchboard_harness_contracts::ObservedRunActivity;
 use switchboard_harness_shared_mechanics::CarrierReceiver;
@@ -80,7 +80,9 @@ fn complete(owner: &Owner, run: TransportRun, data: &Value) {
                             .get("messageUuid")
                             .is_some_and(|id| ids.contains(id))
                     })
-                    || data.get("user_message_uuid").is_none()
+                    || (data.get("origin").is_none_or(Value::is_null)
+                        || data.pointer("/origin/kind").and_then(Value::as_str) == Some("human"))
+                        && data.get("user_message_uuid").is_none()
                         && data.get("user_message_uuids").is_none())
         })
         .map(|(k, _)| k.clone())
@@ -138,6 +140,7 @@ async fn publish(
     n: Notification,
     session: &mut HeldSession,
     events: &SessionLifecyclePort,
+    own_turn: &mut Option<TurnId>,
 ) -> Result<(), EventRefusal> {
     let generation = run.generation;
     if n.method == Notice::StateChanged {
@@ -161,6 +164,7 @@ async fn publish(
                     &serde_json::json!({"is_error":true,"user_message_uuid":id}),
                 );
             }
+            finish_own_turn(own_turn, run, events).await?;
         }
         return events
             .send(SessionLifecycleFact::ObservedActivity {
@@ -185,6 +189,26 @@ async fn publish(
         r.settings.reconcile(&n).then(|| r.settings.catalogue())
     };
     let mut observations = session.projection.observe(&n);
+    // As on the ACP stream, only actual work starts an unsolicited turn.
+    // A foreground handover already ends it in the session owner.
+    if locked(&owner.state).ledger.current_turn(run).is_some() {
+        *own_turn = None;
+    } else if own_turn.is_none()
+        && matches!(n.method, Notice::Assistant | Notice::Partial)
+        && n.params
+            .get("parent_tool_use_id")
+            .is_none_or(Value::is_null)
+        && !observations.is_empty()
+    {
+        let turn = TurnId(Uuid::now_v7());
+        events
+            .send(SessionLifecycleFact::OwnTurnObserved {
+                run: generation,
+                turn,
+            })
+            .await?;
+        *own_turn = Some(turn);
+    }
     if let Some(catalog) = update {
         let settings = catalog.to_session_settings();
         let record = catalog.into_record();
@@ -219,7 +243,29 @@ async fn publish(
             .await?;
     }
     if n.method == Notice::Result {
-        complete(owner, run, &n.params)
+        if n.params.get("origin").is_some_and(Value::is_object) {
+            finish_own_turn(own_turn, run, events).await?;
+        }
+        complete(owner, run, &n.params);
+    }
+    Ok(())
+}
+async fn finish_own_turn(
+    own_turn: &mut Option<TurnId>,
+    run: TransportRun,
+    events: &SessionLifecyclePort,
+) -> Result<(), EventRefusal> {
+    if let Some(turn) = own_turn.take() {
+        events
+            .send(SessionLifecycleFact::ObservedTurnEnded {
+                run: run.generation,
+                turn,
+                outcome: TurnOutcome::Ended {
+                    stop_reason: StopReason::EndTurn,
+                    local_cause: None,
+                },
+            })
+            .await?;
     }
     Ok(())
 }
@@ -250,6 +296,7 @@ pub(super) async fn observe(
     {
         return;
     }
+    let mut own_turn = None;
     let unauthorized = loop {
         let note = tokio::select! {
             biased;
@@ -286,7 +333,10 @@ pub(super) async fn observe(
             }
             continue;
         }
-        if publish(owner, run, n, session, events).await.is_err() {
+        if publish(owner, run, n, session, events, &mut own_turn)
+            .await
+            .is_err()
+        {
             break false;
         }
     };
@@ -294,17 +344,7 @@ pub(super) async fn observe(
         let mut state = locked(&owner.state);
         state.ledger.retire_run(run);
         if let Some(route) = state.routes.get_mut(&run) {
-            while let Some(key) = route.pending.keys().next().cloned() {
-                dispatch::settle(
-                    route,
-                    key,
-                    Err(if unauthorized {
-                        BridgeError::Unauthorized
-                    } else {
-                        BridgeError::OutcomeUnknown
-                    }),
-                );
-            }
+            route.settle_pending(unauthorized);
         }
     }
     let _ = events

@@ -7,7 +7,7 @@ fn exclusive_provider_and_run_directory() {
     assert!(Arguments::try_parse_from([base.as_slice(), &cursor].concat()).is_ok());
     for extra in [
         ["--resume-run-directory", "/tmp/old"],
-        ["--claude-acp-executable", "/bin/sh"],
+        ["--claude-sdk-path", "/bin/sh"],
     ] {
         assert!(Arguments::try_parse_from([base.as_slice(), &cursor, &extra].concat()).is_err());
     }
@@ -65,7 +65,7 @@ fn protected_ports_and_production_root_are_refused() {
             "host",
             "--run-directory",
             "/tmp/route-a",
-            "--claude-acp-executable",
+            "--claude-sdk-path",
             "/bin/sh",
             "--router-binary",
             "/bin/sh",

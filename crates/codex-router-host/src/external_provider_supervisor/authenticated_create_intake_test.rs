@@ -118,9 +118,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         )],
         hub.clone(),
         hub_endpoint,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await

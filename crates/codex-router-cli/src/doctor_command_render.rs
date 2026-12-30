@@ -230,7 +230,7 @@ fn write_agent_skills(
     Ok(())
 }
 
-/// The adapter version lines under a provider's line, when doctor read one.
+/// SDK version and qualification under the Claude provider's executable.
 fn write_provider_version(
     stdout: &mut impl Write,
     provider: &ProviderBinaryReport,

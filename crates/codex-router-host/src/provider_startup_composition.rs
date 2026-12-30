@@ -175,41 +175,20 @@ pub(crate) async fn compose_provider_startup(
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
                 };
-                let native = binding.provider == ProviderKind::ClaudeCode
-                    && ClaudeSdkRuntime::selected(&launch);
-                let behavior: Option<Arc<dyn acp_client_runtime::ProviderBehavior>> = if native {
-                    None
-                } else {
-                    Some(match binding.provider {
-                        ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
+                let behavior: Option<Arc<dyn acp_client_runtime::ProviderBehavior>> =
+                    match binding.provider {
+                        ProviderKind::ClaudeCode => None,
+                        #[cfg(any(test, feature = "test-support"))]
+                        ProviderKind::Cursor if let Some(peer) = &binding.fixture_behavior => {
+                            Some(peer.0.clone())
+                        }
+                        ProviderKind::Cursor => {
+                            Some(Arc::new(acp_provider_adapters::CursorAcpBehavior))
+                        }
                         ProviderKind::Antigravity => {
-                            Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+                            Some(Arc::new(acp_provider_adapters::AntigravityAcpBehavior))
                         }
-                        ProviderKind::ClaudeCode => {
-                            let prepared =
-                                acp_provider_adapters::prepare_claude_launch(launch, |budget| {
-                                    clock.sleep_for(budget)
-                                })
-                                .await;
-                            crate::claude_launch_log::log_claude_launch_qualification(
-                                &prepared.qualification,
-                            );
-                            launch = prepared.launch;
-                            let mut behavior = acp_provider_adapters::ClaudeAcpBehavior::new(
-                                prepared.skill_source,
-                            );
-                            // An account's worker runs on settings of its own, not on the person's.
-                            if harness_accounts.is_none()
-                                && let Some(personal) = binding.personal_settings.clone()
-                            {
-                                behavior = behavior.beside(move || {
-                                    switchboard_harness_setup::plain_claude_servers(&personal)
-                                });
-                            }
-                            Arc::new(behavior)
-                        }
-                    })
-                };
+                    };
                 let hub_endpoint = message_board::SessionEndpointRef {
                     service_id: message_board::ServiceId::try_from(String::from(
                         service_id.clone(),
@@ -247,7 +226,6 @@ pub(crate) async fn compose_provider_startup(
                         launch,
                         servers: servers.clone(),
                         hub: event_hub.clone(),
-                        hub_endpoint: hub_endpoint.clone(),
                         clock: clock.clone(),
                         endpoint_id: String::from(binding.endpoint_id.clone()),
                     }

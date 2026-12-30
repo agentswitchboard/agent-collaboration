@@ -83,7 +83,7 @@ impl<C> ClaudeSdkProvider<C> {
         for key in &runs {
             state.ledger.retire_run(*key);
             if let Some(route) = state.routes.remove(key) {
-                route.stop.cancel()
+                route.retire();
             }
         }
         drop(state);
@@ -117,6 +117,23 @@ struct Route {
     stop: CancellationToken,
     scope: Option<(ExactTurn, Option<ApprovalScope>, Uuid)>,
     pending: BTreeMap<DispatchAuthorization, Work>,
+}
+impl Route {
+    fn settle_pending(&mut self, unauthorized: bool) {
+        while let Some(key) = self.pending.keys().next().cloned() {
+            let failure = if unauthorized {
+                BridgeError::Unauthorized
+            } else {
+                BridgeError::OutcomeUnknown
+            };
+            dispatch::settle(self, key, Err(failure));
+        }
+    }
+
+    fn retire(mut self) {
+        self.stop.cancel();
+        self.settle_pending(false);
+    }
 }
 struct Work {
     reply: ReservedWorkReply,
@@ -198,7 +215,7 @@ impl Owner {
         let mut state = locked(&self.state);
         state.ledger.retire_run(run);
         if let Some(route) = state.routes.remove(&run) {
-            route.stop.cancel();
+            route.retire();
         }
         drop(state);
         locked(&self.restorations).remove(&generation);

@@ -2,10 +2,9 @@
 //! from the endpoint's own launch under that profile's isolated configuration,
 //! and every create, pin and dispatch forwarded to the account runtime.
 use crate::{
-    ExternalProviderRuntime, HarnessAccountsRuntime,
-    built_in_provider_profile::built_in_provider_profile,
+    HarnessAccountsRuntime,
     claude_account_startup::ClaudeUsageFeed,
-    claude_sdk_runtime::{ClaudeSdkRuntime, StartedProvider},
+    claude_sdk_runtime::ClaudeSdkRuntime,
     external_provider_supervisor::{
         ClaudeManagedBoot, ClaudeWorkerStarter, ExternalProviderBinding,
     },
@@ -13,7 +12,7 @@ use crate::{
 use claude_account_adapter::{
     ClaudeLaunchSpec, ClaudeManagedAccounts, ClaudePoolError, ClaudePoolFuture,
 };
-use collaboration_protocol::{ProviderBindingIdentity, ProviderKind};
+use collaboration_protocol::ProviderBindingIdentity;
 use std::sync::Arc;
 use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
 use switchboard_account_controller::{PendingSessionReservation, ReservationGuard};
@@ -27,7 +26,6 @@ pub(crate) struct ClaudeWorkerTemplate {
     pub(crate) launch: crate::ExternalProviderLaunch,
     pub(crate) servers: Vec<acp_client_runtime::McpHttpServer>,
     pub(crate) hub: Arc<ProviderSessionEventHub>,
-    pub(crate) hub_endpoint: message_board::SessionEndpointRef,
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     pub(crate) endpoint_id: String,
 }
@@ -63,56 +61,23 @@ impl ClaudeManagedWorkers {
             self.fail_start(&spec);
             return Err(error.into());
         }
-        let clock = self.template.clock.clone();
-        let start = if ClaudeSdkRuntime::selected(&launch) {
-            ClaudeSdkRuntime::start(
-                launch,
-                self.template.servers.clone(),
-                Vec::new(),
-                clock.clone(),
-            )
-            .await
-            .map(StartedProvider::sdk)
-        } else {
-            let prepared = acp_provider_adapters::prepare_claude_launch(launch, |budget| {
-                clock.sleep_for(budget)
-            })
-            .await;
-            crate::claude_launch_log::log_claude_launch_qualification(&prepared.qualification);
-            ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-                prepared.launch,
-                built_in_provider_profile(ProviderKind::ClaudeCode).model_picker,
-                self.template.servers.clone(),
-                self.template.hub.clone(),
-                self.template.hub_endpoint.clone(),
-                Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                    prepared.skill_source,
-                )),
-                self.template.clock.clone(),
-            )
-            .await
-            .map(StartedProvider::acp)
-        };
-        let runtime = match start {
+        let runtime = match ClaudeSdkRuntime::start(
+            launch,
+            self.template.servers.clone(),
+            Vec::new(),
+            self.template.clock.clone(),
+        )
+        .await
+        {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.fail_start(&spec);
                 return Err(refused(error));
             }
         };
-        runtime
-            .set_endpoint_id(self.template.endpoint_id.clone())
-            .await;
         if let Err(error) = self.accounts.confirm_claude_startup_door_ready(&spec) {
             self.fail_start(&spec);
-            match &runtime {
-                StartedProvider::Acp(r) => {
-                    let _ = crate::HarnessConnection::shutdown(r.as_ref()).await;
-                }
-                StartedProvider::Sdk(r) => {
-                    let _ = crate::HarnessConnection::shutdown(r.as_ref()).await;
-                }
-            }
+            let _ = crate::HarnessConnection::shutdown(&runtime).await;
             return Err(error.into());
         }
         Ok((runtime.into_binding(identity), spec.epoch))

@@ -7,6 +7,7 @@ mod host_context;
 mod launch_options;
 #[path = "authenticated_provider_debug_host/local_central_stack.rs"]
 mod local_central_stack;
+mod provider_command;
 use clap::Parser;
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
@@ -45,17 +46,14 @@ fn launch_provider(
             None,
         ));
     };
-    let mut binding = ExternalProviderLaunchBinding::claude(
-        command.executable.clone(),
-        command.arguments.clone(),
-    )?;
+    let mut binding = command.claude_binding()?;
     let secrets = proxy.root.join("secrets");
     let token = FileSecretStore::open_read_only(secrets.clone())?
         .read_secret(&SecretKey::new("local_router_token")?)?;
     if token.expose_secret().is_empty() {
         return Err("missing proxy token".into());
     }
-    binding.launch.environment = vec![
+    binding.launch.environment.extend([
         (
             "CLAUDE_CODE_EXECUTABLE".into(),
             proxy.claude.to_str().ok_or("invalid Claude path")?.into(),
@@ -68,7 +66,7 @@ fn launch_provider(
             "ANTHROPIC_AUTH_TOKEN".into(),
             token.expose_secret().to_owned(),
         ),
-    ];
+    ]);
     drop(std::net::TcpListener::bind(("127.0.0.1", proxy.port))?);
     let child = Command::new(&proxy.binary)
         .args([

@@ -1,6 +1,6 @@
 use super::HostResult;
+pub(super) use crate::provider_command::ProviderCommand;
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Parser)]
@@ -15,16 +15,14 @@ pub(super) struct Arguments {
     resume_run_directory: Option<PathBuf>,
     #[arg(long)]
     admit_directory: Option<PathBuf>,
-    #[arg(long,requires_all=["port","claude_acp_executable"])]
+    #[arg(long,requires_all=["port","claude_sdk_path"])]
     router_binary: Option<PathBuf>,
     #[arg(long, requires = "router_binary")]
     port: Option<u16>,
-    #[arg(long, requires = "claude_acp_executable")]
+    #[arg(long, requires = "claude_sdk_path")]
     proxy_root: Option<PathBuf>,
     #[arg(long,requires_all=["router_binary","proxy_root"],conflicts_with="cursor_acp_executable",required_unless_present="cursor_acp_executable")]
-    claude_acp_executable: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
-    claude_acp_arguments: Vec<String>,
+    claude_sdk_path: Option<PathBuf>,
     #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
@@ -34,12 +32,6 @@ pub(super) struct Arguments {
 pub(super) enum LaunchMode {
     Fresh,
     Resume,
-}
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProviderCommand {
-    pub executable: PathBuf,
-    pub arguments: Vec<String>,
 }
 pub(super) struct ClaudeProxy {
     pub root: PathBuf,
@@ -109,8 +101,8 @@ impl Arguments {
             .admit_directory
             .map(|admit| validate_admit_directory(admit, &path, &run))
             .transpose()?;
-        let (provider, proxy) = match (self.claude_acp_executable, self.cursor_acp_executable) {
-            (Some(adapter), None) => {
+        let (provider, proxy) = match (self.claude_sdk_path, self.cursor_acp_executable) {
+            (Some(sdk_path), None) => {
                 let port = self.port.ok_or("missing port")?;
                 if matches!(port, 0 | 8787 | 8788 | 19741..=19743 | 43127) {
                     return Err("protected port".into());
@@ -129,10 +121,7 @@ impl Arguments {
                     }
                 }
                 (
-                    ProviderCommand {
-                        executable: executable(adapter)?,
-                        arguments: self.claude_acp_arguments,
-                    },
+                    ProviderCommand::claude_sdk(sdk_path)?,
                     Some(ClaudeProxy {
                         port,
                         root,

@@ -16,7 +16,7 @@ use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MessageUnitPort, PostText, RequestId,
 };
 use switchboard_session_events::{RecordingBudget, SESSION_LOG_FILE_NAME, SessionLogWriter};
-use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
 use tokio_util::sync::CancellationToken;
 
 use super::live_session::{prompt, submit_prompt};
@@ -71,7 +71,7 @@ async fn helper_turn_end_notifies_parent_once_without_waking_helper_while_ordina
     // notice, authenticated as the parent session, and verify it reads the helper's words.
     let (tool_name, observe_target) = parse_notice_observe_call(&parent_inbox[0]);
     assert_eq!(tool_name, "events_observe");
-    let parent_auth = parent_session_authorization(stack.live_agent_receipt());
+    let parent_auth = parent_session_authorization(stack.live_agent_receipt(), &parent);
     let observed =
         call_served_observe_as_parent(&stack, tool_name, observe_target, &parent_auth).await;
     let structured = &observed["result"]["structuredContent"];
@@ -189,10 +189,16 @@ async fn restart_closes_open_helper_turn_once_and_second_restart_sends_no_duplic
             &String::from(helper.endpoint.endpoint_id.clone()),
             &helper_id,
         );
+        // No turn was sent before shutdown. Its first event can also be the
+        // first time the SDK session appears in the durable log.
         writer
             .commit_events(
-                key,
-                None,
+                key.clone(),
+                Some(SessionLogSessionInput {
+                    session_key: key,
+                    agent_kind: Some(String::from(helper.endpoint.endpoint_id.clone())),
+                    agent_session_id: Some(helper_id),
+                }),
                 vec![writer.new_event(SessionLogEventPayload::TurnStarted {
                     turn_id: "turn-open-before-restart".parse().expect("turn id"),
                 })],
@@ -290,7 +296,7 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     // prompt returns no helper words (empty in-memory hub history), which is why the cut-off
     // notice does not name it.
     load_session(&stack, &parent, "019f0000-0000-7000-8000-00000000e304").await;
-    let parent_auth = parent_session_authorization(stack.live_agent_receipt());
+    let parent_auth = parent_session_authorization(stack.live_agent_receipt(), &parent);
     let helper_target = serde_json::to_value(&helper).expect("helper target JSON");
     let after_restart_observed =
         call_served_observe_as_parent(&stack, "events_observe", helper_target, &parent_auth).await;

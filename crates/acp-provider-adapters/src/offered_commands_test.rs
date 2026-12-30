@@ -1,4 +1,4 @@
-use crate::{AntigravityAcpBehavior, ClaudeAcpBehavior, ClaudeSkillSource, CursorAcpBehavior};
+use crate::{AntigravityAcpBehavior, CursorAcpBehavior};
 use acp_client_runtime::{ProviderBehavior, ProviderCommand, ProviderUpdate};
 use serde_json::json;
 use session_event_model::SkillView;
@@ -22,9 +22,8 @@ fn each_agent_separates_its_commands_and_preserves_the_input_hint() {
             },
         ],
     };
-    let claude = ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated);
-    for agent in [&claude as &dyn ProviderBehavior, &CursorAcpBehavior] {
-        let facts = agent.observe(update.clone()).unwrap();
+    {
+        let facts = CursorAcpBehavior.observe(update.clone()).unwrap();
         assert!(
             matches!(facts.skill_view, Some(SkillView::Available { skills, .. }) if skills.len()==1 && skills[0].invocation_name.as_str()=="review")
         );

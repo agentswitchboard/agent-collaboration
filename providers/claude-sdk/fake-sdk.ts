@@ -211,6 +211,8 @@ async function* run(
     yield { type: "stream_event", event: { delta: { type: "text_delta", text: "part" } } };
     if (text === "hold") {
       held = uuid;
+      if (o.cwd === "/background")
+        yield { type: "result", subtype: "success", origin: { kind: "task-notification" } };
       continue;
     }
     if (text === "unsafe-status") {

@@ -1,7 +1,6 @@
 //! A managed Claude placement can appear while an unbound close is at Central.
 use super::{Action, Ending, Scenario, daily_driver_fixture::frames, faults::Case, run};
 use crate::collaboration_runtime::application_composition::saved_session_control;
-use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
 use collaboration_contracts::{MachineIdentity, RouterIdentity};
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationLoadRequest, ConversationOperationSettlement,
@@ -11,8 +10,8 @@ use collaboration_protocol::{
 use collaboration_runtime::{EndpointDirectory, NativeControlBackend, UnmaterializedThreadHolder};
 use collaboration_service::collaboration_application::ConversationOperations;
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
-use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use serde_json::json;
+use std::sync::Arc;
 use switchboard_session_registration::SessionControlCaller;
 use switchboard_session_store_contracts::SessionDesiredState;
 
@@ -39,29 +38,6 @@ async fn a_reopen_saved_before_release_keeps_the_loaded_worker() {
         ClosePath::ReopenedBeforeRelease,
     )))
     .await;
-}
-
-impl ClosePath {
-    pub(super) fn script(
-        self,
-        start: AcpFixtureScript,
-        modes: Value,
-        path: &Path,
-    ) -> crate::ExternalProviderLaunch {
-        let parent = json!({"sessionId":"main-session"});
-        let loaded = start
-            .expect_recorded_request("load", "session/load", parent.clone(), path)
-            .respond("load", json!({"modes":modes}));
-        let end = if self == Self::ReopenedBeforeRelease {
-            loaded
-        } else {
-            loaded
-                .expect_recorded_request("close", "session/close", parent, path)
-                .respond("close", json!({}))
-        };
-        end.record_diagnostics(path.with_extension("error"))
-            .launch()
-    }
 }
 
 pub(super) fn conversations(
@@ -228,18 +204,17 @@ impl Case<'_> {
             assert_eq!(published, Some(session_event_model::SessionState::Closed));
         }
         let requests = frames(self.path);
-        assert_eq!(
+        assert!(
             requests
                 .iter()
-                .filter(|f| f["method"] == "session/load")
-                .count(),
+                .all(|f| f["params"]["sessionId"] == json!(self.parent.session_id))
+        );
+        assert_eq!(
+            requests.iter().filter(|f| f["method"] == "resume").count(),
             1
         );
         assert_eq!(
-            requests
-                .iter()
-                .filter(|f| f["method"] == "session/close")
-                .count(),
+            requests.iter().filter(|f| f["method"] == "close").count(),
             usize::from(!reopen)
         );
     }

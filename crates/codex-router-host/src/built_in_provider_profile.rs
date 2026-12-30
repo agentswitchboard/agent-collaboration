@@ -16,7 +16,7 @@ pub(crate) struct BuiltInProviderProfile {
     /// The executable a settings entry without one starts.
     pub default_executable: &'static str,
     /// The Host flags that override this agent's launch for one start.
-    pub command_flags: (&'static str, &'static str),
+    pub command_flags: (&'static str, Option<&'static str>),
     /// This agent's binding generation ordinal, unique among built-ins.
     pub generation_ordinal: u64,
     /// How the agent's model picker is negotiated at initialize.
@@ -37,11 +37,11 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             label: "Claude Code",
             fallback_runtime_name: "claude-code",
             default_executable: "node",
-            command_flags: ("--claude-acp-executable", "--claude-acp-arguments"),
+            command_flags: ("--claude-sdk-path", None),
             generation_ordinal: 1,
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule,
-            install_fix: "install Node 22 or later, global Claude Code and @anthropic-ai/claude-agent-sdk@0.3.341, or set --claude-sdk-path for the SDK. For an explicit ACP launch, check --claude-acp-executable",
+            install_fix: "install Node 22 or later, global Claude Code and @anthropic-ai/claude-agent-sdk@0.3.341, or set --claude-sdk-path for the SDK",
             // Claude's run-everything is its bypassPermissions mode, refused at create.
             full_access_flag: None,
         },
@@ -49,7 +49,7 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             label: "Cursor",
             fallback_runtime_name: "cursor",
             default_executable: "agent",
-            command_flags: ("--cursor-acp-executable", "--cursor-acp-arguments"),
+            command_flags: ("--cursor-acp-executable", Some("--cursor-acp-arguments")),
             generation_ordinal: 2,
             model_picker: acp_client_runtime::ProviderModelPicker::CursorParameterized,
             persistence_target: acp_client_runtime::ProviderPersistenceTarget::CursorAllowlist,
@@ -62,7 +62,7 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             default_executable: "agy",
             command_flags: (
                 "--antigravity-acp-executable",
-                "--antigravity-acp-arguments",
+                Some("--antigravity-acp-arguments"),
             ),
             generation_ordinal: 3,
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,

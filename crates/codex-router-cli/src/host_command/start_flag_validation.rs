@@ -11,8 +11,6 @@ const START_ONLY_HOST_FLAGS: &[&str] = &[
     "--tailscale-https-port",
     "--provider-operation-retention-days",
     "--claude-sdk-path",
-    "--claude-acp-executable",
-    "--claude-acp-arguments",
     "--cursor-acp-executable",
     "--cursor-acp-arguments",
     "--antigravity-acp-executable",
@@ -60,14 +58,6 @@ pub(super) fn reject_start_only_flags_for_action(
             parsed.provider_operation_retention_days.is_some(),
         ),
         ("--claude-sdk-path", parsed.claude_sdk_path.is_some()),
-        (
-            "--claude-acp-executable",
-            parsed.claude_acp_executable.is_some(),
-        ),
-        (
-            "--claude-acp-arguments",
-            !parsed.claude_acp_arguments.is_empty(),
-        ),
         (
             "--cursor-acp-executable",
             parsed.cursor_acp_executable.is_some(),

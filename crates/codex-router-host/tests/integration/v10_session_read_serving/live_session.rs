@@ -1,6 +1,6 @@
 //! Live sessions on a V10 stack (Lead decision G14 option A): created by the owner's operator
 //! start through the runtime's own supervisor and registered with Central in the session
-//! workspace, prompted, closed, explicitly reopened and loaded at `claude-local`.
+//! workspace, prompted, closed, explicitly reopened and loaded at the fixture endpoint.
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_contracts::ProviderConversationBackend as _;
@@ -38,7 +38,7 @@ async fn settled(
     settlement
 }
 
-/// Starts a session at `claude-local` as the owner's operator start in the session workspace;
+/// Starts a session at the fixture endpoint as the owner's operator start in the session workspace;
 /// answers its hub address.
 pub(super) async fn create_live_session(stack: &V10Stack, operation_id: &str) -> SessionRef {
     create_live_session_with_model(stack, operation_id, None).await
@@ -49,33 +49,14 @@ pub(super) async fn create_live_session_with_model(
     operation_id: &str,
     model: Option<String>,
 ) -> SessionRef {
-    create_on(
+    create_for_endpoint(
         &stack.supervisor(),
         &stack.session,
         stack.work_directory(),
         stack.owner(),
         operation_id,
         model,
-    )
-    .await
-}
-
-pub(super) async fn create_on(
-    supervisor: &codex_router_host::ExternalProviderSupervisor,
-    session: &SessionRef,
-    directory: &std::path::Path,
-    owner: collaboration_protocol::ProviderIdentity,
-    operation_id: &str,
-    model: Option<String>,
-) -> SessionRef {
-    create_for_endpoint(
-        supervisor,
-        session,
-        directory,
-        owner,
-        operation_id,
-        model,
-        "claude-local",
+        stack.live_endpoint(),
     )
     .await
 }

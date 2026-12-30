@@ -23,8 +23,8 @@ enum Door {
     Cli,
 }
 
-fn claude_steering() -> ExternalProviderLaunchBinding {
-    ExternalProviderLaunchBinding::claude(
+fn cursor_steering() -> ExternalProviderLaunchBinding {
+    crate::provider_fixture_launch::scripted_acp(
         node_test_fixture::node_executable().expect("Node"),
         vec![
             node_test_fixture::fixture_program("provider-steering-agent.ts")
@@ -33,7 +33,7 @@ fn claude_steering() -> ExternalProviderLaunchBinding {
             "injected".to_owned(),
         ],
     )
-    .expect("Claude binding")
+    .expect("Cursor binding")
 }
 
 /// What one door's message did to a session in `state`, on its own Host:
@@ -49,7 +49,7 @@ async fn outcome_through(door: Door, state: SessionStateAtSend) -> SendOutcome {
             cursor_reactive(&receipt, &["hold-first-prompt"]),
             "cursor-local",
         ),
-        SessionStateAtSend::BusySteering => (claude_steering(), "claude-local"),
+        SessionStateAtSend::BusySteering => (cursor_steering(), "cursor-local"),
     };
     let host = ComposedHost::start(binding, endpoint).await;
     let owner = ComposedHost::human("same-outcome-owner");
@@ -298,7 +298,7 @@ async fn named_steer_reports_no_active_turn_through_the_prompt_api() {
     let foreground_socket = receipts.path().join("foreground.sock");
     let foreground_listener =
         tokio::net::UnixListener::bind(&foreground_socket).expect("foreground witness socket");
-    let launch = ExternalProviderLaunchBinding::claude(
+    let launch = crate::provider_fixture_launch::scripted_acp(
         node_test_fixture::node_executable().expect("Node"),
         vec![
             node_test_fixture::fixture_program("provider-steering-route-agent.ts")
@@ -309,8 +309,8 @@ async fn named_steer_reports_no_active_turn_through_the_prompt_api() {
             wire.display().to_string(),
         ],
     )
-    .expect("Claude fixture binding");
-    let host = ComposedHost::start(launch, "claude-local").await;
+    .expect("Cursor binding");
+    let host = ComposedHost::start(launch, "cursor-local").await;
     let actor = ComposedHost::human("steer-owner");
     let target = host.create(&actor).await;
 

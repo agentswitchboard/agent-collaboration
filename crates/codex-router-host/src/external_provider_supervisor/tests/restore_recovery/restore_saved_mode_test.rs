@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
-use acp_client_runtime::ProviderBehavior;
-use acp_provider_adapters::{AntigravityAcpBehavior, ClaudeAcpBehavior, ClaudeSkillSource};
+use acp_client_runtime::{ProviderBehavior, test_behavior::ClaudeLikeAutoBehavior};
+use acp_provider_adapters::AntigravityAcpBehavior;
 use provider_session_machines::{
     ProviderSettingKind,
     session_owner::{ObservationCause, PermissionModeReason},
@@ -25,7 +25,7 @@ fn agents_with_fallback() -> [AgentWithFallback; 2] {
             fallback: "default",
         },
         AgentWithFallback {
-            behavior: Arc::new(ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated)),
+            behavior: Arc::new(ClaudeLikeAutoBehavior),
             fallback: "acceptEdits",
         },
     ]

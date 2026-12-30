@@ -27,7 +27,9 @@ pub(crate) mod operator_client;
 mod port_configuration_tests;
 mod process_exit_observer;
 mod provider_launch_configuration;
-pub(crate) use provider_launch_configuration::configured_executable;
+pub(crate) use provider_launch_configuration::{
+    RETIRED_CLAUDE_FIX, configured_executable, retired_claude_launch,
+};
 pub(crate) mod replacement_outcome;
 mod start_flag_validation;
 #[cfg(test)]
@@ -125,8 +127,6 @@ pub(crate) struct HostCommand {
     harness_accounts_v2: bool,
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
     claude_sdk_path: Option<PathBuf>,
-    claude_acp_executable: Option<PathBuf>,
-    claude_acp_arguments: Vec<String>,
     cursor_acp_executable: Option<PathBuf>,
     cursor_acp_arguments: Vec<String>,
     antigravity_acp_executable: Option<PathBuf>,
@@ -140,6 +140,9 @@ impl HostCommand {
         argv.extend(arguments);
         let parsed = ClapHostCommand::try_parse_from(&argv)
             .map_err(start_flag_validation::format_host_parse_error)?;
+        if !parsed.claude_acp_executable.is_empty() || !parsed.claude_acp_arguments.is_empty() {
+            return Err("--claude-acp-executable and --claude-acp-arguments have been retired; Claude now runs through the native Claude Agent SDK. Use --claude-sdk-path or providers.claude.sdkPath in settings.jsonc.".to_owned());
+        }
         if let Some(action) = parsed.action {
             start_flag_validation::reject_start_only_flags_for_action(action, &parsed)?;
         }
@@ -159,8 +162,6 @@ impl HostCommand {
             harness_accounts_v2: parsed.harness_accounts_v2,
             provider_operation_retention_days: parsed.provider_operation_retention_days,
             claude_sdk_path: parsed.claude_sdk_path,
-            claude_acp_executable: parsed.claude_acp_executable,
-            claude_acp_arguments: parsed.claude_acp_arguments,
             cursor_acp_executable: parsed.cursor_acp_executable,
             cursor_acp_arguments: parsed.cursor_acp_arguments,
             antigravity_acp_executable: parsed.antigravity_acp_executable,
@@ -227,12 +228,12 @@ struct ClapHostCommand {
     #[arg(long)]
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
     /// Installed Claude Agent SDK package directory or sdk.mjs.
-    #[arg(long, conflicts_with = "claude_acp_executable")]
-    claude_sdk_path: Option<PathBuf>,
     #[arg(long)]
-    claude_acp_executable: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
-    claude_acp_arguments: Vec<String>,
+    claude_sdk_path: Option<PathBuf>,
+    #[arg(long, global = true, hide = true, num_args = 0..=1, default_missing_value = "retired")]
+    claude_acp_executable: Vec<OsString>,
+    #[arg(long, global = true, hide = true, num_args = 0..=1, default_missing_value = "retired", allow_hyphen_values = true)]
+    claude_acp_arguments: Vec<OsString>,
     #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
@@ -426,15 +427,6 @@ fn external_provider_launches(
     let mut launches = Vec::new();
     if let Some(path) = command.claude_sdk_path.as_deref() {
         launches.push(provider_launch_configuration::claude_sdk_launch(path)?);
-    }
-    if let Some(executable) = command.claude_acp_executable.clone() {
-        launches.push(
-            codex_router_host::ExternalProviderLaunchBinding::claude(
-                executable,
-                command.claude_acp_arguments.clone(),
-            )
-            .map_err(|error| HostCommandError::RouterRoot(error.to_owned()))?,
-        );
     }
     if let Some(executable) = command.cursor_acp_executable.clone() {
         launches.push(

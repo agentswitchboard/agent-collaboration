@@ -9,8 +9,9 @@ use crate::{
 };
 use acp_client_runtime::{LaunchEnvPolicy, McpHttpServer};
 use claude_sdk_harness::{
-    ClaudeSdkProvider, inspect_claude_sdk_installation,
+    ClaudeSdkProvider,
     provider_binding::ProviderConfig,
+    sdk_discovery::inspect_claude_sdk_launch,
     session_controls::{Controls, PromptPreparationError, SideQuestion, prepare_prompt},
     settings_catalog::capabilities,
 };
@@ -60,17 +61,6 @@ pub(crate) struct ClaudeSdkRuntime {
     provider: OnceLock<Arc<ClaudeSdkProvider<ExternalProviderApprovalContext>>>,
 }
 impl ClaudeSdkRuntime {
-    pub(crate) fn selected(launch: &ExternalProviderLaunch) -> bool {
-        launch.arguments.is_empty()
-            && (launch
-                .executable
-                .file_name()
-                .is_some_and(|name| name == "node" || name == "node.exe")
-                || launch
-                    .environment
-                    .iter()
-                    .any(|(name, _)| name == "SWITCHBOARD_CLAUDE_SDK_PATH"))
-    }
     pub(crate) async fn start(
         launch: ExternalProviderLaunch,
         servers: Vec<McpHttpServer>,
@@ -86,9 +76,16 @@ impl ClaudeSdkRuntime {
                 .map(|(_, value)| value)
         };
         let explicit = configured("SWITCHBOARD_CLAUDE_SDK_PATH").map(PathBuf::from);
+        let clear_environment = launch.env_policy == LaunchEnvPolicy::ClearAndAllowlist;
         let path = configured("PATH")
             .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os("PATH"));
+            .or_else(|| {
+                if clear_environment {
+                    None
+                } else {
+                    std::env::var_os("PATH")
+                }
+            });
         let node = crate::provider_executable::resolve_account_executable(
             &launch.executable,
             path.as_deref(),
@@ -97,15 +94,15 @@ impl ClaudeSdkRuntime {
         .ok_or_else(|| {
             ExternalProviderRuntimeError::Launch("Node 22 or newer is required".into())
         })?;
-        let mut installed = inspect_claude_sdk_installation(node, explicit, clock.clone())
-            .await
-            .map_err(|e| ExternalProviderRuntimeError::Launch(e.to_string()))?;
-        if let Some(warning) = installed.warning {
-            tracing::warn!("{warning}");
-        }
-        installed.launch.clear_environment =
-            launch.env_policy == LaunchEnvPolicy::ClearAndAllowlist;
-        installed.launch.environment = launch.environment.into_iter().collect();
+        let installed = inspect_claude_sdk_launch(
+            node,
+            explicit,
+            clock.clone(),
+            clear_environment,
+            launch.environment.into_iter().collect(),
+        )
+        .await
+        .map_err(|e| ExternalProviderRuntimeError::Launch(e.to_string()))?;
         let admission = ExternalProviderAdmission {
             runtime_name: Some("Claude Agent SDK".into()),
             runtime_version: Some(installed.version.to_string()),

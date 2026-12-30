@@ -287,6 +287,26 @@ async fn restored_settings_are_confirmed_only_after_ingress_accepts_the_entire_r
 }
 
 #[tokio::test]
+async fn retiring_a_session_settles_the_in_flight_prompt_without_claiming_no_effect() {
+    let mut fixture = Fixture::new();
+    fixture.activate().await;
+    let (reply, _lease) = fixture.prompt("hold");
+    loop {
+        if let SessionLifecycleFact::StreamFlush { .. } = fixture.facts.recv().await.unwrap() {
+            break;
+        }
+    }
+
+    fixture.stop().await;
+
+    let WorkReply::Dispatch(DispatchResult::PromptFailed { failure, .. }) = reply.await.unwrap()
+    else {
+        panic!("retired prompt lost its settlement")
+    };
+    assert!(!failure.definitely_no_effect());
+}
+
+#[tokio::test]
 async fn sdk_idle_releases_running_activity_and_keeps_orphaned_delivery_unknown() {
     let mut fixture = Fixture::new();
     fixture.activate().await;

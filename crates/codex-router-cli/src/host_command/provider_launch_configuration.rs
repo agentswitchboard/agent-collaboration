@@ -155,21 +155,21 @@ pub(super) fn claude_sdk_launch(
     Ok(binding)
 }
 
-/// Doctor and foreground startup resolve the same executable. Existing ACP
-/// arguments belong to the adapter and must never become Node options.
+pub(crate) const RETIRED_CLAUDE_FIX: &str = "claude-agent-acp is retired; remove executable/arguments from providers.claude in settings.jsonc (or set sdkPath) and restart the Host";
+
+pub(crate) fn retired_claude_launch(entry: &ProviderConfigurationEntry) -> bool {
+    entry.sdk_path.is_none() && (entry.executable.is_some() || !entry.arguments.is_empty())
+}
+
+/// Doctor and foreground startup always use Node for Claude.
 pub(crate) fn configured_executable(
     provider: ProviderKind,
     entry: Option<&ProviderConfigurationEntry>,
 ) -> PathBuf {
-    if let Some(entry) = entry
-        && !(provider == ProviderKind::ClaudeCode && entry.sdk_path.is_some())
+    if provider != ProviderKind::ClaudeCode
+        && let Some(executable) = entry.and_then(|entry| entry.executable.as_ref())
     {
-        if let Some(executable) = &entry.executable {
-            return executable.clone();
-        }
-        if provider == ProviderKind::ClaudeCode && !entry.arguments.is_empty() {
-            return PathBuf::from("claude-agent-acp");
-        }
+        return executable.clone();
     }
     PathBuf::from(ExternalProviderLaunchBinding::default_executable(provider))
 }
@@ -196,13 +196,20 @@ fn configured_provider(
                 .to_owned(),
         );
     }
-    if provider == ProviderKind::ClaudeCode
-        && let Some(path) = entry.sdk_path.as_deref()
-    {
-        return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
-            claude_sdk_launch(path)?,
-            entry,
-        )));
+    if provider == ProviderKind::ClaudeCode {
+        if retired_claude_launch(entry) {
+            return unavailable(
+                provider,
+                "Claude ACP launch settings have been retired".to_owned(),
+                RETIRED_CLAUDE_FIX.to_owned(),
+            );
+        }
+        if let Some(path) = entry.sdk_path.as_deref() {
+            return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
+                claude_sdk_launch(path)?,
+                entry,
+            )));
+        }
     }
     let executable = configured_executable(provider, Some(entry));
     let binding = match ExternalProviderLaunchBinding::built_in(
