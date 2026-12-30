@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 const CALL_BUDGET: Duration = Duration::from_secs(15);
+// One event buys the initial attempt and these two retries (D203).
+const EVENT_RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
 const LIVE_REGISTRATION_RETRY: Duration = Duration::from_millis(100);
 
 mod workspace_operator;

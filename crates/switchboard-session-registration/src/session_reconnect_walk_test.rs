@@ -307,3 +307,93 @@ async fn closed_walk_once_per_link_even_on_same_enrollment() {
     stopped.cancel();
     tasks.wait().await;
 }
+
+#[tokio::test]
+async fn failed_control_walk_retries_on_the_same_link_and_parks_after_three_attempts() {
+    check_recovery_retries(1, false).await;
+    check_recovery_retries(3, false).await;
+}
+
+#[tokio::test]
+async fn startup_validation_retries_after_key_unlock_on_the_same_link() {
+    check_recovery_retries(0, true).await;
+}
+
+async fn check_recovery_retries(failures: usize, locked: bool) {
+    use router_clock::ClockNow as _;
+    use std::{sync::atomic::Ordering, time::Duration};
+    use switchboard_message_system::{
+        MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
+    };
+    use tokio_util::{sync::CancellationToken, task::TaskTracker};
+    let fixture = RegistrationFixture::new().await;
+    let registrar = if locked {
+        seed_parent(&fixture).await
+    } else {
+        fixture.open_registrar().await
+    };
+    fixture.key.0.store(locked, Ordering::SeqCst);
+    let (_status, receiver) = tokio::sync::watch::channel(MessageSystemObservation {
+        status: MessageSystemStatus::Connected,
+        reason: MessageSystemReason::NoReason,
+    });
+    let stopped = CancellationToken::new();
+    let tasks = TaskTracker::new();
+    registrar
+        .start_reconciliation(
+            receiver,
+            stopped.clone(),
+            &tasks,
+            |error| panic!("{error:?}"),
+            |_| async { panic!("unexpected close") },
+        )
+        .await
+        .unwrap();
+    tasks.close();
+    let mut walks = 0;
+    let expected = if failures == 3 { 3 } else { 2 };
+    for step in 0..expected {
+        if step > 0 {
+            let delay = Duration::from_secs(if step == 1 { 5 } else { 30 });
+            let at = fixture.clock.monotonic_now().after(delay);
+            assert!(fixture.clock.has_not_due_check_now(at));
+            fixture.clock.advance(delay).unwrap();
+        }
+        fixture
+            .drive(fixture.wait_for_walk(&registrar), |call| match call {
+                CentralCall::ListClosedMachineSessions(_) => {
+                    walks += 1;
+                    // An empty page cannot validly name a continuation.
+                    let invalid = (walks <= failures).then(|| ClosedSessionsCursor {
+                        closed_at: CLOSED.to_owned().try_into().unwrap(),
+                        central_session_id: CHILD_ID.parse().unwrap(),
+                    });
+                    closed_page(call, vec![], invalid)
+                }
+                CentralCall::EndedSessionsSince(request) if locked => {
+                    CentralCallReply::EndedSessionsSince(Envelope {
+                        target: request.target.clone(),
+                        body: EndedSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    })
+                }
+                _ => no_central_call(call),
+            })
+            .await;
+        assert_eq!(walks, step + 1);
+        if locked {
+            assert_eq!(registrar.read_custody.allows(&parent()), step == 1);
+            fixture.key.0.store(false, Ordering::SeqCst);
+        }
+    }
+    assert!(fixture.clock.active_waits().is_empty());
+    fixture.clock.advance(Duration::from_secs(600)).unwrap();
+    fixture
+        .drive(tokio::task::yield_now(), no_central_call)
+        .await;
+    assert!(fixture.expire_unanswered_call().is_none());
+    stopped.cancel();
+    tasks.wait().await;
+}

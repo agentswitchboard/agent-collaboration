@@ -10,8 +10,8 @@ use std::{sync::Weak, time::Duration};
 
 use collaboration_protocol::SessionRef;
 use collaboration_runtime::provider_cache_warm::{
-    ResolvedSessionWarmPolicy, WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture,
-    WarmPolicyResolver, WarmSessionScope,
+    ResolvedSessionWarmPolicy, TerminalWarmPolicyLookup, WarmHarness, WarmPolicyLookup,
+    WarmPolicyResolveFuture, WarmPolicyResolver, WarmSessionScope,
 };
 use provider_session_machines::{
     cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
@@ -42,29 +42,48 @@ impl CentralKeepWarmPolicyResolver {
         Self { client, store }
     }
 
+    pub(super) fn terminal_changes(
+        &self,
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Option<collaboration_runtime::provider_cache_warm::WarmChangeScope>,
+    > {
+        use futures_util::StreamExt as _;
+        Box::pin(self.client.terminal_changes().map(|()| None))
+    }
+
     pub(super) async fn terminal_policy(
         &self,
         lookup: &dyn switchboard_message_system::keep_warm_tool_port::LocalToCentralSessionLookup,
         session: &str,
-    ) -> Option<PolicyWarmCadence> {
-        let link = self.client.registered_link()?;
+    ) -> TerminalWarmPolicyLookup {
+        let Some(link) = self.client.registered_link() else {
+            return TerminalWarmPolicyLookup::Unavailable;
+        };
+        let Ok(session_id) = session.to_owned().try_into() else {
+            return TerminalWarmPolicyLookup::Unavailable;
+        };
         let address = workspace_ids::SessionRef {
             machine_id: link.enrollment().machine_id.clone(),
-            session_id: session.to_owned().try_into().ok()?,
+            session_id,
         };
-        let id = lookup.central_id(&address, &link).await.ok()??;
-        let effective = self
+        let Ok(Some(id)) = lookup.central_id(&address, &link).await else {
+            return TerminalWarmPolicyLookup::Unavailable;
+        };
+        let Ok(effective) = self
             .client
             .resolve_for_session_on(&link, id.clone(), None, CENTRAL_KEEP_WARM_RESOLVE_BUDGET)
             .await
-            .ok()?;
+        else {
+            return TerminalWarmPolicyLookup::Unavailable;
+        };
         if effective.subject.harness != HarnessKind::Claude
             || effective.subject.session_id != id
             || self.client.registered_link().as_ref() != Some(&link)
         {
-            return None;
+            return TerminalWarmPolicyLookup::Unavailable;
         }
-        cadence_from_wire(effective.policy)
+        TerminalWarmPolicyLookup::Resolved(cadence_from_wire(effective.policy))
     }
 
     /// Reads non-secret registration scope metadata verified against the persisted active local

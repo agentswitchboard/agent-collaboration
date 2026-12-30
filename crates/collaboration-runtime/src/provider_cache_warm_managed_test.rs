@@ -291,7 +291,7 @@ async fn disable_acknowledged_before_first_session_turn_suppresses_compiled_fall
 }
 
 #[tokio::test]
-async fn scoped_disable_preserves_offline_compiled_fallback_for_unrelated_future_sessions() {
+async fn scoped_refresh_only_warms_confirmed_sessions_after_an_outage() {
     let resolver = ScriptedPolicyResolver::new(None);
     resolver.register_scope("local-a", scope("central-a", "mac-1"));
     resolver.register_scope("local-b", scope("central-b", "mac-1"));
@@ -308,7 +308,7 @@ async fn scoped_disable_preserves_offline_compiled_fallback_for_unrelated_future
     let mut harness = managed_harness(
         WarmHarness::Claude,
         Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-        resolver,
+        resolver.clone(),
     );
 
     // `local-c` is ALREADY in its first turn (scope not yet cached) when `central-a` changes.
@@ -327,42 +327,38 @@ async fn scoped_disable_preserves_offline_compiled_fallback_for_unrelated_future
     harness.end_turn("local-c", "turn-c");
     harness.settle().await;
 
-    // Advance 55m: `local-b` and `local-c` MUST still warm on compiled 55m fallback,
-    // while `local-a` (which matched `Session("central-a")`) MUST stay suppressed!
-    for _ in 0..11 {
-        harness.advance(Duration::from_secs(5 * 60)).await;
+    // Advance 55m: no unconfirmed session may send a prompt.
+    for seconds in [5, 30, 3300] {
+        harness.advance(Duration::from_secs(seconds)).await;
     }
-    let mut warmed = Vec::new();
-    while let Some((target, _)) = harness.next_sent() {
-        warmed.push(String::from(target.session_id));
-    }
-    warmed.sort();
-    assert_eq!(
-        warmed,
-        vec!["local-b".to_owned(), "local-c".to_owned()],
-        "session-scoped notice must suppress only matching session while preserving fallback for unrelated sessions"
-    );
+    assert_eq!(harness.attempts(), 0);
+    assert_eq!(resolver.calls().len(), 9);
+    resolver.set(Some(Some(cadence(4, 2))));
+    harness.warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 10);
+    harness.advance(Duration::from_secs(240)).await;
+    let (target, _) = harness.next_sent().unwrap();
+    assert_eq!(String::from(target.session_id), "local-a");
+    assert!(harness.next_sent().is_none());
 
-    // Now test Workspace-scoped notice: suppresses workspace w001 (`local-b`) for future runs,
-    // while preserving compiled fallback for a brand-new session in workspace w002 (`local-ws-other`).
+    harness.real_turn("local-ws-other", "other");
+    harness.settle().await;
+    let before = resolver.calls().len();
     harness.warm.notify_policy_changed(&WarmChangeNotice {
         scope: WarmChangeScope::Workspace("019f0000-0000-7000-8000-00000000w001".to_owned()),
         harness: WarmHarness::Claude,
     });
-    harness.real_turn("local-ws-other", "turn-w2");
     harness.settle().await;
-    for _ in 0..11 {
-        harness.advance(Duration::from_secs(5 * 60)).await;
-    }
-    let mut second_wave = Vec::new();
-    while let Some((target, _)) = harness.next_sent() {
-        second_wave.push(String::from(target.session_id));
-    }
-    assert_eq!(
-        second_wave,
-        vec!["local-ws-other".to_owned()],
-        "workspace-scoped notice must suppress only matching workspace while preserving other workspaces"
-    );
+    let mut refreshed: Vec<_> = resolver.calls()[before..]
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    refreshed.sort();
+    assert_eq!(refreshed, ["local-a", "local-b", "local-c"]);
     harness.warm.shutdown().await;
 }
 
@@ -536,19 +532,21 @@ async fn mid_idle_central_disable_and_cadence_increase_are_respected_at_fire_tim
 }
 
 #[tokio::test]
-async fn offline_resolver_falls_back_to_compiled_defaults_when_never_resolved() {
+async fn offline_resolver_never_authorizes_a_prompt_without_a_confirmed_policy() {
     let claude_resolver = ScriptedPolicyResolver::new(None);
     let mut claude = managed_harness(
         WarmHarness::Claude,
         Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-        claude_resolver,
+        claude_resolver.clone(),
     );
     claude.real_turn("session-claude", "turn-1");
     claude.settle().await;
     for _ in 0..11 {
         claude.advance(Duration::from_secs(5 * 60)).await;
     }
-    assert!(claude.next_sent().is_some());
+    assert_eq!(claude_resolver.calls().len(), 3);
+    assert_eq!(claude.attempts(), 0);
+    assert!(claude.next_sent().is_none());
     claude.warm.shutdown().await;
 
     let cursor_resolver = ScriptedPolicyResolver::new(None);
@@ -582,4 +580,62 @@ async fn restored_policy_counts_the_two_hours_before_clock_origin() {
         assert_eq!(harness.attempts(), expected, "age {age}, delay {delay}");
         harness.warm.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn unavailable_policy_retries_once_then_arms_the_confirmed_cadence() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    let mut harness = managed_harness(WarmHarness::Claude, None, resolver.clone());
+    harness.real_turn("session-claude", "real");
+    harness.settle().await;
+    resolver.set(Some(Some(cadence(4, 2))));
+    harness.advance(Duration::from_secs(4)).await;
+    assert_eq!(resolver.calls().len(), 1);
+    harness.advance(Duration::from_secs(1)).await;
+    assert_eq!(resolver.calls().len(), 2);
+    harness.advance(Duration::from_secs(235)).await;
+    assert!(harness.next_sent().is_some());
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn unavailable_policy_parks_without_fallback_until_a_new_turn() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    let mut harness = managed_harness(WarmHarness::Claude, Some(cadence(1, 2)), resolver.clone());
+    harness.real_turn("session-claude", "first");
+    harness.settle().await;
+    for (seconds, count) in [(5, 2), (29, 2), (1, 3), (600, 3)] {
+        harness.advance(Duration::from_secs(seconds)).await;
+        assert_eq!(resolver.calls().len(), count);
+        assert_eq!(harness.attempts(), 0);
+    }
+    assert!(
+        lock(&lock(&harness.warm.inner.sessions).sessions["session-claude"])
+            .resolved_model
+            .is_none()
+    );
+    resolver.set(Some(Some(cadence(4, 2))));
+    harness.real_turn("session-claude", "second");
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 4);
+    harness.advance(Duration::from_secs(240)).await;
+    assert!(harness.next_sent().is_some());
+    harness.warm.shutdown().await;
+}
+
+#[tokio::test]
+async fn policy_push_interrupts_a_pending_retry_without_an_extra_lookup() {
+    let resolver = ScriptedPolicyResolver::new(None);
+    let harness = managed_harness(WarmHarness::Claude, None, resolver.clone());
+    harness.real_turn("session-claude", "first");
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 1);
+    resolver.set(Some(None));
+    resolver.changes.send_replace(());
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 2);
+    harness.advance(Duration::from_secs(600)).await;
+    assert_eq!(resolver.calls().len(), 2);
+    assert_eq!(harness.attempts(), 0);
+    harness.warm.shutdown().await;
 }

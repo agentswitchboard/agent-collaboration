@@ -5,7 +5,7 @@
 
 ---
 
-Source locations below refer to the audited revision. Pending hints and correlation records can grow until consumed or reset. The 256-entry Rex history covers completed notifications only.
+Source locations below refer to the audited revision. Pending admission hints coalesce on overflow. The socket histories below retain recent settled calls separately from open work. The 256-entry Rex history covers completed notifications only.
 
 ## 1. Work-Losing Silent Limits — Removed / Repaired in `DEL-19`
 
@@ -42,7 +42,12 @@ These limits remain in force. The two flagged policies require owner review befo
 | Router broker binding feed cap | `crates/switchboard-router-broker/src/session_binding.rs:21-22,102-104` & `authority_projection.rs:21` | `MAX_ROWS = 16_384`, `QUEUE = 256` | Fences / resyncs subscriber on overflow (never silently skips updates) | Intentional memory/backpressure fence |
 | Session log writer busy backoff | `crates/switchboard-session-events/src/{session_log_writer.rs:34,37, recording_health.rs:14-31}` | `BUSY_ATTEMPTS = 5` (`250ms`), `FORCE_STALL_ALLOWANCE = 3s`, `BUSY_RECOVERY_PROBE_INTERVAL = 50ms` | Never drops writes; enters `RecordingHealth::Behind` and retries until recovered | Intentional R48/V25 backpressure |
 | Wake handover shutdown retries | `crates/switchboard-message-custody/src/wake_handover_line.rs:25-26` | `REOPEN_RETRY_LIMIT = 5`, `50ms` backoff | Bounded by process shutdown budget; startup recovery reconciles `Writing` rows | Intentional shutdown bound |
-| Pending admission push hint queue | `crates/switchboard-session-registration/src/pending_admission_claimer.rs:28-31` | `MAX_PUSHED_APPROVALS = 256`, poll `3s..30s` | Push hint only; durable SQLite poller drains all rows regardless | Non-losing optimization hint |
+| Pending admission push hint queue | `crates/switchboard-session-registration/src/pending_admission_claimer.rs` | `MAX_PUSHED_APPROVALS = 256` | A push checks the named IDs. Overflow requests one full walk of the durable SQLite queue. Transient failures retry on the same budget as the claimer (immediate, +5s, +30s, then `NextEvent`). | initiative/D203, initiative/D204 and initiative/D205 |
+| Terminal and managed keep-warm lookup | `collaboration-runtime/src/provider_cache_warm/{terminal_claude_warm,warm_tasks}.rs` | Immediate, +5s, +30s, then `NextEvent` | An unavailable lookup stays uncached. A turn end, policy change or reconnect renews it. Approval changes also wake terminal sessions. | initiative/D203 and initiative/D205 |
+| Pending admission claimer | `switchboard-session-registration/src/pending_admission_claimer.rs` | Immediate, +5s, +30s, then `NextEvent` | Only transient failures retry. Pending approvals wait for a push or reconnect. Expiry is local. | initiative/D203 and initiative/D205 |
+| Session control and startup recovery | `switchboard-session-registration/src/provider_registration_recovery.rs` | Immediate, +5s, +30s, then `NextEvent` | A failed walk or waiting startup row retries on the same registered link. A new push or reconnect starts a fresh budget. | initiative/D203 and initiative/D205 |
+| Session title producer | `switchboard-session-registration/src/session_title_producer.rs` | Immediate, +5s, +30s, then `NextEvent` | Retain the pending update until a newer title or link arrives. | initiative/D203 and initiative/D205 |
+| Settled correlation history | `switchboard-central-link/src/{mac_call_policy,admitted_lane_socket}.rs` | 4,096 entries per rolling history | `MacCallTable` and `AdmittedSocketLane` evict the oldest settled correlation. Open calls stay tracked. | initiative/D204 |
 | Unanswered-ask correction notes | `crates/provider-session-machines/src/unanswered_ask_queue.rs:29,34` | `MAX_LISTED_NOTES = 8`, `256 KiB` | Answer-carrying notes are never collapsed; ordinary notes summarize count | Non-losing UX batching |
 
 ---

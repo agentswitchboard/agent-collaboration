@@ -6,6 +6,21 @@ use super::{
     WarmRun, WarmScheduleDecision, WarmTimerKind, lock, machine_instant,
 };
 
+async fn wait_policy_retry(
+    clock: &dyn router_clock::RuntimeClock,
+    shutdown: &CancellationToken,
+    cancel: &CancellationToken,
+    delay: std::time::Duration,
+) -> bool {
+    let at = clock.monotonic_now().after(delay);
+    tokio::select! {
+        biased;
+        () = shutdown.cancelled() => false,
+        () = cancel.cancelled() => false,
+        () = clock.sleep_until(at) => true,
+    }
+}
+
 impl WarmInner {
     pub(super) fn spawn_policy_resolve(
         self: &Arc<Self>,
@@ -115,8 +130,50 @@ impl WarmInner {
         mut cancel: CancellationToken,
     ) {
         loop {
-            let (resolved, asked_model) =
+            let (mut resolved, asked_model) =
                 self.fetch_central_policy(&session_id, run, &cancel).await;
+            let mut retry_attempt = 0;
+            while matches!(resolved, WarmPolicyLookup::Unavailable { .. }) {
+                // A refresh during the delay cancels the timer. Finish the old
+                // epoch below so the cell can release its coalesced refresh.
+                let timer = cancel.child_token();
+                let delay = {
+                    let state = lock(&self.sessions);
+                    let Some(cell) = state.sessions.get(&session_id) else {
+                        return;
+                    };
+                    let mut cell = lock(cell);
+                    if self.stopped.load(Ordering::SeqCst)
+                        || cancel.is_cancelled()
+                        || cell.run != run
+                    {
+                        return;
+                    }
+                    if cell.managed.epoch() != epoch
+                        || !self.still_runs(&session_id, run, asked_model.as_ref())
+                    {
+                        break;
+                    }
+                    let Some(delay) = super::POLICY_RETRIES.get(retry_attempt) else {
+                        tracing::warn!(
+                            "managed keep-warm policy unavailable, waiting for another event"
+                        );
+                        break;
+                    };
+                    cell.timer = Some(timer.clone());
+                    *delay
+                };
+                retry_attempt += 1;
+                if !wait_policy_retry(self.clock.as_ref(), &self.shutdown, &timer, delay).await
+                    || timer.is_cancelled()
+                    || !self.still_runs(&session_id, run, asked_model.as_ref())
+                {
+                    break;
+                }
+                resolved = self
+                    .lookup_central_policy(&session_id, asked_model.clone(), &timer)
+                    .await;
+            }
             let next_round = {
                 let state = lock(&self.sessions);
                 let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
@@ -128,10 +185,11 @@ impl WarmInner {
                 }
                 // A reply for a model the session no longer runs answers nothing; the model
                 // change already marked the policy stale and queued a refresh for the new one.
-                let cadence = if self.still_runs(&session_id, run, asked_model.as_ref()) {
-                    if cell.managed.epoch() == epoch {
-                        cell.resolved_model = Some(WarmModelFence::Authorized(asked_model));
-                    }
+                let cadence = if cell.managed.epoch() == epoch
+                    && self.still_runs(&session_id, run, asked_model.as_ref())
+                {
+                    cell.resolved_model = matches!(resolved, WarmPolicyLookup::Resolved(_))
+                        .then_some(WarmModelFence::Authorized(asked_model));
                     Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes)
                 } else {
                     None
@@ -142,6 +200,11 @@ impl WarmInner {
                 match decision {
                     WarmScheduleDecision::IgnoreStale => {}
                     WarmScheduleDecision::Disarm => cell.disarm(),
+                    // An unresolved cell can suggest its compiled fallback. Only
+                    // a confirmed model authorizes a managed warm prompt.
+                    WarmScheduleDecision::Arm { .. } if cell.resolved_model.is_none() => {
+                        cell.disarm()
+                    }
                     WarmScheduleDecision::Arm { at, kind, epoch } => {
                         self.arm_managed_timer(
                             &mut cell,

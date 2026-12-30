@@ -91,8 +91,10 @@ impl CentralWorkRefusal {
     fn from_gate(gate: CallAdmissionRefusal) -> Self {
         use CentralWorkRefusalStatus as Status;
         let status = match gate {
-            CallAdmissionRefusal::LinkMismatch => Status::LinkChanged,
-            CallAdmissionRefusal::RunRetiring => Status::RunRetired,
+            // Retirement closes this socket. Only the link status can retire the run.
+            CallAdmissionRefusal::LinkMismatch | CallAdmissionRefusal::RunRetiring => {
+                Status::LinkChanged
+            }
             CallAdmissionRefusal::Unavailable => Status::Connecting,
             CallAdmissionRefusal::EnrollmentEnded => {
                 return Self {

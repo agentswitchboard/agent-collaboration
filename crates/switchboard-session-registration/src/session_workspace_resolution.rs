@@ -111,7 +111,7 @@ pub(crate) async fn resolve_new(
             .await?
             .lock()
             .await
-            .read()
+            .read_complete()
             .await
             .map_err(|_| WorkspaceSelectionError::Storage)?
     } else {

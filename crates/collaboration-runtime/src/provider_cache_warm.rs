@@ -28,6 +28,8 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+const POLICY_RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
+
 /// The text of every warm prompt.
 pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 
@@ -35,15 +37,13 @@ pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 /// cannot saturate the shared 8-slot machine-link Central call lane.
 const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
 
-/// Default Claude keep-warm cadence when Central is unreachable before first
-/// confirmation: Central's compiled 55m / 3h.
+/// Central's compiled Claude cadence. A managed timer still needs a confirmed policy.
 pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(55 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),
 };
 
-/// Default Antigravity keep-warm cadence when Central is unreachable before
-/// first confirmation: Central's compiled 25m / 3h.
+/// Central's compiled Antigravity cadence. A managed timer still needs a confirmed policy.
 pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(25 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),
@@ -55,7 +55,7 @@ mod session_warm_cell;
 mod terminal_claude_warm;
 pub use terminal_claude_warm::{
     TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
-    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmWriteOutcome,
+    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
 };
 mod warm_history;
 mod warm_ports;

@@ -15,7 +15,10 @@ fn central_consumers_have_only_the_named_local_waits() {
     let consumers: &[(&str, &[(&str, &str)])] = &[
         (
             "switchboard-session-registration/src/provider_registration_recovery.rs",
-            &[("retry_snapshot", "sleep_for(Duration::from_secs(30))")],
+            &[
+                ("retry_snapshot", "sleep_for(Duration::from_secs(30))"),
+                ("wait_recovery_retry", "sleep_until(at)"),
+            ],
         ),
         (
             "switchboard-session-registration/src/session_control_sync.rs",
@@ -42,6 +45,7 @@ fn central_consumers_have_only_the_named_local_waits() {
             &[
                 ("registered_session", "sleep_until(retry)"),
                 ("await_owner_retry", "sleep_until(retry)"),
+                ("wait_title_retry", "sleep_until(at)"),
                 ("publish_router_title", "sleep_until(budget)"),
             ],
         ),
@@ -84,6 +88,7 @@ fn central_consumers_have_only_the_named_local_waits() {
         (
             "collaboration-runtime/src/provider_cache_warm/warm_tasks.rs",
             &[
+                ("wait_policy_retry", "sleep_until(at)"),
                 ("run_managed_timer", "sleep_until(deadline)"),
                 ("run_standalone_timer", "sleep_until(deadline)"),
             ],
@@ -152,4 +157,54 @@ fn recovery_reads_are_exclusive_to_the_catch_up_registration() {
         assert!(!source.contains(&format!("impl MacWorkRpc for {marker}")));
     }
     assert_eq!(recovery.matches("Rpc)").count(), reads.len());
+}
+
+#[test]
+fn each_event_grants_only_two_delayed_retries() {
+    for (owner, schedule, consumers) in [
+        (
+            "collaboration-runtime/src/provider_cache_warm.rs",
+            "POLICY_RETRIES",
+            &[
+                "collaboration-runtime/src/provider_cache_warm/warm_tasks.rs",
+                "collaboration-runtime/src/provider_cache_warm/terminal_claude_warm.rs",
+            ][..],
+        ),
+        (
+            "switchboard-session-registration/src/lib.rs",
+            "EVENT_RETRIES",
+            &[
+                "switchboard-session-registration/src/pending_admission_claimer.rs",
+                "switchboard-session-registration/src/provider_registration_recovery.rs",
+                "switchboard-session-registration/src/session_title_producer.rs",
+            ][..],
+        ),
+    ] {
+        let compact = |path: &str| {
+            source(path)
+                .unwrap()
+                .lines()
+                .map(|line| line.split("//").next().unwrap_or_default())
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<String>()
+        };
+        assert!(
+            compact(owner).contains(&format!(
+                "const{schedule}:[Duration;2]=[Duration::from_secs(5),Duration::from_secs(30)];"
+            )),
+            "{owner} must stop after the third try"
+        );
+        for consumer in consumers {
+            let body = compact(consumer);
+            assert!(
+                body.contains(&format!("{schedule}.get(")),
+                "{consumer} must use the finite retry schedule"
+            );
+            assert!(
+                !body.contains(".cycle("),
+                "{consumer} must park after exhaustion"
+            );
+        }
+    }
 }

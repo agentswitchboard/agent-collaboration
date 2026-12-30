@@ -126,6 +126,22 @@ impl KeepWarmRuntimePolicyClient {
         Self { link }
     }
 
+    /// Terminal sessions may be seen before their first admission.
+    pub fn terminal_changes(&self) -> futures_util::stream::BoxStream<'static, ()> {
+        use futures_util::StreamExt as _;
+        let admissions = futures_util::stream::unfold(
+            self.link.changes.session_admission_changes(),
+            |mut changes| async move {
+                changes.changed().await.ok()?;
+                Some(((), changes))
+            },
+        );
+        Box::pin(futures_util::stream::select(
+            self.changes().map(|_| ()),
+            admissions,
+        ))
+    }
+
     pub fn changes(&self) -> futures_util::stream::BoxStream<'static, crate::KeepWarmInvalidation> {
         let mut registrations = self.link.subscribe_registered_link();
         registrations.skip_current();

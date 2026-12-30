@@ -47,11 +47,17 @@ pub trait TerminalClaudePeerPort: Send + Sync {
     ) -> BoxFuture<'_, TerminalWarmWriteOutcome>;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalWarmPolicyLookup {
+    Resolved(Option<PolicyWarmCadence>),
+    Unavailable,
+}
+
 pub trait TerminalKeepWarmPolicyPort: Send + Sync {
     fn changes(&self) -> futures_util::stream::BoxStream<'static, Option<super::WarmChangeScope>> {
         Box::pin(futures_util::stream::pending())
     }
-    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>>;
+    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, TerminalWarmPolicyLookup>;
 }
 
 struct SubmittedWarm {
@@ -62,6 +68,7 @@ struct SubmittedWarm {
 
 struct TerminalActivity {
     started_at: i64,
+    retry_attempt: usize,
     cached: Option<Option<PolicyWarmCadence>>,
     busy: bool,
     warm_in_flight: Option<SubmittedWarm>,
@@ -73,6 +80,7 @@ impl TerminalActivity {
     fn new(started_at: i64) -> Self {
         Self {
             started_at,
+            retry_attempt: 0,
             cached: None,
             busy: false,
             warm_in_flight: None,
@@ -113,6 +121,7 @@ impl TerminalActivity {
         });
         self.cell.turn_started(input);
         self.cell.turn_ended(initial.unwrap_or(at));
+        self.retry_attempt = 0;
         self.next = Some(at);
     }
 
@@ -195,6 +204,7 @@ impl TerminalClaudeWarmCoordinator {
         let now = machine_instant(self.clock.as_ref());
         for state in self.sessions.values_mut() {
             state.cached = None;
+            state.retry_attempt = 0;
             state.next = Some(now);
         }
     }
@@ -228,18 +238,31 @@ impl TerminalClaudeWarmCoordinator {
             {
                 let policy = match state.cached {
                     Some(cached) => cached,
-                    None => {
-                        let policy = self.resolver.terminal_policy(key.clone()).await;
-                        state.cached = Some(policy);
-                        policy
-                    }
+                    None => match self.resolver.terminal_policy(key.clone()).await {
+                        TerminalWarmPolicyLookup::Resolved(policy) => {
+                            state.cached = Some(policy);
+                            state.retry_attempt = 0;
+                            policy
+                        }
+                        TerminalWarmPolicyLookup::Unavailable => {
+                            state.next = super::POLICY_RETRIES
+                                .get(state.retry_attempt)
+                                .map(|delay| machine_instant(self.clock.as_ref()).after(*delay));
+                            if state.next.is_some() {
+                                state.retry_attempt += 1;
+                                tracing::debug!(
+                                    "terminal keep-warm policy unavailable, retry scheduled"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    "terminal keep-warm policy unavailable, waiting for another event"
+                                );
+                            }
+                            self.sessions.insert(key, state);
+                            continue;
+                        }
+                    },
                 };
-                if policy.is_none() {
-                    tracing::debug!(
-                        event = "keep_warm_refused",
-                        reason = "registration or policy unavailable"
-                    );
-                }
                 if let Some(input) = state.prepare(machine_instant(self.clock.as_ref()), policy) {
                     self.submit(&key, &mut state, input).await;
                 }

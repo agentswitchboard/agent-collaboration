@@ -26,6 +26,16 @@ use super::{
     replacement_for,
 };
 
+async fn wait_recovery_retry(
+    clock: &dyn router_clock::RuntimeClock,
+    retry_at: Option<router_clock::ClockInstant>,
+) {
+    match retry_at {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn retry_snapshot(clock: &dyn router_clock::RuntimeClock) {
     clock.sleep_for(Duration::from_secs(30)).await;
 }
@@ -150,14 +160,16 @@ impl ProviderSessionRegistration {
         let StartupSnapshotState::Loaded(mut rows) = snapshot else {
             return;
         };
+        let mut retry = None;
+        let mut retry_at = None;
         status.mark_changed();
         loop {
-            let (permit, registered) = tokio::select! {
+            let (permit, registered, retry_step) = tokio::select! {
                 biased;
                 () = stopped.cancelled() => return,
                 // A snapshot retry may have just recovered while the status publisher
                 // retired. Finish that registration's duties before observing closure.
-                permit = registered_changes.next_reconnect() => (permit, true),
+                permit = registered_changes.next_reconnect() => (permit, true, 0),
                 changed = status.changed() => {
                     if changed.is_err() {return;}
                     let ended = status.borrow_and_update().status == MessageSystemStatus::EnrollmentEnded;
@@ -168,13 +180,20 @@ impl ProviderSessionRegistration {
                     }
                     continue;
                 }
-                permit = pushes.changed() => (permit, false),
+                permit = pushes.changed() => (permit, false, 0),
+                () = wait_recovery_retry(self.clock.as_ref(), retry_at) => {
+                    let Some((permit, step)) = retry.take() else {continue};
+                    retry_at = None;
+                    (Some(permit), false, step)
+                }
             };
             let Some(permit) = permit else { return };
             let link = permit.link();
             if self.registered_link().ok().as_ref() != Some(link) {
                 continue;
             }
+            retry = None;
+            retry_at = None;
             if registered {
                 if let Some(previous) = &last_link
                     && !same_enrollment(previous, link)
@@ -183,13 +202,25 @@ impl ProviderSessionRegistration {
                         .await;
                 }
                 last_link = Some(link.clone());
+            }
+            if registered || !rows.is_empty() {
                 rows = self.recover_startup_rows(link, rows, &close_local).await;
             }
-            if let Err(error) = self
+            let sync = self
                 .sync_session_controls(&permit, &close_local, &close_reversible, &reopen)
-                .await
+                .await;
+            if let Err(error) = &sync {
+                tracing::warn!(%error, "session control recovery incomplete, keeping unconfirmed closures");
+            }
+            if (sync.is_err() || !rows.is_empty())
+                && self.registered_link().ok().as_ref() == Some(link)
             {
-                tracing::warn!(%error, "session control recovery incomplete; keeping unconfirmed closures");
+                if let Some(delay) = crate::EVENT_RETRIES.get(retry_step) {
+                    retry_at = Some(self.clock.monotonic_now().after(*delay));
+                    retry = Some((permit, retry_step + 1));
+                } else {
+                    tracing::warn!("session recovery incomplete, waiting for a push or reconnect");
+                }
             }
             #[cfg(test)]
             self.walk_finished.notify_one();

@@ -50,6 +50,7 @@ impl WakePushWake {
 pub(crate) struct MachineChangeNoticePort {
     warm: broadcast::Sender<KeepWarmInvalidation>,
     wakes: broadcast::Sender<WakeId>,
+    admissions: watch::Sender<()>,
     controls: watch::Sender<Option<RegisteredWorkLink>>,
 }
 
@@ -58,12 +59,16 @@ impl Default for MachineChangeNoticePort {
         Self {
             warm: broadcast::channel(64).0,
             wakes: broadcast::channel(256).0,
+            admissions: watch::channel(()).0,
             controls: watch::channel(None).0,
         }
     }
 }
 
 impl MachineChangeNoticePort {
+    pub(crate) fn session_admission_changes(&self) -> watch::Receiver<()> {
+        self.admissions.subscribe()
+    }
     pub(crate) fn controls(&self) -> watch::Receiver<Option<RegisteredWorkLink>> {
         self.controls.subscribe()
     }
@@ -109,7 +114,8 @@ impl MachineChangeNoticePort {
                 });
             }
             MachineChangeTopic::SessionApprovalChanged { approval_id } => {
-                admission.notify_approved(approval_id)
+                admission.notify_approved(approval_id);
+                self.admissions.send_replace(());
             }
             MachineChangeTopic::WakeChanged { wake_id } => self.wake_changed(wake_id),
             MachineChangeTopic::SessionControlChanged { .. } => {

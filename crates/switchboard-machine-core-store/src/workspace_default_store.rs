@@ -125,17 +125,31 @@ impl WorkspaceDefaultStore {
     }
 
     pub async fn read(&mut self) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
+        self.read_validated(false).await
+    }
+
+    /// Selection needs every preference, since a missing folder could change the chosen workspace.
+    pub async fn read_complete(&mut self) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
+        self.read_validated(true).await
+    }
+
+    async fn read_validated(
+        &mut self,
+        require_complete: bool,
+    ) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
         use sqlx::FromRow;
         let rows = sqlx::query(READ_DEFAULTS)
             .fetch_all(self.0.connection_mut().await?)
             .await?;
         let mut result = WorkspaceDefaults::default();
         for row in rows {
-            if DefaultRow::from_row(&row)
+            if let Err(error) = DefaultRow::from_row(&row)
                 .map_err(WorkspaceDefaultError::from)
                 .and_then(|row| decode_default(row, &mut result))
-                .is_err()
             {
+                if require_complete {
+                    return Err(error);
+                }
                 tracing::warn!(
                     table = "workspace_defaults",
                     row_id = "unreadable",

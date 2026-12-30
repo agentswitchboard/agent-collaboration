@@ -324,11 +324,13 @@ async fn project_titles(
     let mut last_read = first.offer;
     // A title read from the lane and not yet admitted to the projection.
     let mut unread = Some(first);
+    let mut retry_attempt = 0_u8;
     let mut pending = None;
     // Whether Central stores the newest title this lane has read.
     let mut central_has_newest = false;
     loop {
         if titles.has_changed().unwrap_or(false) {
+            retry_attempt = 0;
             unread = Some(titles.borrow_and_update().clone());
         }
         if let Some(offered) = unread.take() {
@@ -382,6 +384,9 @@ async fn project_titles(
             () = stopped.cancelled() => return RouterTitlePublishError::ProducerStopped,
             answer = registration.send_title_update(&update) => answer,
         };
+        if answer.is_ok() {
+            retry_attempt = 0;
+        }
         match answer {
             Ok(reply) => match projection.settle(&update, &reply) {
                 TitleUpdateSettlement::Applied => {
@@ -402,39 +407,66 @@ async fn project_titles(
                     Err(RouterTitlePublishError::NotAnswered(not_answered)),
                 );
                 pending = Some(update);
-                if let Err(why) = await_retry(
+                let retry_at = crate::EVENT_RETRIES
+                    .get(usize::from(retry_attempt))
+                    .map(|delay| registration.clock.monotonic_now().after(*delay));
+                if retry_at.is_none() {
+                    tracing::warn!(
+                        "title update unanswered, waiting for a newer title or reconnect"
+                    );
+                }
+                match await_retry(
                     &registration.calls,
                     attempted_link.as_ref(),
                     &mut titles,
                     stopped,
+                    registration.clock.as_ref(),
+                    retry_at,
                 )
                 .await
                 {
-                    return why;
+                    Ok(TitleWake::Retry) => retry_attempt += 1,
+                    Ok(TitleWake::Event) => retry_attempt = 0,
+                    Err(why) => return why,
                 }
             }
         }
     }
 }
 
-/// After an unanswered update, wait for a reason to send again: a newer
-/// title or a new work link.
-/// An error when the lane must end instead, saying why.
+enum TitleWake {
+    Retry,
+    Event,
+}
+
+async fn wait_title_retry(
+    clock: &dyn router_clock::RuntimeClock,
+    retry_at: Option<router_clock::ClockInstant>,
+) {
+    match retry_at {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn await_retry(
     calls: &switchboard_message_system::CentralWorkPort,
     current: Option<&switchboard_message_system::RegisteredWorkLink>,
     titles: &mut watch::Receiver<OfferedTitle>,
     stopped: &CancellationToken,
-) -> Result<(), RouterTitlePublishError> {
+    clock: &dyn router_clock::RuntimeClock,
+    retry_at: Option<router_clock::ClockInstant>,
+) -> Result<TitleWake, RouterTitlePublishError> {
     tokio::select! {
         biased;
         () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
-        newer = newer_title(titles) => newer,
+        newer = newer_title(titles) => newer.map(|()| TitleWake::Event),
         // `None` or an error: the enrollment ended or the message system stopped.
         next = calls.next_registered_link(current) => match next {
-            Some(Ok(_)) => Ok(()),
+            Some(Ok(_)) => Ok(TitleWake::Event),
             _ => Err(RouterTitlePublishError::LinkGone),
         },
+        () = wait_title_retry(clock, retry_at) => Ok(TitleWake::Retry),
     }
 }
 

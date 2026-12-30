@@ -50,8 +50,8 @@ fn connected_observation_cannot_mask_a_superseded_or_retiring_gate() {
         ),
         (
             CallAdmissionRefusal::RunRetiring,
-            Status::RunRetired,
-            Move::NoneForThisRun,
+            Status::LinkChanged,
+            Move::Wait,
         ),
     ] {
         let refusal = CentralWorkRefusal::project(&running_context(None), &connected_link(), gate);
@@ -264,4 +264,15 @@ async fn link_watcher_survives_lane_drop_and_attaches_to_each_replacement() {
     }
     drop(context);
     assert!(matches!(changes.changed().now_or_never(), Some(Err(_))));
+}
+
+#[test]
+fn retired_run_remains_terminal_when_the_gate_is_unavailable() {
+    let refusal = CentralWorkRefusal::project(
+        &running_context(None),
+        &LinkStatus::RunRetired,
+        CallAdmissionRefusal::Unavailable,
+    );
+    assert_eq!(refusal.status, Status::RunRetired);
+    assert_eq!(refusal.valid_move(), Move::NoneForThisRun);
 }

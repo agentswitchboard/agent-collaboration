@@ -248,5 +248,6 @@ async fn filled_admissions_and_defaults_survive_index_upgrade() {
             .collect::<Vec<_>>(),
         ["/folder/1", "/folder/3"]
     );
+    assert!(defaults.read_complete().await.is_err());
     defaults.close().await.unwrap();
 }

@@ -90,11 +90,23 @@ async fn pending_expires_locally_after_ten_minutes_and_new_approval_is_checked_i
 #[tokio::test]
 async fn pushed_approval_checks_only_the_queued_matching_card() {
     for pruned_locally in [false, true] {
-        check_pushed_claim(pruned_locally).await;
+        Box::pin(check_pushed_claim(pruned_locally, 0, false)).await;
     }
 }
 
-async fn check_pushed_claim(pruned_locally: bool) {
+#[tokio::test]
+async fn pushed_claim_retries_lost_answers_then_recovers_or_parks() {
+    for failures in [1, 2, 3] {
+        Box::pin(check_pushed_claim(false, failures, false)).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_failure_preserves_the_targeted_push_for_retry() {
+    Box::pin(check_pushed_claim(false, 1, true)).await;
+}
+
+async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failure: bool) {
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
     let credentials = registrar.interactive_sessions();
@@ -153,6 +165,97 @@ async fn check_pushed_claim(pruned_locally: bool) {
     queue.enqueue(waiting.clone(), now).await;
     assert_eq!(queue.unexpired(now).await.unwrap().len(), 2);
 
+    if failures == 3 {
+        // Isolate a live push from the initial snapshot and its queued notification.
+        let warnings = root.path().join("admission-warnings.log");
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::fs::File::create(&warnings).unwrap())
+                .finish(),
+        );
+        queue.remove(&waiting.approval_id).await.unwrap();
+        queue.changed.notified().await;
+        let wake = SessionAdmissionPushWake::default();
+        let mut reconciler = std::pin::pin!(super::reconcile(&service, Some(&wake), clock));
+        let expiry = clock.monotonic_now().after(Duration::from_secs(900));
+        let mut pending = approved.clone();
+        pending.state = JoinRequestState::Pending;
+        pending.resolution_reason = None;
+        pending.decided_at = None;
+        pending.decided_by_person_id = None;
+        fixture
+            .drive(
+                async {
+                    tokio::select! {
+                        () = &mut reconciler => panic!("reconciler exited"),
+                        () = clock.not_due_check_now(expiry) => {}
+                    }
+                },
+                |call| {
+                    let CentralCall::SessionActionApproval(request) = call else {
+                        panic!("unexpected call")
+                    };
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: request.target.clone(),
+                        body: SessionActionApprovalReply::Status {
+                            approval: Box::new(pending.clone()),
+                        },
+                    })
+                },
+            )
+            .await;
+        wake.notify_approved(pushed.approval_id.clone());
+        for delay in [5, 30, 0] {
+            let call = std::future::poll_fn(|cx| {
+                assert!(reconciler.as_mut().poll(cx).is_pending());
+                fixture
+                    .expire_unanswered_call()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            assert!(matches!(call, CentralCall::SessionActionApproval(_)));
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            let log = std::fs::read_to_string(&warnings).unwrap();
+            assert_eq!(
+                log.lines()
+                    .filter(|line| line.contains("WARN")
+                        && line.contains("pending admissions still unavailable"))
+                    .count(),
+                usize::from(delay == 0),
+            );
+            let step = Duration::from_secs(delay);
+            if delay > 0 {
+                assert!(clock.has_not_due_check_now(clock.monotonic_now().after(step)));
+                clock.advance(step).unwrap();
+            }
+        }
+        assert_eq!(
+            clock
+                .active_waits()
+                .iter()
+                .map(|w| w.deadline)
+                .collect::<Vec<_>>(),
+            [expiry]
+        );
+        clock.advance(Duration::from_secs(600)).unwrap();
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert!(fixture.expire_unanswered_call().is_none());
+        let remaining = queue.unexpired(clock.utc_now()).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].approval_id, pushed.approval_id);
+        return;
+    }
     let mut schedule = ClaimSchedule::default();
     let local_expiry = clock.monotonic_now().after(Duration::from_secs(900));
     if pruned_locally {
@@ -168,8 +271,58 @@ async fn check_pushed_claim(pruned_locally: bool) {
     let wake = SessionAdmissionPushWake::default();
     wake.notify_approved(pushed.approval_id.clone());
     wake.notify_approved(PARENT_ID.parse().unwrap()); // No queued row for this hint.
+    let mut trigger = ClaimTrigger::Pushed(wake.take_notified_approvals().await);
+    for delay in [5, 30].into_iter().take(failures) {
+        if sqlite_failure {
+            use sqlx::Connection;
+            let mut db = sqlx::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(
+                    root.path()
+                        .join(switchboard_message_system::MACHINE_LOCAL_DATABASE),
+                ),
+            )
+            .await
+            .unwrap();
+            sqlx::query("ALTER TABLE pending_session_admissions RENAME TO offline_admissions")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(
+                fixture
+                    .drive(
+                        schedule.sweep(queue, &service, clock, trigger),
+                        no_central_call
+                    )
+                    .await
+                    .is_err()
+            );
+            sqlx::query("ALTER TABLE offline_admissions RENAME TO pending_session_admissions")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+        } else {
+            let mut sweep = std::pin::pin!(schedule.sweep(queue, &service, clock, trigger));
+            let call = std::future::poll_fn(|cx| {
+                assert!(sweep.as_mut().poll(cx).is_pending());
+                fixture
+                    .expire_unanswered_call()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            assert!(
+                matches!(call, CentralCall::SessionActionApproval(request) if matches!(&request.body,SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &pushed.approval_id))
+            );
+            fixture.drive(sweep, no_central_call).await.unwrap();
+        }
+        let step = Duration::from_secs(delay);
+        assert_eq!(schedule.retry_due, Some(clock.monotonic_now().after(step)));
+        clock.advance(step).unwrap();
+        trigger = ClaimTrigger::BoundedRetry;
+    }
+    let before_success = clock.utc_now();
     let due = fixture.drive(
-        schedule.sweep(queue, &service, clock, ClaimTrigger::Pushed(wake.take_notified_approvals().await)),
+        schedule.sweep(queue, &service, clock, trigger),
         |call| match call {
             CentralCall::SessionActionApproval(call) => {
                 assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id));
@@ -197,7 +350,8 @@ async fn check_pushed_claim(pruned_locally: bool) {
             _ => no_central_call(call),
         },
     ).await.unwrap();
-    assert_eq!(clock.utc_now(), now);
+    assert_eq!(clock.utc_now(), before_success);
+    assert_eq!(schedule.retry_due, None);
     assert_eq!(due, Some(local_expiry));
     assert!(
         credentials

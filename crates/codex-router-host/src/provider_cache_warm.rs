@@ -92,8 +92,7 @@ fn policy_cadence_from_setting(setting: CacheWarmSetting) -> Option<PolicyWarmCa
     })
 }
 
-/// The cadence a managed session warms at until Central first answers: its
-/// local setting, else Central's compiled default for the harness.
+/// The local cadence supplied to the policy cell. Only Central can authorize a managed prompt.
 fn managed_fallback(
     harness: WarmHarness,
     setting: Option<CacheWarmSetting>,
@@ -126,9 +125,7 @@ impl ProviderCacheWarm {
         }))
     }
 
-    /// Central-managed adapter for any provider with a keep-warm harness. With no
-    /// local setting, the offline fallback is Central's compiled default: Claude
-    /// 55m / 3h, Antigravity 25m / 3h, Cursor off.
+    /// Central-managed adapter for any provider with a keep-warm harness.
     pub(crate) fn for_managed_provider(
         provider: ProviderKind,
         fallback_setting: Option<CacheWarmSetting>,

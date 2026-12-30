@@ -536,3 +536,44 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
     assert_eq!(Arc::strong_count(&store), 1);
     assert_eq!(mac.system.close().await, CloseReport::Closed);
 }
+
+#[tokio::test]
+async fn terminal_policy_requires_admission_before_accepting_central_cadence() {
+    use collaboration_runtime::provider_cache_warm::TerminalWarmPolicyLookup;
+    use switchboard_coordination_ports::keep_warm_tools::CentralSessionId;
+    use switchboard_message_system::keep_warm_tool_port::{
+        KeepWarmOperationFuture, LocalToCentralSessionLookup,
+    };
+
+    struct Admission(Option<CentralSessionId>);
+    impl LocalToCentralSessionLookup for Admission {
+        fn central_id<'a>(
+            &'a self,
+            address: &'a workspace_ids::SessionRef,
+            link: &'a switchboard_message_system::RegisteredWorkLink,
+        ) -> KeepWarmOperationFuture<'a, Option<CentralSessionId>> {
+            assert_eq!(address.session_id.as_str(), LOCAL_SESSION);
+            assert_eq!(address.machine_id, link.enrollment().machine_id);
+            Box::pin(std::future::ready(Ok(self.0.clone())))
+        }
+    }
+    let fixture = LiveKeepWarmFixture::with_push(true).await;
+    assert_eq!(
+        fixture
+            .real_resolver
+            .terminal_policy(&Admission(None), LOCAL_SESSION)
+            .await,
+        TerminalWarmPolicyLookup::Unavailable
+    );
+    let admitted = Admission(Some(fixture.central_session_id.clone()));
+    assert_eq!(
+        fixture
+            .real_resolver
+            .terminal_policy(&admitted, LOCAL_SESSION)
+            .await,
+        TerminalWarmPolicyLookup::Resolved(Some(cadence(55, 3)))
+    );
+    fixture.warm.shutdown().await;
+    assert_eq!(fixture.mac.system.close().await, CloseReport::Closed);
+    fixture.central.close().await.unwrap();
+}
