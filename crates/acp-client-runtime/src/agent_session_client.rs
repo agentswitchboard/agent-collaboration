@@ -11,8 +11,7 @@ mod provider_auth_status_update;
 mod provider_client_initialization;
 mod provider_client_operations;
 mod provider_connection_task;
-mod provider_cursor_create_plan;
-mod provider_cursor_question;
+mod provider_extension_question;
 mod provider_form_elicitation;
 mod provider_initialize_request;
 mod provider_lifecycle_requests;
@@ -36,7 +35,6 @@ pub use crate::provider_client_contract::{
     ExternalProviderApprovalRefusalWarning, ExternalProviderPermissionObservation,
     ExternalProviderPermissionOutcome, ExternalProviderToolCall, ExternalProviderToolOutcome,
 };
-use crate::provider_cursor_plan_items::ProviderCursorTodoHandler;
 pub(crate) use crate::provider_frame_observation::ProviderFrameObservation;
 #[cfg(any(test, feature = "test-observation"))]
 pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for_test;
@@ -44,8 +42,7 @@ use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
 use agent_client_protocol::{AcpAgent, Client, Lines};
 use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;
-use provider_cursor_create_plan::ProviderCursorCreatePlanHandler;
-use provider_cursor_question::ProviderCursorQuestionHandler;
+use provider_extension_question::ProviderExtensionQuestionHandler;
 use provider_form_elicitation::ProviderFormElicitationHandler;
 use provider_initialize_request::initialize_provider_connection;
 use provider_request_fallback::{ProviderRequestFallback, ProviderRequestSessionGuard};
@@ -84,7 +81,6 @@ pub struct AgentSessionClient<P: AcpRequestPayloads> {
     clock: Arc<dyn router_clock::RuntimeClock>,
     shutdown: CancellationToken,
     /// A locally requested stop, distinct from transport failure breaking the task.
-    sink_closed: CancellationToken,
     retirement: CancellationToken,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     #[cfg(feature = "test-observation")]

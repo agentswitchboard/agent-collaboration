@@ -316,7 +316,9 @@ fn permission_fixture_launch(mode: &str, receipt: &Path) -> ExternalProviderLaun
             receipt.to_string_lossy().into_owned(),
         ],
         environment: Vec::new(),
-        persistence_target: ProviderPersistenceTarget::CursorAllowlist,
+        persistence_target: ProviderPersistenceTarget::Disclosed(
+            "Cursor allowlist (Cursor decides whether global or per-project)",
+        ),
     }
 }
 
@@ -446,8 +448,8 @@ fn callback_tool_announcement(session: &str) -> Value {
     }})
 }
 
-fn cursor_callback_request(id: u64) -> Value {
-    json!({"jsonrpc":"2.0", "id":id, "method":"cursor/ask_question", "params":{
+fn question_callback_request(id: u64) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "method":"test/ask_question", "params":{
         "toolCallId":"shared-tool", "title":"Choose an answer",
         "questions":[{"id":"q", "prompt":"Choose", "options":[{"id":"a", "label":"A"}]}]
     }})
@@ -471,7 +473,7 @@ async fn ambiguous_two_owner_callback_refuses_without_invoking_policy() {
         CallbackResolution::Ambiguous,
     );
 
-    peer.send(cursor_callback_request(91)).await;
+    peer.send(question_callback_request(91)).await;
 
     assert_eq!(
         peer.read().await,
@@ -503,7 +505,7 @@ async fn same_request_id_under_different_method_invokes_policy_once_each_and_dro
         "toolCall":{"toolCallId":"shared-tool", "title":"Check", "kind":"execute"},
         "options":[{"optionId":"allow-always", "name":"Always allow", "kind":"allow_always"}]
     }});
-    let question = cursor_callback_request(92);
+    let question = question_callback_request(92);
     peer.send(json!([permission, question, permission, question]))
         .await;
     peer.send(json!({"jsonrpc":"2.0", "method":"$/cancel_request", "params":{"requestId":92}}))
@@ -519,11 +521,7 @@ async fn same_request_id_under_different_method_invokes_policy_once_each_and_dro
             "outcome":"selected","optionId":"allow-always"
         }}}))
     );
-    assert!(
-        replies.contains(&json!({"jsonrpc":"2.0","id":92,"result":{"outcome":{
-            "outcome":"answered","answers":[{"questionId":"q","selectedOptionIds":["a"]}]
-        }}}))
-    );
+    assert!(replies.contains(&json!({"jsonrpc":"2.0","id":92,"result":[["q",["a"]]]})));
     peer.sync().await;
     assert_eq!(policy.calls.load(Ordering::Relaxed), 1);
     assert_eq!(policy.question_calls.load(Ordering::Relaxed), 1);

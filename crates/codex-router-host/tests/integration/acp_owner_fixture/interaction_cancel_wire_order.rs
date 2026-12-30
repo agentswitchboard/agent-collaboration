@@ -144,6 +144,12 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
                 kind.to_owned(),
                 receipt.to_string_lossy().into_owned(),
                 if expired { "expire" } else { "drain" }.to_owned(),
+                if kind == "question" {
+                    "cursor_login"
+                } else {
+                    "standard"
+                }
+                .to_owned(),
             ],
             environment: Vec::new(),
             persistence_target: ProviderPersistenceTarget::Unspecified,
@@ -159,7 +165,11 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
             permit: permit.clone(),
         }),
         Arc::new(NoopEventSink),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        if kind == "question" {
+            Arc::new(acp_provider_adapters::CursorAcpBehavior)
+        } else {
+            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior)
+        },
         clock.clone(),
     )
     .await
@@ -262,7 +272,6 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
     let expected_reply = match kind {
         "form" => serde_json::json!({"action":"cancel"}),
         "question" => serde_json::json!({"outcome":{"outcome":"cancelled"}}),
-        "plan" => serde_json::json!({"outcome":"cancelled"}),
         _ => serde_json::Value::Null,
     };
     assert_eq!(first.get("result"), Some(&expected_reply));
@@ -281,11 +290,6 @@ async fn form_elicitation_reply_precedes_session_cancel() {
 #[tokio::test]
 async fn cursor_question_reply_precedes_session_cancel() {
     assert_cancel_order("question", false).await;
-}
-
-#[tokio::test]
-async fn cursor_plan_reply_precedes_session_cancel() {
-    assert_cancel_order("plan", false).await;
 }
 
 #[tokio::test]

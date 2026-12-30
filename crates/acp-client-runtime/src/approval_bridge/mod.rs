@@ -25,8 +25,8 @@ pub use translate_permission::{
     translate_permission_request,
 };
 pub use translate_question::{
-    CursorAskQuestionWire, CursorQuestionReplyTable, encode_cursor_question_reply,
-    translate_cursor_question_request,
+    ExtensionQuestionReplyTable, encode_extension_question_reply,
+    translate_extension_question_request,
 };
 pub(crate) use unanswered_ask::OpenAsk;
 pub(crate) use unanswered_ask_reason::on_unshowable_ask;

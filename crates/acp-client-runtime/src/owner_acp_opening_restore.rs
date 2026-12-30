@@ -21,6 +21,8 @@ impl OwnerOpenings {
     pub(super) fn open_restore(
         &self,
         opening: RestoreOpening,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
         reply: LifecycleReply<OpeningFact>,
         events: SessionLifecyclePort,
         retired: RunRetirement,
@@ -110,6 +112,7 @@ impl OwnerOpenings {
         }
         self.watch_route(slot, instance.clone(), resources.route);
         let restored = RestoreWorker {
+            clock: Arc::clone(&self.clock),
             attempts: Arc::clone(&self.attempts),
             wire: Arc::clone(&self.wire),
             slot,
@@ -146,6 +149,19 @@ impl OwnerOpenings {
                 } else {
                     None
                 };
+                crate::provider_setting_application::reapply_saved_model_and_effort(
+                    crate::provider_setting_application::InitialSettingTarget {
+                        connection: &session.connection,
+                        session_id: &session.provider_id,
+                    },
+                    &mut session.catalog,
+                    session.behavior.as_ref(),
+                    requested_model.as_ref(),
+                    requested_effort.as_ref(),
+                    restored.clock.as_ref(),
+                )
+                .await
+                .map_err(RestoreWorkerFailure::Provider)?;
                 let RestoreSettingPlan {
                     mode,
                     accepted_mode_fallback,
@@ -236,6 +252,7 @@ impl OwnerOpenings {
 }
 
 struct RestoreWorker {
+    clock: Arc<dyn router_clock::RuntimeClock>,
     attempts: Arc<Mutex<OpeningAttempts>>,
     wire: Arc<OwnerAcpWire>,
     slot: OpeningSlot,

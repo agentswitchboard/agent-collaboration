@@ -17,6 +17,10 @@ const INVALID_REQUEST: i32 = -32600;
 const FOLDER_NOT_TRUSTED: &str = "Cursor does not trust this folder yet. Open it once in Cursor's own terminal program and trust it, then start the session again.";
 
 impl ProviderBehavior for CursorAcpBehavior {
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        Some(self)
+    }
+
     fn explain_session_refusal(
         &self,
         code: i32,

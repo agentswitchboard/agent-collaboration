@@ -2,7 +2,7 @@
 //! - Proof 1: form with number + pattern text enters custody, returns exact JSON number
 //!   and text (or reports `AnswerBreaksRule` with the person's words in both carriers),
 //!   and never cancels the turn.
-//! - Proof 5: unshowable asks across all three kinds (permission, form, Cursor question)
+//! - Proof 5: unshowable asks across all three kinds (permission, form, Extension question)
 //!   tell the agent the true reason in both `ErrorCarriesReason` and `CancelledThenMessage`
 //!   carriers, never enter custody, and never cancel the turn.
 
@@ -436,13 +436,13 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
             );
         }
 
-        // 7. Cursor question with no options.
+        // 7. Extension question with no options.
         fixture
             .peer
             .send(json!({
                 "jsonrpc": "2.0",
                 "id": 606,
-                "method": "cursor/ask_question",
+                "method": "test/ask_question",
                 "params": {
                     "toolCallId": "tool-u1",
                     "title": "Broken cursor question",

@@ -25,7 +25,50 @@ pub enum ModelMetadataSource {
     Unavailable,
 }
 
+/// A structured question protocol explicitly offered by this provider.
+pub trait ProviderQuestionExtension: Send + Sync {
+    fn method(&self) -> &'static str;
+    fn decode_request(&self, params: &serde_json::Value) -> Option<ExtensionQuestionRequest>;
+}
+
+pub struct ExtensionQuestionRequest {
+    pub tool_call_id: String,
+    pub title: Option<String>,
+    pub questions: Vec<ExtensionQuestionItem>,
+    pub codec: std::sync::Arc<dyn ExtensionQuestionReplyCodec>,
+}
+
+pub struct ExtensionQuestionItem {
+    pub id: String,
+    pub prompt: String,
+    pub options: Vec<ExtensionChoiceOption>,
+    pub allow_multiple: bool,
+}
+
+pub struct ExtensionChoiceOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub trait ExtensionQuestionReplyCodec: Send + Sync {
+    fn encode_answered(&self, answers: &[(String, Vec<String>)]) -> serde_json::Value;
+    fn encode_declined(&self) -> serde_json::Value;
+    fn encode_cancelled(&self) -> serde_json::Value;
+}
+
 pub trait ProviderBehavior: Send + Sync {
+    fn question_extension(&self) -> Option<&dyn ProviderQuestionExtension> {
+        None
+    }
+
+    fn decode_connection_auth_status(
+        &self,
+        _method: &str,
+        _params: &serde_json::Value,
+    ) -> Option<session_event_model::ProviderAuthStatus> {
+        None
+    }
+
     fn initialization_authentication(&self) -> ProviderInitializationAuthentication;
     fn can_reuse_setting_confirmation(
         &self,
@@ -148,8 +191,7 @@ pub enum McpToolSchemaPatterns {
     /// JSON Schema's ECMA-262: the Router's schemas as served.
     Ecma262,
     /// Go's RE2, which lacks `\uHHHH` escapes and lookaround. The Router serves
-    /// compatible patterns over HTTP on request, and its stdio bridge rewrites them
-    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    /// compatible patterns over HTTP on request, and its stdio bridge rewrites them (UW-20).
     Re2,
 }
 
