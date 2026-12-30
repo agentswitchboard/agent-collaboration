@@ -347,28 +347,26 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   assert.ok(harness.includes("env:\n          RUN_RUST: ${{ needs.plan.outputs.run_rust }}\n"));
 });
 
-test("Clippy runs every harness command at idle priority only on Rust plans", (): void => {
+test("Clippy lowers harness CPU priority and requests idle I/O only on Rust plans", (): void => {
   const harness = clippyStep(harnessCheck);
+  assert.doesNotMatch(harness, /\bchrt\b/u);
   const start = harness.indexOf("run_harness() {");
   assert.ok(start >= 0, "expected the harness priority helper");
   // Record the selected command without depending on the host's Linux tools or running pnpm.
   const script = `
     PATH=""
     ionice() { if [[ $3 == true ]]; then [[ $IO == yes ]]; else echo "ionice $*"; fi; }
-    chrt() { if [[ $3 == true ]]; then [[ $CPU == yes ]]; else echo "chrt $*"; fi; }
     nice() { echo "nice $*"; }
     pnpm() { echo "pnpm $*"; }
     ${harness.slice(start)}
   `;
   const commands = ["run check", "run lint", "run format:check", "test"];
-  for (const [RUN_RUST, IO, CPU, prefix] of [
-    ["true", "yes", "yes", "chrt -i 0 ionice -c 3 "],
-    ["true", "no", "yes", "chrt -i 0 "],
-    ["true", "yes", "no", "nice -n 19 ionice -c 3 "],
-    ["true", "no", "no", "nice -n 19 "],
-    ["false", "yes", "yes", ""],
+  for (const [RUN_RUST, IO, prefix] of [
+    ["true", "yes", "nice -n 10 ionice -c 3 "],
+    ["true", "no", "nice -n 10 "],
+    ["false", "yes", ""],
   ] as const) {
-    const env = { RUN_RUST, IO, CPU };
+    const env = { RUN_RUST, IO };
     const result = spawnSync("bash", ["-ec", script], { env, encoding: "utf8" });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);

@@ -224,8 +224,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Release fixtures invoke Cargo, so start after Rust setup. Keep Node 26.11.1
-      # and yield CPU and I/O to Clippy only on Rust plans.
+      # Release fixtures invoke Cargo, so start after Rust setup on Node 26.11.1.
+      # Use nice -n 10 and idle I/O on Rust plans. SCHED_IDLE can starve child tests.
       - name: Check and test TypeScript verification harness
         id: verification_tests
         background: true
@@ -240,11 +240,7 @@ jobs:
               if command -v ionice >/dev/null 2>&1 && ionice -c 3 true 2>/dev/null; then
                 cmd=(ionice -c 3 "${cmd[@]}")
               fi
-              if command -v chrt >/dev/null 2>&1 && chrt -i 0 true 2>/dev/null; then
-                cmd=(chrt -i 0 "${cmd[@]}")
-              else
-                cmd=(nice -n 19 "${cmd[@]}")
-              fi
+              cmd=(nice -n 10 "${cmd[@]}")
             fi
             "${cmd[@]}"
           }
