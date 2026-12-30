@@ -5,7 +5,7 @@ mod work_binding;
 use crate::{
     approvals::reply_slots::CodexScope,
     projection::thread_history::History,
-    server_lookup::{CodexServerRequest, ConnectionInputs},
+    server_lookup::ConnectionInputs,
     session::{connection::Connection, work_frame::Work},
 };
 use provider_session_machines::harness_lifecycle::SessionHarnessPayloads;
@@ -197,30 +197,26 @@ impl<P: HarnessRequestPayloads> HarnessProvider<SessionHarnessPayloads<P::Contex
         request: CatalogueRequest,
         reply: LifecycleReply<CatalogueFact>,
     ) -> Result<(), LifecycleRefusal> {
-        let address = match request {
-            CatalogueRequest::Harness => self.inputs.new_request(),
-            CatalogueRequest::Session { owner, run } => {
+        if let CatalogueRequest::Session { owner, run } = request {
+            // The harness-level model defaults are not this run's selected model and effort.
+            let record = {
                 let owners = lock(&self.owners);
                 let route = lock(
                     owners
                         .get(&owner.incarnation)
                         .ok_or(LifecycleRefusal::RouteUnavailable)?,
                 );
-                if route
+                let active = route
                     .active
                     .as_ref()
-                    .is_none_or(|active| active.run.generation != run)
-                {
-                    return Err(LifecycleRefusal::RouteUnavailable);
-                }
-                CodexServerRequest::Existing(
-                    route
-                        .session
-                        .clone()
-                        .ok_or(LifecycleRefusal::BoundSessionNotLoaded)?,
-                )
-            }
-        };
+                    .filter(|active| active.run.generation == run)
+                    .ok_or(LifecycleRefusal::RouteUnavailable)?;
+                active.settings.catalogue.clone()
+            };
+            reply.send(CatalogueFact::Reported(record));
+            return Ok(());
+        }
+        let address = self.inputs.new_request();
         let inputs = self.inputs.clone();
         let clock = inputs.clock.clone();
         self.tasks.spawn(async move {

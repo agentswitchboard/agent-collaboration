@@ -6,11 +6,11 @@ error[E0277]: the trait bound `ModelListResponse: CodexRequest` is not satisfied
   |
   = help: the following other types implement trait `CodexRequest`:
             CancelLoginAccountParams
+            CollaborationModeListParams
             GetAccountParams
             LoginAccountParams
             LogoutAccountParams
             ModelListParams
             NullableGetAccountRateLimitsParams
-            ThreadItemsListParams
-            ThreadReadParams
+            SkillsListParams
           and $N others

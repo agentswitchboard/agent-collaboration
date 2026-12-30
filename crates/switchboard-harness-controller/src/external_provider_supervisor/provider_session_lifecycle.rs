@@ -139,6 +139,13 @@ impl ExternalProviderSupervisor {
         self.inner
             .for_session(target)
             .filter(|runtime| !runtime.retirement.is_cancelled())
+            // Native Codex shares its endpoint with legacy helpers. Only a live
+            // owner can take close/reopen away from saved-session control.
+            .filter(|runtime| {
+                runtime.identity.runtime.provider != collaboration_protocol::ProviderKind::Codex
+                    || self
+                        .has_live_owner(&target.endpoint, &String::from(target.session_id.clone()))
+            })
             .map(|runtime| runtime.identity.clone())
     }
 

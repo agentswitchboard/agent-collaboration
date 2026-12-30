@@ -333,3 +333,61 @@ async fn changed_skills_replace_paths_and_a_discovery_failure_does_not_end_the_t
     finish_prompt(&mut peer, done).await;
     rig.finish().await;
 }
+
+// Codex keeps its previous collaboration mode when the field is omitted.
+#[tokio::test]
+async fn switching_back_from_plan_sends_an_explicit_default_mode() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let run = TransportRun {
+        incarnation: owner().incarnation,
+        generation: generation(),
+    };
+    for (seq, mode) in [(1, "plan"), (3, "default")] {
+        assert!(matches!(
+            change(&mut rig, seq, Kind::Mode, mode).await,
+            SettingObservation::AppliedWithReadback(_)
+        ));
+        let turn = TurnId(id(50 + seq));
+        rig.binding.set_scope(TurnMembership::Provisional {
+            run: run.generation,
+            turn,
+        });
+        let lease = rig
+            .binding
+            .install_approval_lease_before_offer(ExactTurn { run, turn }, ())
+            .unwrap();
+        let auth = auth(seq + 1, AuthorizationTarget::NewTurn);
+        let (reply, finished) = receipt();
+        let blocks = [PromptContent::text("mode check".into()).unwrap()];
+        rig.binding
+            .offer_prompt(auth.clone(), turn, HarnessContent::Input(&blocks), reply)
+            .unwrap();
+        assert_eq!(
+            rig.binding.hand_over(&auth, &mut || true),
+            Ok(DispatchResult::Taken(auth))
+        );
+        let native = id(60 + seq).to_string();
+        let params = peer
+            .answer(
+                "turn/start",
+                json!({"turn":{"id":native,"status":"inProgress","items":[]}}),
+            )
+            .await;
+        assert_eq!(params["collaborationMode"]["mode"], mode);
+        peer.send(json!({"method":"turn/completed","params":{"threadId":thread(),"turn":{"id":native,"status":"completed","items":[]}}})).await;
+        assert!(matches!(
+            finished.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::PromptFinished {
+                outcome: WireOutcome::Confirmed(_),
+                ..
+            })
+        ));
+        drop(lease);
+        rig.binding.set_scope(TurnMembership::End {
+            run: run.generation,
+            turn,
+        });
+    }
+    rig.finish().await;
+}

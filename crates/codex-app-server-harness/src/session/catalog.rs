@@ -285,8 +285,18 @@ impl ActiveSettings {
             if let Some(effort) = &settings.effort {
                 fields.insert("effort".into(), json!(effort));
             }
-            if settings.mode.as_deref() == Some("plan") {
-                fields.insert("collaborationMode".into(),json!({"mode":"plan","settings":{"model":model,"reasoning_effort":settings.effort,"developer_instructions":null}}));
+            // Omitting this field keeps the prior collaboration mode, even after leaving Plan.
+            if let Some(mode) = settings.mode.as_deref()
+                && self
+                    .catalog
+                    .modes
+                    .iter()
+                    .any(|offered| offered.value == mode)
+            {
+                fields.insert("collaborationMode".into(),json!({
+                    "mode":mode,
+                    "settings":{"model":model,"reasoning_effort":settings.effort,"developer_instructions":null}
+                }));
             }
         }
         Ok(params)

@@ -89,8 +89,38 @@ impl ManagedCodexStack {
             )
             .await
             .expect("advertised Codex generation");
+        use collaboration_contracts::ProviderConversationBackend as _;
+        let supervisor = runtime
+            .provider_supervisor_for_test()
+            .expect("enrolled Host supervises native Codex");
+        let endpoint = EndpointRef {
+            service_id: runtime.service_id().clone(),
+            endpoint_id: "codex-local"
+                .to_owned()
+                .try_into()
+                .expect("native endpoint"),
+        };
+        let binding = supervisor.binding(&endpoint).expect("native Codex binding");
         assert_eq!(
-            runtime.provider_supervisor_for_test().is_some(),
+            binding.transport,
+            collaboration_protocol::ProviderTransport::LocalProtocol
+        );
+        assert_eq!(
+            binding.runtime.provider,
+            collaboration_protocol::ProviderKind::Codex
+        );
+        let agents = supervisor.client_start_agents();
+        assert_eq!(
+            agents
+                .iter()
+                .filter(|a| a.endpoint.endpoint_id == "codex-local")
+                .count(),
+            1
+        );
+        assert_eq!(
+            agents
+                .iter()
+                .any(|a| a.endpoint.endpoint_id != "codex-local"),
             acp_enabled
         );
         runtime

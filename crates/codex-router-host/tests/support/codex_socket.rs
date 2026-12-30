@@ -219,6 +219,7 @@ impl Host {
         assert!(startup.endpoints.is_empty());
         assert_eq!(directory.inventory().unwrap().endpoints.len(), 1);
         let supervisor = startup.supervisor.unwrap();
+        assert!(supervisor.live_binding(&target).is_none());
         assert_eq!(
             supervisor.binding(&endpoint).unwrap().transport,
             ProviderTransport::LocalProtocol
@@ -259,6 +260,10 @@ impl Host {
         assert_eq!(
             self.supervisor
                 .has_live_owner(&self.target.endpoint, THREAD),
+            !locked
+        );
+        assert_eq!(
+            self.supervisor.live_binding(&self.target).is_some(),
             !locked
         );
         peer
@@ -353,6 +358,91 @@ async fn saved_auto_replays_then_records_a_paired_turn() {
     assert_eq!(items.len(), 4);
     assert!(items.get(2).unwrap().contains("terminal question"));
     assert!(items.last().unwrap().contains("terminal answer"));
+    let parent = host.target.clone();
+    let mut store =
+        ProviderOperationStore::open(&host._root.path().join("provider-operations.sqlite"))
+            .await
+            .unwrap();
+    let mut record = store.session_record(&parent).await.unwrap().unwrap();
+    let view = host
+        .supervisor
+        .client_capabilities(record.clone(), true, true, true)
+        .await
+        .unwrap();
+    use switchboard_session_payloads::session_client::{
+        ActionAvailability, ClientSetting, SettingReason,
+    };
+    for action in [
+        view.can.fork,
+        view.can.compact,
+        view.can.change_settings,
+        view.can.attach,
+    ] {
+        assert!(matches!(action, ActionAvailability::Yes(_)));
+    }
+    assert!(view.attachments.measured);
+    assert_eq!(view.attachments.media_types.len(), 4);
+    assert!(
+        view.attachments
+            .media_types
+            .iter()
+            .all(|mime| mime.starts_with("image/"))
+    );
+    record.resume.requested_mode = None;
+    assert_eq!(
+        host.supervisor
+            .bounded_fork_record(record)
+            .unwrap()
+            .resume
+            .requested_mode
+            .as_deref(),
+        Some("default")
+    );
+    let actor = ProviderIdentity::try_human("mac-owner".into()).unwrap();
+    let unauthorized = host
+        .supervisor
+        .change_client_setting(
+            parent.clone(),
+            actor.clone(),
+            ClientSetting::Effort,
+            "high".into(),
+            Some("fixture".into()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unauthorized.reason, SettingReason::NeedsApproval);
+    host.supervisor
+        .set_owner_human_id("mac-owner".to_owned().try_into().unwrap());
+    let rejected = host
+        .supervisor
+        .change_client_setting(
+            parent.clone(),
+            actor.clone(),
+            ClientSetting::Effort,
+            "not-an-effort".into(),
+            Some("fixture".into()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.reason, SettingReason::NotOffered);
+    let settings = host
+        .supervisor
+        .change_client_setting(
+            parent.clone(),
+            actor.clone(),
+            ClientSetting::Effort,
+            "high".into(),
+            Some("fixture".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+    let settings = host
+        .supervisor
+        .change_client_setting(parent, actor, ClientSetting::Mode, "plan".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(settings.mode.as_deref(), Some("plan"));
     app_follow_up(&host, &mut peer).await;
     host.supervisor.shutdown().await.unwrap();
 }
@@ -469,6 +559,9 @@ async fn app_follow_up(host: &Host, peer: &mut Peer) {
     let wire = async {
         let call = peer.read("turn/start").await;
         assert_eq!(call["params"]["input"][0]["text"], "app follow up");
+        assert_eq!(call["params"]["model"], "fixture");
+        assert_eq!(call["params"]["effort"], "high");
+        assert_eq!(call["params"]["collaborationMode"]["mode"], "plan");
         let id = "019f0000-0000-7000-8000-00000000cf15";
         peer.send(
             json!({"id":call["id"],"result":{"turn":{"id":id,"status":"inProgress","items":[]}}}),
