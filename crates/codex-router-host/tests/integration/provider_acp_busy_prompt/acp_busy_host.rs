@@ -58,7 +58,11 @@ impl BusyAgent<'_> {
         let (program, scenario, behaviours) = match self {
             Self::SendRace(behaviours) => ("provider-steering-agent.ts", "send-race", behaviours),
             Self::Cursor(behaviours) => ("cursor-settings-agent.ts", "reactive", behaviours),
-            Self::Antigravity => ("antigravity-acp-agent.ts", "reactive", &[].as_slice()),
+            Self::Antigravity => (
+                "antigravity-acp-agent.ts",
+                "reactive",
+                &["http-mcp"].as_slice(),
+            ),
         };
         let mut arguments = vec![
             node_test_fixture::fixture_program(program)

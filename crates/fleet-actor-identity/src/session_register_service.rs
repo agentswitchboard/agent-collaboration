@@ -186,7 +186,7 @@ where
         context: &mut Context<'_>,
         secrets: &mut impl SessionSecretSource,
     ) -> Result<SessionCallOutcome<RegisterFleetSessionReply>, SessionServiceError> {
-        let (outcome, _) = self
+        let (outcome, _, _) = self
             .register_with_grants_staged(
                 connection,
                 request,
@@ -212,20 +212,21 @@ where
         (
             SessionCallOutcome<RegisterFleetSessionReply>,
             Option<PendingGrantCommit>,
+            bool,
         ),
         SessionServiceError,
     > {
         if self.repository.tx.organization_id() != connection.organization_id() {
-            return Ok((SessionCallOutcome::Revoked, None));
+            return Ok((SessionCallOutcome::Revoked, None, false));
         }
         let caller = &SessionLookupScope {
             machine_id: connection.machine_id().clone(),
             enrollment_id: connection.enrollment_id().clone(),
         };
         if !self.is_current(caller).await? {
-            return Ok((SessionCallOutcome::Revoked, None));
+            return Ok((SessionCallOutcome::Revoked, None, false));
         }
-        let answer = |reply, commit| Ok((SessionCallOutcome::Answered(reply), commit));
+        let answer = |reply, commit| Ok((SessionCallOutcome::Answered(reply), commit, false));
         let refuse = |reason| answer(RegisterFleetSessionReply::Refused { reason }, None);
         let creator = match self
             .admit_creator(connection, caller, &request, context.now, grants)
@@ -294,6 +295,7 @@ where
             }
             _ => None,
         };
+        let mut consumed_admission_approval = false;
         let written = async {
             let receipt = self
                 .apply(
@@ -340,6 +342,7 @@ where
                     let event_id = context.ids.next_id().to_string();
                     self.consume_admission_approval(&usable, &event_id, context.now)
                         .await?;
+                    consumed_admission_approval = true;
                 }
                 _ => {}
             }
@@ -368,7 +371,11 @@ where
             }
             (_, None) => None,
         };
-        answer(written?, grant_commit)
+        Ok((
+            SessionCallOutcome::Answered(written?),
+            grant_commit,
+            consumed_admission_approval,
+        ))
     }
 
     /// R5's order: no secret; no such session (also another machine's); session

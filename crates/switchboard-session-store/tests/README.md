@@ -24,6 +24,9 @@ check that an invalid stored registration fails closed.
 `upgrade_0_1_256` fills all ten released migrations before opening the store
 with the archive-generation migration. It checks the registration states and
 visibility of each row, including a damaged registration.
+It also fills the conversation-reset schema from `20261229000001`, upgrades
+through `20261230000001`, and verifies registration visibility and transcript
+IDs before and after saving a model and effort.
 
 `antigravity_legacy_pin` checks that inventory skips an otherwise valid
 Antigravity session without an account pin. Direct reads and writes reject it,

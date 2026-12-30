@@ -135,10 +135,13 @@ impl Fixture {
         response.await.unwrap()
     }
     async fn activate(&mut self) {
+        self.activate_at("/work").await;
+    }
+    async fn activate_at(&mut self, cwd: &str) {
         let OpeningFact::Restored {
             opening: RestoredOpening::Loaded { readback, .. },
             ..
-        } = self.open("/work").await
+        } = self.open(cwd).await
         else {
             panic!("restore failed")
         };

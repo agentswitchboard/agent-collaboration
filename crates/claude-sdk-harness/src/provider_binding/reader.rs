@@ -143,6 +143,17 @@ async fn publish(
     own_turn: &mut Option<TurnId>,
 ) -> Result<(), EventRefusal> {
     let generation = run.generation;
+    if n.method == Notice::ConversationReset {
+        if let Some(new_provider_session_id) = n.reset_target() {
+            events
+                .send(SessionLifecycleFact::ConversationReset {
+                    run: generation,
+                    new_provider_session_id,
+                })
+                .await?;
+        }
+        return Ok(());
+    }
     if n.method == Notice::StateChanged {
         let activity = match n.params.get("state").and_then(Value::as_str) {
             Some("idle") => ObservedRunActivity::Idle,
@@ -297,6 +308,18 @@ pub(super) async fn observe(
         return;
     }
     let mut own_turn = None;
+    for new_provider_session_id in session.opening_resets.drain(..) {
+        if events
+            .send(SessionLifecycleFact::ConversationReset {
+                run: run.generation,
+                new_provider_session_id,
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
     let unauthorized = loop {
         let note = tokio::select! {
             biased;

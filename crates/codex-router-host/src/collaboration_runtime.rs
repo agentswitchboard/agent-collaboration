@@ -86,7 +86,7 @@ impl std::fmt::Debug for FixtureBehavior {
 pub struct ExternalProviderLaunchBinding {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fixture_behavior: Option<FixtureBehavior>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pub fixture_principal: Option<String>,
     pub antigravity_root: Option<PathBuf>,
     pub endpoint_id: EndpointId,
@@ -168,7 +168,7 @@ impl ExternalProviderLaunchBinding {
         Ok(Self {
             #[cfg(any(test, feature = "test-support"))]
             fixture_behavior: None,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
             fixture_principal: None,
             antigravity_root: None,
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
@@ -229,7 +229,7 @@ pub struct CollaborationRuntime {
     #[cfg(any(test, feature = "runtime-test-support"))]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
-    mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
+    codex_bearers: std::sync::Arc<collaboration_service::CodexSessionBearerCustody>,
     /// Admits directly opened interactive chats (`codex-router session admit`).
     interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,

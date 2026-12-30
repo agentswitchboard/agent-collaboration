@@ -348,27 +348,29 @@ impl ProviderOperationStore {
             StoredSessionKind::Ordinary {} => None,
         };
         let launch = encode_json(launch)?;
-        let inserted = sqlx::query(include_str!("queries/record_provider_launch.sql"))
-            .bind(service_id)
-            .bind(endpoint_id)
-            .bind(&agent_session_id)
-            .bind(working_directory)
-            .bind(policy)
-            .bind(creator)
-            .bind(approver)
-            .bind(record.updated_at_ms)
-            .bind(resume.requested_mode)
-            .bind(resume.requested_model)
-            .bind(resume.requested_effort)
-            .bind(resume.work_roots_json)
-            .bind(resume.scratch_folder)
-            .bind(record.antigravity_account_id.map(|id| id.to_string()))
-            .bind(attachment)
-            .bind(launch)
-            .bind(parent)
-            .bind(&agent_session_id)
-            .execute_as_transaction(self)
-            .await?;
+        let inserted = sqlx::query_file!(
+            "src/queries/record_provider_launch.sql",
+            service_id,
+            endpoint_id,
+            agent_session_id,
+            working_directory,
+            policy,
+            creator,
+            approver,
+            record.updated_at_ms,
+            resume.requested_mode,
+            resume.requested_model,
+            resume.requested_effort,
+            resume.work_roots_json,
+            resume.scratch_folder,
+            record.antigravity_account_id.map(|id| id.to_string()),
+            attachment,
+            launch,
+            parent,
+            agent_session_id,
+        )
+        .execute_as_transaction(self)
+        .await?;
         if inserted.rows_affected() == 0 {
             return Err(ProviderOperationStoreError::SessionIdCollision);
         }

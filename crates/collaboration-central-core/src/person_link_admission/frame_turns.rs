@@ -45,6 +45,7 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         | PersonFrame::CreateSession { .. }
         | PersonFrame::OrganizationTicketSigningKeys { .. }
         | PersonFrame::IssueMachineCapabilityTicket { .. }
+        | PersonFrame::SubscribeChanges { .. }
         | PersonFrame::SubscribeTicketAuthority(_)
         | PersonFrame::McpPerson { .. }
         | PersonFrame::Board { .. } => false,

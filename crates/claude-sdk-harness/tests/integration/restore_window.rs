@@ -12,6 +12,56 @@ fn restore_setup() -> OpenSetup {
     }
 }
 
+#[tokio::test]
+async fn reset_reports_the_inner_transcript_once_and_keeps_the_live_bridge_handle() {
+    for (cwd, prompt) in [
+        ("/work", "reset transcript"),
+        ("/reset-at-open", "continue"),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.activate_at(cwd).await;
+        let (reply, lease) = fixture.prompt(prompt);
+        assert!(matches!(
+            reply.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::PromptFinished {
+                outcome: WireOutcome::Confirmed(_),
+                ..
+            })
+        ));
+        drop(lease);
+
+        let mut resets = Vec::new();
+        while let Ok(fact) = fixture.facts.try_recv() {
+            if let SessionLifecycleFact::ConversationReset {
+                run,
+                new_provider_session_id,
+            } = fact
+            {
+                assert_eq!(run, fixture.run.generation);
+                resets.push(new_provider_session_id.0.clone());
+                fixture
+                    .binding
+                    .note_provider_session_reset(run, new_provider_session_id);
+            }
+        }
+        assert_eq!(resets, ["01900000-0000-7000-8000-000000000099"], "{cwd}");
+        // The bridge only knows the original handle. Retargeting it would return not_open.
+        let (reply, closed) = channel();
+        fixture
+            .binding
+            .close(
+                RunAttempt {
+                    generation: fixture.run.generation,
+                    attempt: CloseAttempt(Uuid::now_v7()),
+                },
+                reply,
+            )
+            .unwrap();
+        assert!(matches!(closed.await.unwrap(), CloseFact::Closed { .. }));
+        fixture.stop().await;
+    }
+}
+
 async fn sdk_directories(setup: OpenSetup, restore: Option<RestoreVia>) -> Vec<String> {
     let mut fixture = Fixture::new();
     let request = match restore {

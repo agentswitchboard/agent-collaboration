@@ -24,12 +24,11 @@ impl OwnerOpenings {
         let slot = OpeningSlot::Run(close.generation);
         let (instance, admitted, session) = {
             let mut attempts = lock(&self.attempts);
-            let instance = attempts.close_target(close.generation, self.session.get().is_some())?;
+            let instance =
+                attempts.close_target(close.generation, self.current_session().is_some())?;
             let session = self
-                .session
-                .get()
-                .ok_or(LifecycleRefusal::AttemptMismatch)?
-                .clone();
+                .current_session()
+                .ok_or(LifecycleRefusal::AttemptMismatch)?;
             let admitted = attempts.apply(slot, &instance, Command::CloseAsked(close));
             (instance, admitted, session)
         };

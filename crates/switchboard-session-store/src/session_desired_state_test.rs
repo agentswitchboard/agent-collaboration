@@ -16,6 +16,13 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     use sqlx::Row;
     for (statement, index) in [
         (
+            "UPDATE provider_session_records
+             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
             include_str!("queries/record_session_selection.sql"),
             "sqlite_autoindex_provider_session_records_1",
         ),
@@ -82,7 +89,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 18] {
+async fn measure_provider_work(count: i64) -> [usize; 19] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -244,6 +251,8 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
     let reopen = measured();
     let mut new_session = record;
     new_session.target.session_id = "new-session".to_owned().try_into().unwrap();
+    let inner = collaboration_protocol::SessionId::try_from("new-transcript".to_owned()).unwrap();
+    new_session.resume.provider_resume_session_id = Some(inner.clone());
     new_session.resume.requested_model = Some("sonnet".into());
     new_session.resume.requested_effort = Some("high".into());
     store.record_session(&new_session).await.unwrap();
@@ -264,6 +273,10 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
         Some("haiku")
     );
     assert_eq!(changed_model.resume.requested_effort, None);
+    assert_eq!(
+        changed_model.resume.provider_resume_session_id.as_ref(),
+        Some(&inner)
+    );
     store
         .record_session_selection(&new_session.target, None, Some("low"), 15)
         .await
@@ -280,6 +293,7 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
         .unwrap();
     new_session.resume.requested_model = None;
     new_session.resume.requested_effort = None;
+    new_session.resume.provider_resume_session_id = None;
     new_session.updated_at_ms = 16;
     measured();
     store
@@ -294,6 +308,7 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
         .unwrap();
     assert_eq!(resumed.resume.requested_model.as_deref(), Some("haiku"));
     assert_eq!(resumed.resume.requested_effort.as_deref(), Some("low"));
+    assert_eq!(resumed.resume.provider_resume_session_id, Some(inner));
 
     new_session.target.session_id = "managed-launch".to_owned().try_into().unwrap();
     new_session.resume.requested_model = Some("sonnet".into());
@@ -305,11 +320,30 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
         .unwrap();
     let managed_launch = measured();
     store
+        .record_provider_resume_session_id(
+            &target,
+            &"replacement".to_owned().try_into().unwrap(),
+            14,
+        )
+        .await
+        .unwrap();
+    let save_resume = measured();
+    store
         .connection
         .lock_handle()
         .await
         .unwrap()
         .remove_progress_handler();
+    let managed_binding =
+        ProviderSessionBinding::new("019abcde-f001-7a23-8b45-6789abcdef26".parse().unwrap());
+    store
+        .save_provider_registration(&new_session.target, &attachment, &managed_binding, 16)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session_record(&new_session.target).await.unwrap(),
+        Some(new_session)
+    );
     let results = [
         unsettled,
         list,
@@ -329,9 +363,10 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
         effort,
         settle,
         managed_launch,
+        save_resume,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,create,model,read_selection,effort,settle,managed_launch] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,create,model,read_selection,effort,settle,managed_launch,save_resume] = {results:?}"
     );
     results
 }

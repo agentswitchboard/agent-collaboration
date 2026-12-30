@@ -304,6 +304,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         pass: &RunningPass,
         permit: PassPermit,
     ) -> (AlarmResult, DueDrainEvent) {
+        let _scope = self.0.due_batch_scope();
         let policy = DueBatchPolicy::DEFAULT;
         #[cfg(feature = "test-support")]
         self.due_batch_state()

@@ -145,4 +145,11 @@ export function send(frame: unknown): void {
 export function notify(method: string, params: object): void {
   send({ type: "notification", method: "session/" + method, params });
 }
+export function notifyConversationReset(params: {
+  sessionId: string;
+  newSessionId: string;
+  trigger: string;
+}): void {
+  notify("conversation_reset", params);
+}
 export class Refusal extends Error {}

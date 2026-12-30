@@ -71,8 +71,8 @@ pub(super) fn script(
     // The scripted child is not loaded until its first input.
     use DriverScenario::Case;
     let steps=match scenario{
-        Case(Scenario::SideQuestion) => setup
-            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        Case(Scenario::SideQuestion { transcript }) => setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":transcript.unwrap_or("main-session")}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"bypassPermissions","availableModes":[{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass"}]}}))
             .expect_recorded_request("mode","session/set_mode",json!({"sessionId":"child-session","modeId":"plan"}),path)
             .respond("mode",json!({}))
@@ -84,7 +84,7 @@ pub(super) fn script(
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
         Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_)|Scenario::ManagedLostPlacement)=>panic!("managed cases must start the SDK"),
         DriverScenario::ForkWithoutModes {archived} => super::bounded_fork::script(setup, path, archived),
-        DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        DriverScenario::Fork { transcript }=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":transcript.unwrap_or("main-session")}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"auto","name":"Auto"}]}}))
             .expect_request("childMode","session/set_mode",json!({"sessionId":"child-session","modeId":"auto"}))
             .respond("childMode",json!({}))

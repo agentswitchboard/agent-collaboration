@@ -84,7 +84,9 @@ async fn agent_close_refusal_does_not_undo_a_saved_close() {
 }
 #[tokio::test]
 async fn whole_fork_registers_once_and_the_child_takes_a_prompt() {
-    Box::pin(run_driver(DriverScenario::Fork)).await
+    for transcript in [None, Some("post-clear")] {
+        Box::pin(run_driver(DriverScenario::Fork { transcript })).await;
+    }
 }
 #[tokio::test]
 async fn close_then_archive_preserves_read_only_history() {
@@ -128,7 +130,13 @@ async fn run_driver(scenario: DriverScenario) {
         .expect("bind tcp");
     let tcp_addr = tcp_listener.local_addr().expect("tcp addr");
     let mcp_session_url = format!("http://{tcp_addr}/mcp/session");
+    let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
     let boot = managed::Boot {
+        fail_fork_mint: matches!(
+            scenario,
+            DriverScenario::Case(Scenario::ForkFailure(fork_reasons::Failure::Mint))
+        )
+        .then(|| Arc::new(fork_reasons::FailForkMint::new(mcp_tokens.clone()))),
         path: &capture_path,
         binding: &binding,
         machine: enrolled.address.machine_id.clone(),
@@ -137,7 +145,6 @@ async fn run_driver(scenario: DriverScenario) {
         clock: clock.clone(),
         server: &mcp_session_url,
     };
-    let mcp_tokens = Arc::new(fork_reasons::tokens_for(scenario, &capture_path));
     let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
@@ -172,6 +179,24 @@ async fn run_driver(scenario: DriverScenario) {
         &workspace_id,
     )
     .await;
+    if let DriverScenario::Fork {
+        transcript: Some(id),
+    }
+    | DriverScenario::Case(Scenario::SideQuestion {
+        transcript: Some(id),
+    }) = scenario
+    {
+        store
+            .lock()
+            .await
+            .record_provider_resume_session_id(
+                &parent_session,
+                &id.to_owned().try_into().unwrap(),
+                42,
+            )
+            .await
+            .unwrap();
+    }
     let parent_record = async || {
         store
             .lock()
@@ -318,7 +343,7 @@ async fn run_driver(scenario: DriverScenario) {
     };
     let frames = || daily_driver_fixture::frames(&capture_path);
     match scenario {
-        DriverScenario::Fork | DriverScenario::ForkWithoutModes { .. } => {
+        DriverScenario::Fork { .. } | DriverScenario::ForkWithoutModes { .. } => {
             let request = command(Action::ForkSession { cut_item_id: None });
             let outsider = principal("019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap());
             assert!(matches!(
@@ -586,6 +611,9 @@ async fn run_driver(scenario: DriverScenario) {
                 command: &command,
             };
             Box::pin(case.check(scenario)).await;
+            if let Some(failure) = &boot.fail_fork_mint {
+                failure.assert_fork_mint_attempted_once();
+            }
         }
     }
     service.stop_forks().await;

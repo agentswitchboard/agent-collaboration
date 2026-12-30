@@ -144,6 +144,8 @@ struct Work {
 struct HeldSession {
     client: ClaudeSdkClient,
     settings: Settings,
+    // A query may send its first init before the bridge answers session/open.
+    opening_resets: Vec<HarnessSessionId>,
     projection: Projection,
     skills: Option<session_event_model::ProviderOffers>,
 }

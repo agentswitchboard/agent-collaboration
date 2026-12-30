@@ -100,6 +100,7 @@ fn archive_recovery_launch(path: &Path) -> crate::ExternalProviderLaunch {
 }
 
 pub(super) struct Boot<'a> {
+    pub fail_fork_mint: Option<Arc<super::fork_reasons::FailForkMint>>,
     pub path: &'a Path,
     pub binding: &'a ProviderBindingIdentity,
     pub machine: workspace_ids::MachineId,
@@ -232,6 +233,19 @@ impl Boot<'_> {
                     None,
                     self.clock.clone(),
                     tokens,
+                )
+                .unwrap(),
+            );
+        }
+        if let Some(failure) = &self.fail_fork_mint {
+            return Arc::new(
+                ExternalProviderSupervisor::new_with_test_custody(
+                    binding,
+                    self.store.clone(),
+                    self.hub.clone(),
+                    self.clock.clone(),
+                    tokens,
+                    failure.clone(),
                 )
                 .unwrap(),
             );

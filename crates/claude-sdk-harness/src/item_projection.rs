@@ -409,6 +409,7 @@ impl Projection {
                 );
             }
             Notice::Init
+            | Notice::ConversationReset
             | Notice::StateChanged
             | Notice::Approval
             | Notice::Question

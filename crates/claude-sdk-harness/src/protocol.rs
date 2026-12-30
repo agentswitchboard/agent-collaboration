@@ -53,6 +53,8 @@ pub enum Method {
 pub enum Notice {
     #[serde(rename = "session/init_observed")]
     Init,
+    #[serde(rename = "session/conversation_reset")]
+    ConversationReset,
     #[serde(rename = "session/assistant")]
     Assistant,
     #[serde(rename = "session/user")]
@@ -95,6 +97,18 @@ pub struct Notification {
     pub method: Notice,
     pub params: Value,
 }
+impl Notification {
+    pub(crate) fn reset_target(&self) -> Option<switchboard_harness_contracts::HarnessSessionId> {
+        if self.method != Notice::ConversationReset {
+            return None;
+        }
+        self.params
+            .get("newSessionId")?
+            .as_str()
+            .filter(|id| (1..=4096).contains(&id.len()) && !id.contains('\0'))
+            .map(|id| switchboard_harness_contracts::HarnessSessionId(id.to_owned()))
+    }
+}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Frame {
@@ -118,3 +132,7 @@ pub(crate) struct Request {
     pub params: Value,
 }
 pub type Reply = Result<Value, BridgeError>;
+
+#[cfg(test)]
+#[path = "protocol_test.rs"]
+mod tests;

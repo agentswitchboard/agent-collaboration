@@ -202,6 +202,8 @@ impl Owner {
             .map_err(failure)?;
         let mut projection = Projection::default();
         let mut history = vec![];
+        let mut opening_resets = Vec::new();
+        let handle = o.params.get("sessionId").cloned();
         let writer = client.writer.clone();
         let request = writer.call(Method::Open, o.params);
         tokio::pin!(request);
@@ -216,6 +218,11 @@ impl Owner {
                     }
                     if note.method == Notice::Replay {
                         history.extend(projection.observe(&note));
+                    }
+                    if note.params.get("sessionId") == handle.as_ref()
+                        && let Some(id) = note.reset_target()
+                    {
+                        opening_resets.push(id);
                     }
                 }
                 result = &mut request => break result.map_err(failure)?,
@@ -232,6 +239,7 @@ impl Owner {
         let held = HeldSession {
             client,
             settings,
+            opening_resets,
             projection,
             skills,
         };
@@ -458,6 +466,14 @@ impl<C: Send + 'static> OwnerHarnessBinding<SessionHarnessPayloads<C>>
                 _ => None,
             };
         }
+    }
+    fn note_provider_session_reset(
+        &self,
+        _generation: SessionGeneration,
+        _new_session: HarnessSessionId,
+    ) {
+        // The bridge keeps the original handle for the entire query. The controller
+        // persists the new transcript ID and supplies it on restore, fork and side questions.
     }
     fn retire(&self, generation: SessionGeneration) {
         self.owner.retire(generation)

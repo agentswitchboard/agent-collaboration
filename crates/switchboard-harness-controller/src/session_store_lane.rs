@@ -55,6 +55,7 @@ pub enum SessionStoreWrite {
         operation: OperationId,
         record: Box<ProviderSessionRecord>,
     },
+    SaveProviderResumeSessionId(collaboration_protocol::SessionId),
     SaveMode(String),
     SaveSelection {
         model: Option<String>,
@@ -67,6 +68,7 @@ pub enum SessionStoreSettlement {
     Operation(Box<ProviderOperationRecord>),
     Setup(Option<Box<ProviderSessionRecord>>),
     SetupClosed,
+    ProviderResumeIdSaved,
     ModeSaved,
     SelectionSaved,
     Activated,
@@ -224,6 +226,7 @@ impl LaneRequest {
             Self::Write(
                 SessionStoreWrite::SaveMode(_)
                 | SessionStoreWrite::SaveSelection { .. }
+                | SessionStoreWrite::SaveProviderResumeSessionId(_)
                 | SessionStoreWrite::ReconcileLateCancelledPrompt { .. },
             )
             | Self::ReadSetup

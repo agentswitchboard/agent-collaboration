@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::harness_identity::HarnessSessionId;
 use crate::{
     CloseAttempt, EventPort, LoadAttempt, ModelReasoningMetadata, OwnerAddress,
     ProviderConfigOption, ProviderSettingsCatalogRecord, ReservedReply, RunAttempt,
@@ -46,6 +47,10 @@ pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
         run: SessionGeneration,
         turn: StreamTurn,
         observations: Vec<SessionObservation<Event, ItemFact>>,
+    },
+    ConversationReset {
+        run: SessionGeneration,
+        new_provider_session_id: HarnessSessionId,
     },
     CatalogueObserved {
         run: SessionGeneration,

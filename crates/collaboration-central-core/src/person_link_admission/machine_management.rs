@@ -155,7 +155,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .map_err(|_| corrupt("person_link.allowance.workspace_id"))?,
             state,
         };
-        let (answer, effects, _) = self
+        let plan = self
             .machine_login_service()
             .prepare_workspace_allowance(
                 &allowance,
@@ -163,8 +163,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     now_ms: now.timestamp_millis(),
                 },
             )
-            .await?
-            .into_applying();
+            .await?;
+        let machines_changed = plan.machines_changed;
+        let (answer, effects, _) = plan.into_applying();
         // Every fallible read and check the reply needs happens before the
         // commit. A failure after it would answer `CentralFault`, which tells
         // the caller nothing was changed.
@@ -178,7 +179,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 person_guard(organization_id, connection.person().as_str(), person)?,
             ];
             statements.extend(effects);
-            self.apply_machine_login_write(statements, None)
+            self.apply_machine_login_write(statements, None, machines_changed)
                 .await?
                 .into_result()?;
         }

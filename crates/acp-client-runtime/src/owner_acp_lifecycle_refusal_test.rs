@@ -142,7 +142,7 @@ async fn a_lost_receipt_and_a_stopped_writer_do_not_offer_same_binding_reopen() 
     let openings = OwnerOpenings::new(
         owner,
         Arc::new(wire),
-        Arc::new(OnceLock::new()),
+        Arc::default(),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         tasks.clone(),
         CancellationToken::new(),
@@ -243,7 +243,7 @@ async fn the_retired_task_cannot_clean_up_a_reused_opening_stamp() {
     let openings = OwnerOpenings::new(
         owner,
         Arc::new(wire),
-        Arc::new(OnceLock::new()),
+        Arc::default(),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         tasks.clone(),
         CancellationToken::new(),
@@ -331,7 +331,7 @@ fn tracked_test_opening(
     let openings = OwnerOpenings::new(
         owner,
         Arc::new(wire),
-        Arc::new(OnceLock::new()),
+        Arc::default(),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         tasks.clone(),
         retirement.clone(),

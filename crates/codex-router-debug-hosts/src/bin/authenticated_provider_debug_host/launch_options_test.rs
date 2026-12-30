@@ -1,16 +1,55 @@
 use super::*;
 #[test]
-fn exclusive_provider_and_run_directory() {
+fn multiple_providers_and_exclusive_run_directory() {
     let base = ["host", "--run-directory", "/tmp/route-a"];
     assert!(Arguments::try_parse_from(base).is_err());
     let cursor = ["--cursor-acp-executable", "/bin/sh"];
     assert!(Arguments::try_parse_from([base.as_slice(), &cursor].concat()).is_ok());
-    for extra in [
-        ["--resume-run-directory", "/tmp/old"],
-        ["--claude-sdk-path", "/bin/sh"],
-    ] {
-        assert!(Arguments::try_parse_from([base.as_slice(), &cursor, &extra].concat()).is_err());
-    }
+    assert!(
+        Arguments::try_parse_from(
+            [
+                base.as_slice(),
+                &cursor,
+                &["--resume-run-directory", "/tmp/old"]
+            ]
+            .concat()
+        )
+        .is_err()
+    );
+    let options = Arguments::try_parse_from(
+        [
+            base.as_slice(),
+            &cursor,
+            &[
+                "--claude-sdk-path",
+                "/opt/Claude SDK/sdk.mjs",
+                "--antigravity-acp-executable",
+                "/bin/sh",
+                "--codex-executable",
+                "/bin/sh",
+            ],
+        ]
+        .concat(),
+    )
+    .unwrap()
+    .validate(Path::new("/tmp"), None)
+    .unwrap();
+    assert_eq!(options.harness(), "claude");
+    assert!(
+        options.proxy.is_none()
+            && options.cursor.is_some()
+            && options.antigravity.is_some()
+            && options.codex_executable.is_some()
+    );
+    let binding = options.claude.unwrap().claude_binding().unwrap();
+    assert!(binding.launch.arguments.is_empty());
+    assert_eq!(
+        binding.launch.environment,
+        [(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+            "/opt/Claude SDK/sdk.mjs".to_owned()
+        )]
+    );
 }
 #[test]
 fn admit_directory_must_stay_inside_run_directory() {

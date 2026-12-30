@@ -23,6 +23,7 @@ struct StoredResumeInputs {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
 }
 
 impl StoredResumeInputs {
@@ -36,6 +37,7 @@ impl StoredResumeInputs {
             .transpose()
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
+            provider_resume_session_id: resume.provider_resume_session_id.clone().map(String::from),
             requested_mode: resume.requested_mode.clone(),
             requested_model: resume.requested_model.clone(),
             requested_effort: resume.requested_effort.clone(),
@@ -65,6 +67,11 @@ impl StoredResumeInputs {
             })
             .transpose()?;
         Ok(ProviderSessionResumeInputs {
+            provider_resume_session_id: self
+                .provider_resume_session_id
+                .map(SessionId::try_from)
+                .transpose()
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
             requested_mode: self.requested_mode,
             requested_model: self.requested_model,
             requested_effort: self.requested_effort,
@@ -161,6 +168,7 @@ impl ProviderOperationStore {
             resume.requested_effort,
             resume.work_roots_json,
             resume.scratch_folder,
+            resume.provider_resume_session_id,
             record.antigravity_account_id.map(|id| id.to_string()),
             target_session_id,
             target_service_id,
@@ -207,6 +215,7 @@ impl ProviderOperationStore {
             resume.requested_effort,
             resume.work_roots_json,
             resume.scratch_folder,
+            resume.provider_resume_session_id,
             record.antigravity_account_id.map(|id| id.to_string()),
             target_session_id,
         )
@@ -218,6 +227,34 @@ impl ProviderOperationStore {
         Ok(())
     }
 
+    pub async fn record_provider_resume_session_id(
+        &mut self,
+        target: &SessionRef,
+        resume_session_id: &SessionId,
+        updated_at_ms: i64,
+    ) -> Result<(), ProviderOperationStoreError> {
+        let service = String::from(target.endpoint.service_id.clone());
+        let endpoint = String::from(target.endpoint.endpoint_id.clone());
+        let session = String::from(target.session_id.clone());
+        let resume = String::from(resume_session_id.clone());
+        let updated = sqlx::query!(
+            "UPDATE provider_session_records
+             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
+            resume,
+            updated_at_ms,
+            service,
+            endpoint,
+            session
+        )
+        .execute_as_transaction(self)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::NotFound);
+        }
+        Ok(())
+    }
     /// Records the mode a session now runs after an explicit change the agent
     /// applied: the record's requested mode is the session's current mode,
     /// which a restore puts back (V6; owner Decision 3). A session the store
@@ -379,6 +416,7 @@ struct ExactSessionRow {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,
     registration_attachment_json: Option<String>,
@@ -429,6 +467,7 @@ impl ExactSessionRow {
                     requested_effort: self.requested_effort,
                     work_roots_json: self.work_roots_json,
                     scratch_folder: self.scratch_folder,
+                    provider_resume_session_id: self.provider_resume_session_id,
                 }
                 .decode()?,
             };
@@ -480,6 +519,7 @@ impl ListedSessionRow {
                 requested_effort: self.requested_effort,
                 work_roots_json: self.work_roots_json,
                 scratch_folder: self.scratch_folder,
+                provider_resume_session_id: self.provider_resume_session_id,
             }
             .decode()?,
         };
@@ -507,6 +547,7 @@ struct ListedSessionRow {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,
     registration_attachment_json: Option<String>,

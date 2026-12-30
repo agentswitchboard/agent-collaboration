@@ -62,6 +62,67 @@ function connect(t: import("node:test").TestContext): {
   }
   return { child, read, events, rpc, until, uid };
 }
+test("conversation reset waits for init, precedes its delivery and deduplicates transcript IDs", async (t) => {
+  const { rpc, uid, events, until } = connect(t);
+  const sessionId = uid();
+  assert.ok((await rpc("session/open", { kind: "create", sessionId, cwd: "/work" })).ok);
+  assert.ok(
+    (
+      await rpc("session/prompt", {
+        sessionId,
+        messageUuid: uid(),
+        contentBlocks: [{ type: "text", text: "reset transcript" }],
+      })
+    ).ok,
+  );
+  await until("result");
+  const transcript = "01900000-0000-7000-8000-000000000099";
+  assert.deepEqual(
+    events.flatMap(({ method, params }) => {
+      if (method === "session/init_observed") return [params?.session_id];
+      if (method === "session/task_event") return ["task"];
+      if (method === "session/conversation_reset") return [params];
+      return [];
+    }),
+    [
+      sessionId,
+      "task",
+      "",
+      { sessionId, newSessionId: transcript, trigger: "clear" },
+      transcript,
+      transcript,
+    ],
+  );
+  assert.ok((await rpc("session/close", { sessionId })).ok);
+});
+
+test("an unspecified reset and a later unannounced transcript change use distinct triggers", async (t) => {
+  const { rpc, uid, events, until } = connect(t);
+  const sessionId = uid();
+  assert.ok((await rpc("session/open", { kind: "resume", sessionId, cwd: "/work" })).ok);
+  assert.ok(
+    (
+      await rpc("session/prompt", {
+        sessionId,
+        messageUuid: uid(),
+        contentBlocks: [{ type: "text", text: "restart transcript" }],
+      })
+    ).ok,
+  );
+  await until("result");
+  assert.deepEqual(
+    events.filter((e) => e.method === "session/conversation_reset").map((e) => e.params),
+    [
+      {
+        sessionId,
+        newSessionId: "01900000-0000-7000-8000-000000000099",
+        trigger: "conversation_reset",
+      },
+      { sessionId, newSessionId: sessionId, trigger: "session_init" },
+    ],
+  );
+});
+
 test("real bridge, ordered replay, steering, asks, drift and fork custody", async (t) => {
   const { child, read, events, rpc, until, uid } = connect(t);
   child.stdin.write("bad\n");

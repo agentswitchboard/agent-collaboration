@@ -25,16 +25,16 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude SDK bridge, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
-| Checks: SQLx | Rust | Check query metadata against native migrations. |
+| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
-| Variants: Layers, Cycles and TLS | Rust | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
-| Variants: Binaries, Native SQL and Quota | Rust | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
-| Wire contracts and command authority doctests | Full or affected test packages | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
+| Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
+| Variants: Binaries, Native SQL and Quota | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
+| Wire contracts and command authority doctests | Full, affected test packages or Ubicloud cache_warm checks | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
-| Central Worker workerd (n/3) | Worker test builder succeeds | Three nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Central Worker workerd (n/3) | Worker test builder succeeds | Each job verifies archive digests and runs one of three hash-partitioned nextest slices for local storage conformance. A leak or surviving workerd fails the partition. |
 | Test TypeScript workerd targets | Both Worker builds succeed | Verify the bundle digest and run `test:workerd` alongside the three partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
@@ -46,11 +46,15 @@ the previous maximum in its directory. Existing filenames stay valid.
 After enabling the merge queue, set `CI_MERGE_QUEUE_ACTIVE=true` to warm
 caches on main pushes and scope both Variants jobs on PRs. Until then,
 both jobs run for every Rust PR. With the flag enabled, scoped Rust PRs
-set `run_variants` for quota, CLI,
-native Central production inputs, CI guards, release targets or architecture
-checks. Full plans always run both Variants jobs. In `cache_warm`, only
-Clippy and TS, SQLx, the workspace test builder and both Worker builds run
-from the two waves. They skip shard selection, artifact uploads and consumers.
+set `run_variants` for quota, CLI, `agent-collaboration`,
+`codex-router-debug-hosts`, native Central production inputs, CI guards,
+release targets or architecture checks. Full plans always run both Variants jobs.
+
+In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both
+Worker builds run. When `TEST_BUILDER_RUNNER` selects an allowlisted x64
+Ubicloud runner, `wire-contracts-doctests` also checks every wire package
+with read-only cache access. These plans skip shard selection, artifact
+uploads and archive consumers.
 
 Only a 🦁 Lead may approve an entry in
 [`flake-quarantine.json`](verification/tooling/flake-quarantine.json).
@@ -89,11 +93,17 @@ to reproduce failures. Local counters cannot establish hosted billing.
 Unset values, `-arm` or other non-x64 labels and unrecognized labels fall back
 to `ubuntu-latest`. Clear the variable or set it to `ubuntu-latest` to switch back.
 
-**Before enabling `TEST_BUILDER_RUNNER=ubicloud-standard-8`**, record one live
-full run where Ubicloud builds the archive and all six GitHub `ubuntu-latest`
-shards unpack it and pass. Set a **$32 console cutoff** in Ubicloud because
-spend can grow between checks. The 3.5–4.5 minute build target on 8 vCPU
-and 32 GB remains unmeasured.
+Keep `TEST_BUILDER_RUNNER` unset for **$0 recurring Ubicloud spend** until
+Ubicloud is enabled. Before enabling it, set a **$32 console cutoff** in
+Ubicloud because spend can grow between checks.
+
+In [run 52655640163, attempt 2](https://github.com/agentswitchboard/agent-collaboration/actions/runs/52655640163/attempts/2),
+`ubicloud-standard-8` built and archived all workspace tests from a cold
+cache. The full **Build workspace tests** job took **7m 16s (436s)**,
+including 4m 19s to compile and link and 6.13s to create the zstd archive.
+All six `ubuntu-latest` shards unpacked the archive and passed. The same
+job took **11m 05s (665s)** with a warm cache on `ubuntu-latest` in
+[attempt 1](https://github.com/agentswitchboard/agent-collaboration/actions/runs/52655640163/attempts/1).
 
 The [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml) runs
 every 15 minutes or by manual dispatch, only on upstream `main`. An invalid
@@ -116,9 +126,12 @@ would understate spend. Historical jobs still count, including `-arm` jobs
 at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
 labels trigger a warning and a conservative $0.010/min estimate.
 
-Each check searches the 20 most recent completed guard runs for the latest
-scheduled or manual run on upstream `main` with a `success` or `failure`
-conclusion. It loads that run's `ubicloud-guard-ledger` artifact. The guard
+Each check searches newest first for a non-expired `ubicloud-guard-ledger`
+artifact. It checks up to 20 eligible runs and reads at most five pages
+(100 completed guard runs), including ineligible runs. Only scheduled or
+manually dispatched runs on upstream `main` with a `success` or `failure`
+conclusion qualify. The guard skips missing or expired artifacts and
+loads the first available ledger. An API error fails the lookup. The guard
 saves `ledger.json` for two days, so repeated read-only alerts or invalid
 runner settings can carry progress forward. Missing, invalid or prior-month
 ledgers start empty. The guard reuses costs for completed CI runs whose update
@@ -127,7 +140,7 @@ newest first.
 
 Historical reads stop after 200 requests, when GitHub reports fewer than
 `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200), or when
-`UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 180). The guard retries
+`UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 360). The guard retries
 GETs on HTTP 502, 503 and 504 up to three attempts total. It saves completed
 runs for the next tick by atomically replacing the ledger. A partial estimate
 can still trigger failover. Restoration waits for a complete estimate.
@@ -137,7 +150,10 @@ can still trigger failover. Restoration waits for a complete estimate.
   `queued`, `pending` or `requested` status at least **five minutes** after
   creation also triggers failover when checked. The guard excludes `waiting`
   because GitHub uses it for deployment environment approvals, which `ci.yml`
-  does not use. The guard cancels and reruns affected workflows.
+  does not use. Stuck `merge_group` runs still count toward spend and trigger
+  failover to `ubuntu-latest`. The guard lists their IDs in the summary and
+  leaves re-entry to GitHub Merge Queue because cancelling them would evict
+  them from the queue. It automatically cancels and reruns other stuck runs.
   Check the summary for any pending cancellations or reruns that need
   manual recovery.
 - Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
@@ -161,25 +177,48 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 | Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
 | Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
 
-PR jobs restore caches only. On main pushes the Clippy job saves the static
-Rust cache, pinned Rust tools and the pnpm store keyed by all four lockfiles.
-SQLx owns its tools. The workspace builder saves the test cache and the first
-workspace slice saves the pinned SQLite shell. The Worker test builder saves
-the `wasm` cache, worker-build and the pinned workerd/Miniflare directory.
-**Build production Central Worker WASM** owns the separate `wasm-release`
-cache.
+PRs and merge groups only restore caches. Linux CI uses
+`jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.
+Each family has one writer on pushes to `main`. Writers use the default
+cache mode. The five readers set `cache-mode: read` at job level because
+the runner controls cache access for the whole job. Each generation
+isolates target files and source timestamps. CI disables incremental
+archives (`incremental: false`) and compiler warming.
 
-With the default `ubuntu-latest` builder, `wire-contracts-doctests` restores
-`shared-key: test` with `save-if: false`, consuming no extra space in GitHub's
-10 GB cache budget. Only when `TEST_BUILDER_RUNNER` selects an allowlisted
-x64 Ubicloud runner does it switch to `shared-key: wire-contracts` on GitHub
-and save on pushes to `main` only. Ubicloud keeps the builder's 30 GB NVMe
-cache separate. Pruning waits for both jobs. When the builder saves no new
-`test` key on GitHub, pruning retires older GitHub keys in other families.
-Existing GitHub `test` keys
-remain until GitHub expires them after 7 days without use.
-The two pruning scripts manage disjoint key families. Actions write access
-also lets the runner guard recover stuck runs.
+CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
+`MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
+writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
+
+- **Checks: Clippy, Lint and TS** (`checks-clippy-ts`) writes `v2-static`,
+  pinned Rust tools and the pnpm store keyed by all four lockfiles. SQLx,
+  Local E2E and both Variants jobs read `v2-static`.
+- On Rust pushes to `main`, `checks-clippy-ts` measures the pinned Rust tools
+  and saves the core tools and pnpm store before checking the SQLx tools
+  (`rust-tools-sqlx`) and SQLite scan-status shell (`sqlite-scan`) caches
+  with `lookup-only: true`. It builds and saves each tool only on a miss.
+  **Checks: SQLx** restores and verifies the SQLx tools. Workspace shards
+  restore the shell or build it locally on a miss.
+- **Build workspace tests** writes `v3-test`. On pushes to `main`, after the
+  archive upload step (skipped in `cache_warm`), it removes linked ELF test,
+  bin and example executables from `debug/deps` along with their `.d` files
+  and matching `.fingerprint` directories only when every match confirms an
+  executable target. It keeps external and workspace libraries, build outputs,
+  build-script shims and their fingerprints.
+  `wire-contracts-doctests` reads `v3-test` regardless of the builder runner. With Ubicloud, the
+  builder cache stays on Ubicloud and the GitHub reader can run cold.
+- **Build Central Worker test bundles** writes `v1-wasm`, worker-build and the
+  pinned workerd/Miniflare directory. **Build production Central Worker WASM**
+  writes `v1-wasm-release` and its own tools.
+
+The pruning job waits for all four writers and CI Gate.
+[`prune-main-caches.sh`](scripts/tooling/prune-main-caches.sh) groups
+Linux mbx keys by family and payload across generations and toolchains.
+A new target or sidecar retires only its own predecessors. A replacement
+target also retires legacy Linux `v[01]-rust-*` entries, including `e2e`
+under `static`. A sole existing target can finish an interrupted legacy
+migration. Without a stable replacement, legacy entries remain. Only
+`prune-release-caches.sh` manages Darwin arm64 release caches.
+Actions write access also lets the runner guard recover stuck runs.
 
 For CI failures use the review checks and investigation skills below. For
 process journeys, Worker tests and release evidence use the verification skill.

@@ -102,9 +102,21 @@ export interface CiPlan {
   readonly maxTestShards: number;
 }
 
+export function isUbicloudTestBuilderRunner(runner: string | undefined): boolean {
+  return [
+    "ubicloud-standard-2",
+    "ubicloud-standard-4",
+    "ubicloud-standard-8",
+    "ubicloud-standard-16",
+  ].includes((runner ?? "").toLowerCase());
+}
+
 // Reverse dependency graph and plan assembly start here.
 
-function buildStaticPlan(mode: "docs" | "ts_only" | "cache_warm" | "full"): CiPlan {
+function buildStaticPlan(
+  mode: "docs" | "ts_only" | "cache_warm" | "full",
+  testBuilderUsesUbicloud = false,
+): CiPlan {
   if (mode === "full" || mode === "cache_warm") {
     const full = mode === "full";
     return {
@@ -118,7 +130,7 @@ function buildStaticPlan(mode: "docs" | "ts_only" | "cache_warm" | "full"): CiPl
       runQuota: full,
       runE2e: full,
       runTests: true,
-      runWireContracts: full,
+      runWireContracts: full || testBuilderUsesUbicloud,
       needsKeychainFeature: true,
       cyclePackages: [],
       testPackages: [],
@@ -329,6 +341,7 @@ function collectForwardClosure(
 export function deriveCiPlanFromInputs(input: {
   readonly eventName: string;
   readonly mergeQueueActive?: boolean;
+  readonly testBuilderUsesUbicloud?: boolean;
   readonly changedPaths: readonly string[];
   readonly metadata: WorkspaceMetadata;
   readonly repositoryRoot: string;
@@ -342,7 +355,7 @@ export function deriveCiPlanFromInputs(input: {
     input.verificationInputs,
     input.mergeQueueActive,
   );
-  if (precheck.cacheWarm) return buildStaticPlan("cache_warm");
+  if (precheck.cacheWarm) return buildStaticPlan("cache_warm", input.testBuilderUsesUbicloud);
   if (precheck.docsOnly) return buildStaticPlan("docs");
   if (precheck.tsOnly) return buildStaticPlan("ts_only");
   if (input.eventName !== "pull_request" || input.changedPaths.length === 0) {
@@ -525,6 +538,7 @@ function runPlanSubcommand(input: {
   readonly nowMs: number;
   readonly eventName: string;
   readonly mergeQueueActive?: boolean;
+  readonly testBuilderUsesUbicloud?: boolean;
   readonly base: string | undefined;
   readonly head: string | undefined;
   readonly outputPath: string;
@@ -547,6 +561,7 @@ function runPlanSubcommand(input: {
           : precheck.tsOnly
             ? "ts_only"
             : "full",
+      input.testBuilderUsesUbicloud,
     );
     console.log(JSON.stringify({ stage: "plan", changedPaths: input.changedPaths, plan }, null, 2));
     writePlanOutputs(input.outputPath, plan, input.nowMs);
@@ -575,6 +590,7 @@ function runPlanSubcommand(input: {
   const plan = deriveCiPlanFromInputs({
     eventName: input.eventName,
     mergeQueueActive: input.mergeQueueActive === true,
+    testBuilderUsesUbicloud: input.testBuilderUsesUbicloud === true,
     changedPaths: input.changedPaths,
     metadata,
     repositoryRoot: input.repositoryRoot,
@@ -596,6 +612,7 @@ export function main(nowMs: number, arguments_: readonly string[] = process.argv
     const environment = z
       .object({
         CI_MERGE_QUEUE_ACTIVE: z.string().optional(),
+        TEST_BUILDER_RUNNER: z.string().optional(),
         CI_EVENT_NAME: z.string().min(1),
         CI_DIFF_BASE: z.string().optional(),
         CI_DIFF_HEAD: z.string().optional(),
@@ -644,6 +661,7 @@ export function main(nowMs: number, arguments_: readonly string[] = process.argv
     runPlanSubcommand({
       nowMs,
       mergeQueueActive: environment.CI_MERGE_QUEUE_ACTIVE === "true",
+      testBuilderUsesUbicloud: isUbicloudTestBuilderRunner(environment.TEST_BUILDER_RUNNER),
       eventName: environment.CI_EVENT_NAME,
       base: environment.CI_DIFF_BASE,
       head: environment.CI_DIFF_HEAD,

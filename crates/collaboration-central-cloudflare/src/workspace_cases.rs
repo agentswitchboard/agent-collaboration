@@ -453,6 +453,7 @@ pub(super) async fn control(
                 .arm_workspace_failure(stage, failure);
             Response::from_json(&true)
         }
+        "/test/live-activity" => Response::from_json(&object.controls.faults.live_activity()),
         "/test/display-read-counts" => {
             let (writes, alarms) = object.controls.faults.batch_counts();
             let (loan_writes, loan_alarms) = object

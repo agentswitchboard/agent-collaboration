@@ -22,11 +22,9 @@ if [[ "$prune_mode" == --apply ]]; then
     --attempt "$GITHUB_RUN_ATTEMPT" --json jobs)"
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
     [.jobs[] | select(.name == "Checks: Clippy, Lint and TS"
-      or .name == "Checks: SQLx"
       or .name == "Build workspace tests" or .name == "Build Central Worker test bundles"
-      or .name == "Wire contracts and command authority doctests"
       or .name == "Build production Central Worker WASM" or .name == "Static validation"
-      or (.name | startswith("Test Rust workspace (")) or .name == "Rust local end-to-end"
+      or .name == "Rust local end-to-end"
       or (.name | startswith("Central Worker build and local workerd conformance (")))
       | select(.conclusion != "skipped" and .startedAt != null and .startedAt != "0001-01-01T00:00:00Z")
       | .startedAt] | min // error("No cache writer start time")')"
@@ -38,27 +36,25 @@ else
   cache_inventory="$(cat)"
 fi
 
-# rust-cache exposes no primary-key output. Main runs are serialized by the
-# workflow concurrency group, and this job waits for every writer's post hook.
-# A key created since the first writer started therefore belongs to this run.
-# CI writes only to v1-rust with one writer per family. Require a replacement
-# before retiring v0 CI keys. A cache hit creates no entry, so a sole existing
-# v1 key can finish retiring v0 keys after an interrupted prune.
-# A restore-only job can still use a different v1 prefix without saving a key.
-# The release workflow saves its own Apple Silicon cache from manual main
-# dispatches. Only prune-release-caches.sh may retire those keys.
+# Main runs serialize and wait for every writer's post hook. A new key
+# replaces all older keys in its family, even across toolchain changes.
+# On an exact hit, a sole existing target can finish an interrupted migration.
+# Only prune-release-caches.sh may retire Darwin arm64 release caches.
 cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_started_at" '
   def timestamp:
     (capture("^(?<whole>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]{1,9}))?Z$")
       // error("Expected a UTC cache-writer timestamp"))
     | .whole + "." + (((.fraction // "") + "000000000")[0:9]) + "Z";
   def family($key):
-    if $key | test("^v[0-9]+-rust-") then
+    if $key | test("^(linux-x64-mbx-|mbx-)") then
+      ($key | capture("^linux-x64-mbx-v[1-9][0-9]*-(?<ci_family>static|test|wasm-release|wasm|wire-contracts)-target-rust-[0-9a-f]{12}-(?:deps-[0-9a-f]{16}|[0-9a-f]{40})(?:-(?<payload>source-times|incremental(?:-[0-9a-f]{40})?))?$")
+       | "mbx-" + .ci_family + "-" + ((.payload // "target") | sub("-[0-9a-f]{40}$"; "")))
+      // error("Unexpected mbx cache key: " + $key)
+    elif $key | test("^v[0-9]+-rust-") then
       if $key | test("^v[01]-rust-release-[A-Za-z0-9-]+-Darwin-arm64-[0-9a-f]{8}-[0-9a-f]{8}$") then null
       else
-        # Group by family to find replacements for retired v0 entries.
-        ($key | capture("^v[01]-rust-(?<ci_family>(static|test|e2e|wasm-release|wasm|wire-contracts)-Linux-x64)-[0-9a-f]{8}-[0-9a-f]{8}$")
-         | "v1-rust-" + .ci_family)
+        ($key | capture("^v[01]-rust-(?<ci_family>static|test|e2e|wasm-release|wasm|wire-contracts)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$")
+         | "mbx-" + (if .ci_family == "e2e" then "static" else .ci_family end) + "-target")
         // error("Unexpected rust-cache key: " + $key)
       end
     else
@@ -68,7 +64,6 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
        "node-cache-Linux-X64-pnpm-", "node-cache-Linux-x64-pnpm-"]
       | map(. as $prefix | select($key | startswith($prefix))) | first
     end;
-  def restore_prefix: sub("-[0-9a-f]{8}$"; "");
   ($since | timestamp) as $started
   | if type != "array" or length >= 1000 then
       error("Cache inventory must be a complete array with fewer than 1000 entries")
@@ -82,7 +77,7 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
   | group_by(.family)
   | map(
       . as $entries
-      | (map(select(.key | startswith("v0-rust-") | not))) as $active
+      | (map(select(.key | test("^v[01]-rust-") | not))) as $active
       | ($active | map(.key) | unique) as $active_keys
       | ($active | map(select((.createdAt | timestamp) >= $started) | .key) | unique) as $saved
       | (if ($saved | length) > 1 then error("Multiple keys saved in this run for " + .[0].family)
@@ -94,8 +89,6 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
       | . + {family: $entries[0].family,
              delete: [.keepKey as $keep | $entries[]
                | select($keep != null and .key != $keep)
-               | select((.key | startswith("v1-rust-") | not)
-                        or (.key | restore_prefix) == ($keep | restore_prefix))
                | {id, key, sizeInBytes}]})
 ')"
 

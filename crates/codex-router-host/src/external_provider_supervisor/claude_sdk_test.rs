@@ -570,6 +570,73 @@ async fn reload_refuses_a_global_full_access_default() {
 }
 
 #[tokio::test]
+async fn sdk_reset_keeps_live_calls_on_the_outer_handle_and_forks_from_the_saved_transcript() {
+    let host = Host::start(false).await;
+    let target = host.create().await;
+    let receipt = host.root.path().join("fork-parent");
+    // Side questions open a new bridge over the same SDK package.
+    let module = host.root.path().join("sdk.mjs");
+    let source = fs::read_to_string(&module).unwrap();
+    fs::write(
+        &module,
+        format!(
+            r#"{source}
+        import {{ writeFileSync }} from 'node:fs';
+        export function forkSession(parent) {{
+            writeFileSync({}, parent);
+            return {{ sessionId: {} }};
+        }}"#,
+            json!(receipt),
+            json!(uuid::Uuid::now_v7())
+        ),
+    )
+    .unwrap();
+
+    for text in ["reset transcript", "continue"] {
+        let operation = host
+            .submit(&target, text, MessageDelivery::Auto)
+            .await
+            .unwrap();
+        assert_eq!(host.completed(operation).await, "done");
+    }
+    let saved = host
+        .store
+        .lock()
+        .await
+        .session_record(&target)
+        .await
+        .unwrap()
+        .unwrap();
+    let inner = "01900000-0000-7000-8000-000000000099";
+    assert_eq!(saved.target, target);
+    assert_eq!(
+        saved
+            .resume
+            .provider_resume_session_id
+            .map(String::from)
+            .as_deref(),
+        Some(inner)
+    );
+
+    let answer = host
+        .supervisor
+        .side_question(
+            target,
+            uuid::Uuid::now_v7().to_string().parse().unwrap(),
+            SideQuestionAction::Ask("why?".into()),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        SideQuestionReply::Answered {
+            text: "side answer".into()
+        }
+    );
+    assert_eq!(fs::read_to_string(receipt).unwrap(), inner);
+    host.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn side_question_removes_the_ephemeral_fork_without_editing_parent_history() {
     let host = Host::start(false).await;
     let target = host.create().await;

@@ -8,7 +8,7 @@ fn id(index: usize) -> String {
 #[test]
 fn ticket_feed_person_attachment_fits_sixteen_subscriptions() {
     let person: PersonSocketAttachment = serde_json::from_value(serde_json::json!({
-        "connectionId":id(1),"clientType":"cli","personId":id(2),"sessionId":id(3),
+        "connectionId":id(1),"clientType":"web","personId":id(2),"sessionId":id(3),
         "organizationId":id(4),"permissions":[], "authorizationSnapshotAtMs":1000,
         "authorizationSnapshotValidUntilMs":301000,"personRevision":1,
         "organizationRevision":1,"sessionExpiresAtMs":401000,"secondFactor":null
@@ -28,6 +28,7 @@ fn ticket_feed_person_attachment_fits_sixteen_subscriptions() {
         .collect();
     let record = PersonSocketRecord {
         person,
+        live_topics: central_link_protocol::LiveTopic::ALL.into_iter().collect(),
         ticket_feed_open: true,
         ticket_feeds,
     };
@@ -36,4 +37,18 @@ fn ticket_feed_person_attachment_fits_sixteen_subscriptions() {
     assert!(bytes.len() < 16 * 1024);
     let restored: PersonSocketRecord = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(restored.ticket_feeds, record.ticket_feeds);
+    assert_eq!(restored.live_topics, record.live_topics);
+    let mut legacy = serde_json::to_value(record).unwrap();
+    assert_eq!(
+        legacy.get("liveTopics"),
+        Some(&serde_json::json!(["approvals", "machines"]))
+    );
+    let duplicate: LiveTopicSet =
+        serde_json::from_str(r#"["machines","approvals","machines"]"#).unwrap();
+    assert_eq!(duplicate, restored.live_topics);
+    assert!(serde_json::from_str::<LiveTopicSet>(r#"["unknown"]"#).is_err());
+    legacy.as_object_mut().unwrap().remove("liveTopics");
+    let legacy: PersonSocketRecord = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.live_topics.is_empty());
+    assert_eq!(legacy.ticket_feeds, restored.ticket_feeds);
 }

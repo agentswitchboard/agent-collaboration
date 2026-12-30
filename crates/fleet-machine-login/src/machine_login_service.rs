@@ -39,6 +39,7 @@ pub struct MachineLoginService<'turn, Host> {
 }
 
 pub struct MachineLoginPlan<Answer> {
+    pub machines_changed: bool,
     answer: Answer,
     statements: Vec<GuardedStatement>,
     invalidation: Option<EnrollmentInvalidation>,
@@ -63,6 +64,7 @@ pub enum PreparedEnrollmentRevocation {
 }
 
 pub struct PreparedOwnerRevocation {
+    pub machines_changed: bool,
     ended: EndedMachineClient,
     invalidation: EnrollmentInvalidation,
     statements: Vec<GuardedStatement>,
@@ -185,6 +187,7 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
                 let plan = prepare_plan(&facts, decided, time)?;
                 Ok(PreparedEnrollmentRevocation::Revoked(
                     PreparedOwnerRevocation {
+                        machines_changed: true,
                         invalidation: plan
                             .invalidation
                             .ok_or_else(|| corrupt("login_machine_approvals.enrolled"))?,
@@ -341,6 +344,14 @@ fn prepare_plan<Answer>(
         })
     });
     Ok(MachineLoginPlan {
+        machines_changed: decided.changes.iter().any(|change| match change {
+            EnrollmentChange::Record(_) | EnrollmentChange::RecordAllowance { .. } => true,
+            EnrollmentChange::PutMachine(machine) => machine.generation.get() > 0,
+            EnrollmentChange::InsertEnrollment(_)
+            | EnrollmentChange::ReplaceEnrollment(_)
+            | EnrollmentChange::RecordUnchangedAllowance(_)
+            | EnrollmentChange::GuardAllowanceRoom { .. } => false,
+        }),
         answer: decided.answer,
         statements: enrollment_writes::statements(facts, &decided.changes, time.now_ms)?,
         invalidation,

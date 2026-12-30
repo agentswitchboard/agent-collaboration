@@ -39,7 +39,7 @@ type Rejected = switchboard_harness_shared_mechanics::opening::Rejected<AcpOpeni
 type ReaderHandoff = switchboard_harness_shared_mechanics::opening::ReaderHandoff<AcpOpening>;
 type RestoreMilestone = switchboard_harness_shared_mechanics::opening::RestoreMilestone<AcpOpening>;
 type OpeningAttempts = OpeningTable<AcpOpening>;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use switchboard_harness_contracts::WriterState;
 use switchboard_harness_shared_mechanics::opening::{OpeningInstance, OpeningPhase};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -47,7 +47,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(super) struct OwnerOpenings {
     owner: OwnerAddress,
     wire: Arc<OwnerAcpWire>,
-    session: Arc<OnceLock<String>>,
+    session: super::super::SharedProviderSession,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
     stopped: CancellationToken,
@@ -56,10 +56,15 @@ pub(super) struct OwnerOpenings {
 }
 
 impl OwnerOpenings {
+    fn current_session(&self) -> Option<String> {
+        super::super::session_slot(&self.session).current.clone()
+    }
+}
+impl OwnerOpenings {
     pub(super) fn new(
         owner: OwnerAddress,
         wire: Arc<OwnerAcpWire>,
-        session: Arc<OnceLock<String>>,
+        session: super::super::SharedProviderSession,
         clock: Arc<dyn RuntimeClock>,
         tasks: TaskTracker,
         connection_retired: CancellationToken,
@@ -83,7 +88,7 @@ impl OwnerOpenings {
     }
 
     fn idle_phase(&self) -> OpeningPhase {
-        if self.session.get().is_some() {
+        if self.current_session().is_some() {
             OpeningPhase::BoundIdle
         } else {
             OpeningPhase::UnboundIdle
@@ -140,7 +145,7 @@ impl OwnerOpenings {
         if attempts.targeted(attempt).is_some_and(OpeningRow::held) {
             Held::Held
         } else {
-            Held::NotHeld(attempts.refusal_for(attempt, self.session.get().is_some()))
+            Held::NotHeld(attempts.refusal_for(attempt, self.current_session().is_some()))
         }
     }
 }

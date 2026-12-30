@@ -1,4 +1,4 @@
-//! Per-session Hop 1 MCP bearer token registry and stdio token-file custody.
+//! Per-session Hop 1 MCP bearer token registry.
 //!
 //! Plaintext tokens are 256-bit CSPRNG values prefixed with `sb_mcp_` and are never stored
 //! in registry maps or formatted in `Debug` output; lookups use SHA-256 digests only.
@@ -194,15 +194,12 @@ enum TokenEntry {
     PendingBind {
         _endpoint: EndpointRef,
         _operation_id: OperationId,
-        stdio_token_file: Option<PathBuf>,
         /// Tells requests presenting this token how its creation settled. Dropped without a
         /// settlement, it reads as revoked.
         settlement: watch::Sender<PendingSettlement>,
     },
     Bound {
         session: SessionRef,
-        stdio_token_file: Option<PathBuf>,
-        managed_token_file: Option<PathBuf>,
         holder: TokenHolder,
     },
 }
@@ -217,31 +214,9 @@ enum TokenHolder {
 }
 
 impl TokenEntry {
-    fn revoke(self, state: &RegistryState) {
-        match self {
-            Self::PendingBind {
-                stdio_token_file,
-                settlement,
-                ..
-            } => {
-                settlement.send_replace(PendingSettlement::Revoked);
-                unlink_if_present(stdio_token_file);
-            }
-            Self::Bound {
-                session,
-                stdio_token_file,
-                managed_token_file,
-                ..
-            } => {
-                unlink_if_present(stdio_token_file);
-                if let Some(path) = managed_token_file
-                    && !state.by_digest.values().any(|entry| {
-                        matches!(entry, Self::Bound { managed_token_file: Some(active), .. } if *active == path)
-                    })
-                {
-                    remove_managed_token_file(&path, &session.session_id);
-                }
-            }
+    fn revoke(self) {
+        if let Self::PendingBind { settlement, .. } = self {
+            settlement.send_replace(PendingSettlement::Revoked);
         }
     }
 }
@@ -262,26 +237,17 @@ struct RegistryState {
 }
 
 impl RegistryState {
-    /// Publishes the new owner of the managed path before revoking the prior entry.
-    /// Callers write and revoke deterministic paths under the same lock.
     fn install_bound(
         &mut self,
         digest: [u8; 32],
         session: SessionRef,
-        stdio_token_file: Option<PathBuf>,
-        managed_token_file: Option<PathBuf>,
+        _stdio_token_file: Option<PathBuf>,
+        _managed_token_file: Option<PathBuf>,
         holder: TokenHolder,
     ) {
         let prior = self.bound_by_session.insert(session.clone(), digest);
-        self.by_digest.insert(
-            digest,
-            TokenEntry::Bound {
-                session,
-                stdio_token_file,
-                managed_token_file,
-                holder,
-            },
-        );
+        self.by_digest
+            .insert(digest, TokenEntry::Bound { session, holder });
         if let Some(prior) = prior {
             self.revoke_digest(&prior);
         }
@@ -289,7 +255,7 @@ impl RegistryState {
 
     fn revoke_digest(&mut self, digest: &[u8; 32]) {
         if let Some(entry) = self.by_digest.remove(digest) {
-            entry.revoke(self);
+            entry.revoke();
         }
     }
 }
@@ -361,22 +327,17 @@ impl SessionMcpTokenRegistry {
         &self,
         endpoint: EndpointRef,
         operation_id: OperationId,
-        stdio_token_dir: Option<&Path>,
+        _stdio_token_dir: Option<&Path>,
     ) -> io::Result<PendingSessionMcpToken> {
         let bearer_token = generate_bearer_token()?;
         let handle = PendingMcpTokenHandle(random_bytes::<HANDLE_RANDOM_BYTES>()?);
         let digest = token_digest(bearer_token.as_str());
-        let stdio_token_file = match stdio_token_dir {
-            Some(dir) => Some(write_private_token_file(dir, bearer_token.as_str())?),
-            None => None,
-        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.by_digest.insert(
             digest,
             TokenEntry::PendingBind {
                 _endpoint: endpoint,
                 _operation_id: operation_id,
-                stdio_token_file: stdio_token_file.clone(),
                 settlement: watch::Sender::new(PendingSettlement::Waiting),
             },
         );
@@ -384,7 +345,7 @@ impl SessionMcpTokenRegistry {
         Ok(PendingSessionMcpToken {
             handle,
             bearer_token,
-            stdio_token_file,
+            stdio_token_file: None,
         })
     }
 
@@ -402,7 +363,7 @@ impl SessionMcpTokenRegistry {
         self.bind_pending_credential(handle, session, None)
     }
 
-    /// Binds an exact pending credential and publishes it for managed CLI callers.
+    /// Binds an exact pending credential after validating the token digest.
     pub fn bind_pending_lease_with_token(
         &self,
         handle: &PendingMcpTokenHandle,
@@ -423,23 +384,16 @@ impl SessionMcpTokenRegistry {
         if bearer_token.is_some_and(|token| token_digest(token) != digest) {
             return None;
         }
-        let Some(TokenEntry::PendingBind {
-            stdio_token_file,
-            settlement,
-            ..
-        }) = state.by_digest.remove(&digest)
+        let Some(TokenEntry::PendingBind { settlement, .. }) = state.by_digest.remove(&digest)
         else {
             return None;
         };
         state.pending_by_handle.remove(handle);
-        let managed_token_file = bearer_token.and_then(|token| {
-            write_managed_token_file(self.stdio_token_dir(), &session.session_id, token)
-        });
         state.install_bound(
             digest,
             session.clone(),
-            stdio_token_file,
-            managed_token_file,
+            None,
+            None,
             TokenHolder::RouterLaunched,
         );
         settlement.send_replace(PendingSettlement::Bound(session));
@@ -450,26 +404,17 @@ impl SessionMcpTokenRegistry {
     pub fn mint_bound(
         &self,
         session: SessionRef,
-        stdio_token_dir: Option<&Path>,
+        _stdio_token_dir: Option<&Path>,
     ) -> io::Result<BoundSessionMcpToken> {
         let bearer_token = generate_bearer_token()?;
         let digest = token_digest(bearer_token.as_str());
-        let stdio_token_file = match stdio_token_dir {
-            Some(dir) => Some(write_private_token_file(dir, bearer_token.as_str())?),
-            None => None,
-        };
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let managed_token_file = write_managed_token_file(
-                self.stdio_token_dir(),
-                &session.session_id,
-                bearer_token.as_str(),
-            );
             state.install_bound(
                 digest,
                 session.clone(),
-                stdio_token_file.clone(),
-                managed_token_file,
+                None,
+                None,
                 TokenHolder::RouterLaunched,
             );
         }
@@ -477,11 +422,11 @@ impl SessionMcpTokenRegistry {
             session,
             lease: SessionMcpTokenLease(digest),
             bearer_token,
-            stdio_token_file,
+            stdio_token_file: None,
         })
     }
 
-    /// Revokes a `PendingBind` token and removes its `0600` stdio token file if present.
+    /// Revokes a `PendingBind` token.
     pub fn revoke_pending(&self, handle: &PendingMcpTokenHandle) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(digest) = state.pending_by_handle.remove(handle) {
@@ -502,7 +447,7 @@ impl SessionMcpTokenRegistry {
         true
     }
 
-    /// Revokes the active `Bound` token for `session` and removes its ephemeral files.
+    /// Revokes the active `Bound` token for `session`.
     pub fn revoke_session(&self, session: &SessionRef) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(digest) = state.bound_by_session.remove(session) else {
@@ -512,7 +457,7 @@ impl SessionMcpTokenRegistry {
         true
     }
 
-    /// Revokes every pending and bound token, removes all associated `0600` token files and
+    /// Revokes every pending and bound token and
     /// stops believing any admitted chat: the Host calls this when it stops.
     pub fn revoke_all(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -520,60 +465,11 @@ impl SessionMcpTokenRegistry {
         state.bound_by_session.clear();
         state.admitted_chats.clear();
         for entry in std::mem::take(&mut state.by_digest).into_values() {
-            entry.revoke(&state);
+            entry.revoke();
         }
         if let Some(dir) = &self.stdio_token_dir {
             remove_empty_directory(dir);
         }
-    }
-
-    /// Restore only a registered managed session. The caller serializes publication
-    /// with retirement by holding the registration store during this call.
-    pub fn ensure_managed_token_file(&self, session: &SessionRef) -> io::Result<()> {
-        if !self.session_requires_bearer_token(&session.session_id) {
-            let bound = self.mint_bound(session.clone(), None)?;
-            if !self.has_managed_token_file(session) {
-                self.revoke_lease(session, &bound.lease());
-                return Err(io::Error::other("managed bearer file unavailable"));
-            }
-        }
-        Ok(())
-    }
-
-    /// The file with the credential of a session that the Router launched. `None` for a chat that
-    /// its owner opened and for a session without a credential.
-    pub fn router_session_token_file(&self, session: &SessionRef) -> io::Result<Option<PathBuf>> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match state
-            .bound_by_session
-            .get(session)
-            .and_then(|digest| state.by_digest.get(digest))
-        {
-            Some(TokenEntry::Bound {
-                managed_token_file,
-                holder: TokenHolder::RouterLaunched,
-                ..
-            }) => managed_token_file
-                .clone()
-                .map(Some)
-                .ok_or_else(|| io::Error::other("managed bearer file unavailable")),
-            _ => Ok(None),
-        }
-    }
-
-    #[must_use]
-    pub fn has_managed_token_file(&self, session: &SessionRef) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(
-            state
-                .bound_by_session
-                .get(session)
-                .and_then(|digest| state.by_digest.get(digest)),
-            Some(TokenEntry::Bound {
-                managed_token_file: Some(_),
-                ..
-            })
-        )
     }
 
     #[must_use]
@@ -699,10 +595,7 @@ use pending_settlement::{PendingSettlement, bind_wait};
 
 #[path = "session_mcp_token_files.rs"]
 mod token_files;
-use token_files::{
-    remove_empty_directory, remove_managed_token_file, unlink_if_present, write_managed_token_file,
-    write_private_token_file,
-};
+use token_files::remove_empty_directory;
 
 #[path = "session_mcp_persistent_tokens.rs"]
 mod persistent_tokens;

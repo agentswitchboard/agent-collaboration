@@ -5,10 +5,10 @@ use collaboration_protocol::{NonEmptyText, ProviderKind};
 use std::io;
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
-    any(test, feature = "test-support"),
+    any(test, feature = "test-support", feature = "runtime-test-support"),
     expect(
         clippy::large_enum_variant,
-        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold under test/test-support"
+        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold in fixture builds"
     )
 )]
 pub enum ExternalProviderStartup {

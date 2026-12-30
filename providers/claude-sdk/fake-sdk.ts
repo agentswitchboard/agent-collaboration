@@ -61,6 +61,8 @@ const models: ModelInfo[] = [
 type Options = Pick<
   SdkOptions,
   | "cwd"
+  | "sessionId"
+  | "resume"
   | "additionalDirectories"
   | "model"
   | "permissionMode"
@@ -171,6 +173,26 @@ export function query({
     },
   );
 }
+function* openingEvents(current: Current, text: string | undefined, o: Options): Generator<Json> {
+  const init = initEvent(current, text);
+  if (text === "reset transcript") {
+    yield { ...init, session_id: o.sessionId ?? o.resume };
+    yield {
+      type: "conversation_reset",
+      trigger: "clear",
+      new_conversation_id: "not-the-transcript",
+    };
+    yield { type: "system", subtype: "task_progress" };
+    yield { ...init, session_id: "" };
+    yield { ...init, session_id: child };
+    yield { ...init, session_id: child };
+  } else if (text === "restart transcript") {
+    yield { type: "conversation_reset", trigger: 1 };
+    yield { ...init, session_id: child };
+    yield { ...init, session_id: o.sessionId ?? o.resume };
+  } else yield init;
+}
+
 async function* run(
   stream: AsyncIterable<unknown>,
   o: Options,
@@ -180,6 +202,7 @@ async function* run(
   let held: string | undefined;
   if (o.cwd === "/early")
     yield { type: "system", subtype: "init", permissionMode: "bypassPermissions" };
+  if (o.cwd === "/reset-at-open") yield { ...initEvent(current(), undefined), session_id: child };
   for await (const raw of stream) {
     if (!o.canUseTool) throw Error("missing tool callback");
     const { uuid, message, priority } = input.parse(raw);
@@ -203,7 +226,7 @@ async function* run(
         held = undefined;
       }
     }
-    if (!held) yield initEvent(current(), text);
+    if (!held) yield* openingEvents(current(), text, o);
     if (text === "orphan") {
       yield* orphanedTurn();
       continue;

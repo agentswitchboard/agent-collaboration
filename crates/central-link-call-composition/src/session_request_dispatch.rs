@@ -79,6 +79,8 @@ where
         let staged_commit: Arc<std::sync::Mutex<Option<fleet_actor_identity::PendingGrantCommit>>> =
             Arc::new(std::sync::Mutex::new(None));
         let commit_writer = Arc::clone(&staged_commit);
+        let consumed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recorded = consumed.clone();
         let result = self
             .apply::<RegisterFleetSessionRpc>(
                 machine,
@@ -101,10 +103,14 @@ where
                                     grants.as_ref(),
                                 )
                                 .await;
-                            let (outcome, commit) = match staged {
+                            let (outcome, commit, consumed_admission_approval) = match staged {
                                 Ok(pair) => pair,
                                 Err(error) => return session_reply(Err(error)),
                             };
+                            recorded.store(
+                                consumed_admission_approval,
+                                std::sync::atomic::Ordering::Release,
+                            );
                             if let Some(commit) = commit {
                                 *commit_writer
                                     .lock()
@@ -119,6 +125,13 @@ where
                 },
             )
             .await;
+        if matches!(&result, Ok(TypedCallResult::Answered { .. }))
+            && consumed.load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.approvals
+                .live_changes
+                .mark_committed(central_link_protocol::LiveTopic::Approvals);
+        }
         if let Some(commit) = staged_commit
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

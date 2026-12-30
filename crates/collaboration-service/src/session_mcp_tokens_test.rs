@@ -41,28 +41,8 @@ fn pending_token_awaits_before_bind_authenticates_after_bind_and_revokes_cleanly
     assert!(!format!("{pending:?}").contains(&raw_token));
     assert!(!format!("{registry:?}").contains(&raw_token));
 
-    let token_file = pending
-        .stdio_token_file()
-        .expect("stdio token file")
-        .to_path_buf();
-    assert_eq!(fs::read_to_string(&token_file).expect("read"), raw_token);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir_mode = fs::metadata(&token_dir)
-            .expect("dir meta")
-            .permissions()
-            .mode()
-            & 0o777;
-        let file_mode = fs::metadata(&token_file)
-            .expect("file meta")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
-    }
-
+    assert!(pending.stdio_token_file().is_none());
+    assert_eq!(fs::read_dir(&token_dir).unwrap().count(), 0);
     assert!(
         matches!(
             registry.authenticate(&raw_token),
@@ -83,11 +63,10 @@ fn pending_token_awaits_before_bind_authenticates_after_bind_and_revokes_cleanly
         registry.authenticate(&raw_token),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!token_file.exists(), "revocation must unlink 0600 file");
 }
 
 #[test]
-fn mint_bound_rotates_and_revokes_prior_run_token_and_file() {
+fn mint_bound_rotates_and_revokes_prior_run_token_without_files() {
     let dir = tempfile::tempdir().expect("tempdir");
     let token_dir = dir.path().join("mcp-tokens");
     let registry =
@@ -98,7 +77,7 @@ fn mint_bound_rotates_and_revokes_prior_run_token_and_file() {
         .mint_bound(session.clone(), Some(&token_dir))
         .expect("first bound");
     let first_token = first.bearer_token().to_owned();
-    let first_file = first.stdio_token_file().expect("first file").to_path_buf();
+    assert!(first.stdio_token_file().is_none());
     assert!(!format!("{first:?}").contains(&first_token));
     assert_eq!(
         registry.authenticate(&first_token),
@@ -109,22 +88,17 @@ fn mint_bound_rotates_and_revokes_prior_run_token_and_file() {
         .mint_bound(session.clone(), Some(&token_dir))
         .expect("second bound");
     let second_token = second.bearer_token().to_owned();
-    let second_file = second
-        .stdio_token_file()
-        .expect("second file")
-        .to_path_buf();
+    assert!(second.stdio_token_file().is_none());
     assert_ne!(first_token, second_token);
     assert_eq!(
         registry.authenticate(&first_token),
         McpTokenAuthOutcome::Rejected,
         "prior run token must be revoked on reload"
     );
-    assert!(!first_file.exists(), "prior token file must be unlinked");
     assert_eq!(
         registry.authenticate(&second_token),
         McpTokenAuthOutcome::Authenticated(session)
     );
-    assert!(second_file.exists());
 }
 
 #[test]
@@ -162,15 +136,13 @@ fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_fil
     let pending = registry
         .mint_pending(test_endpoint(), OperationId::generate(), Some(&token_dir))
         .expect("mint pending");
-    let file = pending.stdio_token_file().expect("file").to_path_buf();
+    assert!(pending.stdio_token_file().is_none());
     let guard = PendingMcpTokenGuard::new(Arc::clone(&registry), pending.handle());
-    assert!(file.exists());
     drop(guard);
-    assert!(!file.exists(), "dropping guard must unlink pending file");
     assert!(!registry.bind_pending(&pending.handle(), test_session("late-bind")));
 
     registry.mint_bound(test_session("new-chat"), None).unwrap();
-    assert!(managed.path_for("new-chat").exists());
+    assert!(!managed.path_for("new-chat").exists());
     registry.revoke_all();
     assert!(!managed.path_for("new-chat").exists());
     assert!(persistent.exists());
@@ -219,28 +191,20 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
         .expect("mint gen 1");
     let gen1_lease = gen1.lease();
     let gen1_token = gen1.bearer_token().to_owned();
-    let gen1_file = gen1.stdio_token_file().expect("gen 1 file").to_path_buf();
-    assert!(
-        managed
-            .read("session-gen-safety")
-            .unwrap()
-            .unwrap()
-            .as_str()
-            == gen1_token
-    );
+    assert!(gen1.stdio_token_file().is_none());
+    assert!(managed.read("session-gen-safety").unwrap().is_none());
 
     let gen2 = registry
         .mint_bound(session.clone(), registry.stdio_token_dir())
         .expect("mint gen 2");
     let gen2_lease = gen2.lease();
     let gen2_token = gen2.bearer_token().to_owned();
-    let gen2_file = gen2.stdio_token_file().expect("gen 2 file").to_path_buf();
+    assert!(gen2.stdio_token_file().is_none());
 
     assert_eq!(
         registry.authenticate(&gen1_token),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!gen1_file.exists());
 
     // Late revocation of gen 1's lease must be a no-op and keep gen 2 live.
     assert!(!registry.revoke_lease(&session, &gen1_lease));
@@ -248,23 +212,14 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
         registry.authenticate(&gen2_token),
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
-    assert!(gen2_file.exists());
-    assert!(
-        managed
-            .read("session-gen-safety")
-            .unwrap()
-            .unwrap()
-            .as_str()
-            == gen2_token
-    );
+    assert!(managed.read("session-gen-safety").unwrap().is_none());
 
-    // Revoking gen 2's exact lease revokes gen 2 and unlinks its 0600 file.
+    // Revoking gen 2's exact lease revokes gen 2.
     assert!(registry.revoke_lease(&session, &gen2_lease));
     assert_eq!(
         registry.authenticate(&gen2_token),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!gen2_file.exists());
     assert!(managed.read("session-gen-safety").unwrap().is_none());
 }
 
@@ -282,7 +237,12 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
     )
     .expect("mint pending");
     let prepared_gen1 = prepared_gen1.expect("prepared gen1");
-    let file_gen1 = prepared_gen1.stdio_token_file.expect("file gen1");
+    assert_eq!(
+        fs::read_dir(registry.stdio_token_dir().unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
     let lease_gen1 = pending.settle(Some(session.clone())).expect("bound lease");
 
     let mut custody =
@@ -292,15 +252,13 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
         registry.authenticate(prepared_gen1.bearer_token.as_str()),
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
-    assert!(file_gen1.exists());
 
-    // Retiring generation 1 immediately revokes the initial created token & unlinks its 0600 file.
+    // Retiring generation 1 immediately revokes the initial created token.
     custody.revoke_generation(1);
     assert_eq!(
         registry.authenticate(prepared_gen1.bearer_token.as_str()),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!file_gen1.exists());
 
     // Re-adopting a gen 1 lease, restoring gen 2, then retiring stale gen 1 must leave gen 2 live.
     let (prepared_gen1b, pending_b) = crate::PendingCreateTokenCustody::mint_for_create(
@@ -315,7 +273,12 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
         .mint_for_restore(2)
         .expect("mint gen2")
         .expect("gen2 credential");
-    let file_gen2 = prepared_gen2.stdio_token_file.expect("file gen2");
+    assert_eq!(
+        fs::read_dir(registry.stdio_token_dir().unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
     custody.revoke_generation(1);
     assert_eq!(
         registry.authenticate(prepared_gen1b.expect("b").bearer_token.as_str()),
@@ -325,7 +288,6 @@ fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
         registry.authenticate(prepared_gen2.bearer_token.as_str()),
         McpTokenAuthOutcome::Authenticated(session)
     );
-    assert!(file_gen2.exists());
 }
 
 #[test]
@@ -346,7 +308,12 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
     )
     .expect("mint invalid");
     let prepared_invalid = prepared_invalid.expect("prepared invalid");
-    let file_invalid = prepared_invalid.stdio_token_file.expect("file invalid");
+    assert_eq!(
+        fs::read_dir(registry.stdio_token_dir().unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
     assert!(
         custody_invalid
             .settle_for_activation(session.clone(), false)
@@ -356,7 +323,6 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
         registry.authenticate(prepared_invalid.bearer_token.as_str()),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!file_invalid.exists());
     assert!(managed.read("settle-for-activation").unwrap().is_none());
 
     // Retained activation binds and returns the active lease.
@@ -367,7 +333,12 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
     )
     .expect("mint live");
     let prepared_live = prepared_live.expect("prepared live");
-    let file_live = prepared_live.stdio_token_file.expect("file live");
+    assert_eq!(
+        fs::read_dir(registry.stdio_token_dir().unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
     let lease = custody_live
         .settle_for_activation(session.clone(), true)
         .expect("bound lease");
@@ -375,21 +346,12 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
         registry.authenticate(prepared_live.bearer_token.as_str()),
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
-    assert!(file_live.exists());
-    assert!(
-        managed
-            .read("settle-for-activation")
-            .unwrap()
-            .unwrap()
-            .as_str()
-            == prepared_live.bearer_token.as_str()
-    );
+    assert!(managed.read("settle-for-activation").unwrap().is_none());
     registry.revoke_lease(&session, &lease);
     assert_eq!(
         registry.authenticate(prepared_live.bearer_token.as_str()),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!file_live.exists());
     assert!(managed.read("settle-for-activation").unwrap().is_none());
 }
 
@@ -418,7 +380,7 @@ fn a_mismatched_bearer_cannot_publish_or_consume_another_pending_credential() {
     let lease = registry
         .bind_pending_lease_with_token(&pending.handle(), session.clone(), pending.bearer_token())
         .unwrap();
-    assert!(managed.read("pending-proof").unwrap().unwrap().as_str() == pending.bearer_token());
+    assert!(managed.read("pending-proof").unwrap().is_none());
     assert!(registry.revoke_lease(&session, &lease));
 }
 
@@ -469,4 +431,32 @@ fn a_symlinked_stdio_token_directory_is_refused_and_its_target_left_unchanged() 
             & 0o777,
         0o755
     );
+}
+
+#[test]
+fn codex_pending_drop_and_concurrent_resume_keep_exactly_one_live_bearer() {
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let custody = crate::CodexSessionBearerCustody::new(registry.clone());
+    let target = test_session("thread");
+    let (pending, abandoned) = custody
+        .mint_pending(target.endpoint.clone(), OperationId::generate())
+        .unwrap();
+    drop(pending);
+    assert_eq!(
+        registry.authenticate(&abandoned),
+        McpTokenAuthOutcome::Rejected
+    );
+    std::thread::scope(|scope| {
+        let resume = || custody.ensure_bound_if_missing(&target).unwrap().unwrap();
+        let first = scope.spawn(resume);
+        let second = scope.spawn(resume);
+        let token = first.join().unwrap();
+        assert!(token == second.join().unwrap());
+        assert_eq!(
+            registry.authenticate(&token),
+            McpTokenAuthOutcome::Authenticated(target.clone())
+        );
+        custody.revoke_session(&target);
+        assert_eq!(registry.authenticate(&token), McpTokenAuthOutcome::Rejected);
+    });
 }

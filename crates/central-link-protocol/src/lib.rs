@@ -7,6 +7,8 @@ pub mod fixture_central_probe;
 pub mod keep_warm_rpc;
 mod link_close;
 mod link_codec;
+mod live_topics;
+pub use live_topics::{LiveTopic, LiveTopicSet};
 mod link_delivery;
 mod link_renewal;
 mod link_request;

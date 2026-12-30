@@ -207,14 +207,7 @@ pub(crate) async fn compose_provider_startup(
                                 b.auto_permission_mode().realization
                             }),
                     );
-                let servers: Vec<acp_client_runtime::McpHttpServer> = mcp_servers
-                    .iter()
-                    .cloned()
-                    .map(|server| match &binding.mcp_stdio_bridge {
-                        Some(bridge) => server.with_stdio_bridge(bridge.clone()),
-                        None => server,
-                    })
-                    .collect();
+                let servers = mcp_servers.to_vec();
                 let event_hub = Arc::clone(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
@@ -456,10 +449,7 @@ pub(crate) async fn compose_provider_startup(
                         };
                         let capabilities = provider_capabilities(
                             runtime.admission().supports_load,
-                            collaboration_mcp_route(
-                                runtime.admission().supports_mcp_http,
-                                binding.mcp_stdio_bridge.is_some(),
-                            ),
+                            collaboration_mcp_route(runtime.admission().supports_mcp_http, false),
                         )?;
                         let binding_id =
                             ProviderBindingId::try_from(String::from(new_service_uuid()?))

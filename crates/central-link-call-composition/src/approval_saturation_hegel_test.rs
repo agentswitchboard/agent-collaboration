@@ -104,6 +104,7 @@ async fn run_one_hegel_case(input: &HegelCaseInput<'_>, coverage: &CampaignCover
 
     let transactions = Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store)));
     let app = ApprovalLinkApplication {
+        live_changes: Arc::default(),
         transactions: Arc::clone(&transactions),
         clock: Arc::new(FixedClock(2_000)),
         ids: Arc::new(CountingIds::default()),
@@ -588,6 +589,7 @@ fn peer_connection_drop_does_not_abort_first_sockets_recovery_run() {
             .await;
         let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b311".parse().unwrap();
         let app = ApprovalLinkApplication {
+            live_changes: Arc::default(),
             transactions: Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store))),
             clock: Arc::new(FixedClock(2_000)),
             ids: Arc::new(CountingIds::default()),
@@ -772,6 +774,7 @@ fn dropped_attempt_freeing_last_place_starts_recovery_and_delivers_rest() {
             .await;
         let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b312".parse().unwrap();
         let app = ApprovalLinkApplication {
+            live_changes: Arc::default(),
             transactions: Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store))),
             clock: Arc::new(FixedClock(2_000)),
             ids: Arc::new(CountingIds::default()),

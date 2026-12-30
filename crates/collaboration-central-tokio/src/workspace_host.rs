@@ -169,6 +169,7 @@ pub struct TokioWorkspaceHost {
     pub(crate) person_sockets: collaboration_central_core::PersonConnectionRegistry,
     approval_deadline_tasks: workspace_approval_delivery::ApprovalDeadlineTasks,
     ticket_keys: TicketKeyDocument,
+    pub(crate) live_change_wakes: crate::live_change_wakes::LiveChangeWakes,
     pub(crate) ticket_feed_wakes: TicketFeedWakes,
     #[cfg(feature = "test-support")]
     fixture_link_calls: bool,
@@ -263,6 +264,7 @@ impl TokioWorkspaceHost {
             person_sockets: Default::default(),
             approval_deadline_tasks: Default::default(),
             ticket_keys: TicketKeyDocument::default(),
+            live_change_wakes: Default::default(),
             ticket_feed_wakes: TicketFeedWakes::default(),
             #[cfg(feature = "test-support")]
             fixture_link_calls: false,
@@ -392,6 +394,11 @@ impl TokioWorkspaceHost {
             self.push_registry.clone(),
             self.clock.clone(),
         ));
+        let sender = self.live_change_wakes.sender(organization);
+        let changes = Arc::new(collaboration_central_core::LiveChanges::new(Arc::new(
+            move |topics| crate::live_change_wakes::publish(&sender, topics),
+        )));
+        let central = central.with_live_changes(changes.clone());
         let dispatcher = Arc::new(
             OrganizationLinkDispatcher::new(
                 NativeSessionTransactions {
@@ -404,6 +411,7 @@ impl TokioWorkspaceHost {
                 fill_session_secret,
                 Arc::new(crate::native_logging::observe),
             )
+            .with_live_changes(changes)
             .with_remote_create_transport(Arc::new(
                 workspace_remote_create::NativeRemoteCreateTransport::new(
                     self.push_registry.clone(),

@@ -10,6 +10,7 @@ import type {
 } from "../../../verification/node_modules/@anthropic-ai/claude-agent-sdk/sdk.js";
 import {
   notify,
+  notifyConversationReset,
   Refusal,
   permissionMode,
   effort,
@@ -43,6 +44,8 @@ export class LiveSession {
   model?: string;
   level?: string | null;
   fast?: string;
+  private claudeSessionId: string;
+  private pendingResetTrigger?: string;
   private wake?: () => void;
   private queue: SDKUserMessage[] = [];
   private active = new Set<string>();
@@ -89,6 +92,7 @@ export class LiveSession {
   };
   constructor(sdk: Sdk, p: Open, id: string) {
     this.id = id;
+    this.claudeSessionId = id;
     this.authorised = p.permissionMode === "bypassPermissions" && p.allowDangerouslySkipPermissions;
     this.mode = p.permissionMode;
     this.query = sdk.query({
@@ -150,13 +154,27 @@ export class LiveSession {
       notify("ended", { sessionId: this.id });
     }
   }
+  private observeTranscript(newSessionId: string): void {
+    // Only init identifies the transcript Claude actually writes after a reset.
+    if (typeof newSessionId !== "string" || !newSessionId.length) return;
+    const trigger = this.pendingResetTrigger ?? "session_init";
+    this.pendingResetTrigger = undefined;
+    if (newSessionId === this.claudeSessionId) return;
+    this.claudeSessionId = newSessionId;
+    notifyConversationReset({ sessionId: this.id, newSessionId, trigger });
+  }
   private async observe(event: SDKMessage): Promise<string | undefined> {
     switch (event.type) {
+      case "conversation_reset":
+        this.pendingResetTrigger =
+          typeof event.trigger === "string" ? event.trigger : "conversation_reset";
+        return;
       case "system": {
         if (event.subtype === "init" || event.subtype === "status")
           this.observeMode(event.permissionMode);
         switch (event.subtype) {
           case "init":
+            this.observeTranscript(event.session_id);
             this.model = event.model;
             this.level = event.effort;
             this.fast = event.fast_mode_state;
