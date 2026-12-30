@@ -111,9 +111,7 @@ threads-required = "num-test-threads"
 priority = 100
 
 # Prioritize process reservations, then long tests that can share slots.
-# These overrides only set priority. The rules above retain
-# their groups, slot reservations, retries and deadlines. The 50 band comes
-# from D1 CI run 41994005347 (at least 30 seconds per test).
+# These priority overrides leave the process reservations above unchanged.
 [[profile.ci.overrides]]
 filter = "package(=codex-router-host) & binary(=integration) & (test(/^auth_file_reload::/) | test(/^external_provider_composition::/) | test(/^global_harness_selection::/))"
 priority = 100
@@ -142,6 +140,41 @@ priority = 100
 filter = "(package(=agent-collaboration) & binary(=e2e)) | (package(=collaboration-central-tokio) & binary(=e2e) & test(/^forwarding_real_timer::/))"
 priority = 100
 
+# Start shared tests that took at least 100s in CI run 52835949267 early
+# so shorter tests can use the other slots while they finish.
+[[profile.ci.overrides]]
+filter = "package(=fleet-workspace-service) & binary(=integration) & test(=schema_controls::sqlx_rejects_queries_that_disagree_with_the_migrated_workspace_schema)"
+priority = 75
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-signin) & binary(=integration) & test(=schema_controls::sqlx_rejects_queries_that_disagree_with_the_migrated_central_schema)"
+priority = 75
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-core) & test(=workspace_view_queries::equivalence::split_reads_match_the_rules_on_unpaged_histories)"
+priority = 75
+
+# The 100 Hegel restart cases can exceed five minutes on CI runners.
+# Give this test eight minutes to exercise every commit boundary.
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=external_provider_supervisor::provider_conversation_backend::tests::startup_save_resolution::process_restart::stopped_host_reopens_each_commit_boundary_without_replaying_create)"
+priority = 75
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::engine_stateful::the_engine_keeps_its_invariants_under_random_requests_faults_and_restarts)"
+priority = 75
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::engine_repair_history::engine_repair_generated_histories)"
+priority = 75
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=session_owner_scripted_harness_test::recovery::recording::save_order::generated_save_orders_preserve_the_owner_and_exact_durable_turn)"
+priority = 75
+
+# Keep the remaining D1 priorities (run 41994005347) and include shared
+# tests that took at least 30s but less than 100s in run 52835949267.
 [[profile.ci.overrides]]
 filter = "package(=codex-router-host) & binary(=integration) & test(=acp_owner_fixture::create_settings_order::settings_tail_tests::silent_setting_response_expires_to_unknown_and_gates_session)"
 priority = 50
@@ -178,12 +211,181 @@ priority = 50
 filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=process_restart::retirement::retirement_resumes_its_stored_step_after_the_server_process_dies)"
 priority = 50
 
-# The 100 Hegel restart cases can exceed five minutes on CI runners.
-# Give this test eight minutes to exercise every commit boundary.
 [[profile.ci.overrides]]
-filter = "package(=codex-router-host) & test(=external_provider_supervisor::provider_conversation_backend::tests::startup_save_resolution::process_restart::stopped_host_reopens_each_commit_boundary_without_replaying_create)"
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=workspace_link::approval_calls::approval_governance_oracle::generated_governance_histories_keep_provenance_pairs_and_decisions_exact)"
 priority = 50
-slow-timeout = { period = "60s", terminate-after = 8 }
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::trust_trace::real_host_issuer_trace_matches_receipts_and_key_membership)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::trust_trace::real_host_standing_trace_matches_revision_oracle)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::stamp_trace::private_stamp_trace_matches_the_wire_and_persisted_oracle)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::ticket_genesis_pbt::genesis_generated_histories_match_the_durable_model)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::machine_login::lifecycle_hegel::generated_machine_login_routes_preserve_enrollment_and_allowance_lifecycle)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=workspace_requests::notices::notice_recovery_production_store::an_upgraded_store_catches_up_and_announces_only_the_last_day)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=workspace_link::approval_calls::person_approval_races::approval_uncapped::tokio_measure_run_end_5000_small)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=ticket_custody_stateful_pbt::ticket_custody_stateful_pbt_matches_independent_oracle_over_real_sqlite_and_tokio)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=workspace_link::portable_sessions::mail_batch_proofs::generated_mixed_pages)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-tokio) & binary(=integration) & test(=organization_signin::roster::generated_provisioning_histories_keep_stamps_in_the_registry)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-core) & test(=central_timers::tests::hegel_cold_recovery_fires_and_charges_only_the_named_wakes)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=collaboration-central-core) & test(=person_link_admission::person_session_list::tests::refill::hegel_person_pages_match_the_readable_subsequence)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-wakes) & test(=s4a_wake_service::tests::paging_cases::delivery_pages_list_every_delivery_once_in_ascending_order)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-wakes) & test(=keep_warm_service::tests::chronology::clock_steps_back_never_move_a_rows_times_backward)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-wakes) & test(=s4a_wake_service::tests::paging_cases::wake_pages_list_every_wake_once_in_ascending_order)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=central-link-call-composition) & test(=approval_notice_recovery::saturation_hegel_tests::hegel_128_endings_96_ledger_64_calls_idle_invariant_and_socket_loss)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=joined_board_stack::board_notice_case::receipt_window_case::whole_minutes_skip_six_receipt_wakes_and_the_last_wake_delivers_the_notice)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=session_owner_door::composition::panic_recovery::lifecycle::generated_controller_recovery_histories)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=session_owner_registry::composition::v2_model_tests::v2_case4_unknown_session_requests_refused_and_store_unchanged)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=joined_remote_create_stack::full_access_approval_cases::an_expired_full_access_approval_starts_nothing)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=session_owner_scripted_harness_test::recovery::recording::save_load::concurrent_sessions_keep_all_items_across_varied_save_stalls)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & test(=session_owner_scripted_harness_test::recovery::recording::intake_stop::generated_shutdown_orders_save_exactly_the_accepted_turn_prefix)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=joined_remote_create_stack::parent_notice_codex_tier_cases::cursor_and_antigravity_leads_wake_immediately_past_unreadable_claude_record_with_or_without_codex)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=provider_queued_api_lifecycle::recording_behind::a_close_ends_the_prompts_that_wait_for_the_log)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=joined_remote_create_stack::admitted_chat_refusal_cases::a_router_session_is_never_believed_without_its_header_even_after_an_admit_was_tried)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=provider_queued_api_lifecycle::recording_behind::prompts_in_the_line_wait_until_saving_has_caught_up_and_say_why)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=antigravity_stateful_pbt::native_cli_quota_refresh_and_stale_finisher_refusal)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-host) & binary(=integration) & test(=antigravity_stateful_pbt::crash_stages::crash_history_preserves_launch_and_operation_facts)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=agent-collaboration) & binary(=integration) & test(=provider_conversation_cli::wrong_generation_is_no_effect_response_loss_retains_id_and_show_is_read_only)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-central-link) & test(=mac_call_lane::notice_cap_tests::every_arrival_matches_the_admission_model_and_reaches_every_outcome)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=central-link-protocol) & test(=mac_vocabulary::downgrade_tests::hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_text)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-mail) & test(=direct_store_sender::tests::message_wait_store_test::only_changed_waits_before_the_end_reach_the_sender)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=approval-request-protocol) & binary(=integration) & test(=wire_roots::each_concrete_ending_and_request_state_uses_the_named_reader)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=vendor-protocol) & binary(=integration) & test(=codex_account_bindings::account_replies_and_events_cannot_be_interchanged)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-log) & binary(=e2e) & test(=v37_draft_journal::a_repair_cut_part_way_recovers_the_last_saved_text_in_every_journal)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-log) & binary(=e2e) & test(=v21_crash_atomicity::every_cut_of_every_save_leaves_the_whole_save_or_none_of_it)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-message-custody) & binary(=integration) & test(=faulted_overlay::generated_store_faults_and_link_orders_preserve_the_callers_overlay)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-read-service) & binary(=integration) & test(=follow_join::generated_reconnects_cover_every_position_of_the_claude_recording)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-command-service) & binary(=integration) & test(=attachment_history::sequence::generated_attachment_histories)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-command-service) & binary(=integration) & test(=saved_lifecycle::generated_saved_state_histories_keep_prompts_and_fork_at_most_once)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-actor-identity) & binary(=integration) & test(=central_create_grant_fencing::parent_grant_replay::hegel_d136_refusals_leave_the_issued_parent_grant_usable_until_commit)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=fleet-actor-identity) & binary(=integration) & test(=register_admission::delegate_ancestry::hegel_delegate_depth_uses_immutable_ancestry_and_rejects_corrupt_edges)"
+priority = 50
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-state) & test(=sqlite::session_rollups::tests::query_cost::refresh_and_compaction_steps_stay_flat_with_retained_history)"
+priority = 50
 
 # Each modern Worker case owns an isolated workerd child and private SQLite state.
 [[profile.default.overrides]]
