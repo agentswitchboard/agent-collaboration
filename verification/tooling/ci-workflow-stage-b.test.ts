@@ -240,6 +240,7 @@ test("the guard finds the newest eligible unexpired ledger and surfaces API erro
   const root = mkdtempSync(join(tmpdir(), "guard-lookup-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "output");
+  const pages = join(root, "pages");
   writeFileSync(
     join(root, "gh"),
     `#!/bin/bash
@@ -247,10 +248,9 @@ set -eu
 [[ "$1" == api ]]
 case "$2" in
   repos/example/repo/actions/workflows/runner-cap-guard.yml/runs\\?status=completed*)
-    case "$2" in
-      *"&page=2") echo "$NEXT_PAGE" ;;
-      *) echo "$RUNS" ;;
-    esac ;;
+    page="\${2##*&page=}"
+    echo "$page" >> "$PAGES"
+    jq --argjson page "$page" '.workflow_runs |= .[($page - 1) * 20 : $page * 20]' <<< "$RUNS" ;;
   repos/example/repo/actions/runs/*/artifacts\\?name=ubicloud-guard-ledger\\&per_page=100)
     case "$2" in
       */runs/12/*|*/runs/1??/*) [[ "$NEWEST" != error ]] || exit 23; echo "$NEWEST" ;;
@@ -280,19 +280,14 @@ esac
   ];
   function findLedger(workflow_runs: typeof runs, newest: string, status = 0): string {
     writeFileSync(output, "");
+    writeFileSync(pages, "");
     const result = spawnSync("bash", ["-c", bash], {
       env: {
         PATH: `${root}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "example/repo",
         GITHUB_OUTPUT: output,
-        RUNS: JSON.stringify({
-          workflow_runs: workflow_runs.slice(0, 20),
-          total_count: workflow_runs.length,
-        }),
-        NEXT_PAGE: JSON.stringify({
-          workflow_runs: workflow_runs.slice(20),
-          total_count: workflow_runs.length,
-        }),
+        PAGES: pages,
+        RUNS: JSON.stringify({ workflow_runs, total_count: workflow_runs.length }),
         NEWEST: newest,
       },
       encoding: "utf8",
@@ -319,6 +314,13 @@ esac
   const available = { ...eligible, id: 11 };
   assert.equal(findLedger([...firstPage, available], missing), "run_id=11\n");
   assert.equal(findLedger([...firstPage, eligible, available], missing), "run_id=\n");
+  const cancelled = Array.from({ length: 120 }, (_, index) => ({
+    ...eligible,
+    id: 200 - index,
+    conclusion: "cancelled",
+  }));
+  assert.equal(findLedger(cancelled, missing), "run_id=\n");
+  assert.equal(readFileSync(pages, "utf8"), "1\n2\n3\n4\n5\n");
 });
 
 test("plan and gate read the same runner and cache warming selects every wire package", () => {
@@ -624,6 +626,51 @@ test("TUI preflight validates the Cargo runner even in check mode", () => {
 
 test("cache mode is never overridden through the runner environment", (): void => {
   assert.equal(workflow.includes("ACTIONS_CACHE_MODE"), false);
+});
+
+test("only four native jobs pin mold and expose the token only to their first mbx step", (): void => {
+  const nativeJobs = [
+    ["test-builder", "Build and archive workspace test binaries"],
+    [
+      "wire-contracts-doctests",
+      "Check affected TypeScript wire contracts and command authority doctests",
+    ],
+    ["checks-local-e2e", "Prepare E2E runtime roots and build local entry points"],
+    ["variants-bins-guard", "Build codex-router variants and verify binary targets"],
+  ] as const;
+  for (const [name, firstStep] of nativeJobs) {
+    const body = job(name);
+    assert.match(body, /^    env:\n(?:      .*\n)*      MBX_LINKER: "mold@3\.1\.0"$/mu, name);
+    const firstMbx = body.split("\n      - ").find((part) => /^ +mbx /mu.test(part));
+    assert.ok(firstMbx, name);
+    assert.equal(firstMbx.trimEnd(), step(body, `name: ${firstStep}`).trimEnd(), name);
+    const env = firstMbx.match(/^        env:\n(?:          .*\n)+/mu)?.[0];
+    assert.ok(env?.includes("          GITHUB_TOKEN: ${{ github.token }}\n"), name);
+  }
+  assert.equal(workflow.match(/^ +MBX_LINKER:/gmu)?.length, nativeJobs.length);
+  assert.equal(workflow.match(/^ +GITHUB_TOKEN:/gmu)?.length, nativeJobs.length);
+  for (const name of [
+    "checks-clippy-ts",
+    "checks-sqlx",
+    "variants-cycles",
+    "deploy-wasm",
+    "wasm-test-builder",
+  ]) {
+    assert.doesNotMatch(job(name), /MBX_LINKER/u, name);
+  }
+});
+
+test("test-builder ensures clang immediately before archiving workspace tests", (): void => {
+  const builder = job("test-builder");
+  const clang = step(builder, "name: Ensure clang driver for managed linker");
+  assert.ok(builder.includes(clang + "      - name: Build and archive workspace test binaries\n"));
+  assert.match(clang, /^        shell: bash$/mu);
+  assert.match(clang, /if ! command -v clang .*; then/u);
+  assert.ok(
+    clang.includes(
+      "sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang",
+    ),
+  );
 });
 
 test("nine pinned mbx steps isolate writers and wrap compilation only", () => {

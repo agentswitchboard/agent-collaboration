@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           run_id=""
           checked=0
-          for ((page=1; ; page++)); do
+          for ((page=1; page <= 5; page++)); do
             runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20&page=${page}")"
             candidates="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
                 .workflow_runs[] | select(

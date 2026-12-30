@@ -120,8 +120,9 @@ would understate spend. Historical jobs still count, including `-arm` jobs
 at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
 labels trigger a warning and a conservative $0.010/min estimate.
 
-Each check searches the 20 most recent eligible completed guard runs, newest
-first, for a non-expired `ubicloud-guard-ledger` artifact. Only scheduled or
+Each check searches newest first for a non-expired `ubicloud-guard-ledger`
+artifact. It checks up to 20 eligible runs and reads at most five pages
+(100 completed guard runs), including ineligible runs. Only scheduled or
 manually dispatched runs on upstream `main` with a `success` or `failure`
 conclusion qualify. The guard skips missing or expired artifacts and
 loads the first available ledger. An API error fails the lookup. The guard
@@ -177,6 +178,13 @@ cache mode. The five readers set `cache-mode: read` at job level because
 the runner controls cache access for the whole job. Each generation
 isolates target files and source timestamps. CI disables incremental
 archives (`incremental: false`) and compiler warming.
+
+Four native Linux jobs set `MBX_LINKER=mold@3.1.0` at job level.
+They are `test-builder`, `wire-contracts-doctests`, `checks-local-e2e` and
+`variants-bins-guard`. Only the first `mbx` step in each job receives
+`GITHUB_TOKEN` to authenticate the download. `mbx` downloads the pinned
+`mold` release, verifies its SHA-256 checksum and links through `clang`.
+`test-builder` installs `clang` before archiving if the runner lacks it.
 
 CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
 `MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
