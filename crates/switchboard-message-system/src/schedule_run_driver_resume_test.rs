@@ -184,6 +184,7 @@ async fn many_reports_on_their_way_refuse_no_start() {
             ReportTaskDone {
                 key,
                 progressed: false,
+                outstanding: true,
                 told: 0,
             }
         });
@@ -414,6 +415,7 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
             ReportTaskDone {
                 key,
                 progressed: false,
+                outstanding: true,
                 told: 0,
             }
         });
@@ -760,4 +762,132 @@ async fn many_unsaved_runs_share_capacity_with_healthy_persisted_reports() {
         "healthy persisted report must not be starved by 32 unsaved runs"
     );
     assert!(rx.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn owed_work_retries_a_durable_report_on_the_same_socket() {
+    use central_link_protocol::{
+        CentralCall, CentralCallReply, TypedCallResult, schedule_rpc::ScheduleRunReportReply,
+    };
+    use switchboard_central_link::link_driver::simulated_link::SimulatedLink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(82);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    seed_accepted(&path, &start, start.due_at).await;
+    let target = ScheduleRunTarget {
+        organization_id: ORGANIZATION.to_owned().try_into().unwrap(),
+        machine_id: MACHINE.parse().unwrap(),
+    };
+    let mut socket = SimulatedLink::start(
+        clock.clone(),
+        crate::WorkLinkEnrollment {
+            organization_id: target.organization_id.clone(),
+            machine_id: target.machine_id.clone(),
+            enrollment_id: OTHER_MACHINE.to_owned().try_into().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    let store = Arc::new(tokio::sync::Mutex::new(
+        ScheduleAttemptStore::open(&path).await.unwrap(),
+    ));
+    let (stop, stopped) = watch::channel(false);
+    let calls = socket.calls();
+    let driver = tokio::spawn(run_schedule_calls(
+        socket.mac_calls(),
+        target,
+        executor(),
+        calls.clone(),
+        clock.clone(),
+        store.clone(),
+        stopped,
+    ));
+
+    for delay in [5, 30, 60] {
+        let (id, call) = socket.next_call().await.unwrap();
+        assert!(
+            matches!(call, CentralCall::ReportScheduleRunOutcome(ref report) if report.body.run_id == start.run_id)
+        );
+        socket
+            .answer(
+                id,
+                TypedCallResult::Refused {
+                    reason: LinkCallRefusal::CentralFault,
+                },
+            )
+            .await
+            .unwrap();
+        if delay < 60 {
+            let distance = Duration::from_secs(delay);
+            let due = clock.monotonic_now().after(distance);
+            // A completed frame write also checked a 5s deadline. Only a live wait
+            // proves the consumer has processed this refusal and armed its retry.
+            while !clock
+                .active_waits()
+                .iter()
+                .any(|wait| wait.deadline == due && wait.first_polled_at.is_some())
+            {
+                tokio::task::yield_now().await;
+            }
+            if delay == 30 {
+                clock.advance(Duration::from_secs(15)).unwrap();
+                socket.heartbeat().await.unwrap();
+                clock.advance(Duration::from_secs(15)).unwrap();
+            } else {
+                clock.advance(distance).unwrap();
+            }
+        } else {
+            while calls.owed_health_deadline_for_test().is_none() {
+                assert!(!driver.is_finished());
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                calls.owed_health_deadline_for_test(),
+                Some(clock.monotonic_now().after(Duration::from_secs(60)))
+            );
+            for seconds in [5, 20, 20, 20] {
+                clock.advance(Duration::from_secs(seconds)).unwrap();
+                socket.heartbeat().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+    let (id, call) = socket.next_call().await.unwrap();
+    let CentralCall::ReportScheduleRunOutcome(report) = call else {
+        panic!("unexpected work")
+    };
+    assert_eq!(report.body.run_id, start.run_id);
+    let body = ScheduleRunReportReply {
+        run_id: start.run_id.clone(),
+        attempt: start.attempt,
+        report_kind: report.body.outcome.kind(),
+        result: ScheduleRunReportResult::Recorded {},
+    };
+    socket
+        .answer(
+            id,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::ReportScheduleRunOutcome(
+                    serde_json::from_value(serde_json::json!({"target":report.target,"body":body}))
+                        .unwrap(),
+                ),
+            },
+        )
+        .await
+        .unwrap();
+    while calls.owed_slots_for_test() != 0 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        store
+            .unacknowledged(10, None)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    stop.send_replace(true);
+    driver.await.unwrap();
 }

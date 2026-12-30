@@ -96,6 +96,7 @@ async fn pushed_approval_checks_only_the_queued_matching_card() {
 
 #[tokio::test]
 async fn pushed_claim_retries_lost_answers_then_recovers_or_parks() {
+    Box::pin(check_pushed_claim(true, 3, false)).await;
     for failures in [1, 2, 3] {
         Box::pin(check_pushed_claim(false, failures, false)).await;
     }
@@ -107,7 +108,8 @@ async fn sqlite_failure_preserves_the_targeted_push_for_retry() {
 }
 
 async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failure: bool) {
-    let fixture = RegistrationFixture::new().await;
+    let (fixture, mut socket) =
+        RegistrationFixture::with_heartbeats(pruned_locally && failures == 3).await;
     let registrar = fixture.open_registrar().await;
     let credentials = registrar.interactive_sessions();
     let clock = fixture.clock.as_ref();
@@ -165,6 +167,36 @@ async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failur
     queue.enqueue(waiting.clone(), now).await;
     assert_eq!(queue.unexpired(now).await.unwrap().len(), 2);
 
+    let settle = |call: &CentralCall| match call {
+        CentralCall::SessionActionApproval(call) => {
+            assert!(
+                matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id)
+            );
+            CentralCallReply::SessionActionApproval(Envelope {
+                target: call.target.clone(),
+                body: SessionActionApprovalReply::Status {
+                    approval: Box::new(approved.clone()),
+                },
+            })
+        }
+        CentralCall::RegisterFleetSession(call) => {
+            assert!(
+                matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval { approval_id } if approval_id == &pushed.approval_id)
+            );
+            CentralCallReply::RegisterFleetSession(Envelope {
+                target: call.target.clone(),
+                body: RegisterFleetSessionReply::Registered {
+                    central_session_id: PARENT_ID.parse().unwrap(),
+                    address: workspace_ids::SessionRef {
+                        machine_id: enrollment.machine_id.clone(),
+                        session_id: pushed.agent_session_id.clone(),
+                    },
+                    secret: parent_secret(),
+                },
+            })
+        }
+        _ => no_central_call(call),
+    };
     if failures == 3 {
         // Isolate a live push from the initial snapshot and its queued notification.
         let warnings = root.path().join("admission-warnings.log");
@@ -233,7 +265,18 @@ async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failur
             let step = Duration::from_secs(delay);
             if delay > 0 {
                 assert!(clock.has_not_due_check_now(clock.monotonic_now().after(step)));
-                clock.advance(step).unwrap();
+                if pruned_locally && delay == 30 {
+                    for seconds in [5, 20] {
+                        clock.advance(Duration::from_secs(seconds)).unwrap();
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                    clock.advance(Duration::from_secs(5)).unwrap();
+                } else {
+                    clock.advance(step).unwrap();
+                    if pruned_locally {
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                }
             }
         }
         assert_eq!(
@@ -242,8 +285,52 @@ async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failur
                 .iter()
                 .map(|w| w.deadline)
                 .collect::<Vec<_>>(),
-            [expiry]
+            if pruned_locally {
+                vec![clock.monotonic_now(), expiry]
+            } else {
+                vec![expiry]
+            }
         );
+        if pruned_locally {
+            assert_eq!(socket.as_ref().unwrap().calls().owed_slots_for_test(), 1);
+            socket.as_mut().unwrap().heartbeat().await.unwrap();
+            for _ in 0..3 {
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                assert!(fixture.expire_unanswered_call().is_none());
+                clock.advance(Duration::from_secs(20)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+            }
+            // The mark clears on settlement, before the final SQLite delete.
+            // Keep driving the reconciler until it releases the queue lock too.
+            fixture
+                .drive(
+                    async {
+                        tokio::select! {
+                            biased;
+                            () = &mut reconciler => panic!("reconciler exited"),
+                            () = async {
+                                while socket.as_ref().unwrap().calls().owed_slots_for_test() != 0 {
+                                    tokio::task::yield_now().await;
+                                }
+                                assert!(queue.unexpired(clock.utc_now()).await.unwrap().is_empty());
+                            } => {}
+                        }
+                    },
+                    settle,
+                )
+                .await;
+            assert!(
+                credentials
+                    .holds_credential(&pushed.agent_session_id)
+                    .await
+                    .unwrap()
+            );
+            return;
+        }
         clock.advance(Duration::from_secs(600)).unwrap();
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
@@ -321,35 +408,10 @@ async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failur
         trigger = ClaimTrigger::BoundedRetry;
     }
     let before_success = clock.utc_now();
-    let due = fixture.drive(
-        schedule.sweep(queue, &service, clock, trigger),
-        |call| match call {
-            CentralCall::SessionActionApproval(call) => {
-                assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id));
-                CentralCallReply::SessionActionApproval(Envelope {
-                    target: call.target.clone(),
-                    body: SessionActionApprovalReply::Status {
-                        approval: Box::new(approved.clone()),
-                    },
-                })
-            }
-            CentralCall::RegisterFleetSession(call) => {
-                assert!(matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval { approval_id } if approval_id == &pushed.approval_id));
-                CentralCallReply::RegisterFleetSession(Envelope {
-                    target: call.target.clone(),
-                    body: RegisterFleetSessionReply::Registered {
-                        central_session_id: PARENT_ID.parse().unwrap(),
-                        address: workspace_ids::SessionRef {
-                            machine_id: enrollment.machine_id.clone(),
-                            session_id: pushed.agent_session_id.clone(),
-                        },
-                        secret: parent_secret(),
-                    },
-                })
-            }
-            _ => no_central_call(call),
-        },
-    ).await.unwrap();
+    let due = fixture
+        .drive(schedule.sweep(queue, &service, clock, trigger), settle)
+        .await
+        .unwrap();
     assert_eq!(clock.utc_now(), before_success);
     assert_eq!(schedule.retry_due, None);
     assert_eq!(due, Some(local_expiry));

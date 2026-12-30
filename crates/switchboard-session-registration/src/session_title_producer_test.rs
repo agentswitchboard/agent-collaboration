@@ -21,7 +21,7 @@ async fn title_retry_stays_parked_for_ten_minutes_then_observes_a_new_registrati
         &mut titles,
         &stopped,
         registration.clock.as_ref(),
-        None,
+        (None, None),
     );
     tokio::pin!(retry);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -41,8 +41,8 @@ async fn unanswered_title_retries_on_same_link_then_parks_until_reconnect() {
     use central_link_protocol::{CentralCall, CentralCallReply};
     use router_clock::ClockNow as _;
     use std::{future::poll_fn, task::Poll};
-    for failures in [1, 3] {
-        let mut fixture = RegistrationFixture::new().await;
+    for (failures, reconnect) in [(1, true), (3, true), (3, false)] {
+        let (mut fixture, mut socket) = RegistrationFixture::with_heartbeats(!reconnect).await;
         let registration = fixture.open_registrar().await;
         fixture.record_registered_parent(&registration).await;
         let target = parent();
@@ -78,7 +78,21 @@ async fn unanswered_title_retries_on_same_link_then_parks_until_reconnect() {
                     .is_pending()
             );
             let waits = fixture.clock.active_waits();
-            if delay == 0 {
+            if !reconnect && delay == 0 {
+                assert_eq!(waits.len(), 1);
+                assert_eq!(waits[0].deadline, fixture.clock.monotonic_now());
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+                for _ in 0..3 {
+                    assert!(
+                        poll_fn(|cx| Poll::Ready(task.as_mut().poll(cx)))
+                            .await
+                            .is_pending()
+                    );
+                    assert!(fixture.expire_unanswered_call().is_none());
+                    fixture.clock.advance(Duration::from_secs(20)).unwrap();
+                    socket.as_mut().unwrap().heartbeat().await.unwrap();
+                }
+            } else if delay == 0 {
                 assert!(waits.is_empty());
                 fixture.clock.advance(Duration::from_secs(600)).unwrap();
                 assert!(
@@ -90,10 +104,24 @@ async fn unanswered_title_retries_on_same_link_then_parks_until_reconnect() {
                 fixture.disconnect();
                 fixture.connect();
             } else {
-                assert_eq!(waits.len(), 1);
+                assert_eq!(waits.len(), 1 + usize::from(!reconnect));
                 let step = Duration::from_secs(delay);
-                assert_eq!(waits[0].deadline, fixture.clock.monotonic_now().after(step));
-                fixture.clock.advance(step).unwrap();
+                assert_eq!(
+                    waits.last().unwrap().deadline,
+                    fixture.clock.monotonic_now().after(step)
+                );
+                if !reconnect && delay == 30 {
+                    for seconds in [5, 20] {
+                        fixture.clock.advance(Duration::from_secs(seconds)).unwrap();
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                    fixture.clock.advance(Duration::from_secs(5)).unwrap();
+                } else {
+                    fixture.clock.advance(step).unwrap();
+                    if !reconnect {
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                }
             }
         }
         let mut delivered = 0;
@@ -114,5 +142,8 @@ async fn unanswered_title_retries_on_same_link_then_parks_until_reconnect() {
             .await;
         assert!(matches!(result, RouterTitlePublishError::LaneEnded));
         assert_eq!(delivered, 1);
+        if let Some(socket) = socket {
+            assert_eq!(socket.calls().owed_slots_for_test(), 0);
+        }
     }
 }

@@ -298,6 +298,9 @@ where
             .renewal_deadline()
             .is_some_and(|deadline| now < deadline)
         {
+            if admitted_lane.is_registered(attempt) {
+                admitted_lane.calls.record_link_healthy(attempt, now);
+            }
             admitted_lane.reply(attempt, reply, now, self.clock.as_ref());
         }
         SocketReceive::Continue
@@ -416,7 +419,18 @@ where
                     SocketReceive::Close
                 }
             }
-            ClientEvent::Pong => SocketReceive::Continue,
+            ClientEvent::Pong => {
+                let now = self.clock.monotonic_now();
+                if admitted_lane.is_registered(attempt)
+                    && self
+                        .state
+                        .renewal_deadline()
+                        .is_some_and(|deadline| now < deadline)
+                {
+                    admitted_lane.calls.record_link_healthy(attempt, now);
+                }
+                SocketReceive::Continue
+            }
             ClientEvent::CentralCallReply {
                 correlation_id,
                 result,

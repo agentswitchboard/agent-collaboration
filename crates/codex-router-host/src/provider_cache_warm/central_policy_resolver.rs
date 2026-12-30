@@ -103,6 +103,10 @@ fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<PolicyWarmCadence> {
 }
 
 impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
+    fn owed_retry_wake(&self) -> Option<BoxStream<'static, ()>> {
+        self.client.owed_policy_wakes()
+    }
+
     fn changes(&self) -> Option<BoxStream<'static, Option<WarmChangeScope>>> {
         Some(Box::pin(self.client.changes().map(|change| {
             match (change.session_id, change.workspace_id) {

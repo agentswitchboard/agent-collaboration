@@ -150,6 +150,21 @@ impl KeepWarmRuntimePolicyClient {
         .then_some(effective.policy)
     }
 
+    /// One stream per unresolved lookup. Poll again only after another failure.
+    /// Dropping the stream on settlement or session exit withdraws its slot.
+    pub fn owed_policy_wakes(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        let lane = self.link.current_lane()?;
+        let slot = lane.owed_work_slot();
+        Some(Box::pin(futures_util::stream::unfold(
+            (lane, slot),
+            |(lane, slot)| async move {
+                slot.after_fast_retries((), lane.call_deadline(Duration::ZERO)?);
+                slot.wait_due().await;
+                Some(((), (lane, slot)))
+            },
+        )))
+    }
+
     /// Terminal sessions may be seen before their first admission.
     pub fn terminal_changes(&self) -> futures_util::stream::BoxStream<'static, ()> {
         use futures_util::StreamExt as _;

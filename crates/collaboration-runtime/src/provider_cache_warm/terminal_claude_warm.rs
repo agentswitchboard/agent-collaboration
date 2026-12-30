@@ -54,6 +54,10 @@ pub enum TerminalWarmPolicyLookup {
 }
 
 pub trait TerminalKeepWarmPolicyPort: Send + Sync {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        None
+    }
+
     fn changes(&self) -> futures_util::stream::BoxStream<'static, Option<super::WarmChangeScope>> {
         Box::pin(futures_util::stream::pending())
     }
@@ -69,6 +73,7 @@ struct SubmittedWarm {
 struct TerminalActivity {
     started_at: i64,
     retry_attempt: usize,
+    owed: Option<futures_util::stream::BoxStream<'static, ()>>,
     cached: Option<Option<PolicyWarmCadence>>,
     busy: bool,
     warm_in_flight: Option<SubmittedWarm>,
@@ -81,6 +86,7 @@ impl TerminalActivity {
         Self {
             started_at,
             retry_attempt: 0,
+            owed: None,
             cached: None,
             busy: false,
             warm_in_flight: None,
@@ -122,6 +128,7 @@ impl TerminalActivity {
         self.cell.turn_started(input);
         self.cell.turn_ended(initial.unwrap_or(at));
         self.retry_attempt = 0;
+        self.owed = None;
         self.next = Some(at);
     }
 
@@ -190,6 +197,22 @@ impl TerminalClaudeWarmCoordinator {
                     self.scan().await;
                     tokio::select! {
                         () = self.clock.sleep_for(Duration::from_secs(1)) => {}
+                        () = std::future::poll_fn(|cx| {
+                            use std::task::Poll;
+                            for state in self.sessions.values_mut() {
+                                if state.next.is_none() && let Some(stream) = &mut state.owed {
+                                    match stream.as_mut().poll_next(cx) {
+                                        Poll::Ready(Some(())) => {
+                                            state.next = Some(machine_instant(self.clock.as_ref()));
+                                            return Poll::Ready(());
+                                        }
+                                        Poll::Ready(None) => state.owed = None,
+                                        Poll::Pending => {}
+                                    }
+                                }
+                            }
+                            Poll::Pending
+                        }) => {}
                         Some(_) = changes.next() => {
                             self.invalidate_policy();
                         }
@@ -205,6 +228,7 @@ impl TerminalClaudeWarmCoordinator {
         for state in self.sessions.values_mut() {
             state.cached = None;
             state.retry_attempt = 0;
+            state.owed = None;
             state.next = Some(now);
         }
     }
@@ -242,6 +266,7 @@ impl TerminalClaudeWarmCoordinator {
                         TerminalWarmPolicyLookup::Resolved(policy) => {
                             state.cached = Some(policy);
                             state.retry_attempt = 0;
+                            state.owed = None;
                             policy
                         }
                         TerminalWarmPolicyLookup::Unavailable => {
@@ -253,10 +278,8 @@ impl TerminalClaudeWarmCoordinator {
                                 tracing::debug!(
                                     "terminal keep-warm policy unavailable, retry scheduled"
                                 );
-                            } else {
-                                tracing::warn!(
-                                    "terminal keep-warm policy unavailable, waiting for another event"
-                                );
+                            } else if state.owed.is_none() {
+                                state.owed = self.resolver.owed_retry_wake();
                             }
                             self.sessions.insert(key, state);
                             continue;
@@ -271,7 +294,7 @@ impl TerminalClaudeWarmCoordinator {
         }
     }
 
-    async fn submit(&self, key: &str, state: &mut TerminalActivity, input: InputId) {
+    async fn submit(&mut self, key: &str, state: &mut TerminalActivity, input: InputId) {
         let warm_submitted_utc = self.clock.utc_now().timestamp();
         match self
             .peers

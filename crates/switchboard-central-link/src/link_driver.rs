@@ -22,6 +22,10 @@ use crate::{
     wire_write_fence::{LinkConnector, WireWriteFence, default_http_connector},
 };
 
+#[cfg(any(test, feature = "call-lane-test-support"))]
+#[path = "owed_work/simulated_link.rs"]
+pub mod simulated_link;
+
 #[path = "link_driver_calls.rs"]
 mod calls;
 #[path = "link_driver_mac_calls.rs"]

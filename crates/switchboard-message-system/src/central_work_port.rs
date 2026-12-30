@@ -173,7 +173,7 @@ pub struct CentralWorkPort {
     inbox: Option<crate::MessageFront>,
     context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
-    #[cfg(feature = "call-lane-test-support")]
+    #[cfg(any(feature = "call-lane-test-support", feature = "test-support"))]
     fixture_senders: Option<(watch::Sender<WorkCallContext>, watch::Sender<LinkStatus>)>,
 }
 
@@ -322,6 +322,22 @@ impl RegisteredLinkWatcher {
 }
 
 impl CentralWorkPort {
+    pub(crate) fn current_lane(&self) -> Option<CentralCallHandle> {
+        self.context.borrow().lane.clone()
+    }
+
+    /// Slots belong to one unit. A new unit publishes its own registration event.
+    #[must_use]
+    pub fn owed_work_slot<K: Ord + Send + 'static>(
+        &self,
+    ) -> Option<switchboard_central_link::owed_work::OwedWorkSlot<K>> {
+        self.context
+            .borrow()
+            .lane
+            .as_ref()
+            .map(CentralCallHandle::owed_work_slot)
+    }
+
     pub(crate) fn with_inbox(mut self, inbox: crate::MessageFront) -> Self {
         self.inbox = Some(inbox);
         self
@@ -333,7 +349,7 @@ impl CentralWorkPort {
         target: &workspace_ids::SessionRef,
     ) -> Result<(), switchboard_message_custody::custody_link::CustodyLinkError> {
         use switchboard_message_custody::custody_link::CustodyLinkError;
-        #[cfg(feature = "call-lane-test-support")]
+        #[cfg(any(feature = "call-lane-test-support", feature = "test-support"))]
         if self.fixture_senders.is_some() {
             // A standalone call lane has no inbox or delivery worker.
             return Ok(());
@@ -350,7 +366,7 @@ impl CentralWorkPort {
     }
 
     /// Drive the real submission and reply checks with a fixture-owned call lane.
-    #[cfg(feature = "call-lane-test-support")]
+    #[cfg(any(feature = "call-lane-test-support", feature = "test-support"))]
     #[must_use]
     pub fn for_registered_test_lane(
         lane: CentralCallHandle,
@@ -418,7 +434,7 @@ impl CentralWorkPort {
             inbox: None,
             context,
             link,
-            #[cfg(feature = "call-lane-test-support")]
+            #[cfg(any(feature = "call-lane-test-support", feature = "test-support"))]
             fixture_senders: None,
         }
     }

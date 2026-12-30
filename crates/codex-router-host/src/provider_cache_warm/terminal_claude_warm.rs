@@ -33,6 +33,12 @@ struct TerminalPolicy {
 }
 
 impl TerminalKeepWarmPolicyPort for TerminalPolicy {
+    fn owed_retry_wake(&self) -> Option<BoxStream<'static, ()>> {
+        collaboration_runtime::provider_cache_warm::WarmPolicyResolver::owed_retry_wake(
+            self.resolver.as_ref(),
+        )
+    }
+
     fn changes(&self) -> BoxStream<'static, Option<WarmChangeScope>> {
         self.resolver.terminal_changes()
     }

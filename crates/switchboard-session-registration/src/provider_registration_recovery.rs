@@ -160,6 +160,7 @@ impl ProviderSessionRegistration {
         let StartupSnapshotState::Loaded(mut rows) = snapshot else {
             return;
         };
+        let mut owed = None;
         let mut retry = None;
         let mut retry_at = None;
         status.mark_changed();
@@ -181,6 +182,10 @@ impl ProviderSessionRegistration {
                     continue;
                 }
                 permit = pushes.changed() => (permit, false, 0),
+                _ = switchboard_message_system::OwedWorkSlot::wait_if_present(owed.as_ref()) => {
+                    let Some((permit, step)) = retry.take() else {continue};
+                    (Some(permit), false, step)
+                }
                 () = wait_recovery_retry(self.clock.as_ref(), retry_at) => {
                     let Some((permit, step)) = retry.take() else {continue};
                     retry_at = None;
@@ -191,6 +196,9 @@ impl ProviderSessionRegistration {
             let link = permit.link();
             if self.registered_link().ok().as_ref() != Some(link) {
                 continue;
+            }
+            if retry_step == 0 {
+                owed = None;
             }
             retry = None;
             retry_at = None;
@@ -219,8 +227,16 @@ impl ProviderSessionRegistration {
                     retry_at = Some(self.clock.monotonic_now().after(*delay));
                     retry = Some((permit, retry_step + 1));
                 } else {
-                    tracing::warn!("session recovery incomplete, waiting for a push or reconnect");
+                    if owed.is_none() {
+                        owed = self.calls.owed_work_slot();
+                    }
+                    if let Some(slot) = &owed {
+                        slot.after_fast_retries((), self.clock.monotonic_now());
+                    }
+                    retry = Some((permit, retry_step));
                 }
+            } else {
+                owed = None;
             }
             #[cfg(test)]
             self.walk_finished.notify_one();

@@ -61,6 +61,7 @@ pub use protocol::{
 };
 pub use status::{MessageSystemObservation, MessageSystemStatus, message_system_status};
 pub use status_reason::MessageSystemReason;
+pub use switchboard_central_link::owed_work::OwedWorkSlot;
 pub use teardown::{EnrollmentDuringDrain, QuiesceReason, Quiescing};
 
 pub use switchboard_machine_core_store::{

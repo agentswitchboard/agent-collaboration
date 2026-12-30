@@ -188,6 +188,7 @@ enum ClaimTrigger {
     Queued,
     Pushed(AdmissionHints),
     BoundedRetry,
+    Healthy(Vec<Option<SessionApprovalId>>),
     LocalExpiry,
 }
 
@@ -198,10 +199,15 @@ struct ClaimSchedule {
     retry_all: bool,
     retry_attempt: usize,
     retry_due: Option<ClockInstant>,
+    owed: Option<switchboard_message_system::OwedWorkSlot<Option<SessionApprovalId>>>,
 }
 
 impl ClaimSchedule {
-    fn schedule_retry(&mut self, clock: &dyn router_clock::ClockNow) {
+    fn schedule_retry(
+        &mut self,
+        clock: &dyn router_clock::ClockNow,
+        admission: &InteractiveSessionAdmissionService,
+    ) {
         self.retry_due = None;
         if !self.retry_all && self.retry_ids.is_empty() {
             return;
@@ -210,7 +216,21 @@ impl ClaimSchedule {
             self.retry_attempt += 1;
             self.retry_due = Some(clock.monotonic_now().after(*delay));
         } else {
-            tracing::warn!("pending admissions still unavailable, waiting for the next event");
+            tracing::warn!("pending admissions still unavailable, waiting for link health");
+            if self.owed.is_none() {
+                self.owed = admission
+                    .credentials
+                    .get()
+                    .and_then(|credentials| credentials.calls.owed_work_slot());
+            }
+            if let Some(slot) = &self.owed {
+                if std::mem::take(&mut self.retry_all) {
+                    slot.after_fast_retries(None, clock.monotonic_now());
+                }
+                for id in std::mem::take(&mut self.retry_ids) {
+                    slot.after_fast_retries(Some(id), clock.monotonic_now());
+                }
+            }
         }
     }
 
@@ -222,7 +242,11 @@ impl ClaimSchedule {
         trigger: ClaimTrigger,
     ) -> Result<Option<ClockInstant>, ()> {
         let local = matches!(trigger, ClaimTrigger::LocalExpiry);
-        if !local && !matches!(trigger, ClaimTrigger::BoundedRetry) {
+        if matches!(trigger, ClaimTrigger::Reconnected) {
+            self.owed = None;
+        }
+        let healthy = matches!(trigger, ClaimTrigger::Healthy(_));
+        if !local && !healthy && !matches!(trigger, ClaimTrigger::BoundedRetry) {
             self.retry_attempt = 0;
         }
         let Ok(rows) = queue.unexpired(clock.utc_now()).await else {
@@ -233,11 +257,26 @@ impl ClaimSchedule {
                     self.retry_all |= hints.all;
                     self.retry_ids.extend(hints.ids);
                 }
+                ClaimTrigger::Healthy(keys) => {
+                    if let Some(slot) = &self.owed {
+                        for key in keys {
+                            slot.after_fast_retries(key, clock.monotonic_now());
+                        }
+                    }
+                    return Err(());
+                }
                 ClaimTrigger::BoundedRetry => {}
             }
-            self.schedule_retry(clock);
+            self.schedule_retry(clock, admission);
             return Err(());
         };
+        if let Some(slot) = &self.owed {
+            let active: BTreeSet<_> = rows.iter().map(|row| &row.approval_id).collect();
+            slot.retain(|key| match key {
+                Some(id) => active.contains(id),
+                None => !matches!(&trigger, ClaimTrigger::Healthy(keys) if keys.contains(&None)),
+            });
+        }
         let mut failed = BTreeSet::new();
         let mut next = BTreeSet::new();
         let mut expiry = None;
@@ -250,13 +289,27 @@ impl ClaimSchedule {
                     retry || hints.all || hints.ids.contains(&row.approval_id)
                 }
                 ClaimTrigger::BoundedRetry => retry,
+                ClaimTrigger::Healthy(keys) => {
+                    keys.contains(&None) || keys.contains(&Some(row.approval_id.clone()))
+                }
                 ClaimTrigger::LocalExpiry => false,
             };
             if claim {
-                match admission.claim_pending_admission(&row).await {
+                let result = admission.claim_pending_admission(&row).await;
+                if let Some(slot) = &self.owed {
+                    let key = Some(row.approval_id.clone());
+                    if healthy && result.as_ref().is_err_and(is_transient_claim_failure) {
+                        slot.after_fast_retries(key, clock.monotonic_now());
+                    } else {
+                        slot.clear_owed(&key);
+                    }
+                }
+                match result {
                     Ok(ClaimDisposition::Retry) => {}
                     Err(error) if is_transient_claim_failure(&error) => {
-                        failed.insert(row.approval_id.clone());
+                        if !healthy {
+                            failed.insert(row.approval_id.clone());
+                        }
                     }
                     Ok(ClaimDisposition::Remove) | Err(_) => {
                         if queue.remove(&row.approval_id).await.is_ok() {
@@ -280,9 +333,9 @@ impl ClaimSchedule {
         }
         self.known = next;
         self.retry_ids = failed;
-        if !local {
+        if !local && !healthy {
             self.retry_all = false;
-            self.schedule_retry(clock);
+            self.schedule_retry(clock, admission);
         } else if self.retry_ids.is_empty() && !self.retry_all {
             self.retry_due = None;
         }
@@ -355,6 +408,7 @@ async fn reconcile(
                 if let Some(wake) = push_wake {wake.take_notified_approvals().await}
                 else {std::future::pending().await}
             } => ClaimTrigger::Pushed(approvals),
+            due = switchboard_message_system::OwedWorkSlot::wait_if_present(schedule.owed.as_ref()) => ClaimTrigger::Healthy(due),
             () = local_deadline(clock, schedule.retry_due) => ClaimTrigger::BoundedRetry,
             () = local_deadline(clock,expiry) => ClaimTrigger::LocalExpiry,
         };

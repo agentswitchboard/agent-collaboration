@@ -154,6 +154,7 @@ struct Calls {
 }
 
 struct CallQueue {
+    owed: crate::owed_work::OwedWork,
     state: Mutex<Calls>,
     writer_changed: Arc<Notify>,
     deadlines_changed: Notify,
@@ -164,6 +165,7 @@ impl Default for CallQueue {
     fn default() -> Self {
         let writer_changed = Arc::new(Notify::new());
         Self {
+            owed: Default::default(),
             state: Mutex::new(Calls {
                 gate: CallGate::default(),
                 clock: None,
@@ -419,6 +421,30 @@ impl Calls {
 }
 
 impl CentralCallHandle {
+    #[must_use]
+    pub fn owed_work_slot<K: Ord + Send + 'static>(&self) -> crate::owed_work::OwedWorkSlot<K> {
+        self.0.owed.slot()
+    }
+
+    #[cfg(any(test, feature = "call-lane-test-support"))]
+    #[must_use]
+    pub fn owed_slots_for_test(&self) -> usize {
+        self.0.owed.active_count()
+    }
+
+    #[cfg(any(test, feature = "call-lane-test-support"))]
+    #[must_use]
+    pub fn owed_health_deadline_for_test(&self) -> Option<ClockInstant> {
+        self.0.owed.health_deadline()
+    }
+
+    pub(crate) fn record_link_healthy(&self, attempt: &ConnectionAttempt, now: ClockInstant) {
+        let calls = self.0.lock();
+        if calls.check_admission(None).as_ref() == Ok(attempt) {
+            self.0.owed.healthy(now);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn call_phase_for_test(&self, call: &AcceptedCentralCall) -> Option<CallPhase> {
         self.0.lock().entries.iter().find_map(|entry| match entry {
@@ -571,10 +597,15 @@ impl CentralCallHandle {
         enrollment: Option<WorkLinkEnrollment>,
     ) {
         self.0.lock().mutate_link(|calls| {
+            let before = calls.registered_work_link();
             calls.apply_gate(CallGateEvent::Registered {
                 connection,
                 enrollment,
-            })
+            });
+            let after = calls.registered_work_link();
+            if after.is_ok() && after != before {
+                self.0.owed.reconnected();
+            }
         });
     }
 

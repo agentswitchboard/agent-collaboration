@@ -136,10 +136,16 @@ impl WarmInner {
         mut epoch: u64,
         mut cancel: CancellationToken,
     ) {
+        use futures_util::StreamExt as _;
+        let mut owed = None;
         loop {
             let (mut resolved, asked_model) =
                 self.fetch_central_policy(&session_id, run, &cancel).await;
-            let mut retry_attempt = 0;
+            let mut retry_attempt = if owed.is_some() {
+                super::POLICY_RETRIES.len()
+            } else {
+                0
+            };
             while matches!(resolved, WarmPolicyLookup::Unavailable { .. }) {
                 // A refresh during the delay cancels the timer. Finish the old
                 // epoch below so the cell can release its coalesced refresh.
@@ -162,9 +168,7 @@ impl WarmInner {
                         break;
                     }
                     let Some(delay) = super::POLICY_RETRIES.get(retry_attempt) else {
-                        tracing::warn!(
-                            "managed keep-warm policy unavailable, waiting for another event"
-                        );
+                        // Apply the compiled fallback before parking for link health.
                         break;
                     };
                     cell.timer = Some(timer.clone());
@@ -181,6 +185,7 @@ impl WarmInner {
                     .lookup_central_policy(&session_id, asked_model.clone(), &timer)
                     .await;
             }
+            let unavailable = matches!(resolved, WarmPolicyLookup::Unavailable { .. });
             let next_round = {
                 let state = lock(&self.sessions);
                 let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
@@ -233,6 +238,33 @@ impl WarmInner {
             };
             match next_round {
                 Some((next_epoch, next_cancel)) => {
+                    owed = None;
+                    epoch = next_epoch;
+                    cancel = next_cancel;
+                }
+                None if unavailable => {
+                    if owed.is_none() {
+                        owed = self
+                            .policy_resolver
+                            .get()
+                            .and_then(|resolver| resolver.owed_retry_wake());
+                    }
+                    let Some(stream) = &mut owed else { return };
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        wake = stream.next() => if wake.is_none() {return},
+                    }
+                    let Some(Some((_, next_epoch, next_cancel))) =
+                        self.cell_for_run(&session_id, run, |cell| {
+                            if cancel.is_cancelled() || cell.managed.epoch() != epoch {
+                                return None;
+                            }
+                            self.invalidate_cached_policy(cell)
+                        })
+                    else {
+                        return;
+                    };
                     epoch = next_epoch;
                     cancel = next_cancel;
                 }

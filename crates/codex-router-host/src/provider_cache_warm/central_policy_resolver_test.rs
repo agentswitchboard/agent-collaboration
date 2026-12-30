@@ -66,6 +66,8 @@ use provider_session_machines::{
 
 #[path = "central_policy_resolver_test/confirmed_model.rs"]
 mod confirmed_model;
+#[path = "central_policy_resolver_test/owed_work_test.rs"]
+mod owed_work;
 
 const LOCAL_SESSION: &str = "central-d99-claude-session";
 const UNREGISTERED_SESSION: &str = "unregistered-local-session";
@@ -102,6 +104,10 @@ struct ObservedResolver {
 }
 
 impl WarmPolicyResolver for ObservedResolver {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        self.inner.owed_retry_wake()
+    }
+
     fn changes(
         &self,
     ) -> Option<

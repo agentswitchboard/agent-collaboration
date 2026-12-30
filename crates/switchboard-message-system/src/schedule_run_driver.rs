@@ -78,6 +78,7 @@ pub(crate) async fn run_schedule_calls(
     stop: watch::Receiver<bool>,
 ) {
     let reconnects = schedule_reconnects(central.clone());
+    let calls = (calls, central.clone());
     let report_target = this_mac.clone();
     let places = Arc::new(Semaphore::new(REPORTS_IN_THE_LANE));
     let make_reporter =
@@ -112,6 +113,7 @@ async fn run_schedule_calls_with_reporter(
     make_reporter: impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
 ) {
     let mut driver = AttemptDriver::new(executor, clock, attempt_store);
+    driver.owed = calls.report_slot();
     let initial_store = driver.attempt_store.clone();
     let mut recovery = initial_store.accepted_without_terminal();
     let mut scanning = true;
@@ -184,9 +186,21 @@ async fn run_schedule_calls_with_reporter(
                 }
             }
             Some(()) = reconnects.next(), if !scanning => {
+                if let Some(owed) = &driver.owed {owed.clear_all();}
                 driver.pending_followup.extend(driver.active_reports.iter().cloned());
                 driver.resume_scan_tasks = JoinSet::new();
                 driver.resume_cursor = None;
+                driver.resume_unacknowledged(&make_reporter);
+            }
+            due = async {
+                match &driver.owed {
+                    Some(slot) => slot.wait_due_or_fast(driver.clock.as_ref()).await,
+                    None => std::future::pending().await,
+                }
+            }, if !scanning => {
+                for key in due {
+                    driver.schedule_delivery_for(key, &make_reporter, Vec::new());
+                }
                 driver.resume_unacknowledged(&make_reporter);
             }
             () = wait_for_prune(driver.clock.as_ref(), next_prune) => {
@@ -243,6 +257,7 @@ struct AttemptDriver {
     resume_scan_tasks: JoinSet<Result<PendingSchedulePage, ScheduleAttemptStoreError>>,
     prune_tasks: JoinSet<()>,
     report_tasks: JoinSet<ReportTaskDone>,
+    owed: Option<crate::OwedWorkSlot<ReportKey>>,
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
     kept: KeptOutcomes,
@@ -275,6 +290,7 @@ impl AttemptDriver {
             resume_scan_tasks: JoinSet::new(),
             prune_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
+            owed: None,
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
             kept: KeptOutcomes::default(),
@@ -386,6 +402,13 @@ impl AttemptDriver {
         self.active_reports.remove(&done.key);
         self.kept.told(&done.key, done.told);
         let had_followup = self.pending_followup.remove(&done.key);
+        if let Some(owed) = &self.owed {
+            if done.outstanding && !had_followup {
+                owed.retry_after_event(done.key.clone(), self.clock.monotonic_now());
+            } else {
+                owed.clear_owed(&done.key);
+            }
+        }
         if had_followup || (done.progressed && self.kept.untold(&done.key).is_some()) {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
@@ -507,6 +530,9 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
         explicit_replay: Vec<ScheduleRunOutcome>,
     ) {
+        if self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key)) {
+            return;
+        }
         if self.active_reports.contains(&key) {
             self.pending_followup.insert(key);
             return;

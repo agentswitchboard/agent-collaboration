@@ -310,23 +310,25 @@ async fn closed_walk_once_per_link_even_on_same_enrollment() {
 
 #[tokio::test]
 async fn failed_control_walk_retries_on_the_same_link_and_parks_after_three_attempts() {
-    check_recovery_retries(1, false).await;
-    check_recovery_retries(3, false).await;
+    check_recovery_retries(1, false, false).await;
+    check_recovery_retries(3, false, false).await;
+    check_recovery_retries(3, false, true).await;
 }
 
 #[tokio::test]
 async fn startup_validation_retries_after_key_unlock_on_the_same_link() {
-    check_recovery_retries(0, true).await;
+    check_recovery_retries(0, true, false).await;
+    check_recovery_retries(0, true, true).await;
 }
 
-async fn check_recovery_retries(failures: usize, locked: bool) {
+async fn check_recovery_retries(failures: usize, locked: bool, healthy: bool) {
     use router_clock::ClockNow as _;
     use std::{sync::atomic::Ordering, time::Duration};
     use switchboard_message_system::{
         MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
     };
     use tokio_util::{sync::CancellationToken, task::TaskTracker};
-    let fixture = RegistrationFixture::new().await;
+    let (fixture, mut socket) = RegistrationFixture::with_heartbeats(healthy).await;
     let registrar = if locked {
         seed_parent(&fixture).await
     } else {
@@ -351,13 +353,30 @@ async fn check_recovery_retries(failures: usize, locked: bool) {
         .unwrap();
     tasks.close();
     let mut walks = 0;
-    let expected = if failures == 3 { 3 } else { 2 };
+    let expected = if healthy {
+        4
+    } else if failures == 3 {
+        3
+    } else {
+        2
+    };
     for step in 0..expected {
-        if step > 0 {
+        if healthy && step == 3 {
+            for seconds in [5, 20, 20, 20] {
+                fixture.clock.advance(Duration::from_secs(seconds)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+            }
+        } else if step > 0 {
             let delay = Duration::from_secs(if step == 1 { 5 } else { 30 });
             let at = fixture.clock.monotonic_now().after(delay);
             assert!(fixture.clock.has_not_due_check_now(at));
-            fixture.clock.advance(delay).unwrap();
+            if step == 2 && healthy {
+                fixture.clock.advance(Duration::from_secs(15)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+                fixture.clock.advance(Duration::from_secs(15)).unwrap();
+            } else {
+                fixture.clock.advance(delay).unwrap();
+            }
         }
         fixture
             .drive(fixture.wait_for_walk(&registrar), |call| match call {
@@ -384,12 +403,23 @@ async fn check_recovery_retries(failures: usize, locked: bool) {
             .await;
         assert_eq!(walks, step + 1);
         if locked {
-            assert_eq!(registrar.read_custody.allows(&parent()), step == 1);
-            fixture.key.0.store(false, Ordering::SeqCst);
+            assert_eq!(
+                registrar.read_custody.allows(&parent()),
+                step == expected - 1
+            );
+            if step + 2 == expected {
+                fixture.key.0.store(false, Ordering::SeqCst);
+            }
         }
     }
-    assert!(fixture.clock.active_waits().is_empty());
-    fixture.clock.advance(Duration::from_secs(600)).unwrap();
+    if let Some(mut socket) = socket {
+        assert_eq!(socket.calls().owed_slots_for_test(), 0);
+        fixture.clock.advance(Duration::from_secs(20)).unwrap();
+        socket.heartbeat().await.unwrap();
+    } else {
+        assert!(fixture.clock.active_waits().is_empty());
+        fixture.clock.advance(Duration::from_secs(600)).unwrap();
+    }
     fixture
         .drive(tokio::task::yield_now(), no_central_call)
         .await;

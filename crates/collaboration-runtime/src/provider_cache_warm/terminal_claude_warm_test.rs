@@ -15,6 +15,7 @@ const EVERY: Duration = Duration::from_secs(240);
 const SECOND: Duration = Duration::from_secs(1);
 
 struct Terminal {
+    health: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
     peer: Mutex<Option<TerminalPeerSnapshot>>,
     enabled: AtomicBool,
     unavailable: AtomicBool,
@@ -41,6 +42,13 @@ impl TerminalClaudePeerPort for Terminal {
 }
 
 impl TerminalKeepWarmPolicyPort for Terminal {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        let mut signals = self.health.lock().unwrap().take()?;
+        Some(Box::pin(futures_util::stream::poll_fn(move |cx| {
+            signals.poll_recv(cx)
+        })))
+    }
+
     fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, TerminalWarmPolicyLookup> {
         assert_eq!(session_id, SESSION);
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -70,6 +78,7 @@ impl Fixture {
     async fn start(enabled: bool) -> Self {
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let terminal = Arc::new(Terminal {
+            health: Mutex::default(),
             peer: Mutex::new(Some(TerminalPeerSnapshot {
                 session_id: SESSION.to_owned(),
                 started_at: 0,
@@ -205,4 +214,43 @@ async fn terminal_lookup_parks_after_three_failures_and_warms_on_admission() {
         .await;
     assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), baseline + 4);
     assert_eq!(fixture.writes(), 1);
+}
+
+#[tokio::test]
+async fn terminal_owed_work_releases_its_wake_on_resolution_or_disconnect() {
+    use futures_util::FutureExt as _;
+    for disconnect in [false, true] {
+        let Fixture {
+            terminal,
+            clock,
+            mut coordinator,
+        } = Fixture::start(false).await;
+        let (health, signals) = tokio::sync::mpsc::unbounded_channel();
+        *terminal.health.lock().unwrap() = Some(signals);
+        terminal.unavailable.store(true, Ordering::SeqCst);
+        coordinator.invalidate_policy();
+        let before = terminal.reads.load(Ordering::SeqCst);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let mut run = Box::pin(coordinator.run(stop.clone()));
+        for seconds in [0, 5, 30, 60] {
+            clock.advance(Duration::from_secs(seconds)).unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+        assert_eq!(terminal.reads.load(Ordering::SeqCst), before + 3);
+        terminal.unavailable.store(false, Ordering::SeqCst);
+        if disconnect {
+            *terminal.peer.lock().unwrap() = None;
+            clock.advance(SECOND).unwrap();
+        } else {
+            health.send(()).unwrap();
+        }
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(health.is_closed());
+        assert_eq!(
+            terminal.reads.load(Ordering::SeqCst),
+            before + 3 + usize::from(!disconnect)
+        );
+        stop.cancel();
+        run.await.unwrap();
+    }
 }
