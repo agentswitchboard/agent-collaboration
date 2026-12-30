@@ -19,6 +19,16 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 process-runtime = { max-threads = 1 }
 worker-ci = { max-threads = 2 }
 
+[[profile.default.overrides]]
+filter = "package(=codex-router-debug-hosts) & binary(=authenticated-provider-debug-host) & test(=local_central_stack::authenticated_restart::direct_claude_and_enrolled_antigravity_are_available_across_restart)"
+test-group = "process-runtime"
+threads-required = "num-test-threads"
+
+[[profile.ci.overrides]]
+filter = "package(=codex-router-debug-hosts) & binary(=authenticated-provider-debug-host) & test(=local_central_stack::authenticated_restart::direct_claude_and_enrolled_antigravity_are_available_across_restart)"
+test-group = "process-runtime"
+threads-required = "num-test-threads"
+
 # These nested global-CLI startup cases passed in isolation but exhausted their
 # unchanged 15-second initialization budget under the complete Host suite.
 # Reserve the existing process window; preserve every wire assertion and budget.

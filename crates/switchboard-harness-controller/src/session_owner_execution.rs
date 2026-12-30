@@ -313,6 +313,18 @@ impl SessionOwnerPorts for SessionOwnerExecution {
         self.preparation_fixture.before_effect(&effect);
         let saved = matches!(effect, OwnerEffect::Reply(_));
         match effect {
+            OwnerEffect::RecordProviderSessionReset {
+                run,
+                new_provider_session_id,
+            } => {
+                let id =
+                    collaboration_protocol::SessionId::try_from(new_provider_session_id.0.clone())
+                        .map_err(|_| OwnerTaskError::ExecutorStopped)?;
+                self.binding
+                    .note_provider_session_reset(run, new_provider_session_id);
+                self.storage.save_provider_resume_session_id(owner, id)?;
+                Ok(None)
+            }
             OwnerEffect::RecordDeliveryEvidence(placement) => {
                 self.calls.offer_delivery_evidence(
                     placement,

@@ -32,13 +32,15 @@ const priorTrip = {
 };
 const updatedAt = "2026-12-18T12:00:00Z";
 
-function ciRun(id: number, status = "completed", updated_at = updatedAt) {
-  return { id, status, created_at: updated_at, updated_at, path: ".github/workflows/ci.yml" };
+function ciRun(id: number, status = "completed", updated_at = updatedAt, event = "pull_request") {
+  const path = ".github/workflows/ci.yml";
+  return { id, status, event, created_at: updated_at, updated_at, path };
 }
 
 function usageFor(jobs: GuardJob[], now = nowMs, config = settings) {
   return {
     ...measureJobs(jobs, now, config),
+    stuckMergeGroupRunIds: [],
     ledger: loadLedger(undefined, now),
     partialBackfill: false,
   };
@@ -73,21 +75,30 @@ function queued(age: number, runId = 17): GuardJob {
   });
 }
 
-async function exercise(jobs: GuardJob[], env: NodeJS.ProcessEnv = writeEnv) {
+async function exercise(
+  source: GuardJob[] | typeof fetch,
+  env: NodeJS.ProcessEnv = writeEnv,
+  failOn?: "UBICLOUD_CAP_TRIPPED_MONTH" | number,
+) {
   const calls: (string | number)[][] = [];
   const client: GitHubGuardClient = {
-    async listMonthlyUsage(now, config) {
-      assert.equal(now, nowMs);
-      return usageFor(jobs, now, config);
-    },
+    listMonthlyUsage:
+      typeof source === "function"
+        ? githubClient(apiEnv, () => nowMs, source).listMonthlyUsage
+        : async (now, config) => {
+            assert.equal(now, nowMs);
+            return usageFor(source, now, config);
+          },
     async setVariable(name, value) {
       calls.push([name, value]);
+      if (name === failOn) throw new Error("unavailable");
     },
     async deleteVariable(name) {
       calls.push(["delete", name]);
     },
     async cancelAndRerun(runId) {
       calls.push(["recover", runId]);
+      if (runId === failOn) throw new Error("pending cancellation");
     },
   };
   const result = await runGuard(client, nowMs, guardSettings(env));
@@ -344,24 +355,15 @@ test("numeric overrides are validated before decisions", () => {
     "UBICLOUD_SOFT_DEADLINE_SECONDS",
     "UBICLOUD_MIN_RATELIMIT_REMAINING",
   ]) {
-    for (const value of [
-      "",
-      " ",
-      "0",
-      "-1",
-      "NaN",
-      "Infinity",
-      "0x10",
-      "5seconds",
-      "9".repeat(400),
-    ]) {
+    const invalid = ["", " ", "0", "-1", "NaN", "Infinity", "0x10", "5seconds", "9".repeat(400)];
+    for (const value of invalid) {
       assert.throws(() => guardSettings({ [name]: value }), new RegExp(name));
     }
   }
   assert.throws(() => guardSettings({ UBICLOUD_GUARD_FRACTION: "1.1" }), /FRACTION/);
   assert.throws(() => guardSettings({ UBICLOUD_STUCK_QUEUE_SECONDS: "0.1" }), /SECONDS/);
   assert.throws(() => guardSettings({ UBICLOUD_SOFT_DEADLINE_SECONDS: "0.1" }), /SOFT_DEADLINE/);
-  assert.equal(guardSettings({}).softDeadlineSeconds, 180);
+  assert.equal(guardSettings({}).softDeadlineSeconds, 360);
   assert.throws(() => guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "1.5" }), /REMAINING/);
   const custom = guardSettings({
     UBICLOUD_MONTHLY_CAP_USD: "1",
@@ -576,27 +578,8 @@ test("failed reads or writes cannot trigger a blind cancellation or disclose cre
 });
 
 test("a failed month marker alerts but still recovers a stuck run after failover", async () => {
-  const calls: string[] = [];
-  const result = await runGuard(
-    {
-      async listMonthlyUsage() {
-        return usageFor([atCap, queued(300, 19)]);
-      },
-      async setVariable(name) {
-        calls.push(name);
-        if (name === "UBICLOUD_CAP_TRIPPED_MONTH") throw new Error("unavailable");
-      },
-      async deleteVariable() {
-        assert.fail("Failover must not delete the budget marker");
-      },
-      async cancelAndRerun(id) {
-        calls.push(`rerun ${id}`);
-      },
-    },
-    nowMs,
-    settings,
-  );
-  assert.deepEqual(calls, ["TEST_BUILDER_RUNNER", "UBICLOUD_CAP_TRIPPED_MONTH", "rerun 19"]);
+  const result = await exercise([atCap, queued(300, 19)], writeEnv, "UBICLOUD_CAP_TRIPPED_MONTH");
+  assert.deepEqual(result.calls, [runnerChange, monthChange, ["recover", 19]]);
   assert.equal(result.exitCode, 1);
   assert.match(result.summary, /Could not record UBICLOUD_CAP_TRIPPED_MONTH/);
 });
@@ -619,25 +602,8 @@ test("the API never reruns a completed success or a still-pending cancellation",
 });
 
 test("a failed rerun alerts with manual recovery and does not strand the other stuck runs", async () => {
-  const attempted: number[] = [];
-  const result = await runGuard(
-    {
-      async listMonthlyUsage() {
-        return usageFor([queued(300), queued(310, 21)]);
-      },
-      async setVariable() {},
-      async deleteVariable() {
-        assert.fail("Queue recovery must not delete the budget marker");
-      },
-      async cancelAndRerun(id) {
-        attempted.push(id);
-        if (id === 17) throw new Error("pending cancellation");
-      },
-    },
-    nowMs,
-    settings,
-  );
-  assert.deepEqual(attempted, [17, 21]);
+  const result = await exercise([queued(300), queued(310, 21)], writeEnv, 17);
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 17], ["recover", 21]]);
   assert.equal(result.exitCode, 1);
   assert.match(result.summary, /gh run rerun 17/);
 });
@@ -704,6 +670,51 @@ function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length) {
     { headers: { "x-ratelimit-remaining": String(remaining) } },
   );
 }
+
+test("workflow runs require a non-empty string event before recovery", async (): Promise<void> => {
+  for (const event of [undefined, "", 42]) {
+    const run = { ...ciRun(17, "queued"), event };
+    const request = async (): Promise<Response> =>
+      Response.json({ total_count: 1, workflow_runs: [run] });
+    await assert.rejects(exercise(request), /Invalid workflow run/);
+  }
+});
+
+const mergeGroup = ciRun(17, "in_progress", updatedAt, "merge_group");
+
+test("a stuck merge_group counts toward spend and fails over without cancellation", async (): Promise<void> => {
+  const { request } = inventory([mergeGroup], () => jobPage([job(60), queued(300)]));
+  const result = await exercise(request);
+  assert.equal(result.microUsd, 5000);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.stuckRunIds, [17]);
+  assert.deepEqual(result.calls, [runnerChange]);
+  assert.deepEqual(result.stuckMergeGroupRunIds, [17]);
+  assert.match(
+    result.summary,
+    /Skipped automatic cancellation.*merge_group.*17.*GitHub Merge Queue/u,
+  );
+  assert.equal(result.exitCode, 0);
+
+  const alert = await exercise(request, {});
+  assert.equal(alert.tripReason, "stuck-queue");
+  assert.equal(alert.microUsd, 5000);
+  assert.deepEqual(alert.calls, []);
+  assert.match(alert.summary, /runs: 17.*Read-only alert/su);
+  assert.equal(alert.exitCode, 1);
+});
+
+test("only the stuck pull_request is recovered alongside a stuck merge_group", async (): Promise<void> => {
+  const runs = [mergeGroup, ciRun(18, "queued")];
+  const { request } = inventory(runs, (id) => jobPage([queued(300, id)]));
+  const result = await exercise(request);
+  assert.equal(result.tripReason, "stuck-queue");
+  assert.deepEqual(result.stuckRunIds, [17, 18]);
+  assert.deepEqual(result.calls, [runnerChange, ["recover", 18]]);
+  assert.deepEqual(result.stuckMergeGroupRunIds, [17]);
+  assert.match(result.summary, /Skipped automatic cancellation.*merge_group.*17/u);
+  assert.equal(result.exitCode, 0);
+});
 
 test("1,000 settled CI runs need only two job reads for two new runs and one for a later rerun", async () => {
   const ledger: GuardLedger = loadLedger(undefined, nowMs);
@@ -837,7 +848,7 @@ test("the soft deadline atomically saves settled runs and the next tick finishes
 test("a deadline between job pages leaves the run unsettled and blocks restoration", async (): Promise<void> => {
   let elapsed = 0;
   const { request, fetched } = inventory([ciRun(9)], (id) => {
-    elapsed = 180000;
+    elapsed = 360000;
     return jobPage([job(60, { run_id: id })], 1000, 2);
   });
   const client = githubClient(apiEnv, () => nowMs + elapsed, request);
@@ -874,12 +885,7 @@ test("low quota on the summary still checks active reruns and reuses unchanged c
 test("the 200-request backfill cap pauses restoration and resumes on the next tick", async () => {
   const runs = Array.from({ length: 201 }, (_, i) => ciRun(i + 1));
   const { request, fetched } = inventory(runs, (id) => jobPage([job(60, { run_id: id })]));
-  const prior = {
-    ...settings,
-    currentRunner: "ubuntu-latest",
-    preferredRunner: standard,
-    trippedMonth: "2026-11",
-  };
+  const prior = guardSettings(priorTrip);
   const client = githubClient(apiEnv, () => nowMs, request);
   const result = await runGuard(client, nowMs, prior);
   assert.equal(fetched.length, 200);
@@ -911,7 +917,7 @@ test("backfill retries respect the deadline, quota floor and 200-request cap", a
       () => nowMs + elapsed,
       request,
       async (): Promise<void> => {
-        if (limit === "deadline") elapsed += 180000;
+        if (limit === "deadline") elapsed += 360000;
       },
     );
     const result = await runGuard(client, nowMs, settings);

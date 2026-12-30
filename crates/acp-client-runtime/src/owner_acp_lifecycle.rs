@@ -24,10 +24,7 @@ use provider_session_machines::{
 };
 use router_clock::RuntimeClock;
 use session_event_model::{CapabilityReport, ProviderAuthStatus, SessionSettings};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeSet, sync::Arc};
 use switchboard_harness_contracts::{
     ApprovalLease, ApprovalLeaseBinding, ApprovalLeaseRefusalReason,
     BeforeOfferApprovalLeaseRefusal, CancelDrainStart, CancelDrainWait, DispatchAuthorization,
@@ -80,7 +77,7 @@ impl<Port: AcpRequestPayloads> HarnessProvider<SessionHarnessPayloads<Port::Cont
         owner: OwnerAddress,
         events: Arc<dyn HarnessOwnerEvents<ProviderAuthStatus>>,
     ) -> Box<dyn OwnerHarnessBinding<SessionHarnessPayloads<Port::Context>>> {
-        let provider_session = Arc::new(OnceLock::new());
+        let provider_session = super::SharedProviderSession::default();
         let work = OwnerAcpBinding::with_session_slot(
             Arc::clone(&self.wire),
             Arc::clone(&provider_session),
@@ -229,18 +226,31 @@ impl<Port: AcpRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<Port::
         self.openings.admit_again(refused);
     }
 
+    fn note_provider_session_reset(
+        &self,
+        generation: SessionGeneration,
+        new_session: switchboard_harness_contracts::HarnessSessionId,
+    ) {
+        super::session_slot(&self.work.provider_session).pending_reset =
+            Some((generation, new_session.0));
+    }
     fn retire(&self, generation: SessionGeneration) {
         if let Ok(session) = self.work.session() {
             self.approvals
-                .retire_run(session, transport_run(self.openings.owner(), generation));
+                .retire_run(&session, transport_run(self.openings.owner(), generation));
         }
         self.openings.retire(generation);
+        // Live requests use the original ACP route until its approvals and opening retire.
+        let mut slot = super::session_slot(&self.work.provider_session);
+        if let Some((_, id)) = slot.pending_reset.take_if(|(run, _)| *run == generation) {
+            slot.current = Some(id);
+        }
     }
 
     fn set_scope(&self, change: TurnMembership) {
         if let Ok(session) = self.work.session() {
             self.approvals
-                .apply_membership(session, self.openings.owner().incarnation, change);
+                .apply_membership(&session, self.openings.owner().incarnation, change);
         }
         self.work
             .wire
@@ -367,7 +377,7 @@ impl<Port: AcpRequestPayloads> AcpOwnerLifecycleBinding<Port> {
             .session()
             .map_err(|_| ApprovalLeaseRefusalReason::ContextUnavailable)?;
         self.approvals
-            .install_lease(session.clone(), turn.run, turn.turn, context)
+            .install_lease(session, turn.run, turn.turn, context)
             .map(|lease| Box::new(lease) as Box<dyn ApprovalLease>)
     }
 }

@@ -42,6 +42,26 @@ pub struct SessionOwnerStorage {
 }
 
 impl SessionOwnerStorage {
+    pub(crate) fn save_provider_resume_session_id(
+        &self,
+        owner: OwnerAddress,
+        id: collaboration_protocol::SessionId,
+    ) -> Result<(), OwnerTaskError> {
+        // Enqueue before returning, so a subsequent setup read cannot overtake this write.
+        let ticket = self
+            .lane
+            .offer(
+                owner.incarnation,
+                SessionStoreWrite::SaveProviderResumeSessionId(id),
+            )
+            .map_err(|_| OwnerTaskError::ExecutorStopped)?;
+        self.tasks.spawn(async move {
+            if let Err(error) = ticket.settlement().await {
+                tracing::error!(%error,"failed to save the provider conversation for reload");
+            }
+        });
+        Ok(())
+    }
     #[cfg(all(any(test, feature = "test-support"), debug_assertions))]
     pub fn try_recovered_mark_for_test(
         &self,

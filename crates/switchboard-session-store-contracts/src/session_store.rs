@@ -171,6 +171,12 @@ pub trait SessionStoreGuard: Send {
         requested_mode: &'call str,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, ()>;
+    fn record_provider_resume_session_id<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        resume_session_id: &'call collaboration_protocol::SessionId,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()>;
     fn session_record<'call>(
         &'call mut self,
         target: &'call SessionRef,

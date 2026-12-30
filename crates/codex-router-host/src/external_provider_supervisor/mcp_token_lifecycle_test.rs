@@ -1,6 +1,6 @@
 //! Host-level lifecycle proof for per-session Hop 1 MCP bearer tokens on HTTP and stdio MCP.
 
-use std::{os::unix::fs::PermissionsExt as _, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use acp_client_runtime::{McpHttpServer, ProviderModelPicker, ProviderPersistenceTarget};
 use collaboration_contracts::{
@@ -31,13 +31,9 @@ const capturePath = process.argv[1];
 const httpMcp = process.argv[2] === 'http';
 const behavior = process.argv[3] || 'normal';
 let seq = 0;
-function readStdioToken(servers) {
-  const args = (servers[0] && servers[0].args) || [];
-  const idx = args.indexOf('--bearer-token-file');
-  if (idx >= 0 && args[idx + 1] && fs.existsSync(args[idx + 1])) {
-    return { tokenFile: args[idx + 1], token: fs.readFileSync(args[idx + 1], 'utf8').trim() };
-  }
-  return {};
+function readHttpToken(servers) {
+ const auth=servers[0]?.headers?.find(h=>h.name==='Authorization')?.value;
+ return auth?.startsWith('Bearer ')?{token:auth.slice(7)}:{};
 }
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
@@ -62,7 +58,7 @@ rl.on('line', (line) => {
     fs.appendFileSync(capturePath, JSON.stringify({
       method: 'session/new',
       mcpServers,
-      ...readStdioToken(mcpServers),
+      ...readHttpToken(mcpServers),
     }) + '\n');
     const result = behavior === 'fail-create'
       ? {
@@ -95,9 +91,9 @@ rl.on('line', (line) => {
   } else if (msg.method === 'session/load') {
     const mcpServers = msg.params.mcpServers ?? [];
     fs.appendFileSync(capturePath, JSON.stringify({
-      method: 'session/load',
+      method: 'session/load', sessionId: msg.params.sessionId,
       mcpServers,
-      ...readStdioToken(mcpServers),
+      ...readHttpToken(mcpServers),
     }) + '\n');
     if (behavior === 'fail-restore-activation') {
       process.stdout.write(JSON.stringify({
@@ -121,7 +117,12 @@ rl.on('line', (line) => {
       }) + '\n');
     }
   } else if (msg.method === 'session/prompt') {
-    if (behavior === 'crash-on-prompt' || behavior === 'partial-settings-then-crash') {
+    if (behavior === 'restore-after-close') {
+ for (const newSessionId of ['inner-one','inner-two','']) {
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:msg.params.sessionId,update:{sessionUpdate:'router_conversation_reset',newSessionId}}})+'\n');
+ }
+ }
+ if (behavior === 'crash-on-prompt' || behavior === 'partial-settings-then-crash') {
       process.exit(1);
     }
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\n');
@@ -391,7 +392,7 @@ async fn http_mcp_sessions_receive_unique_bound_bearer_headers_and_revoke_on_clo
 }
 
 #[tokio::test]
-async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
+async fn sessions_without_http_support_get_no_router_servers_or_files() {
     let root = tempfile::tempdir().expect("tempdir");
     let capture_path = root.path().join("captured-stdio.jsonl");
     let token_dir = root.path().join("mcp-tokens");
@@ -458,59 +459,11 @@ async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
     let captured = std::fs::read_to_string(&capture_path).expect("read captured jsonl");
     let entry: serde_json::Value =
         serde_json::from_str(captured.lines().next().expect("entry")).expect("json");
-    let server = &entry["mcpServers"][0];
-    let args: Vec<&str> = server["args"]
-        .as_array()
-        .expect("stdio args")
-        .iter()
-        .map(|arg| arg.as_str().expect("arg str"))
-        .collect();
-    assert!(
-        args.iter().all(|arg| !arg.contains("sb_mcp_")),
-        "bearer token secret must never appear in stdio argv"
-    );
-    assert!(
-        server["env"].as_array().is_some_and(Vec::is_empty),
-        "bearer token secret must never appear in stdio env"
-    );
-    let flag_pos = args
-        .iter()
-        .position(|arg| *arg == "--bearer-token-file")
-        .expect("--bearer-token-file flag");
-    let token_file_path = std::path::PathBuf::from(args[flag_pos + 1]);
-    assert!(token_file_path.starts_with(&token_dir));
-    let dir_mode = std::fs::metadata(&token_dir)
-        .expect("dir metadata")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    let file_mode = std::fs::metadata(&token_file_path)
-        .expect("file metadata")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(file_mode, 0o600);
-
-    let file_token = std::fs::read_to_string(&token_file_path)
-        .expect("read token file")
-        .trim()
-        .to_owned();
-    assert!(file_token.starts_with("sb_mcp_"));
-    assert_eq!(
-        mcp_tokens.authenticate(&file_token),
-        McpTokenAuthOutcome::Authenticated(session)
-    );
-
+    assert_eq!(entry["mcpServers"], serde_json::json!([]));
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
+    assert!(mcp_tokens.has_bound_token(&session));
     supervisor.shutdown().await.expect("shutdown");
-    assert_eq!(
-        mcp_tokens.authenticate(&file_token),
-        McpTokenAuthOutcome::Rejected
-    );
-    assert!(
-        !token_file_path.exists(),
-        "0600 stdio token file must be unlinked on shutdown"
-    );
+    assert!(!mcp_tokens.has_bound_token(&session));
 }
 
 #[path = "mcp_token_lifecycle_failure_test.rs"]

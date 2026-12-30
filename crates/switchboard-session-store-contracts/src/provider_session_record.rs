@@ -24,6 +24,8 @@ pub struct ProviderSessionRecord {
 /// fallback: no Router allowance, every request asks the approver.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSessionResumeInputs {
+    /// Inner conversation to load after a provider reset. The Router target stays unchanged.
+    pub provider_resume_session_id: Option<collaboration_protocol::SessionId>,
     pub requested_mode: Option<String>,
     pub work_roots: Option<Vec<ProviderWorkingDirectory>>,
     pub scratch_folder: Option<ProviderWorkingDirectory>,

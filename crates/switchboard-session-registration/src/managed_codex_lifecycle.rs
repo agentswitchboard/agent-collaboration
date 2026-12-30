@@ -14,7 +14,6 @@ use collaboration_protocol::{
 };
 use std::{
     collections::HashSet,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 use switchboard_session_store_contracts::{
@@ -36,10 +35,13 @@ pub trait ManagedCodexBearerPort: Send + Sync {
         &self,
         endpoint: EndpointRef,
         operation: OperationId,
-    ) -> std::io::Result<(Self::Pending, PathBuf)>;
+    ) -> std::io::Result<(Self::Pending, zeroize::Zeroizing<String>)>;
     fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool;
-    /// The file with the session's credential; `None` for a chat that its owner opened.
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<Option<PathBuf>>;
+    /// The session's in-memory credential; `None` for a chat that its owner opened.
+    fn ensure_bound_if_missing(
+        &self,
+        target: &SessionRef,
+    ) -> std::io::Result<Option<zeroize::Zeroizing<String>>>;
     fn revoke_session(&self, target: &SessionRef);
 }
 
@@ -58,7 +60,7 @@ pub trait ManagedCodexLaunchPort: Send {
     }
     fn launch(
         &mut self,
-        token_file: PathBuf,
+        bearer_token: zeroize::Zeroizing<String>,
     ) -> impl Future<Output = Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>>> + Send;
     fn discard(self) -> impl Future<Output = ()> + Send;
     fn activate(
@@ -249,7 +251,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .prepare_start(admitted)
             .await
             .map_err(|failure| failed(failure, None))?;
-        let (pending, token_file) = self
+        let (pending, bearer_token) = self
             .bearers
             .mint_pending(request.endpoint.clone(), operation.clone())
             .map_err(|_| failed(RegistrationFailure::Store, None))?;
@@ -275,7 +277,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .map_err(|failure| failed(failure, None))?;
         let (target, binding) =
             launch
-                .launch(token_file)
+                .launch(bearer_token)
                 .await
                 .map_err(|failure| ManagedCodexFailure::Adapter {
                     failure,
@@ -336,13 +338,12 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         }))
     }
 
-    /// The file with the credential of a session that the Router started; `None` for every other
-    /// chat, open or not. A closed session is refused: it keeps a credential that it has, for a
-    /// bridge that runs on, but gets no new one.
+    /// Only open registered sessions receive a bearer. A closed thread keeps its
+    /// original headers for reuse if it reopens in this Host.
     pub async fn ensure_bearer_if_registered(
         &self,
         session: &SessionRef,
-    ) -> Result<Option<PathBuf>, crate::SessionCloseReopenError> {
+    ) -> Result<Option<zeroize::Zeroizing<String>>, crate::SessionCloseReopenError> {
         use crate::SessionCloseReopenError as Failure;
         let Some(registrar) = self.registration.get() else {
             return Ok(None);

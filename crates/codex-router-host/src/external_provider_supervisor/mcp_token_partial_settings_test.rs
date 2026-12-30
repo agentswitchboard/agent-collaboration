@@ -1,6 +1,6 @@
 //! Verifies F4: partial-settings create (`CreatedWithoutSettings`) binds & adopts its
 //! initial Hop 1 bearer token into `GenerationTokenCustody`, authenticating while live and
-//! revoking + unlinking its `0600` file cleanly when that initial generation retires.
+//! revoking cleanly when that initial generation retires.
 
 use std::sync::Arc;
 
@@ -54,16 +54,16 @@ async fn partial_settings_create_adopts_initial_hop1_lease_and_revokes_on_retire
         },
     ])
     .expect("capabilities");
-    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+    let http_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
         .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
             executable: "/usr/local/bin/codex-router".into(),
             arguments: vec!["mcp-stdio-bridge".to_owned()],
         });
     let capture = root.path().join("partial-settings.jsonl");
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&capture, false, "partial-settings-then-crash"),
+        peer_launch_with_behavior(&capture, true, "partial-settings-then-crash"),
         ProviderModelPicker::Standard,
-        vec![stdio_server],
+        vec![http_server],
         hub.clone(),
         serde_json::to_value(&identity.endpoint)
             .and_then(serde_json::from_value)
@@ -73,8 +73,9 @@ async fn partial_settings_create_adopts_initial_hop1_lease_and_revokes_on_retire
     )
     .await
     .expect("initialize runtime");
-    let tokens =
-        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let tokens = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("token registry"),
+    );
     let sup = ExternalProviderSupervisor::new_with_mcp_tokens(
         vec![runtime.into_binding(identity.clone())],
         store,
@@ -120,16 +121,12 @@ async fn partial_settings_create_adopts_initial_hop1_lease_and_revokes_on_retire
     )
     .expect("json");
     let token = entry["token"].as_str().expect("captured token");
-    let token_file = std::path::PathBuf::from(entry["tokenFile"].as_str().expect("file"));
     assert_eq!(
         tokens.authenticate(token),
         McpTokenAuthOutcome::Authenticated(target.clone()),
         "CreatedWithoutSettings live session MUST have its initial Hop 1 token bound"
     );
-    assert!(
-        token_file.exists(),
-        "CreatedWithoutSettings live session MUST retain its 0600 stdio token file while live"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
     // Crash the ACP subprocess -> retiring the initial generation MUST revoke the adopted lease!
     let op_prompt =
@@ -162,79 +159,19 @@ async fn partial_settings_create_adopts_initial_hop1_lease_and_revokes_on_retire
         McpTokenAuthOutcome::Rejected,
         "retiring CreatedWithoutSettings initial generation must revoke its Hop 1 token"
     );
-    assert!(
-        !token_file.exists(),
-        "retiring CreatedWithoutSettings initial generation must unlink its 0600 stdio token file"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
     sup.shutdown().await.expect("shutdown sup");
 }
 
 #[tokio::test]
-async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and_file() {
+async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token() {
     use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
     let root = tempfile::tempdir().expect("tempdir");
     let token_dir = root.path().join("mcp-tokens");
-    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
-    let store = Arc::new(Mutex::new(
-        ProviderOperationStore::open(&root.path().join("ops-close-restore-race.sqlite"))
-            .await
-            .expect("store"),
-    ));
-    let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        clock.clone(),
-        crate::provider_test_support::registration_scope(store.clone()),
-    ));
-    let mut identity = binding_identity(
-        "019c0000-0000-7000-8000-000000000701",
-        "019c0000-0000-7000-8000-000000000702",
-    );
-    identity.capabilities = ProviderCapabilities::try_from(vec![
-        ProviderCapability {
-            name: ProviderCapabilityName::Create,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Load,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-    ])
-    .expect("capabilities");
-    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
-        .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
-            executable: "/usr/local/bin/codex-router".into(),
-            arguments: vec!["mcp-stdio-bridge".to_owned()],
-        });
     let capture = root.path().join("close-restore-race.jsonl");
-    let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        peer_launch_with_behavior(&capture, false, "restore-after-close"),
-        ProviderModelPicker::Standard,
-        vec![stdio_server],
-        hub.clone(),
-        serde_json::to_value(&identity.endpoint)
-            .and_then(serde_json::from_value)
-            .expect("hub endpoint"),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
-        clock.clone(),
-    )
-    .await
-    .expect("initialize runtime");
-    let tokens =
-        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
-    let sup = ExternalProviderSupervisor::new_with_mcp_tokens(
-        vec![runtime.into_binding(identity.clone())],
-        store,
-        Some(hub),
-        None,
-        clock,
-        tokens.clone(),
-    )
-    .expect("supervisor");
-    sup.enable_unregistered_create_for_test();
-
-    // 1. Create generation 1 and capture its Hop 1 token & 0600 file.
+    let (sup, tokens, identity) = reset_supervisor(root.path(), &capture).await;
+    // 1. Create generation 1 and capture its Hop 1 token.
     let op_create =
         OperationId::try_from("019c0000-0000-7000-8000-000000000711".to_owned()).expect("op");
     sup.create(create_request(
@@ -254,13 +191,47 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
     )
     .expect("gen1 json");
     let gen1_token = gen1_entry["token"].as_str().expect("gen1 token");
-    let gen1_file = std::path::PathBuf::from(gen1_entry["tokenFile"].as_str().expect("gen1 file"));
     assert_eq!(
         tokens.authenticate(gen1_token),
         McpTokenAuthOutcome::Authenticated(target.clone())
     );
-    assert!(gen1_file.exists());
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
+    let op_prompt =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000714".to_owned()).expect("op");
+    let caller = caller_identity();
+    sup.prompt(collaboration_protocol::ConversationPromptRequest {
+        operation_id: op_prompt.clone(),
+        input_id: None,
+        target: target.clone(),
+        generation: None,
+        requested_by: caller.clone(),
+        approver: caller,
+        prompt: collaboration_protocol::MessageContent::HumanUser {
+            text: collaboration_protocol::MessageText::try_from("reset conversation".to_owned())
+                .expect("text"),
+        },
+        delivery: Default::default(),
+    })
+    .await
+    .expect("admit prompt");
+    let reset = sup
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_prompt,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        reset.output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::PromptCompleted { .. }
+        }
+    ));
+    assert_eq!(
+        tokens.authenticate(gen1_token),
+        McpTokenAuthOutcome::Authenticated(target.clone())
+    );
     // 2. Start generation 1's close waiter and hold it paused right after RetireRoute transitions
     //    the owner to NotLoaded, BEFORE the close waiter resumes to process CloseFinished.
     let owner = sup.session_owner_for(&target).expect("session owner");
@@ -283,16 +254,13 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
         }
     }
 
-    // RetireRoute must have ALREADY revoked generation 1's exact lease and unlinked its file.
+    // RetireRoute must have ALREADY revoked generation 1's exact lease.
     assert_eq!(
         tokens.authenticate(gen1_token),
         McpTokenAuthOutcome::Rejected,
         "RetireRoute must revoke generation 1 token immediately when transitioning to NotLoaded"
     );
-    assert!(
-        !gen1_file.exists(),
-        "RetireRoute must unlink generation 1 0600 file immediately when transitioning to NotLoaded"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
     // 3. While the old generation 1 close waiter is still paused, immediately restore generation 2!
     let op_load =
@@ -337,17 +305,17 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
     assert_eq!(lines.len(), 2, "expected session/new + session/load");
     let gen2_entry: serde_json::Value = serde_json::from_str(lines[1]).expect("gen2 json");
     assert_eq!(gen2_entry["method"], "session/load");
+    assert_eq!(gen2_entry["sessionId"], "inner-two");
     let gen2_token = gen2_entry["token"].as_str().expect("gen2 token");
-    let gen2_file = std::path::PathBuf::from(gen2_entry["tokenFile"].as_str().expect("gen2 file"));
     assert_ne!(gen1_token, gen2_token);
     assert_eq!(
         tokens.authenticate(gen2_token),
         McpTokenAuthOutcome::Authenticated(target.clone())
     );
-    assert!(gen2_file.exists());
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
     // 4. Now resume the held generation 1 close waiter to completion.
-    //    Because close no longer runs a session-wide revoke, generation 2's Hop 1 token & file MUST survive!
+    //    Because close no longer runs a session-wide revoke, generation 2's Hop 1 token MUST survive!
     let close_completion = close_fut.await;
     match close_completion {
         super::super::ProviderOperationCompletion::Owned {
@@ -358,18 +326,144 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
     }
     assert_eq!(
         tokens.authenticate(gen2_token),
-        McpTokenAuthOutcome::Authenticated(target),
+        McpTokenAuthOutcome::Authenticated(target.clone()),
         "late generation 1 close waiter MUST NOT revoke generation 2's restored Hop 1 token"
     );
-    assert!(
-        gen2_file.exists(),
-        "late generation 1 close waiter MUST NOT unlink generation 2's restored 0600 token file"
-    );
+    assert_eq!(std::fs::read_dir(&token_dir).unwrap().count(), 0);
 
     sup.shutdown().await.expect("shutdown sup");
     assert_eq!(
         tokens.authenticate(gen2_token),
         McpTokenAuthOutcome::Rejected
     );
-    assert!(!gen2_file.exists());
+    assert!(
+        !token_dir.try_exists().unwrap() || std::fs::read_dir(&token_dir).unwrap().next().is_none()
+    );
+    drop(sup);
+    // A new supervisor has no in-memory provider ID and must read the same reset from SQLite.
+    let capture = root.path().join("restart.jsonl");
+    let (sup, tokens, _) = reset_supervisor(root.path(), &capture).await;
+    let op_load =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000715".to_owned()).expect("op");
+    let caller = caller_identity();
+    sup.load(collaboration_protocol::ConversationLoadRequest {
+        operation_id: op_load.clone(),
+        target: target.clone(),
+        generation: None,
+        working_directory: collaboration_protocol::ProviderWorkingDirectory::try_from(
+            root.path().display().to_string(),
+        )
+        .expect("cwd"),
+        requested_by: caller.clone(),
+        approver: caller,
+        requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+            access: collaboration_protocol::RouterAccess::WriteRestricted,
+        },
+    })
+    .await
+    .expect("admit restore load");
+    let load_waited = sup
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_load,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await
+        .expect("wait restore load");
+    assert!(
+        matches!(
+            load_waited.output,
+            ConversationOperationWaitOutput::Available {
+                settlement: ConversationOperationSettlement::Loaded { .. }
+            }
+        ),
+        "expected Loaded settlement for generation 2 restore, got {:?}",
+        load_waited.output
+    );
+
+    let restored: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&capture)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(restored["sessionId"], "inner-two");
+    assert_eq!(
+        tokens.authenticate(restored["token"].as_str().unwrap()),
+        McpTokenAuthOutcome::Authenticated(target)
+    );
+    sup.shutdown().await.unwrap();
+}
+
+async fn reset_supervisor(
+    root: &std::path::Path,
+    capture: &std::path::Path,
+) -> (
+    ExternalProviderSupervisor,
+    Arc<SessionMcpTokenRegistry>,
+    collaboration_protocol::ProviderBindingIdentity,
+) {
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.join("ops-close-restore-race.sqlite"))
+            .await
+            .expect("store"),
+    ));
+    let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+        clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
+    ));
+    let mut identity = binding_identity(
+        "019c0000-0000-7000-8000-000000000701",
+        "019c0000-0000-7000-8000-000000000702",
+    );
+    identity.capabilities = ProviderCapabilities::try_from(vec![
+        ProviderCapability {
+            name: ProviderCapabilityName::Create,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+        ProviderCapability {
+            name: ProviderCapabilityName::Load,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+    ])
+    .expect("capabilities");
+    let http_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+        .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
+            executable: "/usr/local/bin/codex-router".into(),
+            arguments: vec!["mcp-stdio-bridge".to_owned()],
+        });
+
+    let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+        peer_launch_with_behavior(capture, true, "restore-after-close"),
+        ProviderModelPicker::Standard,
+        vec![http_server],
+        hub.clone(),
+        serde_json::to_value(&identity.endpoint)
+            .and_then(serde_json::from_value)
+            .expect("hub endpoint"),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        clock.clone(),
+    )
+    .await
+    .expect("initialize runtime");
+    let tokens = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(root.join("mcp-tokens"))
+            .expect("token registry"),
+    );
+    let sup = ExternalProviderSupervisor::new_with_mcp_tokens(
+        vec![runtime.into_binding(identity.clone())],
+        store,
+        Some(hub),
+        None,
+        clock,
+        tokens.clone(),
+    )
+    .expect("supervisor");
+    sup.enable_unregistered_create_for_test();
+
+    (sup, tokens, identity)
 }

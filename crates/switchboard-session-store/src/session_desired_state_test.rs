@@ -15,9 +15,13 @@ const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
 async fn assert_plans(store: &mut ProviderOperationStore) {
     use sqlx::Row;
     for (statement, index) in [
+ ("UPDATE provider_session_records
+             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')","sqlite_autoindex_provider_session_records_1"),
         (
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    desired_state,closed_at_ms,requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    desired_state,closed_at_ms,requested_mode,work_roots_json,scratch_folder,provider_resume_session_id,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
@@ -73,7 +77,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 12] {
+async fn measure_provider_work(count: i64) -> [usize; 13] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -234,6 +238,15 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
     );
     let reopen = measured();
     store
+        .record_provider_resume_session_id(
+            &target,
+            &"replacement".to_owned().try_into().unwrap(),
+            14,
+        )
+        .await
+        .unwrap();
+    let save_resume = measured();
+    store
         .connection
         .lock_handle()
         .await
@@ -252,9 +265,10 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
         reopen,
         folder_miss,
         folder_page,
+        save_resume,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,save_resume] = {results:?}"
     );
     results
 }
