@@ -336,6 +336,46 @@ test("a committed baseline cannot be deleted or replaced by reinitializing after
   assert.match(replaced.stderr, /added to the baseline \(9\)/);
 });
 
+test("live config cannot relax recorded limits even when blessing", (context): void => {
+  const fixture = folderFixture(context);
+  const recorded = {
+    maxSrcRootFiles: 5,
+    maxSubfolderFiles: 5,
+    maxLibRsLines: 50,
+    excludeUnitTestSiblings: false,
+  };
+  const original = JSON.stringify({ ...emptySizes, folders: {}, limits: recorded });
+  fixture.write(baselinePath, original);
+
+  for (const args of [[], ["--bless"]]) {
+    const result = fixture.run(args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /live config maxSrcRootFiles \(8\) exceeds baseline limit \(5\)/);
+    assert.match(
+      result.stderr,
+      /live config maxSubfolderFiles \(16\) exceeds baseline limit \(5\)/,
+    );
+    assert.match(result.stderr, /live config maxLibRsLines \(100\) exceeds baseline limit \(50\)/);
+    assert.match(result.stderr, /live config excludeUnitTestSiblings/);
+    assert.equal(readFileSync(join(fixture.root, baselinePath), "utf8"), original);
+  }
+});
+
+test("tighter live limits require blessing and persist the lower limits", (context): void => {
+  const fixture = folderFixture(context);
+  const recorded = { ...limits, maxSrcRootFiles: 12, maxLibRsLines: 200 };
+  fixture.write(baselinePath, JSON.stringify({ ...emptySizes, folders: {}, limits: recorded }));
+  fixture.commit();
+
+  const result = fixture.run(compareHead);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /maxSrcRootFiles/);
+  assert.match(result.stderr, /maxLibRsLines/);
+  assert.ok(result.stderr.includes(blessCommand));
+  assert.deepEqual(JSON.parse(recordReductions(fixture, compareHead)).limits, limits);
+  assert.equal(fixture.run(compareHead).status, 0);
+});
+
 test("candidate and proposed limits cannot relax or omit the base limits", (context): void => {
   const fixture = folderFixture(context);
   const stricter = { ...limits, maxSrcRootFiles: 7, maxSubfolderFiles: 15 };
@@ -343,20 +383,36 @@ test("candidate and proposed limits cannot relax or omit the base limits", (cont
   fixture.write(baselinePath, original);
   fixture.commit();
 
-  for (const candidate of [
-    undefined,
-    { ...stricter, maxSrcRootFiles: 8 },
-    { ...stricter, maxSubfolderFiles: 16 },
-  ]) {
+  for (const [candidate, message] of [
+    [undefined, /limits were removed compared to HEAD/],
+    [
+      { ...stricter, maxSrcRootFiles: 9 },
+      /maxSrcRootFiles raised its limit from 7 to 9 compared to HEAD/,
+    ],
+    [
+      { ...stricter, maxSubfolderFiles: 17 },
+      /maxSubfolderFiles raised its limit from 15 to 17 compared to HEAD/,
+    ],
+  ] as const) {
     fixture.write(baselinePath, JSON.stringify({ ...emptySizes, limits: candidate, folders: {} }));
-    const checked = fixture.run(compareHead);
-    assert.equal(checked.status, 1, checked.stderr);
-    assert.match(checked.stderr, /baseline error: .*limit/i);
+    assertGrowthBlocked(fixture, message, compareHead);
   }
   fixture.write(baselinePath, original);
-  const proposed = fixture.run([...compareHead, "--bless"]);
-  assert.equal(proposed.status, 1, proposed.stderr);
-  assert.equal(readFileSync(join(fixture.root, baselinePath), "utf8"), original);
+  assertGrowthBlocked(
+    fixture,
+    /maxSrcRootFiles raised its limit from 7 to 8 compared to HEAD/,
+    compareHead,
+  );
+});
+
+test("the base prevents excluding siblings previously counted, with or without a baseline edit", (context): void => {
+  const fixture = folderFixture(context);
+  const recorded = { ...limits, excludeUnitTestSiblings: false };
+  fixture.write(baselinePath, JSON.stringify({ ...emptySizes, folders: {}, limits: recorded }));
+  fixture.commit();
+  assertGrowthBlocked(fixture, /baseline error: .*excludeUnitTestSiblings.*HEAD/, compareHead);
+  fixture.write(baselinePath, JSON.stringify({ ...emptySizes, folders: {}, limits }));
+  assertGrowthBlocked(fixture, /baseline error: .*excludeUnitTestSiblings.*HEAD/, compareHead);
 });
 
 test("only a valid commit without the baseline allows the first introduction", (context): void => {
@@ -374,6 +430,40 @@ test("only a valid commit without the baseline allows the first introduction", (
   const outside = fixture.run([...compareHead, "--baseline", "../outside.json"]);
   assert.equal(outside.status, 2);
   assert.match(outside.stderr, /outside|escape/);
+});
+
+test("a symlinked repository ancestor resolves missing and existing absolute baselines", (context): void => {
+  const fixture = folderFixture(context);
+  const aliases = folderFixture(context);
+  const alias = join(aliases.root, "checkout");
+  symlinkSync(fixture.root, alias, "dir");
+  fixture.populate(srcRoot, 9);
+  fixture.commit();
+  const args = [...compareHead, "--baseline", join(alias, baselinePath)];
+
+  const original = recordReductions(fixture, args);
+  assert.deepEqual(JSON.parse(original).folders, { [srcRoot]: 9 });
+  fixture.commit();
+  const result = fixture.run(args);
+  assert.equal(result.status, 0, result.stderr);
+  fixture.populate(srcRoot, 10);
+  fixture.write(
+    baselinePath,
+    JSON.stringify({ ...emptySizes, limits, folders: { [srcRoot]: 10 } }),
+  );
+  assertGrowthBlocked(fixture, /raised its baseline from 9 to 10 compared to HEAD/, args);
+});
+
+test("a symlink escaping the repository cannot create an external baseline", (context): void => {
+  const fixture = folderFixture(context);
+  const outside = folderFixture(context);
+  fixture.write("src/lib.rs");
+  fixture.commit();
+  symlinkSync(outside.root, join(fixture.root, "external"), "dir");
+  const result = fixture.run([...compareHead, "--baseline", "external/new/counts.json", "--bless"]);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /escape/);
+  assert.throws(() => readFileSync(join(outside.root, "new/counts.json")), { code: "ENOENT" });
 });
 
 test("a malformed base at a custom path fails closed even with a valid replacement", (context): void => {

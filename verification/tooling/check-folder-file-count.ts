@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
@@ -196,6 +196,45 @@ const baselineSchema = z.strictObject({
 
 type Baseline = z.infer<typeof baselineSchema>;
 type CrateCeiling = z.infer<typeof crateCeilingSchema>;
+const numericLimitKeys = ["maxSrcRootFiles", "maxSubfolderFiles", "maxLibRsLines"] as const;
+
+function evaluateLimits(
+  recorded: Baseline["limits"],
+  config: FolderFileCountConfig,
+): CheckFindings {
+  const errors: string[] = [];
+  const shrinkErrors: string[] = [];
+  if (!recorded) return { errors, shrinkErrors, warnings: [] };
+
+  const prefix = "Folder file count error: live config";
+  const remedy = `Record the tighter limit with: ${config.blessCommand}`;
+  for (const key of numericLimitKeys) {
+    const previous = recorded[key];
+    const live = config[key];
+    if (previous === undefined || live === previous) continue;
+    if (live > previous) {
+      errors.push(
+        `${prefix} ${key} (${live}) exceeds baseline limit (${previous}). Do not raise the limit.`,
+      );
+    } else {
+      shrinkErrors.push(
+        `${prefix} ${key} (${live}) is below baseline limit (${previous}). ${remedy}`,
+      );
+    }
+  }
+  if (config.excludeUnitTestSiblings !== recorded.excludeUnitTestSiblings) {
+    if (config.excludeUnitTestSiblings) {
+      errors.push(
+        `${prefix} excludeUnitTestSiblings (true) excludes tests counted by the baseline. Do not relax the limit.`,
+      );
+    } else {
+      shrinkErrors.push(
+        `${prefix} excludeUnitTestSiblings (false) counts tests excluded by the baseline. ${remedy}`,
+      );
+    }
+  }
+  return { errors, shrinkErrors, warnings: [] };
+}
 
 interface ProductionSizes {
   readonly crateCeilings: Readonly<Record<string, CrateCeiling>>;
@@ -300,8 +339,19 @@ function readBaseline(path: string): Baseline | undefined {
   }
 }
 
+function canonicalBaselinePath(path: string): string {
+  // A first bless can create missing directories. Stop at any symlink so a dangling link fails closed.
+  let ancestor = path;
+  while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
+    const parent = dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  return join(realpathSync(ancestor), relative(ancestor, path));
+}
+
 function readBaseBaseline(root: string, path: string, ref: string): Baseline | undefined {
-  const gitPath = relative(root, path).split(sep).join("/");
+  const gitPath = relative(realpathSync(root), canonicalBaselinePath(path)).split(sep).join("/");
   if (!gitPath || gitPath === ".." || gitPath.startsWith("../") || isAbsolute(gitPath))
     throw new Error(`baseline path must not escape the repository: ${quotedSourcePath(path)}`);
 
@@ -324,26 +374,40 @@ function readBaseBaseline(root: string, path: string, ref: string): Baseline | u
   }
 }
 
+function compareBaseLimits(
+  base: Baseline["limits"],
+  candidate: Baseline["limits"],
+  ref: string,
+): string[] {
+  const prefix = "Folder file count baseline error:";
+  if (!base) return [];
+  if (!candidate) return [`${prefix} limits were removed compared to ${ref}.`];
+
+  const errors: string[] = [];
+  for (const key of numericLimitKeys) {
+    const previous = base[key];
+    const current = candidate[key];
+    if (previous === undefined) continue;
+    if (current === undefined)
+      errors.push(`${prefix} ${key} limit was removed compared to ${ref}.`);
+    else if (current > previous)
+      errors.push(
+        `${prefix} ${key} raised its limit from ${previous} to ${current} compared to ${ref}.`,
+      );
+  }
+  if (!base.excludeUnitTestSiblings && candidate.excludeUnitTestSiblings) {
+    errors.push(
+      `${prefix} excludeUnitTestSiblings changed from false to true compared to ${ref}. Do not relax the limit.`,
+    );
+  }
+  return errors;
+}
+
 function compareBaseline(base: Baseline, candidate: Baseline | undefined, ref: string): string[] {
   const prefix = "Folder file count baseline error:";
   if (!candidate) return [`${prefix} baseline file was deleted compared to ${ref}.`];
 
-  const errors: string[] = [];
-  if (base.limits && !candidate.limits) {
-    errors.push(`${prefix} limits were removed compared to ${ref}.`);
-  } else if (base.limits && candidate.limits) {
-    for (const key of ["maxSrcRootFiles", "maxSubfolderFiles", "maxLibRsLines"] as const) {
-      const previous = base.limits[key];
-      const current = candidate.limits[key];
-      if (previous === undefined) continue;
-      if (current === undefined)
-        errors.push(`${prefix} ${key} limit was removed compared to ${ref}.`);
-      else if (current > previous)
-        errors.push(
-          `${prefix} ${key} raised its limit from ${previous} to ${current} compared to ${ref}.`,
-        );
-    }
-  }
+  const errors = compareBaseLimits(base.limits, candidate.limits, ref);
   for (const [root, previous] of Object.entries(base.crateCeilings ?? {})) {
     const current = candidate.crateCeilings?.[root];
     if (!current)
@@ -418,6 +482,7 @@ export function main(args: readonly string[] = process.argv.slice(2)): number {
     const { baseRef, bless } = options;
     const base = baseRef ? readBaseBaseline(root, path, baseRef) : undefined;
     const baseline = readBaseline(path);
+    const limits = evaluateLimits(baseline?.limits, folderFileCountConfig);
     const result = evaluateFolderFileCounts(gitPaths(root), baseline?.folders);
     const sizes = measureProduction(root, result.folders, folderFileCountConfig);
     const production = evaluateProduction(sizes, baseline, folderFileCountConfig);
@@ -430,9 +495,10 @@ export function main(args: readonly string[] = process.argv.slice(2)): number {
     if (base && baseRef) {
       errors.push(...compareBaseline(base, baseline, baseRef));
       if (bless) errors.push(...compareBaseline(base, proposed, baseRef));
+      else errors.push(...compareBaseLimits(base.limits, proposed.limits, baseRef));
     }
     const initializing = bless && baseline === undefined && base === undefined;
-    for (const findings of [result, production]) {
+    for (const findings of [limits, result, production]) {
       if (!initializing) errors.push(...findings.errors);
       if (!bless) {
         for (const warning of findings.warnings) console.error(warning);
