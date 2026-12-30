@@ -10,20 +10,6 @@ const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 const LOCAL_ROUTER_TOKEN_KEY: &str = "local_router_token";
 
-/// Harness accounts give each Claude session its own profile environment, so the
-/// legacy loopback proxy pair is configured only while they are off.
-pub(crate) async fn provider_launches_for_accounts_mode(
-    startups: Vec<ExternalProviderStartup>,
-    harness_accounts_v2: bool,
-    router_endpoint: SocketAddr,
-    secret_root: Option<&Path>,
-) -> io::Result<Vec<ExternalProviderStartup>> {
-    if harness_accounts_v2 {
-        return Ok(startups);
-    }
-    configure_claude_provider_launches(startups, router_endpoint, secret_root).await
-}
-
 pub(crate) async fn configure_claude_provider_launches(
     startups: Vec<ExternalProviderStartup>,
     router_endpoint: SocketAddr,
@@ -97,8 +83,34 @@ fn set_environment_value(environment: &mut Vec<(String, String)>, name: &str, va
 }
 
 #[cfg(test)]
-#[path = "claude_provider_launch_mode_test.rs"]
-mod launch_mode_tests;
+mod launch_mode_tests {
+    use super::*;
+    use crate::ExternalProviderLaunchBinding;
+    use tempfile::tempdir;
+
+    fn claude_startup() -> ExternalProviderStartup {
+        let mut binding = ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+            .expect("Claude SDK launch binding");
+        binding.launch.environment = vec![("PATH".to_owned(), "/fixture/bin".to_owned())];
+        ExternalProviderStartup::Launch(binding)
+    }
+
+    #[tokio::test]
+    async fn default_mode_keeps_the_legacy_proxy_configuration() {
+        let secrets = tempdir().expect("secret root without a local token");
+        let configured = configure_claude_provider_launches(
+            vec![claude_startup()],
+            "127.0.0.1:18787".parse().expect("Router endpoint"),
+            Some(secrets.path()),
+        )
+        .await
+        .expect("missing token is an availability result");
+        let ExternalProviderStartup::Unavailable { reason, .. } = &configured[0] else {
+            panic!("default mode still requires the local Router token")
+        };
+        assert!(String::from((*reason).clone()).contains("local Router token required"));
+    }
+}
 
 #[cfg(test)]
 mod tests {

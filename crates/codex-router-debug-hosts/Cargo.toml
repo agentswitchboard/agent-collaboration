@@ -159,10 +159,6 @@ nix = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 switchboard-agent-skill = { workspace = true, optional = true }
 switchboard-harness-setup = { workspace = true, optional = true }
-codex-account-adapter.workspace = true
-switchboard-account-contracts.workspace = true
-switchboard-account-controller.workspace = true
-switchboard-account-store.workspace = true
 getrandom.workspace = true
 collaboration-central-core = { path = "../collaboration-central-core", version = "0.1.150", features = ["test-support"], optional = true }
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.150", features = ["test-support"], optional = true }
@@ -206,9 +202,3 @@ tracing-subscriber.workspace = true
 collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.150", default-features = false, features = ["signin-test-support", "session-link-test-support"] }
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket = "=0.5.1"
-
-[[bin]]
-name = "codex-account-smoke"
-path = "src/bin/codex_account_smoke.rs"
-test = true
-bench = false

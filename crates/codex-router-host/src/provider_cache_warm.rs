@@ -19,7 +19,6 @@ pub(crate) use collaboration_runtime::provider_cache_warm::{
     SessionModelLedger, WarmPolicyResolver, WarmPromptSubmitter, WarmRun,
 };
 pub(crate) use supervisor_submitter::SupervisorWarmPromptSubmitter;
-pub use supervisor_submitter::WarmAccountPinGate;
 
 use crate::provider_settings_section::CacheWarmSetting;
 use collaboration_protocol::{EndpointRef, ProviderKind};
@@ -186,7 +185,6 @@ impl ProviderCacheWarm {
 /// Composes cache-warm adapters for Claude Code, Cursor, and Antigravity endpoints.
 pub(crate) fn compose_provider_cache_warms(
     endpoints: Vec<(ProviderKind, EndpointRef, Option<CacheWarmSetting>)>,
-    gate: Option<supervisor_submitter::WarmGateSlot>,
     helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
     has_central: bool,
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
@@ -201,7 +199,6 @@ pub(crate) fn compose_provider_cache_warms(
     for (provider, endpoint, setting) in endpoints {
         let submitter = Arc::new(
             SupervisorWarmPromptSubmitter::new(Arc::clone(supervisor), Arc::clone(store))
-                .with_account_pin_gate(gate.clone())
                 .with_helper_turn_notifier(helper_turn_notifier.clone()),
         );
         let warm = if has_central {

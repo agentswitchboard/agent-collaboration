@@ -2,9 +2,8 @@
 //! bridge. Only the Claude CLI, SDK and account credentials are local fixtures.
 use super::{ExternalProviderSupervisor, harness_connection::HostApprovalAttachment};
 use crate::{
-    ExternalProviderLaunchBinding, ExternalProviderStartup, ProviderSessionAccountPinStore,
-    ProviderSessionActivity, compose_approval_core,
-    provider_startup_composition::{compose_provider_startup, resolve_account_cli_paths},
+    ExternalProviderLaunchBinding, ExternalProviderStartup, ProviderSessionActivity,
+    compose_approval_core, provider_startup_composition::compose_provider_startup,
 };
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
@@ -18,10 +17,6 @@ use collaboration_protocol::{
 use collaboration_runtime::new_service_uuid;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
-use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    CreditUsagePolicy, PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
-};
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalCustodyPort, MacWaitEnded, ProviderAskOffer, ReplyHandleUnavailable,
 };
@@ -101,7 +96,7 @@ struct Host {
 }
 
 impl Host {
-    async fn start(managed: bool) -> Self {
+    async fn start() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -112,50 +107,7 @@ impl Host {
                 .await
                 .unwrap(),
         ));
-        let mut providers = vec![ExternalProviderStartup::Launch(sdk_package(&path))];
-        let (accounts, owner) = if managed {
-            let pins = ProviderSessionAccountPinStore::new(
-                store.clone(),
-                identity.clone(),
-                String::from(identity.clone()).parse().unwrap(),
-            );
-            let accounts = crate::harness_accounts_composition::compose_host_accounts(
-                &path,
-                &path.join("codex"),
-                clock.clone(),
-                pins,
-                Arc::default(),
-                resolve_account_cli_paths(&mut providers).unwrap(),
-            )
-            .await
-            .unwrap();
-            let owner: workspace_ids::PersonId = String::from(AccountProfileId::new_v7(1, [2; 10]))
-                .parse()
-                .unwrap();
-            accounts
-                .controller()
-                .store()
-                .save_profile(&AccountProfile {
-                    profile_id: AccountProfileId::new_v7(1, [1; 10]),
-                    label: "managed".to_owned().try_into().unwrap(),
-                    harness: AccountHarnessKind::Claude,
-                    home: ProfileHomeKind::ManagedIsolated,
-                    credential: CredentialClass::Personal {
-                        owner_person_id: owner.clone(),
-                    },
-                    admin_status: ProfileAdminStatus::Enabled,
-                    credit_usage_policy: CreditUsagePolicy::Disallow,
-                    weekly_quota_floor_bps: None,
-                    principal_slot_id: Some(PrincipalSlotId::new_v7(1, [3; 10])),
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                })
-                .await
-                .unwrap();
-            (Some(accounts), Some(owner))
-        } else {
-            (None, None)
-        };
+        let providers = vec![ExternalProviderStartup::Launch(sdk_package(&path))];
         let log = SessionLogWriter::open_running_for_test(
             &path.join(switchboard_session_events::SESSION_LOG_FILE_NAME),
             clock.clone(),
@@ -164,8 +116,6 @@ impl Host {
         .unwrap();
         let startup = compose_provider_startup(
             providers,
-            accounts,
-            owner,
             log.clone(),
             Some(store.clone()),
             &identity,
@@ -191,13 +141,6 @@ impl Host {
         let supervisor = startup.supervisor.unwrap();
         let binding = supervisor.binding(&endpoint.endpoint).unwrap();
         assert_eq!(binding.transport, ProviderTransport::LocalProtocol);
-        if managed {
-            assert!(
-                supervisor
-                    .pool_for_test(&endpoint.endpoint)
-                    .is_some_and(|pool| pool.claude().is_some())
-            );
-        }
         let core = compose_approval_core(
             clock,
             supervisor.approval_session_record(),
@@ -425,8 +368,8 @@ impl Host {
 }
 
 #[tokio::test]
-async fn managed_profile_starts_native_session_and_publishes_typed_tool_output_and_model_drift() {
-    let host = Host::start(true).await;
+async fn native_session_publishes_typed_tool_output_and_model_drift() {
+    let host = Host::start().await;
     let target = host.create().await;
     let board = ProviderIdentity::session_to_board(&target).unwrap();
     let items = host
@@ -467,7 +410,7 @@ async fn managed_profile_starts_native_session_and_publishes_typed_tool_output_a
 
 #[tokio::test]
 async fn only_a_running_turn_accepts_steer_and_queue_runs_after_idle() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let refused = match host
         .submit(&target, "too early", MessageDelivery::Steer)
@@ -501,7 +444,7 @@ async fn only_a_running_turn_accepts_steer_and_queue_runs_after_idle() {
 
 #[tokio::test]
 async fn idle_without_a_result_releases_running_state_without_claiming_success() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let mut snapshots = host
         .supervisor
@@ -533,7 +476,7 @@ async fn idle_without_a_result_releases_running_state_without_claiming_success()
 
 #[tokio::test]
 async fn unregistered_tool_and_question_are_denied_by_composed_approval_custody() {
-    let mut host = Host::start(false).await;
+    let mut host = Host::start().await;
     let target = host.create().await;
     for text in ["ask", "question"] {
         let op = host
@@ -558,7 +501,7 @@ async fn unregistered_tool_and_question_are_denied_by_composed_approval_custody(
 
 #[tokio::test]
 async fn explicit_mode_restores_saved_choices_and_model_change_clears_effort() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let Settlement::Loaded {
         target,
         effective_settings,
@@ -605,7 +548,7 @@ async fn explicit_mode_restores_saved_choices_and_model_change_clears_effort() {
 
 #[tokio::test]
 async fn reload_refuses_a_global_full_access_default() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let failure = host.load(None).await.unwrap_err();
     assert_eq!(
         failure.kind,
@@ -616,7 +559,7 @@ async fn reload_refuses_a_global_full_access_default() {
 
 #[tokio::test]
 async fn sdk_reset_keeps_live_calls_on_the_outer_handle_and_forks_from_the_saved_transcript() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let receipt = host.root.path().join("fork-parent");
     // Side questions open a new bridge over the same SDK package.
@@ -683,7 +626,7 @@ async fn sdk_reset_keeps_live_calls_on_the_outer_handle_and_forks_from_the_saved
 
 #[tokio::test]
 async fn side_question_removes_the_ephemeral_fork_without_editing_parent_history() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let board = ProviderIdentity::session_to_board(&target).unwrap();
     let before = host.hub.typed_items_snapshot_live(&board).await.unwrap();

@@ -1,8 +1,6 @@
-//! Switchboard provider configuration and managed executable resolution.
-use super::endpoint_description::text;
-use crate::{ExternalProviderLaunchBinding, built_in_provider_profile::built_in_provider_profile};
+//! Switchboard provider launch settings.
+use crate::ExternalProviderLaunchBinding;
 use collaboration_protocol::{NonEmptyText, ProviderKind};
-use std::io;
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     any(test, feature = "test-support", feature = "runtime-test-support"),
@@ -20,71 +18,7 @@ pub enum ExternalProviderStartup {
     },
 }
 
-use crate::provider_executable::resolve_account_executable;
-
-/// Account sign-in probes run the executables the boot Claude and Cursor workers
-/// bind. A managed Cursor binding first resolves its executable, or becomes
-/// unavailable when it cannot.
-pub(crate) fn resolve_account_cli_paths(
-    providers: &mut [ExternalProviderStartup],
-) -> io::Result<crate::HarnessCliPaths> {
-    let mut cli = crate::HarnessCliPaths::default();
-    for provider in providers {
-        provider.resolve_managed_cursor()?;
-        let ExternalProviderStartup::Launch(binding) = provider else {
-            continue;
-        };
-        match binding.provider {
-            ProviderKind::ClaudeCode => {
-                cli.claude = crate::global_claude_executable::resolve_bound_claude_executable(
-                    &binding.launch.environment,
-                );
-            }
-            ProviderKind::Cursor => cli.cursor = Some(binding.launch.executable.clone()),
-            ProviderKind::Antigravity => {}
-        }
-    }
-    Ok(cli)
-}
-
 impl ExternalProviderStartup {
-    /// Resolve before the CLI probe clears its environment. The account registry
-    /// and ACP launch then share the same absolute executable.
-    pub(crate) fn resolve_managed_cursor(&mut self) -> io::Result<()> {
-        let Self::Launch(binding) = self else {
-            return Ok(());
-        };
-        if binding.provider != ProviderKind::Cursor || binding.launch.executable.is_absolute() {
-            return Ok(());
-        }
-        let launch = &mut binding.launch;
-        let path = launch
-            .environment
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, value)| std::ffi::OsString::from(value))
-            .or_else(|| std::env::var_os("PATH"));
-        match resolve_account_executable(
-            &launch.executable,
-            path.as_deref(),
-            std::env::home_dir().as_deref(),
-        ) {
-            Some(executable) => launch.executable = executable,
-            None => {
-                *self = Self::Unavailable {
-                    provider: ProviderKind::Cursor,
-                    reason: text(&format!(
-                        "Cursor executable '{}' was not found on PATH",
-                        launch.executable.display()
-                    ))?,
-                    fix: text(built_in_provider_profile(ProviderKind::Cursor).install_fix)?,
-                };
-            }
-        }
-        Ok(())
-    }
-
     /// A launch that starts its auto sessions with these work roots (D1 R18);
     /// an unavailable provider is unchanged.
     #[must_use]

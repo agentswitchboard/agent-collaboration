@@ -1,4 +1,4 @@
-//! Exercise a ticketed command over the Host, a managed SDK or scripted ACP peer and enrolled Tokio Central.
+//! Exercise a ticketed command over the Host, scripted ACP peer and enrolled Tokio Central.
 use super::{
     authenticated_create_intake_fixture::claude_binding, tests::fixture_session_key_custody,
 };
@@ -102,13 +102,10 @@ async fn run_driver(scenario: DriverScenario) {
     let (mut central, enrolled, mac) = daily_driver_fixture::enroll(&clock).await;
     let host_root = collaboration_central_tokio::test_support::socket_root().expect("host root");
     let capture_path = host_root.path().join("a.jsonl");
-    let mut binding = claude_binding(
+    let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",
         "019c0000-0000-7000-8000-00000000a002",
     );
-    if scenario.uses_managed_account() {
-        binding.transport = collaboration_protocol::ProviderTransport::LocalProtocol;
-    }
     let store = Arc::new(Mutex::new(
         ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
             .await
@@ -139,13 +136,12 @@ async fn run_driver(scenario: DriverScenario) {
         .then(|| Arc::new(fork_reasons::FailForkMint::new(mcp_tokens.clone()))),
         path: &capture_path,
         binding: &binding,
-        machine: enrolled.address.machine_id.clone(),
         store: store.clone(),
         hub: hub.clone(),
         clock: clock.clone(),
         server: &mcp_session_url,
     };
-    let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
+    let supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
         switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
@@ -205,31 +201,6 @@ async fn run_driver(scenario: DriverScenario) {
             .await
             .unwrap()
     };
-    if scenario.uses_managed_account()
-        && !matches!(
-            scenario,
-            DriverScenario::Case(Scenario::ManagedLostPlacement)
-        )
-    {
-        supervisor.shutdown().await.unwrap();
-        drop(supervisor);
-        let reopened = ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
-            .await
-            .unwrap();
-        std::mem::replace(&mut *store.lock().await, reopened)
-            .close()
-            .await
-            .unwrap();
-        supervisor = boot.start(scenario, true, mcp_tokens.clone()).await;
-        install_authority(&supervisor);
-        supervisor
-            .start_central_registration_reconciliation(mac.system.status())
-            .await;
-        let mut changes = store.lock().await.subscribe_read_scope_changes();
-        while parent_record().await.is_none() {
-            changes.changed().await.unwrap();
-        }
-    }
     let parent_central_id = match store
         .lock()
         .await

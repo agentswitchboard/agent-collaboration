@@ -8,7 +8,7 @@ use collaboration_protocol::{
 };
 use collaboration_runtime::{SourceWaitProbe, WorkerObservation};
 use router_clock::{ManualClock, RuntimeClock as _};
-use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
+use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc};
 use switchboard_session_store_contracts::ProviderOperationRecord;
 
 async fn retained_row(
@@ -45,9 +45,6 @@ async fn require_idle_wait(
     assert!(!probe.was_woken(), "the idle worker has received no signal");
     probe
 }
-
-/// Bounds a start that never returns; nothing here waits for time to pass.
-const START_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "current_thread")]
 async fn started_host_retention_wakes_on_its_supervisor_and_store() {
@@ -120,7 +117,6 @@ async fn exercise_host_retention(first_prune: FirstPrune) {
                 },
                 router_proxy_endpoint: "127.0.0.1:1".parse().expect("unused Router endpoint"),
                 remote_access: None,
-                harness_accounts_v2: false,
                 provider_operation_retention_days: NonZeroU32::new(30),
                 own_program_policy:
                     switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
@@ -140,11 +136,7 @@ async fn exercise_host_retention(first_prune: FirstPrune) {
             })),
         ),
     );
-    let mut runtime =
-        router_clock::timeout(&router_clock::SystemRuntimeClock::new(), START_LIMIT, start)
-            .await
-            .expect("the start returns within its limit")
-            .expect("start real Host runtime");
+    let mut runtime = start.await.expect("start real Host runtime");
     let operations = Operations {
         clock: clock.clone(),
         _directory: directory,

@@ -45,16 +45,7 @@ switchboard-harness-setup.workspace = true
 switchboard-local-peer-auth.workspace = true
 switchboard-harness-controller.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
-codex-account-adapter.workspace = true
-claude-account-adapter.workspace = true
 claude-sdk-harness = { path = "../claude-sdk-harness", version = "0.1.282" }
-antigravity-account-adapter.workspace = true
-grok-account-adapter.workspace = true
-cursor-account-adapter.workspace = true
-switchboard-account-contracts.workspace = true
-switchboard-account-controller.workspace = true
-switchboard-account-store.workspace = true
-switchboard-credential-custody.workspace = true
 getrandom.workspace = true
 switchboard-router-broker.workspace = true
 switchboard-machine-core-store.workspace = true
@@ -123,8 +114,6 @@ jsonschema.workspace = true
 switchboard-harness-controller = { workspace = true, features = ["test-support"] }
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
-switchboard-account-machines.workspace = true
-switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
 switchboard-rex-delivery = { workspace = true, features = ["test-support"] }
 reach-test-support.workspace = true
 codex-router-antigravity-pool = { workspace = true, features = ["test-support"] }

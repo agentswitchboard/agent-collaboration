@@ -45,7 +45,6 @@ pub(super) struct HostMessageInventory {
     pub(super) native_prompts: collaboration_runtime::NativeScheduledPromptRunner,
     pub(super) codex_create_adapter:
         Option<Arc<super::managed_codex_composition::CodexCreateAdapter>>,
-    pub(super) harness_accounts_v2: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
@@ -85,10 +84,6 @@ pub(super) struct HostMessageInventory {
 /// The services `start_message_services` composes for the collaboration application.
 #[derive(Default)]
 pub(super) struct HostMessageServices {
-    pub(super) account_machine: Option<workspace_ids::MachineId>,
-    pub(super) account_credentials: crate::external_provider_supervisor::NoticeCredentials,
-    pub(super) account_messages:
-        Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
     pub(super) helper_turn_notifier:
         Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
     pub(super) terminal_warm: Option<TerminalClaudeWarmCoordinator>,
@@ -562,14 +557,6 @@ pub(super) async fn start_message_services(
 
     Ok(HostMessageServices {
         terminal_warm: Some(terminal),
-        account_machine: enrolled_machine,
-        account_credentials: notice_credentials,
-        account_messages: inventories.harness_accounts_v2.then(|| {
-            crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery::new(
-                admission.clone(),
-                Arc::new(front.clone()),
-            )
-        }),
         helper_turn_notifier,
         helper_turn_task,
         restart_recovery,

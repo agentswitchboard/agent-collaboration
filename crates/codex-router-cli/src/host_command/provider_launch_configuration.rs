@@ -10,21 +10,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(test)]
 pub(super) fn configured_provider_startups(
     router_root: &Path,
     explicit_launches: &[ExternalProviderLaunchBinding],
 ) -> Result<Vec<ExternalProviderStartup>, HostCommandError> {
-    configured_provider_inputs(router_root, explicit_launches).map(|(startups, _)| startups)
-}
-
-pub(super) fn configured_provider_inputs(
-    router_root: &Path,
-    explicit_launches: &[ExternalProviderLaunchBinding],
-) -> Result<(Vec<ExternalProviderStartup>, bool), HostCommandError> {
     let configuration = load_or_create_provider_settings(router_root);
     match configuration {
         Ok(configuration) => {
+            if configuration.has_retired_harness_accounts_v2() {
+                tracing::warn!(
+                    "Ignoring retired harnessAccountsV2 setting in settings.jsonc; V1 providers remain active. Remove harnessAccountsV2 from settings.jsonc when convenient."
+                );
+            }
             // The work roots sessions started in auto use (D1 R18), expanded
             // under this Host's home and system temp folder.
             let home = std::env::var_os("HOME")
@@ -55,7 +52,7 @@ pub(super) fn configured_provider_inputs(
                 }
                 startups.push(startup.with_work_roots(&work_roots));
             }
-            Ok((startups, configuration.harness_accounts_v2()))
+            Ok(startups)
         }
         Err(error) => {
             let reason = error.to_string();
@@ -75,7 +72,7 @@ pub(super) fn configured_provider_inputs(
             {
                 startups.push(unavailable(ProviderKind::Antigravity, reason, fix)?);
             }
-            Ok((startups, false))
+            Ok(startups)
         }
     }
 }

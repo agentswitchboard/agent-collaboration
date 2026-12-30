@@ -94,11 +94,6 @@ impl Case<'_> {
             Scenario::SideQuestion { .. } => {
                 assert!(Box::pin(inline_question::check(self)).await.is_ok())
             }
-            Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
-            Scenario::ManagedFork
-            | Scenario::ManagedCompact
-            | Scenario::ManagedColdControl
-            | Scenario::ManagedLostPlacement => self.managed_restart(scenario).await,
             Scenario::HeldClose => self.close_deadline().await,
             Scenario::ForkFailure(failure) => self.check_fork_failure(failure).await,
             Scenario::RefusedFork => self.refused_registration().await,

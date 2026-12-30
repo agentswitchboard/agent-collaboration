@@ -393,9 +393,9 @@ fn provider_startups(
     bridge: &McpStdioBridge,
 ) -> PreviewResult<Vec<ExternalProviderStartup>> {
     let settings = read_provider_settings(&launch.router_root)?;
-    if settings.harness_accounts_v2() {
-        return Err(
-            "harnessAccountsV2 keeps its key in the login Keychain; a preview may not".into(),
+    if settings.has_retired_harness_accounts_v2() {
+        tracing::warn!(
+            "Ignoring retired harnessAccountsV2 setting in settings.jsonc; V1 providers remain active. Remove harnessAccountsV2 from settings.jsonc when convenient."
         );
     }
     let work_roots = settings.work_roots(&launch.home, &std::env::temp_dir());

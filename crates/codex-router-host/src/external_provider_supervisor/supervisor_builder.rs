@@ -129,27 +129,19 @@ impl HostSupervisor {
         let approvals = super::harness_connection::ApprovalInstaller::default();
         let mut connections = Vec::new();
         for binding in bindings {
-            let boot = if binding.profile.is_some() || binding.claude.is_some() {
+            let boot = if let Some(profile) = binding.profile.clone() {
                 let slot: Arc<OnceLock<Arc<ManagedDoors>>> = pools
                     .entry(binding.identity.endpoint.clone())
                     .or_insert_with(Arc::default)
                     .clone();
-                let profile = binding.profile.clone();
-                let claude = binding.claude.clone();
                 let install = approvals.clone();
                 let store = store.clone();
                 Some(Box::new(move |door| {
                     if let Some(existing) = slot.get() {
-                        existing.install_boot(
-                            door,
-                            profile
-                                .as_ref()
-                                .ok_or("external provider endpoint binding must be unique")?,
-                        )?;
+                        existing.install_boot(door, &profile)?;
                         return Ok(existing.clone() as Arc<dyn EndpointDoorPoolPort>);
                     }
-                    let managed =
-                        Arc::new(ManagedDoors::new(door, profile, claude, install, store)?);
+                    let managed = Arc::new(ManagedDoors::new(door, profile, install, store)?);
                     slot.set(managed.clone())
                         .map_err(|_| "endpoint pool already installed")?;
                     Ok(managed as Arc<dyn EndpointDoorPoolPort>)

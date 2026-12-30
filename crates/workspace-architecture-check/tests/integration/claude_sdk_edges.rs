@@ -22,7 +22,6 @@ fn native_claude_only_uses_the_harness_contract_and_neutral_ports() {
             "acp-client-runtime",
             "switchboard-harness-controller",
             "codex-router-host",
-            "claude-account-adapter",
             "sqlx",
         ] {
             let error = edge(target, kind).check_policy().unwrap_err();
