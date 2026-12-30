@@ -429,6 +429,17 @@ fn provider_startup(
             "sign in once in a lasting preview root and pass it to preview up".to_owned(),
         )?);
     }
+    // The preview can wrap Node to select its isolated upstream. That launch
+    // always names the SDK module and carries no adapter arguments.
+    if provider == ProviderKind::ClaudeCode
+        && (!entry.arguments.is_empty() || (entry.executable.is_some() && entry.sdk_path.is_none()))
+    {
+        return Ok(ExternalProviderStartup::unavailable(
+            provider,
+            "Claude ACP launch settings have been retired".to_owned(),
+            "remove the legacy executable and arguments or regenerate the preview settings with sdkPath".to_owned(),
+        )?);
+    }
     let executable = entry
         .executable
         .clone()
@@ -436,6 +447,14 @@ fn provider_startup(
     let mut binding =
         ExternalProviderLaunchBinding::built_in(provider, executable, entry.arguments.clone())?
             .with_mcp_stdio_bridge(bridge.clone());
+    if provider == ProviderKind::ClaudeCode
+        && let Some(path) = &entry.sdk_path
+    {
+        binding.launch.environment.push((
+            "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+            path.to_str().ok_or("invalid SDK path")?.to_owned(),
+        ));
+    }
     if let Some(setting) = entry.cache_warm {
         binding = binding.with_cache_warm(setting);
     }

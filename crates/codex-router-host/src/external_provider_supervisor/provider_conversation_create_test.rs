@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
-    ExternalProviderLaunchBinding, ExternalProviderStartup, ProviderSessionAccountPinStore,
+    ExternalProviderStartup, ProviderSessionAccountPinStore,
     external_provider_supervisor::AdmissionTestPause,
     provider_startup_composition::{compose_provider_startup, resolve_account_cli_paths},
 };
 use collaboration_contracts::ProviderConversationBackend;
-use collaboration_protocol::{ConversationOperationSettlement, SessionRef};
+use collaboration_protocol::ConversationOperationSettlement;
 use collaboration_protocol::{
     ConversationOperationWaitOutput, ConversationOperationWaitRequest, OperationId,
     ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess,
@@ -48,25 +48,7 @@ async fn check_managed_catalog(scenario: Scenario) {
         service,
         String::from(identity.clone()).parse().unwrap(),
     );
-    let mut args = vec![
-        node_test_fixture::fixture_program("permission-mode-agent.ts")
-            .display()
-            .to_string(),
-        root.join("receipt.json").display().to_string(),
-        "claude".into(),
-        "grants-directories".into(),
-    ];
-    if scenario == Scenario::Partial {
-        args.extend(["offer-fast".to_owned(), "refuse-fast-once".to_owned()]);
-    }
-    let mut binding =
-        ExternalProviderLaunchBinding::claude(node_test_fixture::node_executable().unwrap(), args)
-            .unwrap();
-    codex_router_test_support::global_claude_fixture::declare_signed_in_claude_fixture(
-        &root,
-        &mut binding.launch.environment,
-    )
-    .unwrap();
+    let binding = crate::external_provider_supervisor::claude_sdk_test::sdk_package(&root);
     let mut providers = vec![ExternalProviderStartup::Launch(binding)];
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
@@ -107,31 +89,97 @@ async fn check_managed_catalog(scenario: Scenario) {
     )
     .await
     .unwrap();
-    let startup = compose_provider_startup(
-        providers,
-        Some(accounts),
-        Some(owner),
-        log,
-        Some(store),
-        &identity,
-        &identity,
-        &[],
-        None,
-        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
-        clock,
-    )
-    .await
-    .unwrap();
-    let endpoint = startup.endpoints[0].endpoint.clone();
-    let host = startup
-        .supervisor
-        .as_ref()
-        .expect("managed Switchboard supervisor");
+    let (host, endpoint) = if scenario == Scenario::Partial {
+        // Native SDK opens apply initial settings atomically. Exercise placement of
+        // a partial create with a scripted peer that can refuse the second setter.
+        use crate::claude_managed_workers::{ClaudeWorkerTemplate, managed_claude_endpoint};
+        let mut identity_record = crate::external_provider_supervisor::tests::binding();
+        identity_record.endpoint.service_id = identity.clone();
+        identity_record.endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+        identity_record.runtime.provider = collaboration_protocol::ProviderKind::ClaudeCode;
+        let endpoint = identity_record.endpoint.clone();
+        let mut launch =
+            crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
+                "permission-mode-agent.ts",
+                vec![
+                    root.join("receipt.json").display().to_string(),
+                    "claude".into(),
+                    "grants-directories".into(),
+                    "offer-fast".into(),
+                    "refuse-fast-once".into(),
+                ],
+            );
+        let hub = Arc::new(
+            switchboard_session_events::ProviderSessionEventHub::new(
+                clock.clone(),
+                crate::provider_test_support::registration_scope(store.clone()),
+            )
+            .with_session_log(log),
+        );
+        let ExternalProviderStartup::Launch(sdk) = providers.pop().unwrap() else {
+            panic!("missing worker launch")
+        };
+        let template = ClaudeWorkerTemplate {
+            launch: sdk.launch,
+            servers: vec![],
+            hub: hub.clone(),
+            clock: clock.clone(),
+            endpoint_id: "claude-local".into(),
+        };
+        let spec = crate::claude_account_startup::start_claude_under_account(
+            &accounts,
+            Some(&owner),
+            &mut launch,
+        )
+        .await
+        .unwrap();
+        let runtime = crate::ExternalProviderRuntime::initialize(
+            launch,
+            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+            clock.clone(),
+        )
+        .await
+        .unwrap();
+        accounts.confirm_claude_startup_door_ready(&spec).unwrap();
+        let mut binding = runtime.into_binding(identity_record);
+        binding.claude = Some(managed_claude_endpoint(&accounts, owner, &spec, template).1);
+        let host = crate::ExternalProviderSupervisor::new_with_hub(
+            vec![binding],
+            store.clone(),
+            Some(hub),
+            None,
+            clock,
+        )
+        .unwrap();
+        (Arc::new(host), endpoint)
+    } else {
+        let startup = compose_provider_startup(
+            providers,
+            Some(accounts),
+            Some(owner),
+            log,
+            Some(store.clone()),
+            &identity,
+            &identity,
+            &[],
+            None,
+            Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
+            clock,
+        )
+        .await
+        .unwrap();
+        let endpoint = startup.endpoints[0].endpoint.clone();
+        let host = startup.supervisor.expect("managed Switchboard supervisor");
+        assert_eq!(
+            host.binding(&endpoint).unwrap().transport,
+            collaboration_protocol::ProviderTransport::LocalProtocol
+        );
+        (host, endpoint)
+    };
     assert!(
         host.pool_for_test(&endpoint)
             .is_some_and(|entry| entry.claude().is_some()),
-        "managed Switchboard startup: {:?}",
-        startup.endpoints[0].availability
+        "managed Switchboard startup failed"
     );
     let operation_id = OperationId::generate();
     let mut requester = crate::external_provider_supervisor::tests::requester();
@@ -174,10 +222,9 @@ async fn check_managed_catalog(scenario: Scenario) {
     });
     if scenario == Scenario::Retired {
         tokio::select! {result=paused=>result.unwrap(),early=&mut waiting=>panic!("settled before lookup: {early:?}")}
-        let target = SessionRef {
-            endpoint,
-            session_id: "fixture-session-1".to_owned().try_into().unwrap(),
-        };
+        let sessions = store.lock().await.list_sessions(&endpoint).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        let target = sessions[0].target.clone();
         let live = host
             .controller
             .test_state()

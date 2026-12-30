@@ -62,7 +62,7 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
         kind: ProviderSettingKind::Mode,
     };
     let id = InputId::generate();
-    owner.expect_confirmed_mode(setting, "plan".into());
+    owner.expect_confirmed_setting(setting, "plan".into());
     let result = owner
         .settle(
             operation,
@@ -573,3 +573,74 @@ fn assert_unattributed_running(snapshot: &SessionSnapshot) {
 mod session_owner_scripted_credit;
 #[path = "session_owner_scripted_uncaptured_reply_test.rs"]
 mod session_owner_scripted_uncaptured_reply;
+
+#[tokio::test]
+async fn only_confirmed_explicit_selections_survive_reopening_the_store() {
+    for (kind, value) in [
+        (ProviderSettingKind::Model, "sonnet"),
+        (ProviderSettingKind::Effort, "high"),
+    ] {
+        for confirmed in [true, false] {
+            let setup = ScriptedSession::load_saved(ScriptControls {
+                setting: if confirmed {
+                    ScriptedSetting::ConfirmedReply(value)
+                } else {
+                    ScriptedSetting::UnknownReply
+                },
+                ..Default::default()
+            })
+            .await;
+            let owner = setup.owner();
+            let operation = Uuid::now_v7();
+            let setting = OwnerSetting {
+                change: RunAttempt {
+                    generation: live_generation(&owner),
+                    attempt: SettingApplication(operation),
+                },
+                kind,
+            };
+            owner.expect_confirmed_setting(setting, value.into());
+            let result = owner
+                .settle(
+                    operation,
+                    SessionOwnerCommand::Set {
+                        input: InputId::generate(),
+                        setting,
+                        value: SettingValueId(value.into()),
+                        expected_model: None,
+                    },
+                )
+                .await
+                .expect("settle explicit selection");
+            assert_eq!(
+                result.reply,
+                SessionOwnerReply::SettingFinished {
+                    setting,
+                    remote: if confirmed {
+                        RemoteEffect::Applied
+                    } else {
+                        RemoteEffect::Unknown
+                    },
+                    saved: confirmed,
+                }
+            );
+            let saved = ProviderOperationStore::open(&setup.fixture.path)
+                .await
+                .expect("reopen provider store")
+                .session_record(&setup.target)
+                .await
+                .expect("read session")
+                .expect("session row")
+                .resume;
+            assert_eq!(
+                saved.requested_model.as_deref(),
+                (confirmed && kind == ProviderSettingKind::Model).then_some(value)
+            );
+            assert_eq!(
+                saved.requested_effort.as_deref(),
+                (confirmed && kind == ProviderSettingKind::Effort).then_some(value)
+            );
+            setup.door.shutdown().await;
+        }
+    }
+}

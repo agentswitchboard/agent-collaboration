@@ -1,4 +1,4 @@
-//! Exercise a ticketed command over the Host, a managed ACP peer and enrolled Tokio Central.
+//! Exercise a ticketed command over the Host, a managed SDK or scripted ACP peer and enrolled Tokio Central.
 use super::{
     authenticated_create_intake_fixture::claude_binding, tests::fixture_session_key_custody,
 };
@@ -102,10 +102,13 @@ async fn run_driver(scenario: DriverScenario) {
     let (mut central, enrolled, mac) = daily_driver_fixture::enroll(&clock).await;
     let host_root = collaboration_central_tokio::test_support::socket_root().expect("host root");
     let capture_path = host_root.path().join("a.jsonl");
-    let binding = claude_binding(
+    let mut binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",
         "019c0000-0000-7000-8000-00000000a002",
     );
+    if scenario.uses_managed_account() {
+        binding.transport = collaboration_protocol::ProviderTransport::LocalProtocol;
+    }
     let store = Arc::new(Mutex::new(
         ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
             .await
@@ -243,14 +246,15 @@ async fn run_driver(scenario: DriverScenario) {
         credentials.clone(),
         Arc::new(NoPeer),
     ));
-    let session_id: workspace_ids::SessionId = "main-session".parse().unwrap();
+    let parent_id = String::from(parent_session.session_id.clone());
+    let session_id: workspace_ids::SessionId = parent_id.parse().unwrap();
     let parent = directory.locate(&session_id).await.expect("live entry");
     let key = parent.log_key;
     writer
         .ensure_session(&switchboard_session_log::SessionLogSessionInput {
             session_key: key.clone(),
             agent_kind: None,
-            agent_session_id: Some("main-session".into()),
+            agent_session_id: Some(parent_id),
         })
         .await
         .unwrap();

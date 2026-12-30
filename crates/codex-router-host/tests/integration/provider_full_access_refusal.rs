@@ -3,11 +3,6 @@
 //! bypassPermissions is refused through the real client → API → supervisor
 //! path, naming the approval it needs, and nothing reaches the agent.
 
-#![expect(
-    clippy::expect_used,
-    reason = "A Host or fixture that cannot start or answer must fail its test."
-)]
-
 use crate::provider_conversation_submission::submit_provider_create;
 use crate::provider_send_behaviour::{ComposedHost, recorded};
 use codex_router_host::ExternalProviderLaunchBinding;
@@ -21,17 +16,7 @@ use std::path::Path;
 const REFUSAL: &str = "the Mac owner's approval";
 
 fn claude_recording(receipt: &Path) -> ExternalProviderLaunchBinding {
-    ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().expect("Node"),
-        vec![
-            node_test_fixture::fixture_program("provider-steering-agent.ts")
-                .to_string_lossy()
-                .into_owned(),
-            "send-race".to_owned(),
-            receipt.display().to_string(),
-        ],
-    )
-    .expect("Claude binding")
+    crate::provider_fixture_launch::recording_sdk(receipt)
 }
 
 /// Oracle: D1 R19 and V34, "start ... with each full-access mode: refused ...;
@@ -74,7 +59,7 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
         },
     )
     .await;
-    let session_news = recorded(&receipt, "session/new");
+    let session_news = recorded(&receipt, "query");
     host.runtime.shutdown().await.expect("Host shutdown");
 
     // Assert
@@ -107,18 +92,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
 
-    let mut binding = ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().expect("Node"),
-        vec![
-            node_test_fixture::fixture_program("permission-mode-agent.ts")
-                .to_string_lossy()
-                .into_owned(),
-            receipt.display().to_string(),
-            "claude-with-bypass".to_owned(),
-            "no-directories".to_owned(),
-        ],
-    )
-    .expect("Claude binding");
+    let mut binding = claude_recording(&receipt);
     codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
         root.path(),
         &mut binding.launch.environment,
@@ -336,11 +310,11 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
     // Verify ZERO bypassPermissions requests reached the agent before Owner asked.
     let observed_before_owner: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&receipt).expect("receipt")).expect("json");
-    let bypass_before = observed_before_owner["modeRequests"]
+    let bypass_before = observed_before_owner
         .as_array()
         .expect("modeRequests")
         .iter()
-        .filter(|entry| entry["value"] == "bypassPermissions")
+        .filter(|entry| entry["params"]["mode"] == "bypassPermissions")
         .count();
     assert_eq!(
         bypass_before, 0,
@@ -467,11 +441,11 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
 
     let observed_still_before_owner: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&receipt).expect("receipt")).expect("json");
-    let bypass_still_before = observed_still_before_owner["modeRequests"]
+    let bypass_still_before = observed_still_before_owner
         .as_array()
         .expect("modeRequests")
         .iter()
-        .filter(|entry| entry["value"] == "bypassPermissions")
+        .filter(|entry| entry["params"]["mode"] == "bypassPermissions")
         .count();
     assert_eq!(
         bypass_still_before, 0,
@@ -497,11 +471,11 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
 
     let observed_after_owner: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&receipt).expect("receipt")).expect("json");
-    let bypass_after = observed_after_owner["modeRequests"]
+    let bypass_after = observed_after_owner
         .as_array()
         .expect("modeRequests")
         .iter()
-        .filter(|entry| entry["value"] == "bypassPermissions")
+        .filter(|entry| entry["params"]["mode"] == "bypassPermissions")
         .count();
     assert_eq!(
         bypass_after, 1,

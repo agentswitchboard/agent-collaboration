@@ -73,6 +73,7 @@ const otherCrates = new Set([
   "central-tool-port",
   "claude-account-adapter",
   "claude-code-peer-messaging",
+  "claude-sdk-harness",
   "codex-account-adapter",
   "codex-acp-adapter",
   "codex-native-integration",
@@ -222,7 +223,7 @@ export function routerRoute(path: string, versionBumpOnly = false): Route<Featur
       return { kind: "product", features: every, parity };
     return { kind: "product", features, parity };
   }
-  if (/^(?:providers\/claude-acp|protocol-schemas\/acp-protocol)\//u.test(path))
+  if (/^(?:providers\/claude-(?:acp|sdk)|protocol-schemas\/acp-protocol)\//u.test(path))
     return { kind: "product", features: ["tools", "sessions", "approvals"], parity: false };
   if (
     /^scripts\/(?:verification|tests|one-off|proof-tools|tooling)\//u.test(path) ||

@@ -25,6 +25,9 @@ pub struct ProviderConfigurationEntry {
     pub enabled: bool,
     pub executable: Option<PathBuf>,
     pub arguments: Vec<String>,
+    /// The installed Claude Agent SDK directory or module to load in Node.
+    #[serde(default, rename = "sdkPath", skip_serializing_if = "Option::is_none")]
+    pub sdk_path: Option<PathBuf>,
     /// Keep this provider's prompt cache warm while a session is idle (D1 R16).
     /// Absent means the default. Any entry may carry it; Central's policy
     /// decides what applies to a managed session.
@@ -164,6 +167,14 @@ impl ProviderConfigurationEntries {
             ("antigravity", self.providers.antigravity.as_ref()),
         ];
         for (name, entry) in entries {
+            if let Some(path) = entry.and_then(|entry| entry.sdk_path.as_ref()) {
+                if name != "claude" {
+                    return Err(format!("{name} does not support sdkPath"));
+                }
+                if path.as_os_str().is_empty() {
+                    return Err("claude sdkPath cannot be empty".to_owned());
+                }
+            }
             if let Some(setting) = entry.and_then(|entry| entry.cache_warm.as_ref()) {
                 if setting.every_minutes == 0 {
                     return Err(format!(
@@ -191,12 +202,14 @@ impl Default for ProviderConfigurationEntries {
                     enabled: true,
                     executable: None,
                     arguments: Vec::new(),
+                    sdk_path: None,
                     cache_warm: None,
                 },
                 cursor: ProviderConfigurationEntry {
                     enabled: true,
                     executable: None,
                     arguments: vec!["acp".to_owned()],
+                    sdk_path: None,
                     cache_warm: None,
                 },
                 antigravity: None,

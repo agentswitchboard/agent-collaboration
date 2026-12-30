@@ -306,7 +306,7 @@ fn compose_claude(
         NativeClaudeCli::new(
             claude_cli,
             clock.clone(),
-            Duration::from_secs(10),
+            Duration::from_secs(20),
             claude_launch_ambient(),
         ),
         custody.backend.clone(),

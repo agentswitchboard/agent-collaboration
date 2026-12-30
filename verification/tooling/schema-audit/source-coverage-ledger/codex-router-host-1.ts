@@ -84,7 +84,7 @@ export const section: LedgerSection = {
     {
       file: "crates/codex-router-host/src/claude_provider_launch_environment.rs",
       disposition: { kind: "none" },
-      note: "ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN launch environment for Claude ACP; inline cfg(test) mod tests",
+      note: "ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN launch environment for the Claude SDK bridge; inline cfg(test) mod tests",
     },
     {
       file: "crates/codex-router-host/src/codex_conversation_recording_composition.rs",

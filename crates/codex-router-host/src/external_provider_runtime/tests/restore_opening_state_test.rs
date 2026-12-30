@@ -45,6 +45,8 @@ fn restore_request(
             mcp_session_auth: None,
         },
         requested_mode: None,
+        requested_model: None,
+        requested_effort: None,
     }
 }
 
@@ -117,6 +119,8 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
             mcp_session_auth: None,
         },
         requested_mode: None,
+        requested_model: None,
+        requested_effort: None,
     };
     let (wrong, _no_wrong_answer) = oneshot::channel();
     let mismatch = binding

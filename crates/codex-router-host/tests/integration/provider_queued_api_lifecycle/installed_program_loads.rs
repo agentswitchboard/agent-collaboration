@@ -21,9 +21,8 @@ use std::path::Path;
 const WORD: &str = "marzipan-4711";
 
 fn claude(home: &Path, model: &str) -> ExternalProviderLaunchBinding {
-    let mut binding =
-        ExternalProviderLaunchBinding::claude(installed("claude-agent-acp"), Vec::new())
-            .expect("Claude binding");
+    let mut binding = ExternalProviderLaunchBinding::claude(installed("node"), Vec::new())
+        .expect("Claude binding");
     binding.launch.env_policy = acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist;
     binding.launch.environment = surroundings(home);
     for (name, value) in [

@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 #[test]
-fn every_built_in_agent_has_a_distinct_endpoint_ordinal_and_flag_pair() {
+fn every_built_in_agent_has_a_distinct_endpoint_ordinal_and_launch_flags() {
     let profiles = ProviderKind::ALL.map(built_in_provider_profile);
 
     let endpoints = ProviderKind::ALL
@@ -15,12 +15,16 @@ fn every_built_in_agent_has_a_distinct_endpoint_ordinal_and_flag_pair() {
         .collect::<BTreeSet<_>>();
     let flags = profiles
         .iter()
-        .flat_map(|profile| [profile.command_flags.0, profile.command_flags.1])
+        .flat_map(|profile| std::iter::once(profile.command_flags.0).chain(profile.command_flags.1))
         .collect::<BTreeSet<_>>();
 
     assert_eq!(endpoints.len(), profiles.len());
     assert_eq!(ordinals.len(), profiles.len());
-    assert_eq!(flags.len(), profiles.len() * 2);
+    assert_eq!(flags.len(), 5);
+    assert_eq!(
+        built_in_provider_profile(ProviderKind::ClaudeCode).command_flags,
+        ("--claude-sdk-path", None)
+    );
 }
 
 #[test]

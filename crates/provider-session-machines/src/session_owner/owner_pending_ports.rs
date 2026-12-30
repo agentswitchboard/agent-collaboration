@@ -112,6 +112,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub route_ready: bool,
     pub latest_setting: BTreeMap<ProviderSettingKind, OwnerSetting>,
     pub queued_settings: VecDeque<QueuedSetting>,
+    // The companion fast correction follows the model's ordered save.
+    pub model_fast_readback: Option<(OwnerSetting, super::FastReadback)>,
     pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
@@ -158,6 +160,7 @@ impl PendingPorts {
             route_ready: false,
             latest_setting: BTreeMap::new(),
             queued_settings: VecDeque::new(),
+            model_fast_readback: None,
             model_fast_after: None,
             restore_setting_fences: BTreeMap::new(),
             fast_reapply: None,

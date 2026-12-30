@@ -29,9 +29,9 @@ Both forked crates retain the MIT license, as declared in
 
 Copyright (c) 2025 Colin McDonnell
 
-The Claude metadata build bundles zod@4.6.7 from
-`providers/claude-acp/package.json`. Lines 1–24 of
-`crates/acp-provider-adapters/src/claude_metadata.mjs` preserve the MIT notice.
+The Claude SDK bridge build bundles zod@4.6.7 from
+`providers/claude-sdk/package.json`. Lines 1–24 of
+`crates/claude-sdk-harness/src/claude_sdk_bridge.mjs` preserve the MIT notice.
 
 ## Agent Client Protocol (ACP) Schema (Apache-2.0)
 

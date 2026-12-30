@@ -7,11 +7,23 @@ use switchboard_harness_controller::external_provider_supervisor::{
     self as core, HarnessConnection,
 };
 use tokio_util::sync::CancellationToken;
+#[derive(Clone)]
+pub(crate) struct HostApprovalAttachment {
+    pub acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+    pub claude_sdk: Option<claude_sdk_harness::ClaudeSdkApprovalAttachment>,
+}
+impl From<acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment>
+    for HostApprovalAttachment
+{
+    fn from(acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment) -> Self {
+        Self {
+            acp,
+            claude_sdk: None,
+        }
+    }
+}
 pub(crate) trait HostConnection: HarnessConnection {
-    fn attach_approval_custody(
-        &self,
-        attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
-    );
+    fn attach_approval_custody(&self, attachment: HostApprovalAttachment);
 }
 pub(super) type ApprovalInstaller = Arc<
     OnceLock<

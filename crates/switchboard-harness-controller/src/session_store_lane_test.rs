@@ -479,3 +479,55 @@ async fn setup_read_distinguishes_an_absent_record_from_a_close_and_reopen() {
     stop.cancel();
     run.await.unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn saved_model_and_effort_follow_ordered_settings_and_the_next_restore() {
+    let fixture = StoreFixture::new(Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
+    let target = fixture.record_session("selection").await;
+    let current = owner();
+    let (lane, runner) = SessionStoreLane::new(
+        current,
+        target,
+        Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+        fixture.clock.clone(),
+    );
+    let stop = CancellationToken::new();
+    let run = tokio::spawn(runner.run(stop.clone()));
+    for (model, effort, expected_model, expected_effort) in [
+        (Some("sonnet"), Some("low"), "sonnet", Some("low")),
+        (None, Some("high"), "sonnet", Some("high")),
+        (Some("sonnet"), None, "sonnet", Some("high")),
+        (Some("haiku"), None, "haiku", None),
+    ] {
+        let write = lane
+            .offer(
+                current,
+                SessionStoreWrite::SaveSelection {
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                },
+            )
+            .expect("enqueue selection");
+        let read = lane.read_setup(current).expect("read behind write");
+        assert!(matches!(
+            write.settlement().await,
+            Ok(SessionStoreSettlement::SelectionSaved)
+        ));
+        let SessionStoreSettlement::Setup(Some(setup)) = read.wait().await.expect("read setup")
+        else {
+            panic!("restore must see the saved session")
+        };
+        assert_eq!(
+            setup.resume.requested_model.as_deref(),
+            Some(expected_model)
+        );
+        assert_eq!(setup.resume.requested_effort.as_deref(), expected_effort);
+    }
+    stop.cancel();
+    run.await.expect("lane drained");
+}

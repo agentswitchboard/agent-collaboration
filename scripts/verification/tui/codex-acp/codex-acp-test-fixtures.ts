@@ -192,7 +192,7 @@ export function claudeRouteHostFixture(auditPrefix: string): ClaudeRouteHostFixt
 			port: 61613,
 			hostPid: 5446,
 			routerRoot: join(root, 'router'),
-			claudeProvider: { executable: '/bin/claude-agent-acp', arguments: [] },
+			claudeProvider: { executable: '/bin/node', arguments: ['/sdk/sdk.mjs'] },
 			cursorProvider: null,
 			peerRegistryDirectory: null,
 		}),

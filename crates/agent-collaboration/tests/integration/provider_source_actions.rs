@@ -1,5 +1,5 @@
 //! The public fixed-program source entry must load from actual Stored metadata.
-//! An owned Host/storage/API are real; only its external ACP executable is supplied.
+//! The Host, storage and API are real. Fixtures supply the ACP peers and Claude SDK.
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
     ExternalProviderStartup,
@@ -10,13 +10,82 @@ use collaboration_protocol::{
     SessionRef,
 };
 use serde_json::{Value, json};
-use std::{os::unix::fs::PermissionsExt as _, time::Duration};
+use std::{os::unix::fs::PermissionsExt as _, path::Path, time::Duration};
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 use agent_session_inventory::test_support::recorded_api_listener;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn source_sdk_binding(root: &Path, log: &Path) -> TestResult<ExternalProviderLaunchBinding> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../providers/claude-sdk/fake-sdk.ts")
+        .canonicalize()?;
+    let package = root.join("claude-sdk");
+    std::fs::create_dir(&package)?;
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341"}"#,
+    )?;
+    // Record only the SDK calls and fields under test. Session options also carry credentials.
+    let module = format!(
+        r#"
+        import assert from "node:assert/strict";
+        import {{ appendFileSync }} from "node:fs";
+        import * as sdk from {fixture};
+        export * from {fixture};
+        function record(call) {{
+            appendFileSync({log}, JSON.stringify(call) + "\n", {{mode: 0o600}});
+        }}
+        async function* observe(prompt) {{
+            for await (const message of prompt) {{
+                record({{method: "prompt"}});
+                yield message;
+            }}
+        }}
+        export function query(input) {{
+            assert.equal(process.env.CLAUDE_CODE_EXECUTABLE, {native});
+            assert.equal(input.options.pathToClaudeCodeExecutable, {native});
+            const {{cwd, resume, sessionId}} = input.options;
+            record({{method: "query", cwd, resume, sessionId}});
+            return sdk.query({{...input, prompt: observe(input.prompt)}});
+        }}
+        export function getSessionMessages(id, options) {{
+            record({{method: "getSessionMessages", id, dir: options.dir}});
+            return sdk.getSessionMessages(id, options);
+        }}
+        "#,
+        fixture = json!(fixture),
+        log = json!(log),
+        native = json!(root.join("global-claude-fixture/claude")),
+    );
+    let path = package.join("sdk.mjs");
+    std::fs::write(&path, module)?;
+    let mut binding =
+        ExternalProviderLaunchBinding::claude(node_test_fixture::node_executable()?, Vec::new())?;
+    binding.launch.environment.push((
+        "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+        path.display().to_string(),
+    ));
+    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+        root,
+        &mut binding.launch.environment,
+    )?;
+    // The Host must replace a stale binding with the executable from the launch PATH.
+    binding
+        .launch
+        .environment
+        .push(("CLAUDE_CODE_EXECUTABLE".into(), String::new()));
+    Ok(binding)
+}
+
+fn provider_calls(log: &Path) -> TestResult<Vec<Value>> {
+    Ok(std::fs::read_to_string(log)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?)
+}
 
 #[tokio::test]
 async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_approver() {
@@ -33,10 +102,9 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             .tempdir_in("/tmp")?;
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
         let root_path = std::fs::canonicalize(root.path())?;
-        let provider = root_path.join("cursor-fixture.ts");
+        let claude = provider_kind == collaboration_protocol::ProviderKind::ClaudeCode;
+        let mut expected_sdk_calls = Vec::new();
         let provider_log = root_path.join("provider-input.jsonl");
-        node_test_fixture::write_node_fixture(&provider, "source-policy-agent.ts", &json!(null))?;
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))?;
         let saved_directory = root_path.join("saved-restricted-project");
         let invoking_directory = root_path.join("different-new-default-project");
         std::fs::create_dir(&saved_directory)?;
@@ -56,6 +124,9 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             vec![ExternalProviderStartup::Launch(match provider_kind {
                 collaboration_protocol::ProviderKind::Cursor
                 | collaboration_protocol::ProviderKind::Antigravity => {
+                    let provider = root_path.join("cursor-fixture.ts");
+                    node_test_fixture::write_node_fixture(&provider, "source-policy-agent.ts", &json!(null))?;
+                    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))?;
                     let mut binding=ExternalProviderLaunchBinding::built_in(
                         provider_kind,
                         provider,
@@ -65,15 +136,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                     binding
                 }
                 collaboration_protocol::ProviderKind::ClaudeCode => {
-                    let mut binding = ExternalProviderLaunchBinding::claude(
-                        provider,
-                        vec![provider_log.display().to_string()],
-                    )?;
-                    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                            &root_path,
-                            &mut binding.launch.environment,
-                        )?;
-                    binding
+                    source_sdk_binding(&root_path, &provider_log)?
                 }
             })],
         ))
@@ -86,7 +149,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             .endpoints
             .into_iter()
             .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == endpoint_id)
-            .ok_or("Cursor fixture endpoint missing")?;
+            .ok_or("fixture endpoint missing")?;
         let target = SessionRef {
             endpoint: endpoint.endpoint.clone(),
             session_id: "saved-session".to_owned().try_into()?,
@@ -137,7 +200,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 }),
                 _ => None,
             })
-            .ok_or("Cursor external provider binding missing")?;
+            .ok_or("external provider binding missing")?;
         let observed_directory = root_path.join("source-api-observer");
         std::fs::create_dir(&observed_directory)?;
         std::fs::set_permissions(&observed_directory, std::fs::Permissions::from_mode(0o700))?;
@@ -418,18 +481,20 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 1,
                 "readback never resubmits"
             );
-            let requests = std::fs::read_to_string(&provider_log)?
-                .lines()
-                .map(serde_json::from_str::<Value>)
-                .collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(
-                requests.len(),
-                index + 1,
-                "one caller action must dispatch once"
-            );
-            let last = requests.last().ok_or("provider request missing")?;
-            assert_eq!(last["method"], format!("session/{action}"));
-            assert_eq!(last["params"]["cwd"], json!(saved_directory));
+            let requests = provider_calls(&provider_log)?;
+            if claude {
+                // Both restores resume the SDK query. Only Load also reads the transcript.
+                expected_sdk_calls.push(json!({"method":"query","resume":target.session_id,"cwd":saved_directory}));
+                if action == "load" {
+                    expected_sdk_calls.push(json!({"method":"getSessionMessages","id":target.session_id,"dir":saved_directory}));
+                }
+                assert_eq!(requests, expected_sdk_calls, "one SDK restore with exact history semantics");
+            } else {
+                assert_eq!(requests.len(), index + 1, "one caller action must dispatch once");
+                let last = requests.last().ok_or("provider request missing")?;
+                assert_eq!(last["method"], format!("session/{action}"));
+                assert_eq!(last["params"]["cwd"], json!(saved_directory));
+            }
             if action == "load" {
                 let mut busy = request.clone();
                 busy["operation"]["operationId"] = json!(OperationId::generate());
@@ -443,8 +508,8 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 );
                 assert_eq!(reply["reply"]["result"]["failure"]["effect"], "none");
                 assert_eq!(
-                    std::fs::read_to_string(&provider_log)?.lines().count(),
-                    1,
+                    provider_calls(&provider_log)?,
+                    requests,
                     "an already loaded target must not dispatch another restore or fall back"
                 );
             }
@@ -470,7 +535,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         let created: SessionRef = serde_json::from_value(receipt["result"]["target"].clone())?;
         assert_eq!(
             String::from(created.session_id.clone()),
-            "created-by-source"
+            if claude { create_id.as_str() } else { "created-by-source" }
         );
         assert_eq!(created.endpoint, endpoint.endpoint);
         let record = store
@@ -497,17 +562,15 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         assert_eq!(calls[0]["workingDirectory"], json!(new_directory));
         let creator: ProviderIdentity = serde_json::from_value(calls[0]["createdBy"].clone())?;
         assert_eq!(creator, human);
-        let requests = std::fs::read_to_string(&provider_log)?
-            .lines()
-            .map(serde_json::from_str::<Value>)
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(
-            requests.len(),
-            3,
-            "Load, Resume and New only; no prompt or fallback"
-        );
-        assert_eq!(requests[2]["method"], "session/new");
-        assert_eq!(requests[2]["params"]["cwd"], json!(new_directory));
+        let requests = provider_calls(&provider_log)?;
+        if claude {
+            expected_sdk_calls.push(json!({"method":"query","sessionId":created.session_id,"cwd":new_directory}));
+            assert_eq!(requests, expected_sdk_calls, "only Load, Resume and New, without prompt or fallback");
+        } else {
+            assert_eq!(requests.len(), 3, "Load, Resume and New only; no prompt or fallback");
+            assert_eq!(requests[2]["method"], "session/new");
+            assert_eq!(requests[2]["params"]["cwd"], json!(new_directory));
+        }
         let explicit_target = SessionRef {
             endpoint: endpoint.endpoint.clone(),
             session_id: "explicit-human-cli-load".to_owned().try_into()?,

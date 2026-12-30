@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
+use claude_sdk_harness::{ClaudeSdkApprovalAttachment, ClaudeSdkApprovalHarness};
 use codex_acp_adapter::{CodexApprovalAttachment, CodexApprovalHarness};
 use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
@@ -28,6 +29,7 @@ use tokio_util::task::TaskTracker;
 pub struct ComposedApprovalCore {
     pub codex_attachment: CodexApprovalAttachment,
     pub link_bridge: ApprovalLinkBridge,
+    pub claude_sdk_attachment: ClaudeSdkApprovalAttachment,
     pub acp_attachment: AcpApprovalCustodyAttachment,
     pub session_binding_port:
         Arc<dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync>,
@@ -36,13 +38,16 @@ pub struct ComposedApprovalCore {
 
 #[derive(Clone)]
 struct ApprovalHarnesses {
+    claude_sdk: Arc<ClaudeSdkApprovalHarness>,
     acp: Arc<AcpApprovalHarness>,
     codex: Arc<CodexApprovalHarness>,
 }
 
 impl ApprovalHarnesses {
     fn owner(&self, wait: &WaitingRequestId) -> &dyn ApprovalHarnessPort {
-        if self.codex.owns_wait(wait) {
+        if self.claude_sdk.owns_wait(wait) {
+            self.claude_sdk.as_ref()
+        } else if self.codex.owns_wait(wait) {
             self.codex.as_ref()
         } else {
             self.acp.as_ref()
@@ -220,6 +225,7 @@ pub fn compose_approval_core(
     let harness_values = Arc::new(harness_values);
     let owner_values = Arc::new(owner_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
+    let claude_sdk = Arc::new(ClaudeSdkApprovalHarness::new(approval_value_builders().0));
     let codex = Arc::new(CodexApprovalHarness::new(harness_values.clone()));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
@@ -231,6 +237,7 @@ pub fn compose_approval_core(
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
         ApprovalHarnesses {
+            claude_sdk: claude_sdk.clone(),
             acp: harness.clone(),
             codex: codex.clone(),
         },
@@ -267,10 +274,16 @@ pub fn compose_approval_core(
             closing.retire_session_run(session, thread, &run);
         },
     );
+    let claude_sdk_attachment = ClaudeSdkApprovalAttachment {
+        harness: claude_sdk,
+        custody: custody_port.clone(),
+        router_tools: Default::default(),
+    };
     let acp_attachment =
         AcpApprovalCustodyAttachment::new(custody_port, harness, harness_values, clock);
 
     ComposedApprovalCore {
+        claude_sdk_attachment,
         codex_attachment,
         link_bridge,
         acp_attachment,
