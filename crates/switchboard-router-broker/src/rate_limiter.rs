@@ -15,7 +15,8 @@ impl Limits {
         connections: 8,
         burst: 8,
         refill_interval: Duration::from_millis(500),
-        deadline: Duration::from_secs(2),
+        // Long enough for a refresh and a mint, and below the gateway's own 20 s wait.
+        deadline: Duration::from_secs(15),
     };
 
     pub(crate) const MINT_PER_TARGET: Self = Self {

@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUIDv7 } from "node:crypto";
-import { command, OwnedProcess } from "./owned-process.ts";
+import { command, OwnedProcess, parseLinuxProcStatStartTime } from "./owned-process.ts";
 import { Receipt } from "../receipt.ts";
 import {
   registerCommandRoot,
@@ -239,12 +239,21 @@ test("a long-run ledger above128MiB keeps every row and its original zero-enroll
   }
 });
 
+test("Linux proc stat reads field 22 after a command with spaces and parentheses", (): void => {
+  const prefix = "42 (worker (io) 7) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21";
+  assert.equal(parseLinuxProcStatStartTime(`${prefix}  9007199254740993 23\n`), "9007199254740993");
+  assert.throws(() => parseLinuxProcStatStartTime("42 (unfinished"), /comm/u);
+  assert.throws(() => parseLinuxProcStatStartTime(prefix), /starttime/u);
+  assert.throws(() => parseLinuxProcStatStartTime(`${prefix} 22x 23`), /starttime/u);
+});
+
 test("owned daemon records real start, PID and terminal signal in its registered root", async (): Promise<void> => {
   const root = await mkdtemp(join(tmpdir(), "2026-11-command-ledger-"));
   const canonical = await import("node:fs/promises").then((fs) => fs.realpath(root));
   const release = await registerCommandRoot(canonical);
+  let child: OwnedProcess | undefined;
   try {
-    const child = new OwnedProcess({
+    child = new OwnedProcess({
       executable: process.execPath,
       arguments: ["-e", "setInterval(()=>{},1000)", "--", "--router-root", canonical],
       environment: process.env,
@@ -261,6 +270,10 @@ test("owned daemon records real start, PID and terminal signal in its registered
     assert.equal(end.pid, child.pid);
     assert.equal(end.signal, "SIGTERM");
   } finally {
+    if (child !== undefined && child.child.exitCode === null && child.child.signalCode === null) {
+      child.child.kill("SIGKILL");
+      await child.done.catch((): void => {});
+    }
     release();
     await rm(root, { recursive: true });
   }
