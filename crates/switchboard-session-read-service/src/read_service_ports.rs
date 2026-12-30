@@ -158,6 +158,19 @@ impl BindingChanges {
 /// The Router's own map from a session's read address to its log. Looking a session up never
 /// loads or starts it.
 pub trait ReadSessionDirectory: Send + Sync {
+    /// None refuses access. A private session requires the owner's lease in
+    /// addition to normal workspace authorization. A live stream retains the guard.
+    fn side_access<'a>(
+        &'a self,
+        _entry: &'a SessionDirectoryEntry,
+        _person: &'a workspace_ids::PersonId,
+        _lease: Option<&'a workspace_ids::SideLeaseId>,
+        _clock: Arc<dyn router_clock::RuntimeClock>,
+        _follow: bool,
+    ) -> DirectoryLookup<'a, (bool, Box<dyn Send + Sync>)> {
+        Box::pin(async { Some((false, Box::new(()) as Box<dyn Send + Sync>)) })
+    }
+
     fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry>;
     fn history<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
         Box::pin(async move {
@@ -188,6 +201,16 @@ pub trait ReadSessionDirectory: Send + Sync {
 
     fn binding_changes(&self) -> DirectoryLookup<'_, BindingChanges> {
         Box::pin(async { None })
+    }
+
+    fn search_address<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+        _person: &'call workspace_ids::PersonId,
+        _lease: Option<&'call workspace_ids::SideLeaseId>,
+        _clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        self.address_of(log_key)
     }
 
     /// The provider session id and current attachment generation of the session whose log is

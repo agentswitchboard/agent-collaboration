@@ -73,6 +73,7 @@ pub(crate) async fn older_page_reply(
         .page(
             principal,
             PageRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 selector: PageSelector::OlderThan {
                     pin_id: pin.pin_id.clone(),
@@ -106,6 +107,7 @@ pub(crate) async fn follow_from(
         .follow(
             principal,
             FollowRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 start,
                 max_bytes: limit(max_bytes),

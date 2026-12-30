@@ -95,6 +95,8 @@ wire_enum! {
 wire_object! {
     /// The caller's search over the sessions it may read on one machine.
     pub struct SearchRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub machine_id: MachineId,
         pub selector: SearchSelector,
         /// The most hits this page may hold.

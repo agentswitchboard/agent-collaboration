@@ -79,6 +79,52 @@ where
             .transpose()
     }
 
+    pub(crate) async fn hide_side_session(
+        &mut self,
+        id: &CentralSessionId,
+    ) -> Result<(), StoreFailure> {
+        change_one!(
+            self.tx,
+            "src/queries/hide_side_session.sql",
+            id.as_str().to_owned()
+        )
+    }
+
+    pub(crate) async fn promote_side_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        request: &fleet_identity_protocol::PromoteEphemeralSession,
+        now: EngineTime,
+    ) -> Result<bool, StoreFailure> {
+        let at = format_utc_millis(now);
+        let id = request.session_id.as_str().to_owned();
+        let machine = connection.machine_id().as_str().to_owned();
+        let enrollment = connection.enrollment_id().as_str().to_owned();
+        let agent = request.agent_session_id.as_str().to_owned();
+        let generation = request.attachment_generation.as_i64();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file!(
+            "src/queries/promote_side_session.sql",
+            at,
+            id,
+            machine,
+            enrollment,
+            agent,
+            generation
+        );
+        let result = query(include_str!("queries/promote_side_session.sql"))
+            .bind(at)
+            .bind(id)
+            .bind(machine)
+            .bind(enrollment)
+            .bind(agent)
+            .bind(generation)
+            .execute(self.tx.executor())
+            .await
+            .map_err(store_error)?;
+        Ok(Transaction::rows_affected(result) == 1)
+    }
+
     /// Seed the first attachment's metadata at sequence zero.
     pub(crate) async fn record_registration_metadata(
         &mut self,

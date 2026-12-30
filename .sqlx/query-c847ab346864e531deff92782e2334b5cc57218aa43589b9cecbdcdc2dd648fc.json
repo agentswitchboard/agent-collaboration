@@ -1,6 +1,10 @@
 {
   "db_name": "SQLite",
+<<<<<<<< HEAD:.sqlx/query-c847ab346864e531deff92782e2334b5cc57218aa43589b9cecbdcdc2dd648fc.json
   "query": "SELECT target_session_id, working_directory, requested_policy_json, desired_state, closed_at_ms,\n       created_by_json, approver_json, updated_at_ms,\n       requested_mode, requested_model, requested_effort, work_roots_json, scratch_folder, provider_resume_session_id, antigravity_account_id,\n       registration_phase, registration_attachment_json, registration_launch_json,\n       central_session_id, central_settlement_json\nFROM provider_session_records\nWHERE target_service_id = ? AND target_endpoint_id = ?\nORDER BY updated_at_ms DESC, target_session_id ASC\n",
+========
+  "query": "SELECT target_session_id, working_directory, requested_policy_json, desired_state, closed_at_ms,\n       created_by_json, approver_json, updated_at_ms,\n       requested_mode, work_roots_json, scratch_folder, antigravity_account_id,\n       registration_phase, registration_attachment_json, registration_launch_json,\n       central_session_id, central_settlement_json\nFROM provider_session_records\nWHERE target_service_id = ? AND target_endpoint_id = ?\n  AND NOT EXISTS (\n      SELECT 1 FROM ephemeral_side_sessions AS side\n      WHERE side.service_id = target_service_id AND side.endpoint_id = target_endpoint_id\n        AND side.child_session_id = target_session_id AND side.state <> 'kept'\n  )\nORDER BY updated_at_ms DESC, target_session_id ASC\n",
+>>>>>>>> 95b252465 (feat(sessions): implement D232 ephemeral /side fork, keep, dispose, and 10m unfollowed TTL):.sqlx/query-5147f68df7ee6fd7ecaf1f955689137e2a963262cbf31d9ddc6feecf4274e04d.json
   "describe": {
     "columns": [
       {
@@ -250,5 +254,9 @@
       true
     ]
   },
+<<<<<<<< HEAD:.sqlx/query-c847ab346864e531deff92782e2334b5cc57218aa43589b9cecbdcdc2dd648fc.json
   "hash": "c847ab346864e531deff92782e2334b5cc57218aa43589b9cecbdcdc2dd648fc"
+========
+  "hash": "5147f68df7ee6fd7ecaf1f955689137e2a963262cbf31d9ddc6feecf4274e04d"
+>>>>>>>> 95b252465 (feat(sessions): implement D232 ephemeral /side fork, keep, dispose, and 10m unfollowed TTL):.sqlx/query-5147f68df7ee6fd7ecaf1f955689137e2a963262cbf31d9ddc6feecf4274e04d.json
 }

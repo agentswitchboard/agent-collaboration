@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.action, r.outcome_json, r.side_session_id, s.state AS \"state?\"\nFROM ephemeral_side_requests r\nLEFT JOIN ephemeral_side_sessions s ON s.side_session_id = r.side_session_id AND s.owner_person_id = r.owner_person_id\nWHERE r.request_id = ? AND r.owner_person_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "action",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_requests",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "outcome_json",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_requests",
+            "name": "outcome_json"
+          }
+        }
+      },
+      {
+        "name": "side_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_requests",
+            "name": "side_session_id"
+          }
+        }
+      },
+      {
+        "name": "state?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "fd06d98bbf18af7bddefda50c2d52a9c30ee04b2e992a668c7f99e08d1d06238"
+}

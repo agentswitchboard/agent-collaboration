@@ -302,6 +302,7 @@ async fn v34_host_draft_kill_child() {
     let session_id = String::from(target.session_id.clone());
     let reader = DirectReader::unix_socket(&root.join("c/control.sock"));
     let request = serde_json::to_value(FollowRequest {
+        side_lease_id: None,
         address: SessionReadAddress {
             machine_id: inputs.machine,
             session_id: session_id.parse().expect("session"),
@@ -539,6 +540,7 @@ async fn kill_and_restart(extra: bool) {
     let ticket = ticket_credential(&stack.owner_ticket().await);
     stack.inspect_when_ready(&ticket).await;
     let request = serde_json::to_value(PageRequest {
+        side_lease_id: None,
         address: stack.address_of(&session_id),
         selector: PageSelector::Newest,
         limit: 64.try_into().expect("limit"),

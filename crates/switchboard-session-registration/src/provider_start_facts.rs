@@ -35,6 +35,9 @@ impl ProviderSessionRegistration {
         use switchboard_session_store_contracts::{
             ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
         };
+        if self.private_side(&record.target).await? {
+            return Err(RegistrationFailure::Authority);
+        }
         let attachment = match self
             .store
             .lock()

@@ -1,0 +1,1 @@
+UPDATE actor_machine_sessions SET is_ephemeral=0,updated_at=? WHERE central_session_id=? AND current_machine_id=? AND current_enrollment_id=? AND current_agent_session_id=? AND attachment_generation=? AND is_ephemeral=1 AND session_state='active'

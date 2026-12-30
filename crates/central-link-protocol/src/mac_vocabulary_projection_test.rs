@@ -26,8 +26,8 @@ use crate::{
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::{
         CheckSessionStartEligibilityRpc, CloseSessionRpc, EndFleetSessionRpc,
-        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
-        RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, PromoteEphemeralSessionRpc,
+        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     session_remote_ops_rpc::{
         ControlRemoteSessionRpc, ControlSessionRpc, DeliverRemotePromptOutcomeRpc,
@@ -214,6 +214,13 @@ pub(super) enum MacCentralCallReply {
     #[serde(rename = "updateSessionTitle")]
     UpdateSessionTitle(
         Envelope<<UpdateSessionTitleRpc as Rpc>::Target, <UpdateSessionTitleRpc as Rpc>::Reply>,
+    ),
+    #[serde(rename = "promoteEphemeralSession")]
+    PromoteEphemeralSession(
+        Envelope<
+            <PromoteEphemeralSessionRpc as Rpc>::Target,
+            <PromoteEphemeralSessionRpc as Rpc>::Reply,
+        >,
     ),
     #[serde(rename = "createSession")]
     CreateSession(Envelope<<CreateSessionRpc as Rpc>::Target, <CreateSessionRpc as Rpc>::Reply>),
@@ -443,6 +450,9 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         CentralCallReply::EndFleetSession(e) => Some(MacCentralCallReply::EndFleetSession(e)),
         CentralCallReply::EndedSessionsSince(e) => Some(MacCentralCallReply::EndedSessionsSince(e)),
         CentralCallReply::UpdateSessionTitle(e) => Some(MacCentralCallReply::UpdateSessionTitle(e)),
+        CentralCallReply::PromoteEphemeralSession(e) => {
+            Some(MacCentralCallReply::PromoteEphemeralSession(e))
+        }
         CentralCallReply::ListWorkspaceSessions(e) => {
             Some(MacCentralCallReply::ListWorkspaceSessions(e))
         }

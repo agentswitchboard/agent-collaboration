@@ -1,5 +1,4 @@
-//! SQLITE-COST-01 for saved session state. Vary history, keeping the target
-//! enrollment, requested page size and number of changed rows fixed.
+//! Saved session query costs with fixed target, page and write sizes.
 use super::central_migrator;
 use sqlx::{Connection, Row, SqliteConnection};
 use std::{
@@ -30,7 +29,17 @@ const AGENT_HASH: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 async fn seeded_store(rows: i64, history_machine: &str) -> SqliteConnection {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    central_migrator().run(&mut db).await.unwrap();
+    let history = central_migrator();
+    sqlx::migrate::Migrator::with_migrations(
+        history
+            .iter()
+            .filter(|m| m.version <= 47)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&mut db)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at)
         VALUES (?1,'Workspace','active',?2,?2)",
@@ -132,6 +141,14 @@ async fn seeded_store(rows: i64, history_machine: &str) -> SqliteConnection {
     .await
     .unwrap();
     assert_eq!(closed, rows);
+    history.run(&mut db).await.unwrap();
+    let visible = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM actor_machine_sessions WHERE is_ephemeral=0",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(visible, 3 * rows + 4);
     db
 }
 
@@ -578,3 +595,6 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
         }
     }
 }
+
+#[path = "ephemeral_visibility_test.rs"]
+mod ephemeral_visibility;

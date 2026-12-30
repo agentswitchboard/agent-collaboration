@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ephemeral_side_requests SET outcome_json=?,updated_at=?,side_session_id=? WHERE side_session_id=? AND action='keep' AND owner_person_id=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "32f59c1cc97a6b0d9bdd00eccd3650ba265959a1effca3280bfd4bfab5eb18f6"
+}

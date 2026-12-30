@@ -29,7 +29,7 @@ macro_rules! readable_sessions_sql {
             "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.working_folder,s.summary,s.session_state,s.closed_at,s.registered_at,s.settled_at \
              FROM actor_machine_sessions AS s INDEXED BY ", $index, " \
              JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
-             WHERE s.workspace_id = ? \
+             WHERE s.is_ephemeral = 0 AND s.workspace_id = ? \
              AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
              AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
              AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \

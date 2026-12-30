@@ -295,6 +295,7 @@ impl OneSessionReader {
 
     fn page_request(&self) -> Result<PageRequest, ReaderError> {
         Ok(PageRequest {
+            side_lease_id: None,
             address: self.address.clone(),
             selector: PageSelector::Newest,
             limit: 5.try_into()?,
@@ -332,6 +333,7 @@ impl OneSessionReader {
             .follow(
                 principal,
                 FollowRequest {
+                    side_lease_id: None,
                     address: self.address.clone(),
                     start: FollowStart::AfterPage {
                         history_id: body.history_id,

@@ -583,3 +583,6 @@ mod binding_changes;
 
 #[path = "session_binding_cost_test.rs"]
 mod binding_cost;
+
+#[path = "side_binding_test.rs"]
+mod side_binding;

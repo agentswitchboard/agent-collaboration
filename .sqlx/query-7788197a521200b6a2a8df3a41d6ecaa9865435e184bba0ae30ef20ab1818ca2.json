@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ephemeral_side_sessions SET state=?,keep_request_id=NULL,updated_at=?,unfollowed_since_ms=?,expires_at_ms=?\n            WHERE side_session_id=? AND state='keeping' AND keep_request_id=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7788197a521200b6a2a8df3a41d6ecaa9865435e184bba0ae30ef20ab1818ca2"
+}

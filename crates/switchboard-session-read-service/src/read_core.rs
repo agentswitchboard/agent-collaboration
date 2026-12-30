@@ -145,6 +145,7 @@ impl ReadCore {
         principal: &VerifiedReadPrincipal,
         address: &SessionReadAddress,
         version: ReadContractVersion,
+        lease: Option<&workspace_ids::SideLeaseId>,
         admitted_under: &AdmittedAuthority,
     ) -> Result<AdmittedSession, Ended> {
         if !version.is_served() || address.machine_id != self.machine_id {
@@ -156,6 +157,16 @@ impl ReadCore {
         let entry = self
             .directory
             .history(&address.session_id)
+            .await
+            .ok_or(Ended::Refused)?;
+        self.directory
+            .side_access(
+                &entry,
+                principal.person_id(),
+                lease,
+                self.clock.clone(),
+                false,
+            )
             .await
             .ok_or(Ended::Refused)?;
         // A matching saved workspace never waits for the writer. A missing or mismatched

@@ -3,9 +3,9 @@ use super::{
     ApplyingIds, CentralCall, CentralCallWork, CentralObservation, CentralTransaction,
     CloseSessionRpc, ColumnIndex, Database, Decode, ENDED_SESSIONS_PAGE_BYTES, Encode,
     EndedSessionsSinceRpc, IntoArguments, ListClosedMachineSessionsRpc, OrganizationLinkDispatcher,
-    OrganizationSessionTransactions, ReopenSessionRpc, SessionApplySuccess, SessionService,
-    StoreFailure, StoredList, Type, UpdateSessionTitleRpc, ValidatedMachineConnection,
-    dispatch_fallible_central_call, session_reply,
+    OrganizationSessionTransactions, PromoteEphemeralSessionRpc, ReopenSessionRpc,
+    SessionApplySuccess, SessionService, StoreFailure, StoredList, Type, UpdateSessionTitleRpc,
+    ValidatedMachineConnection, dispatch_fallible_central_call, session_reply,
 };
 impl<Transactions, Approvals, Db> OrganizationLinkDispatcher<Transactions, Approvals>
 where
@@ -142,6 +142,27 @@ where
                             dispatch_fallible_central_call(request, |body| async {
                                 let mut service = SessionService::in_transaction(loan);
                                 session_reply(service.update_title(&machine, body, time).await)
+                            })
+                            .await
+                            .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                        })
+                    },
+                )
+                .await
+                .map(CentralCallWork::from),
+            CentralCall::PromoteEphemeralSession(request) => self
+                .apply::<PromoteEphemeralSessionRpc>(
+                    machine,
+                    request,
+                    |request, loan, machine, _inputs, time| {
+                        Box::pin(async move {
+                            dispatch_fallible_central_call(request, |body| async {
+                                let mut service = SessionService::in_transaction(loan);
+                                session_reply(
+                                    service
+                                        .promote_ephemeral_session(&machine, body, time)
+                                        .await,
+                                )
                             })
                             .await
                             .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))

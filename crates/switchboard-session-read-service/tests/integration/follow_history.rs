@@ -281,6 +281,7 @@ async fn a_turn_without_items_from_another_program_survives_the_join_and_restart
             .page(
                 &owner(),
                 PageRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: Version::V1,
                     selector: PageSelector::Newest,
@@ -300,6 +301,7 @@ async fn a_turn_without_items_from_another_program_survives_the_join_and_restart
         .follow(
             &owner(),
             FollowRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 start: FollowStart::BaselineAsOf { as_of: None },
                 max_bytes: limit(1 << 20),
@@ -384,6 +386,7 @@ async fn only_the_newest_page_exposes_the_open_turn() {
                 .page(
                     &owner(),
                     PageRequest {
+                        side_lease_id: None,
                         address: session.address.clone(),
                         selector,
                         limit: limit(1),

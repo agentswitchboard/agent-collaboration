@@ -1,6 +1,6 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// Production migrations are contiguous through 0047. Only test-support
+/// Production migrations are contiguous through 0047, then UTC-stamped. Only test-support
 /// appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -13,7 +13,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=47).collect::<Vec<_>>(),
+        (1..=47).chain([20261230013500]).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -73,6 +73,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[43].1, "direct message still waiting");
     assert_eq!(production[44].1, "notice cadence m10");
     assert_eq!(production[46].1, "schedule 0125 parity");
+    assert_eq!(production[47].1, "ephemeral hidden sessions");
     assert_eq!(production[45].1, "session working folder and summary");
     assert!(
         production
@@ -91,7 +92,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(48, "engine probe fixture".to_owned())])
+            .chain([(20261230013501, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

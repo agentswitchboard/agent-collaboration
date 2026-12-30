@@ -2,6 +2,8 @@
 
 mod account_profile_pin;
 mod ephemeral_side_forks;
+mod ephemeral_side_sessions;
+pub mod side_session_records;
 pub use provider_session_record::{PendingRestartTurn, StoredDelegateParent};
 mod provider_operation_store;
 mod provider_session_record;

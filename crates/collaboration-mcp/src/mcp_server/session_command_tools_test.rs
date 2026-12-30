@@ -85,7 +85,7 @@ fn an_agent_or_refused_caller_never_reaches_the_command_owner() {
 fn every_command_tool_is_named_once_and_listed_with_object_schemas() {
     let catalog = command_tool_catalog();
     assert_eq!(catalog.len(), SessionCommandTool::ALL.len());
-    assert_eq!(catalog.len(), 14);
+    assert_eq!(catalog.len(), 18);
     for (tool, listed) in SessionCommandTool::ALL.into_iter().zip(&catalog) {
         assert_eq!(SessionCommandTool::named(tool.name()), Some(tool));
         assert_eq!(listed.name, tool.name());
@@ -143,6 +143,7 @@ async fn a_drive_granted_ticket_reaches_the_command_owner_as_itself_and_renames_
     )
     .expect("drive principal");
     let rename = CommandRequest {
+        side_lease_id: None,
         address: session.address().clone(),
         read_version: switchboard_session_calls::ReadContractVersion::SERVED,
         request_id: v7(0x5301).parse().expect("request id"),

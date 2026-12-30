@@ -94,7 +94,12 @@ where
                 AdmissionApprovalUse::Consume
             }
             (RegisterMode::CrashRecovery {}, Some(_)) => AdmissionApprovalUse::Recover,
-            (RegisterMode::Initial {} | RegisterMode::CrashRecovery {}, _) => {
+            (
+                RegisterMode::Initial {}
+                | RegisterMode::CrashRecovery {}
+                | RegisterMode::Ephemeral { .. },
+                _,
+            ) => {
                 return not_usable();
             }
         };

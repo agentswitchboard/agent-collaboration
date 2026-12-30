@@ -118,6 +118,8 @@ workspace_identifiers!(
     /// One idempotent caller-supplied request or operation identifier.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     RequestId,
+    SideLeaseId,
+    SideSessionId,
     /// The Router install's durable identity, shared with central.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     MachineId,

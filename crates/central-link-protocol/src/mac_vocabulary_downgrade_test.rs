@@ -47,7 +47,7 @@ mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
-const TOTAL_VARIANTS: usize = 104;
+const TOTAL_VARIANTS: usize = 105;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -307,6 +307,7 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
+            if *number<10 && variant==104 {assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 10, reader }) if reader == *number)); continue;}
             if *number<9 && (94..=102).contains(&variant) {
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 9, reader }) if reader == *number)); continue;
             }

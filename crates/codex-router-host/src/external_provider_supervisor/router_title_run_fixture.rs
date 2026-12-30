@@ -144,6 +144,7 @@ impl RouterRun {
     ) -> CommandEnding {
         let now_ms = u64::try_from(fixture.clock.utc_now().timestamp_millis()).unwrap();
         let request = CommandRequest {
+            side_lease_id: None,
             address: SessionReadAddress {
                 machine_id: COMMAND_MACHINE.parse().unwrap(),
                 session_id: READ_SESSION.parse().unwrap(),

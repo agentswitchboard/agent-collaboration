@@ -79,6 +79,17 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<ProviderSessionInspectRequest>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         typed_failure_result::<ProviderInspectFailure, _, _>(
             self.application
                 .conversations()
@@ -93,6 +104,17 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<NativeInspectParams>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         application_result(
             self.application
                 .sessions()
@@ -107,6 +129,17 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<NativeRenameParams>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         application_result(
             self.application
                 .sessions()
@@ -121,6 +154,17 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<NativeInterruptParams>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         application_result(
             self.application
                 .sessions()

@@ -77,7 +77,21 @@ impl ProviderSessionRegistration {
                 StoredSessionKind::Delegate { parent } => SessionKind::Delegate { parent },
             },
             creator,
-            mode: if initial {
+            mode: if self
+                .store
+                .lock()
+                .await
+                .side_session(target)
+                .await
+                .map_err(|_| RegistrationFailure::Store)?
+                .is_some_and(|s| {
+                    !matches!(
+                        s.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                }) {
+                RegisterMode::Ephemeral { recovery: !initial }
+            } else if initial {
                 RegisterMode::Initial {}
             } else {
                 RegisterMode::CrashRecovery {}
@@ -377,6 +391,9 @@ impl ProviderSessionRegistration {
         use switchboard_session_store_contracts::ProviderRegistrationState;
         #[cfg(any(test, feature = "test-support"))]
         self.before_archive.reached().await;
+        if self.private_side(target).await? {
+            return Err(RegistrationFailure::Authority);
+        }
         let _lease = self.session_controls.explicit(target).await;
         let link = self
             .registered_link()

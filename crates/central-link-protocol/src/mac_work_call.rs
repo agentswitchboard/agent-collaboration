@@ -20,7 +20,8 @@ use crate::{
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
         CloseSessionRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ListClosedMachineSessionsRpc,
-        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        PromoteEphemeralSessionRpc, ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc,
+        UpdateSessionTitleRpc,
     },
     session_remote_ops_rpc::{
         ControlRemoteSessionRpc, ListWorkspaceSessionsRpc, PromptRemoteSessionRpc,
@@ -182,6 +183,7 @@ mac_work_calls! {
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
+    PromoteEphemeralSession(PromoteEphemeralSessionRpc, IndependentCheck),
     ListWorkspaceSessions(ListWorkspaceSessionsRpc, IndependentCheck),
     ControlRemoteSession(ControlRemoteSessionRpc, IndependentCheck),
     ReadMachineSessionControlState(ReadMachineSessionControlStateRpc, IndependentCheck),
@@ -246,6 +248,9 @@ impl MacReplyExpectation {
             }
             CentralCall::UpdateSessionTitle(request) => {
                 Check::UpdateSessionTitle(IndependentCheck::from_request(request))
+            }
+            CentralCall::PromoteEphemeralSession(request) => {
+                Check::PromoteEphemeralSession(IndependentCheck::from_request(request))
             }
             CentralCall::ListWorkspaceSessions(request) => {
                 Check::ListWorkspaceSessions(IndependentCheck::from_request(request))

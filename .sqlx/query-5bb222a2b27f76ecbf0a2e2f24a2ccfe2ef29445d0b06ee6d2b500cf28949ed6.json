@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT service_id, endpoint_id, child_session_id\nFROM ephemeral_side_sessions\nWHERE state = 'active' AND expires_at_ms <= ?\nORDER BY expires_at_ms LIMIT 64\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "service_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "service_id"
+          }
+        }
+      },
+      {
+        "name": "endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "child_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "child_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5bb222a2b27f76ecbf0a2e2f24a2ccfe2ef29445d0b06ee6d2b500cf28949ed6"
+}

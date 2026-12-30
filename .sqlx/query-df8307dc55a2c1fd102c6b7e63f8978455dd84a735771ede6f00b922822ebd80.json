@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ephemeral_side_sessions SET state='keeping', keep_request_id=COALESCE(keep_request_id,?),unfollowed_since_ms=NULL,expires_at_ms=NULL,updated_at=?\n            WHERE side_session_id=? AND (state='keeping' OR (state='active' AND (expires_at_ms IS NULL OR expires_at_ms>?)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "df8307dc55a2c1fd102c6b7e63f8978455dd84a735771ede6f00b922822ebd80"
+}

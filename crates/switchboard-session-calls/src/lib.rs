@@ -17,6 +17,7 @@ mod read_endings;
 mod search_call;
 pub mod session_client;
 mod session_position;
+pub mod side_fork;
 pub mod side_question;
 mod staged_prompt_call;
 mod waiting_approvals_call;

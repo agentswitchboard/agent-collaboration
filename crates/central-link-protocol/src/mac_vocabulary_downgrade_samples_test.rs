@@ -50,6 +50,15 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "updatedAt": ts
     });
     match variant {
+        104 => (
+            "reply:promoteEphemeralSession",
+            call_reply(
+                id,
+                "promoteEphemeralSession",
+                json!(org),
+                json!({"result":"promoted"}),
+            ),
+        ),
         94..=103 => super::schedule_samples::sample(ids, variant),
         90..=93 => {
             let (label, kind, answer) = match variant {

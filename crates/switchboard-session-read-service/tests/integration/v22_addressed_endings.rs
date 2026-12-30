@@ -59,6 +59,7 @@ impl EndingSessions {
         .map(|(what, address, selector)| {
             let (connection, reader) = (Arc::clone(connection), reader.clone());
             let request = PageRequest {
+                side_lease_id: None,
                 address,
                 selector,
                 limit: limit(5),
@@ -168,6 +169,7 @@ async fn an_addressed_deadline_ending_after_an_advance_is_refused() {
                 .inspect(
                     &reader,
                     InspectRequest {
+                        side_lease_id: None,
                         address,
                         read_version: ReadContractVersion::SERVED,
                     },

@@ -95,7 +95,8 @@ pub async fn run_person_session_list_parity_and_revocation(
         0xd2210,
     )
     .await?;
-    let bravo = register_titled(
+    let bravo = register_with_mode(
+        RegisterMode::Ephemeral { recovery: false },
         &mut sock_b,
         &org,
         &ws,
@@ -185,6 +186,7 @@ pub async fn run_person_session_list_parity_and_revocation(
     )
     .await?;
 
+    side_visibility::check(&mut member_sock, &mut sock_b, &org, &alpha, &bravo).await?;
     // 1. Scoping. Positive control first: both machines are allowed, so the
     //    member sees both sessions.
     let both = list(&mut member_sock, &org, None, None, 100, 0xd2229).await?;
@@ -371,6 +373,36 @@ pub(super) async fn register_titled(
     title: Option<&str>,
     key: u32,
 ) -> Result<BoundSession> {
+    register_with_mode(
+        RegisterMode::Initial {},
+        socket,
+        organization,
+        workspace,
+        machine,
+        agent_session,
+        title,
+        key,
+    )
+    .await
+}
+
+#[path = "side_visibility.rs"]
+mod side_visibility;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Same machine-link fixture with an explicit registration mode."
+)]
+async fn register_with_mode(
+    mode: RegisterMode,
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    workspace: &WorkspaceId,
+    machine: &MachineHandle,
+    agent_session: &str,
+    title: Option<&str>,
+    key: u32,
+) -> Result<BoundSession> {
     let raw = call_central::<RegisterFleetSessionRpc>(
         socket,
         organization.clone(),
@@ -380,7 +412,7 @@ pub(super) async fn register_titled(
             agent_program: HarnessKind::Codex,
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
-            mode: RegisterMode::Initial {},
+            mode,
             title: title.map(str::parse).transpose()?,
             working_folder: title.map(|_| "/fixture/project".parse()).transpose()?,
             summary: title.map(|_| "At registration".parse()).transpose()?,

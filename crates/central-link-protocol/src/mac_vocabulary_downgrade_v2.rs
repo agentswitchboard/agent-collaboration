@@ -84,6 +84,7 @@ fn downgrade_central_call_result_below_2(
             | CentralCallReply::ListClosedMachineSessions(_)
             | CentralCallReply::EndFleetSession(_)
             | CentralCallReply::EndedSessionsSince(_)
+            | CentralCallReply::PromoteEphemeralSession(_)
             | CentralCallReply::UpdateSessionTitle(_)
             | CentralCallReply::ListWorkspaceSessions(_)
             | CentralCallReply::ControlRemoteSession(_)

@@ -170,12 +170,30 @@ impl SessionCommandService {
             }
             _ => DRIVE,
         };
+        let normal_only = matches!(
+            request.action,
+            CommandAction::ForkSession { .. }
+                | CommandAction::ArchiveSession
+                | CommandAction::CloseSession
+                | CommandAction::ReopenSession
+        );
         let admitted = match self
-            .admitted(principal, &request.address, request.read_version, needed)
+            .core
+            .admit_leased(
+                principal,
+                &request.address,
+                request.read_version,
+                needed,
+                request.side_lease_id.as_ref(),
+                normal_only,
+            )
             .await
         {
             Ok(admitted) => admitted,
-            Err(response) => return *response,
+            Err(NotAdmitted::Refused) => return CommandResponse::Refused,
+            Err(NotAdmitted::Unavailable(reason)) => {
+                return CommandResponse::Unavailable { reason };
+            }
         };
         let owner = self.core.owner(&admitted.log_key);
         let state = owner.lock_owned().await;

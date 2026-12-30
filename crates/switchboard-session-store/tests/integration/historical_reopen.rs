@@ -197,7 +197,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 11);
+    assert_eq!(after.len(), before.len() + 12);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -216,6 +216,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261228000002, true),
             (20261229000001, true),
             (20261230000001, true),
+            (20261229000002, true),
         ]
     );
     assert_eq!(
@@ -315,7 +316,7 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .last()
             .unwrap()
             .version,
-        20261230000001
+        20261229000002
     );
 }
 
@@ -478,7 +479,6 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
             .last()
             .unwrap()
             .version,
-        20261230000001
     );
     let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
     assert_eq!(
@@ -491,3 +491,5 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
     );
     reopened.close().await.unwrap();
 }
+#[path = "side_session_lifetime.rs"]
+mod side_session_lifetime;

@@ -112,6 +112,7 @@ named_wire_record! {
     [tag = "kind", rename_all = "camelCase", deny_unknown_fields] {
         Initial {},
         CrashRecovery {},
+        Ephemeral { recovery: bool },
     }
 }
 
@@ -275,5 +276,23 @@ impl From<RouterEndCause> for EndedSessionCause {
             RouterEndCause::EndedForGood {} => Self::EndedForGood {},
             RouterEndCause::GivenUp {} => Self::GivenUp {},
         }
+    }
+}
+
+named_wire_record! {
+    pub struct PromoteEphemeralSession as "PromoteEphemeralSession"
+    [rename_all = "camelCase", deny_unknown_fields] {
+        pub session_id: CentralSessionId,
+        pub agent_session_id: SessionId,
+        pub attachment_generation: AttachmentGeneration,
+    }
+}
+named_wire_record! {
+    pub enum PromoteEphemeralSessionReply as "PromoteEphemeralSessionReply"
+    [tag = "result", rename_all = "camelCase", deny_unknown_fields] {
+        Promoted {},
+        AlreadyPromoted {},
+        NotFound {},
+        NotPermitted {},
     }
 }

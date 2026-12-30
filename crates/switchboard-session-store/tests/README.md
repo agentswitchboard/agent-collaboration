@@ -45,3 +45,7 @@ persistence through both the shared guard and a fresh store. The provider
 state cost test checks the actual SQLite plans and counts VM steps for
 selection reads, updates, launches and settlements with 100 and 5,000
 unrelated records.
+
+The side session cases upgrade the populated pre-side store, preserve inline
+fork cleanup, and check visibility, durable receipts, and lease deadlines
+across reopen. They exercise persistence without a live provider or Central.

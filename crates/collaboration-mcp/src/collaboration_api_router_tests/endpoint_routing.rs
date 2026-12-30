@@ -59,7 +59,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(session.len(), 44, "{session:?}");
+    assert_eq!(session.len(), 48, "{session:?}");
     assert_eq!(coordination.len(), 45, "{coordination:?}");
     assert_eq!(workspace.len(), 60, "{workspace:?}");
     assert_eq!(
@@ -147,6 +147,10 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "session_side_question",
         "session_side_question_cancel",
         "session_side_question_status",
+        "session_side_fork",
+        "session_side_keep",
+        "session_side_dispose",
+        "session_side_status",
         "session_start_options",
         "session_settings_change",
     ] {

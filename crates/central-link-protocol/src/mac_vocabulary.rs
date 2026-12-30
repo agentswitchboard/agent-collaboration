@@ -55,7 +55,7 @@ impl MacVocabulary {
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(9);
+    pub const CURRENT: Self = Self(10);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -123,6 +123,20 @@ pub(crate) fn adapt_for_reader<'a>(
     let EgressReader::Mac(vocabulary) = reader else {
         return Ok(Cow::Borrowed(frame));
     };
+    if vocabulary.number() < 10
+        && let LinkFrame::Data(crate::DataFrame::CentralCallReply { result, .. }) = frame
+        && matches!(
+            result.as_ref(),
+            crate::TypedCallResult::Answered {
+                reply: crate::CentralCallReply::PromoteEphemeralSession(_)
+            }
+        )
+    {
+        return Err(crate::ProtocolError::VocabularyTooOld {
+            required: 10,
+            reader: vocabulary.number(),
+        });
+    }
     if vocabulary.number() < 9
         && let LinkFrame::Data(data) = frame
     {

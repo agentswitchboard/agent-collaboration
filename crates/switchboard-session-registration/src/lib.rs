@@ -26,7 +26,6 @@ use workspace_ids::{CentralSessionId, WorkspaceId};
 
 const CALL_BUDGET: Duration = Duration::from_secs(15);
 const LIVE_REGISTRATION_RETRY: Duration = Duration::from_millis(100);
-
 mod workspace_operator;
 mod workspace_operator_contract;
 pub use workspace_operator_contract::*;
@@ -82,6 +81,7 @@ mod session_title_lanes;
 mod session_title_producer;
 mod session_title_projection;
 mod session_title_settlement;
+mod side_lifecycle;
 mod wake_link_refusal;
 mod wake_session_proof;
 

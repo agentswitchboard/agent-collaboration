@@ -19,7 +19,13 @@ impl ReadConnection {
         let address = &request.address;
         let admitted = match self
             .core
-            .admit(principal, address, request.read_version, admitted_under)
+            .admit(
+                principal,
+                address,
+                request.read_version,
+                request.side_lease_id.as_ref(),
+                admitted_under,
+            )
             .await
         {
             Ok(admitted) => admitted,
@@ -70,9 +76,10 @@ impl ReadConnection {
         if !self.core.readiness.is_ready() {
             return self.search_unavailable(UnavailableReason::Recovering);
         }
-        let Some(authority) = authorize_search(principal, &self.core.gate) else {
+        let Some(mut authority) = authorize_search(principal, &self.core.gate) else {
             return refused;
         };
+        authority.digest.side_lease = request.side_lease_id.clone();
         let _first_admission = admitted_under.set(authority.fence.clone());
         let now = self.core.now();
         let limits = &self.core.limits;
@@ -89,8 +96,15 @@ impl ReadConnection {
                     Ok(logged) => logged,
                     Err(error) => return self.search_unavailable(unavailable_reason(error)),
                 };
-                let hits =
-                    wire_hits(logged, &self.core.machine_id, self.core.directory.as_ref()).await;
+                let hits = wire_hits(
+                    logged,
+                    &self.core.machine_id,
+                    self.core.directory.as_ref(),
+                    principal.person_id(),
+                    request.side_lease_id.as_ref(),
+                    self.core.clock.clone(),
+                )
+                .await;
                 let Some(result_id) = self.mint::<workspace_ids::SearchResultId>() else {
                     return refused;
                 };
@@ -125,6 +139,28 @@ impl ReadConnection {
         let Ok(body) = body else {
             return refused;
         };
+        if request.side_lease_id.is_some() {
+            for hit in &body.hits {
+                let Some(entry) = self.core.directory.history(&hit.address.session_id).await else {
+                    return refused;
+                };
+                if self
+                    .core
+                    .directory
+                    .side_access(
+                        &entry,
+                        principal.person_id(),
+                        request.side_lease_id.as_ref(),
+                        self.core.clock.clone(),
+                        false,
+                    )
+                    .await
+                    .is_none()
+                {
+                    return refused;
+                }
+            }
+        }
         self.core
             .gate
             .release(&authority.fence, SearchResponse::Ok { body })

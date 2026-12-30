@@ -71,6 +71,7 @@ pub fn authorize_session_for(
 /// released under the presenting ticket's own key, expiry and feed session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SearchScopeDigest {
+    pub(crate) side_lease: Option<workspace_ids::SideLeaseId>,
     person_id: PersonId,
     local_owner: bool,
     ticket_floors: Option<TicketAuthorityFloors>,
@@ -125,6 +126,7 @@ pub(crate) fn authorize_search(
     Some(SearchAuthority {
         scope,
         digest: SearchScopeDigest {
+            side_lease: None,
             person_id: principal.person_id().clone(),
             local_owner: principal.is_local_owner(),
             ticket_floors,

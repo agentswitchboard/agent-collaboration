@@ -44,6 +44,7 @@ pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
 pub use command_values::next_move;
 pub use content_digest::{command_digest, manifest_digest, sha256_hex};
+pub use switchboard_session_calls::side_fork::{SideAnswer, SideOperation};
 pub use switchboard_session_ports::SessionFileSearch;
 pub use turn_end_watches::{TurnEndRequests, TurnEndWatches, turn_end_channel};
 

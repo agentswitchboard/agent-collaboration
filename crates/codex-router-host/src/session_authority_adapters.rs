@@ -93,3 +93,33 @@ impl ReservationHandle for PoolReservation {
 #[cfg(test)]
 #[path = "session_authority_adapters_test.rs"]
 mod tests;
+
+pub(crate) struct SideRegistration {
+    pub(crate) registration: registration::ProviderLaunchRegistration,
+    pub(crate) parent: workspace_ids::SessionReadAddress,
+    pub(crate) owner: workspace_ids::PersonId,
+    pub(crate) request: workspace_ids::RequestId,
+}
+
+impl SessionRegistrationPort for SideRegistration {
+    fn validate_launch_link(&self) -> Result<(), RegistrationFailure> {
+        self.registration
+            .validate_launch_link()
+            .map_err(|error| project_failure(error, false))
+    }
+    fn unsupported_program(&self) -> RegistrationFailure {
+        project_failure(registration::RegistrationFailure::UnsupportedProgram, false)
+    }
+    fn register_opening(
+        self: Box<Self>,
+        target: SessionRef,
+        stopped: &CancellationToken,
+    ) -> BoxFuture<'_, Result<(), RegistrationFailure>> {
+        Box::pin(async move {
+            self.registration
+                .register_side_opening(target, stopped, self.parent, self.owner, self.request)
+                .await
+                .map_err(|e| project_failure(e, stopped.is_cancelled()))
+        })
+    }
+}

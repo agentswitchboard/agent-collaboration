@@ -19,7 +19,8 @@ use central_link_protocol::{
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         CloseSessionRpc, ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc,
-        ListClosedMachineSessionsRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        ListClosedMachineSessionsRpc, PromoteEphemeralSessionRpc, ReopenSessionRpc,
+        UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -422,7 +423,7 @@ where
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
                 }
-                CentralCall::CloseSession(_) | CentralCall::ReopenSession(_) | CentralCall::ListClosedMachineSessions(_) | CentralCall::EndedSessionsSince(_) | CentralCall::UpdateSessionTitle(_) => self.dispatch_saved_session(machine,request).await,
+                CentralCall::CloseSession(_) | CentralCall::ReopenSession(_) | CentralCall::ListClosedMachineSessions(_) | CentralCall::EndedSessionsSince(_) | CentralCall::PromoteEphemeralSession(_) | CentralCall::UpdateSessionTitle(_) => self.dispatch_saved_session(machine,request).await,
                 CentralCall::ListWorkspaceSessions(request) => self.dispatch_list_workspace_sessions(machine,request).await,
                 CentralCall::ControlRemoteSession(request) => self.dispatch_control_remote_session(machine,request).await,
                 CentralCall::ReadMachineSessionControlState(request) => self.dispatch_read_machine_session_control_state(machine,request).await,

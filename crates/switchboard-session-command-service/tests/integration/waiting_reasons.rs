@@ -152,6 +152,7 @@ async fn check_reason(why: Why) {
             .inspect(
                 principal,
                 InspectRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: version,
                 },
@@ -209,6 +210,7 @@ async fn check_reason(why: Why) {
             .follow(
                 principal,
                 FollowRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: version,
                     max_bytes: NonZeroU32::new(1 << 20).expect("positive byte limit"),
@@ -317,6 +319,7 @@ async fn every_passing_reason_invalidates_an_open_driver_view() {
             .follow(
                 &observer,
                 FollowRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: Version::V2,
                     max_bytes: NonZeroU32::new(1 << 20).expect("limit"),
@@ -390,6 +393,7 @@ async fn every_passing_reason_invalidates_an_open_driver_view() {
             .inspect(
                 &observer,
                 InspectRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: Version::V2,
                 },

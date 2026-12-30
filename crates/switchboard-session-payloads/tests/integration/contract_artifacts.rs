@@ -82,10 +82,12 @@ fn session_read_contract_artifacts_match_generation() {
         check_accepted(name, event, &event_validator);
     }
     let load_request = LoadRequest {
+        side_lease_id: None,
         address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     };
     let load_query = LoadQuery {
+        side_lease_id: None,
         address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     };

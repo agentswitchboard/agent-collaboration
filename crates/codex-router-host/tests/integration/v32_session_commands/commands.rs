@@ -140,6 +140,7 @@ impl Rig {
         action: CommandAction,
     ) -> CommandRequest {
         CommandRequest {
+            side_lease_id: None,
             address: address(index),
             read_version: ReadContractVersion::SERVED,
             request_id: request_id.clone(),

@@ -160,6 +160,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ConversationLoadToolRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.load.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = request.load.operation_id.clone();
         if let Err(kind) = self
             .application
@@ -227,6 +238,17 @@ impl CollaborationMcpServer {
             }
             Err(message) => return super::validation_failure(message),
         };
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&prompt.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = prompt.operation_id.clone();
         let authenticated = super::caller_auth::authenticated_caller(&context);
         let caller = match &authenticated {
@@ -312,6 +334,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ConversationCancelInput>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = request.operation_id.clone();
         let endpoint = request.target.endpoint.clone();
         let connected = tokio::select! {
@@ -416,6 +449,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<BoundedObservationRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let clock = self.application.observation().clock();
         let deadline = observation_deadline(clock, request.timeout_seconds);
         let (observed, mut streamed) = tokio::sync::mpsc::unbounded_channel();

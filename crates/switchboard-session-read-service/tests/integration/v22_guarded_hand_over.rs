@@ -53,6 +53,7 @@ async fn send<Reply: Send>(guarded: GuardedReply<Reply>) -> Sent<Reply> {
 
 fn page_request(session: &TestSession) -> PageRequest {
     PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector: PageSelector::Newest,
         limit: limit(5),
@@ -63,6 +64,7 @@ fn page_request(session: &TestSession) -> PageRequest {
 
 fn search_request(rig: &Rig) -> SearchRequest {
     SearchRequest {
+        side_lease_id: None,
         machine_id: rig.machine_id(),
         selector: SearchSelector::Words {
             words: "dunlin".parse().expect("words"),
@@ -275,6 +277,7 @@ async fn refusals_before_authorization_are_unfenced() {
         .inspect_guarded(
             &outsider,
             InspectRequest {
+                side_lease_id: None,
                 address: in_a.address.clone(),
                 read_version: ReadContractVersion::SERVED,
             },

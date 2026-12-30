@@ -31,6 +31,8 @@ wire_enum! {
 wire_object! {
     /// The caller's request to follow one session.
     pub struct FollowRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub start: FollowStart,
         /// The most encoded bytes the Router may queue for this reader before cutting it off.

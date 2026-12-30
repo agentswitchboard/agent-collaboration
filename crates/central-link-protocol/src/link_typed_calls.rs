@@ -29,8 +29,8 @@ use crate::{
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
         AuthorizeSessionReattachmentRpc, CloseSessionRpc, EndFleetSessionRpc,
-        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
-        RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, PromoteEphemeralSessionRpc,
+        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     session_remote_ops_rpc::{
         ControlRemoteSessionRpc, ControlSessionRpc, DeliverRemotePromptOutcomeRpc,
@@ -371,6 +371,7 @@ register_calls! {
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
     "updateSessionTitle" => UpdateSessionTitle(UpdateSessionTitleRpc),
+    "promoteEphemeralSession" => PromoteEphemeralSession(PromoteEphemeralSessionRpc),
     "listWorkspaceSessions" => ListWorkspaceSessions(ListWorkspaceSessionsRpc),
     "controlRemoteSession" => ControlRemoteSession(ControlRemoteSessionRpc),
     "readMachineSessionControlState" => ReadMachineSessionControlState(ReadMachineSessionControlStateRpc),
@@ -469,6 +470,7 @@ impl CentralCall {
             | Self::ListClosedMachineSessions(_)
             | Self::EndFleetSession(_)
             | Self::EndedSessionsSince(_)
+            | Self::PromoteEphemeralSession(_)
             | Self::UpdateSessionTitle(_)
             | Self::ListWorkspaceSessions(_)
             | Self::ReadMachineSessionControlState(_)

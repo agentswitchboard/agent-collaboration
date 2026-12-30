@@ -63,6 +63,7 @@ impl Schedule {
         let connection = held.connection.as_ref().expect("a live pin's connection");
         let size = 1 + usize::from(pick) % (held.page.items.len() - 1);
         let request = |before: ItemOrder| PageRequest {
+            side_lease_id: None,
             address: self.session.address.clone(),
             selector: PageSelector::OlderThan {
                 pin_id: held.page.pin_id.clone(),

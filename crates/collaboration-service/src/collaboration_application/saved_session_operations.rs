@@ -137,6 +137,21 @@ pub struct SavedSessionControl {
 }
 
 impl ConversationOperations {
+    /// Agent tools carry no private lease. Their target must be a public session.
+    pub async fn public_session_target(&self, target: &SessionRef) -> bool {
+        let Some(store) = &self.provider_operations else {
+            return true;
+        };
+        match store.lock().await.side_session(target).await {
+            Ok(None) => true,
+            Ok(Some(side)) => matches!(
+                side.lifetime,
+                switchboard_session_store::side_session_records::LeaseLifetime::Kept
+            ),
+            Err(_) => false,
+        }
+    }
+
     /// Match a reminder to the registered parent, including a parent named by Central ID.
     pub async fn is_delegate_of(&self, target: &SessionRef, caller: &SessionRef) -> bool {
         use switchboard_session_store::StoredDelegateParent;

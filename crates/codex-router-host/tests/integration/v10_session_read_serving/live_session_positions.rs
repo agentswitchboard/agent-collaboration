@@ -51,6 +51,7 @@ async fn real_positions_from_a_run_before_a_restart_or_another_session_start_aga
         ),
     ] {
         let mut request = serde_json::to_value(FollowRequest {
+            side_lease_id: None,
             address: live_address(&stack, &first),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: (1_u32 << 20).try_into().expect("bytes"),

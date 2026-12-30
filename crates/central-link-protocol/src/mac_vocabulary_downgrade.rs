@@ -340,6 +340,7 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::RegisterFleetSession(_)
             | CentralCallReply::EndFleetSession(_)
             | CentralCallReply::EndedSessionsSince(_)
+            | CentralCallReply::PromoteEphemeralSession(_)
             | CentralCallReply::UpdateSessionTitle(_)
             | CentralCallReply::ListWorkspaceSessions(_)
             | CentralCallReply::ControlRemoteSession(_)

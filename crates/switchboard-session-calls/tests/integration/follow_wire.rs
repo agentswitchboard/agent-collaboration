@@ -94,6 +94,7 @@ fn follow_starts_after_a_page_a_position_or_a_baseline() {
         assert_literal(
             &request,
             &FollowRequest {
+                side_lease_id: None,
                 address: address(),
                 start: expected,
                 max_bytes: 1_048_576.try_into().unwrap(),

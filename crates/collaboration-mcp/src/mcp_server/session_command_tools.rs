@@ -20,10 +20,15 @@
 //! (R67, R78), and a rename echoes the title.
 
 use std::sync::Arc;
+use switchboard_session_calls::side_fork::{
+    SideDisposeReply, SideDisposeRequest, SideForkReply, SideForkRequest, SideKeepReply,
+    SideKeepRequest, SideStatusReply, SideStatusRequest,
+};
 use switchboard_session_calls::side_question::SideQuestionAction;
 use switchboard_session_calls::side_question::{
     SideQuestionCancelRequest, SideQuestionReply, SideQuestionRequest, SideQuestionStatusRequest,
 };
+use switchboard_session_command_service::SideOperation;
 
 use axum::{body::Body, response::Response};
 use rmcp::model::{RequestId, Tool};
@@ -60,6 +65,10 @@ pub(crate) enum SessionCommandTool {
     SideQuestion,
     SideQuestionCancel,
     SideQuestionStatus,
+    SideFork,
+    SideKeep,
+    SideDispose,
+    SideStatus,
     Capabilities,
     ChangeSettings,
     FilesFind,
@@ -67,7 +76,7 @@ pub(crate) enum SessionCommandTool {
 }
 
 impl SessionCommandTool {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::Submit,
         Self::StageBegin,
         Self::StageAppend,
@@ -78,6 +87,10 @@ impl SessionCommandTool {
         Self::SideQuestion,
         Self::SideQuestionCancel,
         Self::SideQuestionStatus,
+        Self::SideFork,
+        Self::SideKeep,
+        Self::SideDispose,
+        Self::SideStatus,
         Self::Capabilities,
         Self::ChangeSettings,
         Self::FilesFind,
@@ -95,6 +108,10 @@ impl SessionCommandTool {
             Self::FilesFind => "session_files_find",
             Self::StartOptions => "session_start_options",
             Self::ChangeSettings => "session_settings_change",
+            Self::SideFork => "session_side_fork",
+            Self::SideKeep => "session_side_keep",
+            Self::SideDispose => "session_side_dispose",
+            Self::SideStatus => "session_side_status",
             Self::SideQuestion => "session_side_question",
             Self::SideQuestionCancel => "session_side_question_cancel",
             Self::SideQuestionStatus => "session_side_question_status",
@@ -216,6 +233,50 @@ pub(crate) async fn answer_command(
         SessionCommandTool::ChangeSettings => {
             let reply = match admitted::<SettingsChangeRequest>(principal, arguments) {
                 Ok((principal, request)) => commands.change_settings(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideFork => {
+            let reply = match admitted::<SideForkRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_session(&principal, SideOperation::Fork(request))
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideKeep => {
+            let reply = match admitted::<SideKeepRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_session(&principal, SideOperation::Keep(request))
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideDispose => {
+            let reply = match admitted::<SideDisposeRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_session(&principal, SideOperation::Dispose(request))
+                        .await
+                }
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::SideStatus => {
+            let reply = match admitted::<SideStatusRequest>(principal, arguments) {
+                Ok((principal, request)) => {
+                    commands
+                        .side_session(&principal, SideOperation::Status(request))
+                        .await
+                }
                 Err(ended) => client_ended(ended),
             };
             unary(&id, reply).await
@@ -362,6 +423,10 @@ pub(crate) fn command_tool_catalog() -> Vec<Tool> {
                     schema::<SettingsChangeRequest>(),schema::<ClientReply<SettingsChange>>(),
                     "Changes model, effort and mode in order until the first refusal.",
                 ),
+                SessionCommandTool::SideFork => (schema::<SideForkRequest>(),schema::<ClientReply<SideForkReply>>(),"Open a private temporary fork of this chat."),
+                SessionCommandTool::SideKeep => (schema::<SideKeepRequest>(),schema::<ClientReply<SideKeepReply>>(),"Keep the private fork at its current address."),
+                SessionCommandTool::SideDispose => (schema::<SideDisposeRequest>(),schema::<ClientReply<SideDisposeReply>>(),"End the private fork unless it was kept."),
+                SessionCommandTool::SideStatus => (schema::<SideStatusRequest>(),schema::<ClientReply<SideStatusReply>>(),"Recover the outcome of a side chat request by ID."),
                 SessionCommandTool::SideQuestion => (
                     schema::<SideQuestionRequest>(),
                     schema::<ClientReply<SideQuestionReply>>(),

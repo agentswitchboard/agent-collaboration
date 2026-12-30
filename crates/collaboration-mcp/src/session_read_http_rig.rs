@@ -134,6 +134,7 @@ impl ReadRig {
 
     pub(super) fn page_arguments(&self) -> Value {
         serde_json::to_value(PageRequest {
+            side_lease_id: None,
             address: self.session.address().clone(),
             selector: PageSelector::Newest,
             limit: 5.try_into().expect("limit"),

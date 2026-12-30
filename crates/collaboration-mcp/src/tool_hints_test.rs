@@ -96,6 +96,8 @@ const ONLY_ADDS_REACHING_AN_AGENT: &[&str] = &[
     "conversation_load",
     "conversation_resume",
     "session_read_load",
+    "session_side_fork",
+    "session_side_keep",
     "session_side_question",
     "session_command_stage_begin",
     "events_observe",
@@ -157,6 +159,8 @@ const DESTRUCTIVE_AND_OPEN_WORLD: &[&str] = &[
     "session_command_submit",
     "session_command_stage_finalize",
     "message_send",
+    "session_side_dispose",
+    "session_side_status",
     "session_side_question_cancel",
     "session_settings_change",
     "conversation_settings_set",
@@ -241,7 +245,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 149);
+    assert_eq!(served.len(), 153);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

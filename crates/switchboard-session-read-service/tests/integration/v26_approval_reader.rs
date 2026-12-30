@@ -26,6 +26,7 @@ async fn waits(
         .waiting_approvals(
             principal,
             WaitingApprovalsRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 pin_id,
                 read_version: ReadContractVersion::SERVED,

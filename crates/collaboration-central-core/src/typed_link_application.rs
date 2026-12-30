@@ -131,6 +131,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::PromoteEphemeralSession(_)
             | CentralCall::UpdateSessionTitle(_)
             | CentralCall::PersonCloseSession(_)
             | CentralCall::PersonReopenSession(_)

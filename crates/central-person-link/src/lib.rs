@@ -513,6 +513,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::PromoteEphemeralSession(_)
             | CentralCall::UpdateSessionTitle(_)
             | CentralCall::ReattachSession(_)
             | CentralCall::ReportMessageWaits(_)

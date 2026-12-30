@@ -88,8 +88,12 @@ impl RegisterReplyContext {
             delegate: matches!(request.session_kind, SessionKind::Delegate { .. }),
             names_workspace: request.workspace_id.is_some(),
             mode: match request.mode {
-                RegisterMode::Initial {} => RegisterModeKind::Initial,
-                RegisterMode::CrashRecovery {} => RegisterModeKind::CrashRecovery,
+                RegisterMode::Initial {} | RegisterMode::Ephemeral { recovery: false } => {
+                    RegisterModeKind::Initial
+                }
+                RegisterMode::CrashRecovery {} | RegisterMode::Ephemeral { recovery: true } => {
+                    RegisterModeKind::CrashRecovery
+                }
             },
         }
     }

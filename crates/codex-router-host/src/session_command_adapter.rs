@@ -201,7 +201,18 @@ fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
         .is_none_or(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
 }
 
+#[path = "side_session_adapter.rs"]
+mod side_adapter;
+
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn side_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        owner: &'a workspace_ids::PersonId,
+        operation: switchboard_session_command_service::SideOperation,
+    ) -> PortCall<'a, Option<switchboard_session_command_service::SideAnswer>> {
+        Box::pin(self.side_call(session, owner, operation))
+    }
     fn side_question<'a>(
         &'a self,
         session: &'a SessionLogKey,

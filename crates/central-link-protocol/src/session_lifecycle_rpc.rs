@@ -127,6 +127,14 @@ impl Rpc for UpdateSessionTitleRpc {
 
 impl IndependentReplyRpc for UpdateSessionTitleRpc {}
 
+pub struct PromoteEphemeralSessionRpc;
+impl Rpc for PromoteEphemeralSessionRpc {
+    type Target = OrganizationId;
+    type Request = fleet_identity_protocol::PromoteEphemeralSession;
+    type Reply = fleet_identity_protocol::PromoteEphemeralSessionReply;
+}
+impl IndependentReplyRpc for PromoteEphemeralSessionRpc {}
+
 /// Signed person-link call from an Organization Owner authorizing one scoped,
 /// single-use reattachment of a non-terminal Central session (D111 Option A).
 pub struct AuthorizeSessionReattachmentRpc;

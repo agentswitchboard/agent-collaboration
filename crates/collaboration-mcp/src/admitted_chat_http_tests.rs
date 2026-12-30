@@ -222,7 +222,7 @@ pub(crate) fn session_tools_that_name_their_caller(
 
 /// The tools of the session server in which nobody says who calls. No proof of a session is
 /// missing there; the reads and commands of the clients take credentials of their own.
-pub(crate) const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 33] = [
+pub(crate) const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 37] = [
     "conversation_operation_reconcile",
     "conversation_operation_show",
     "conversation_operation_wait",
@@ -253,6 +253,10 @@ pub(crate) const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 33] = [
     "session_side_question",
     "session_side_question_cancel",
     "session_side_question_status",
+    "session_side_fork",
+    "session_side_keep",
+    "session_side_dispose",
+    "session_side_status",
     "session_start_options",
     "sessions_list",
     "turn_interrupt",

@@ -180,6 +180,7 @@ async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_sav
         connection.page_guarded(
             &reader,
             PageRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 selector: PageSelector::Newest,
                 limit: limit(3),
@@ -235,6 +236,7 @@ async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_sav
         .search(
             &reader,
             SearchRequest {
+                side_lease_id: None,
                 machine_id: rig.machine_id(),
                 selector: SearchSelector::Words {
                     words: "heron".parse().expect("search"),

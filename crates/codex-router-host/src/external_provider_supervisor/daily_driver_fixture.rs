@@ -71,6 +71,17 @@ pub(super) fn script(
     // The scripted child is not loaded until its first input.
     use DriverScenario::Case;
     let steps=match scenario{
+        Case(Scenario::SideKeep)=>setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+            .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]}}))
+            .expect_recorded_request("load","session/load",json!({"sessionId":"child-session"}),path)
+            .respond("load",json!({"modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]}}))
+            .expect_recorded_request("prompt","session/prompt",json!({"sessionId":"child-session"}),path)
+            .respond("prompt",json!({"stopReason":"end_turn"})),
+        Case(Scenario::SideDispose)=>setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+            .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]}}))
+            .expect_terminal_request("next","session/prompt",json!({})),
         Case(Scenario::SideQuestion { transcript }) => setup
             .expect_recorded_request("fork","session/fork",json!({"sessionId":transcript.unwrap_or("main-session")}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"bypassPermissions","availableModes":[{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass"}]}}))

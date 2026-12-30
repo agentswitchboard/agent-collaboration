@@ -75,12 +75,19 @@ impl ProviderSessionRegistration {
         Close: Future<Output = ()> + Send,
         Reopen: Future<Output = ()> + Send,
     {
+        let forward_stop = stopped.child_token();
+        let close_local = std::sync::Arc::new(close_local);
+        let retire = close_local.clone();
+        self.start_side_recovery(forward_stop.child_token(), tasks, move |target| {
+            retire(target)
+        })
+        .await?;
+        let close_local = move |target| close_local(target);
         // The install itself wakes readers. Capture any link change they could miss.
         let link_watcher = self.calls.subscribe_registered_link();
         let scope_notifier = self.install_read_scope().await;
         #[cfg(any(test, feature = "test-support"))]
         self.after_scope_install.reached().await;
-        let forward_stop = stopped.child_token();
         self.forward_link_changes(link_watcher, scope_notifier, forward_stop.clone(), tasks);
         let forward_guard = forward_stop.drop_guard();
         let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
@@ -105,6 +112,15 @@ impl ProviderSessionRegistration {
         let mut store = self.store.lock().await;
         let mut rows = store
             .unsettled_provider_registrations()
+            .await
+            .map_err(|_| RegistrationFailure::Store)?;
+        let registered: Vec<_> = rows
+            .iter()
+            .filter(|(_, state)| matches!(state, ProviderRegistrationState::Registered { .. }))
+            .map(|(target, _)| target.clone())
+            .collect();
+        store
+            .recover_side_cleanup(&registered, self.now_ms())
             .await
             .map_err(|_| RegistrationFailure::Store)?;
         self.read_custody.install(&mut rows);

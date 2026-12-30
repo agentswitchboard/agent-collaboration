@@ -134,6 +134,7 @@ async fn idle_follow_skips_another_sessions_operation_and_ends_on_settlement() {
         .follow(
             &principal,
             FollowRequest {
+                side_lease_id: None,
                 address: SessionReadAddress {
                     machine_id: fixture.attachment.machine_id.clone(),
                     session_id: SESSION.parse().unwrap(),

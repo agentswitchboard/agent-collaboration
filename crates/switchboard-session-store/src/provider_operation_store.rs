@@ -45,6 +45,7 @@ pub struct ProviderOperationStore {
 
     #[cfg(any(test, feature = "test-support"))]
     page_limit: Option<u32>,
+    pub(crate) side_follows: crate::side_session_records::SideFollows,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     pub(crate) binding_writes: tokio::sync::broadcast::Sender<Option<workspace_ids::SessionId>>,
@@ -144,6 +145,7 @@ impl ProviderOperationStore {
 
             #[cfg(any(test, feature = "test-support"))]
             page_limit: None,
+            side_follows: Default::default(),
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
             binding_writes: tokio::sync::broadcast::channel(256).0,

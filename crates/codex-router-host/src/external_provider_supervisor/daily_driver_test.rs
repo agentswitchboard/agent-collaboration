@@ -325,6 +325,7 @@ async fn run_driver(scenario: DriverScenario) {
         workspace_ids::AttachmentGeneration::INITIAL
     };
     let command = |action| CommandRequest {
+        side_lease_id: None,
         address: workspace_ids::SessionReadAddress {
             machine_id: machine_id.clone(),
             session_id: session_id.clone(),

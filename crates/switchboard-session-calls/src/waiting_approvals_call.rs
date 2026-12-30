@@ -12,6 +12,8 @@ use crate::read_endings::SessionCallResponse;
 wire_object! {
     /// The caller's request for the waits open at an existing pin's event.
     pub struct WaitingApprovalsRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub pin_id: PinId,
         pub read_version: ReadContractVersion,

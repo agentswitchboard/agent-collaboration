@@ -31,6 +31,7 @@ async fn open_queue(rig: &Rig) -> TestSession {
 
 fn page(session: &TestSession, selector: PageSelector, bytes: u32) -> PageRequest {
     PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector,
         read_version: ReadContractVersion::SERVED,
@@ -54,6 +55,7 @@ async fn fresh_reads(
         },
     };
     let inspect = InspectRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         read_version: ReadContractVersion::SERVED,
     };

@@ -19,6 +19,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ProviderSettingsSetRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let authenticated = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_settings_caller(
             self.trust.is_owner_socket(),
@@ -48,6 +59,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ProviderSettingsAcceptRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let authenticated = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_settings_caller(
             self.trust.is_owner_socket(),
@@ -76,6 +98,17 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<ConversationResumeRequest>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         if let Err(kind) = self
             .application
             .conversations()
@@ -132,6 +165,17 @@ impl CollaborationMcpServer {
             }
             Ok(ToolTarget::Local(target)) => target,
         };
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let request = collaboration_protocol::ConversationCloseRequest {
             target,
             operation_id: request.operation_id,
@@ -182,6 +226,17 @@ impl CollaborationMcpServer {
             }
             Ok(ToolTarget::Local(target)) => target,
         };
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let request = collaboration_protocol::ConversationReopenRequest {
             target,
             operation_id: request.operation_id,

@@ -34,6 +34,7 @@ async fn search(
         .search(
             principal,
             SearchRequest {
+                side_lease_id: None,
                 machine_id,
                 selector,
                 limit: limit(10),
@@ -234,6 +235,7 @@ async fn around(
         .page(
             principal,
             PageRequest {
+                side_lease_id: None,
                 address: hit.address.clone(),
                 selector: PageSelector::Around {
                     target: hit.hit.clone(),

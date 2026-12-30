@@ -109,7 +109,7 @@ export type CommandRefusalCode = (("sessionClosed" | "sessionArchived" | "compac
 /**
  * One command for one session, from one sender, under one request id.
  */
-export type CommandRequest = { action: CommandAction; address: SessionReadAddress; displayAlias?: (string | null); expiresAtMs: number; readVersion: ReadContractVersion; requestId: RequestId; senderSequence?: (number | null) };
+export type CommandRequest = { action: CommandAction; address: SessionReadAddress; displayAlias?: (string | null); expiresAtMs: number; readVersion: ReadContractVersion; requestId: RequestId; senderSequence?: (number | null); sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a command.
@@ -169,7 +169,7 @@ export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: Ses
 /**
  * The caller's request to follow one session.
  */
-export type FollowRequest = { address: SessionReadAddress; maxBytes: number; readVersion: ReadContractVersion; start: FollowStart };
+export type FollowRequest = { address: SessionReadAddress; maxBytes: number; readVersion: ReadContractVersion; sideLeaseId?: (SideLeaseId | null); start: FollowStart };
 
 /**
  * Where a follow begins.
@@ -215,7 +215,7 @@ export type InspectBody = { readiness: SessionReadiness };
 /**
  * The caller's request to inspect one session.
  */
-export type InspectRequest = { address: SessionReadAddress; readVersion: ReadContractVersion };
+export type InspectRequest = { address: SessionReadAddress; readVersion: ReadContractVersion; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
@@ -268,12 +268,12 @@ export type LoadBody = { operationId: SessionOperationId; state: LoadState };
 /**
  * The caller's read-only query for a load identified by its address and operation ID.
  */
-export type LoadQuery = { address: SessionReadAddress; operationId: SessionOperationId };
+export type LoadQuery = { address: SessionReadAddress; operationId: SessionOperationId; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The caller's request to start a session load under an operation ID it already holds.
  */
-export type LoadRequest = { address: SessionReadAddress; operationId: SessionOperationId };
+export type LoadRequest = { address: SessionReadAddress; operationId: SessionOperationId; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
@@ -330,7 +330,7 @@ export type PageEdge = ({ kind: "exhausted" } | { from: ItemOrder; kind: "more" 
 /**
  * The caller's request for one page.
  */
-export type PageRequest = { address: SessionReadAddress; limit: number; maxBytes: number; readVersion: ReadContractVersion; selector: PageSelector };
+export type PageRequest = { address: SessionReadAddress; limit: number; maxBytes: number; readVersion: ReadContractVersion; selector: PageSelector; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
@@ -426,7 +426,7 @@ export type SearchOver = ("fileNames" | "fileContents" | "web");
 /**
  * The caller's search over the sessions it may read on one machine.
  */
-export type SearchRequest = { limit: number; machineId: MachineId; readVersion: ReadContractVersion; selector: SearchSelector };
+export type SearchRequest = { limit: number; machineId: MachineId; readVersion: ReadContractVersion; selector: SearchSelector; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a search. Search spans sessions, so its endings name only the machine.
@@ -525,6 +525,8 @@ export type SettingsChangeResponse = (SettingsChange | ClientEnding);
  */
 export type Sha256Hex = string;
 
+export type SideLeaseId = string;
+
 export type SideQuestionCancelRequest = { address: SessionReadAddress; readVersion: ReadContractVersion; requestId: RequestId };
 
 export type SideQuestionFailureReason = ("timedOut" | "cancelled" | "endedUnknown" | "providerFailed");
@@ -609,7 +611,7 @@ export type WaitingApprovalsBody = { asOf: IssuedPosition; authority: AuthorityW
 /**
  * The caller's request for the waits open at an existing pin's event.
  */
-export type WaitingApprovalsRequest = { address: SessionReadAddress; pinId: PinId; readVersion: ReadContractVersion };
+export type WaitingApprovalsRequest = { address: SessionReadAddress; pinId: PinId; readVersion: ReadContractVersion; sideLeaseId?: (SideLeaseId | null) };
 
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.

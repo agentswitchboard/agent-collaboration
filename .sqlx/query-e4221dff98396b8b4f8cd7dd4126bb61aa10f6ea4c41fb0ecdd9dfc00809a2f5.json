@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ephemeral_side_sessions SET unfollowed_since_ms = ?, expires_at_ms = ?, updated_at = ?\nWHERE side_session_id = ? AND owner_person_id = ? AND lease_id = ? AND state = 'active'\nAND ((expires_at_ms IS NULL AND unfollowed_since_ms IS NULL AND ? IS NOT NULL)\n     OR (expires_at_ms > ? AND unfollowed_since_ms IS NOT NULL AND ? IS NULL))\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "e4221dff98396b8b4f8cd7dd4126bb61aa10f6ea4c41fb0ecdd9dfc00809a2f5"
+}

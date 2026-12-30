@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ephemeral_side_sessions\n(side_session_id, request_id, lease_id, owner_person_id, parent_workspace_id,\n service_id, endpoint_id, parent_session_id, child_session_id, state,\n unfollowed_since_ms, expires_at_ms, created_at, updated_at)\nVALUES (?,?,?,?,?,?,?,?,?,'active',?,?,?,?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "caa754c03b73a0cf69d015c7ad553b483706b5106a628019f3b5f1550b90e7d2"
+}

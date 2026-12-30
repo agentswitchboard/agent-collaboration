@@ -7,6 +7,7 @@ pub(in super::super) fn saved_control_examples()
         CommandAction, CommandEnding, CommandRequest, CommandResponse,
     };
     let request = CommandRequest {
+        side_lease_id: None,
         address: address(),
         read_version: ReadContractVersion::V2,
         request_id: "01890f2e-7b4c-7cc0-98c4-000000000011".parse()?,

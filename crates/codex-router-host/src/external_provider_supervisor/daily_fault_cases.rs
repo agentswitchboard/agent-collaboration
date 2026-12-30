@@ -94,6 +94,13 @@ impl Case<'_> {
             Scenario::SideQuestion { .. } => {
                 assert!(Box::pin(inline_question::check(self)).await.is_ok())
             }
+            Scenario::SideKeep | Scenario::SideDispose => {
+                Box::pin(side_session::check(
+                    self,
+                    matches!(scenario, Scenario::SideKeep),
+                ))
+                .await
+            }
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact
@@ -464,3 +471,6 @@ pub(super) async fn pinned_parent(
 
 #[path = "daily_inline_question.rs"]
 mod inline_question;
+
+#[path = "daily_side_session.rs"]
+mod side_session;

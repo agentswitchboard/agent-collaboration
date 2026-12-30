@@ -176,6 +176,20 @@ impl StoredSessionReadDirectory {
                 .ok()?
                 .map(|row| (row.target, row.attachment, row.generation))
         };
+        if let Some((target, _, _)) = &binding
+            && sessions
+                .side_session(target)
+                .await
+                .ok()?
+                .is_some_and(|side| {
+                    !matches!(
+                        side.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                })
+        {
+            return Some(None);
+        }
         Some(binding.and_then(|(target, attachment, generation)| {
             scoped_workspace(machine, organization, target, attachment, generation)
         }))
@@ -251,7 +265,29 @@ impl StoredSessionReadDirectory {
                 row.generation,
             ));
         }
-        Some(result)
+        let mut hidden = vec![false; result.len()];
+        for (page, bindings) in hidden.chunks_mut(128).zip(result.chunks(128)) {
+            let keys: Vec<_> = bindings
+                .iter()
+                .map(|binding| {
+                    (
+                        binding.service_id.as_str(),
+                        binding.endpoint_id.as_str(),
+                        binding.session_id.as_str(),
+                    )
+                })
+                .collect();
+            for index in sessions.hidden_side_bindings(&keys).await.ok()? {
+                *page.get_mut(index)? = true;
+            }
+        }
+        Some(
+            result
+                .into_iter()
+                .zip(hidden)
+                .filter_map(|(row, private)| (!private).then_some(row))
+                .collect(),
+        )
     }
 
     async fn lookup(
@@ -352,7 +388,55 @@ async fn archived_history(
     entry.workspace_id = Some(row.attachment.workspace_id);
     Some(entry)
 }
+fn target_for_log(log: &SessionLogKey) -> Option<SessionRef> {
+    let (service, endpoint, agent) = log.hub_session()?;
+    Some(SessionRef {
+        endpoint: EndpointRef {
+            service_id: service.to_owned().try_into().ok()?,
+            endpoint_id: endpoint.to_owned().try_into().ok()?,
+        },
+        session_id: agent.to_owned().try_into().ok()?,
+    })
+}
+
 impl ReadSessionDirectory for StoredSessionReadDirectory {
+    fn side_access<'a>(
+        &'a self,
+        entry: &'a SessionDirectoryEntry,
+        person: &'a workspace_ids::PersonId,
+        lease: Option<&'a workspace_ids::SideLeaseId>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+        follow: bool,
+    ) -> DirectoryLookup<'a, (bool, Box<dyn Send + Sync>)> {
+        Box::pin(async move {
+            use switchboard_session_store::side_session_records::LeaseLifetime;
+            let normal = (false, Box::new(()) as Box<dyn Send + Sync>);
+            let target = target_for_log(&entry.log_key)?;
+            let mut store = self.sessions.lock().await;
+            store.flush_side_disconnects().await.ok()?;
+            let Some(side) = store.side_session(&target).await.ok()? else {
+                return Some(normal);
+            };
+            if matches!(side.lifetime, LeaseLifetime::Kept) {
+                return Some(normal);
+            }
+            if side.workspace != entry.workspace_id
+                || !side.permits_access(person, lease, clock.utc_now().timestamp_millis())
+            {
+                return None;
+            }
+            let guard = if follow {
+                store
+                    .follow_side(&side, Box::new(move || clock.utc_now().timestamp_millis()))
+                    .await
+                    .ok()?
+            } else {
+                Box::new(())
+            };
+            Some((true, guard))
+        })
+    }
+
     fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
         Box::pin(async move { archived_history(&mut *self.sessions.lock().await, id).await })
     }
@@ -384,9 +468,40 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
                 Some(entry) => entry,
                 None => archived_history(&mut sessions, id).await?,
             };
+            // An already admitted stream must also stop releasing frames on disposal.
+            if sessions
+                .side_session(&target_for_log(&actual.log_key)?)
+                .await
+                .ok()?
+                .is_some_and(|side| {
+                    matches!(
+                        side.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Disposed
+                    )
+                })
+            {
+                return None;
+            }
             actual
                 .same_binding(expected)
                 .then(|| Box::new((sessions, credentials)) as BindingLease<'a>)
+        })
+    }
+
+    fn search_address<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+        person: &'call workspace_ids::PersonId,
+        lease: Option<&'call workspace_ids::SideLeaseId>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        Box::pin(async move {
+            let (_, _, agent) = log_key.hub_session()?;
+            let id = agent.parse().ok()?;
+            let entry = self.history(&id).await?;
+            self.side_access(&entry, person, lease, clock, false)
+                .await?;
+            (&entry.log_key == log_key).then_some((id, entry.attachment_generation))
         })
     }
 
@@ -397,6 +512,23 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
         Box::pin(async move {
             let (_, _, session_id) = log_key.hub_session()?;
             let session_id: SessionId = session_id.parse().ok()?;
+            let target = target_for_log(log_key)?;
+            if self
+                .sessions
+                .lock()
+                .await
+                .side_session(&target)
+                .await
+                .ok()?
+                .is_some_and(|s| {
+                    !matches!(
+                        s.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                })
+            {
+                return None;
+            }
             let located = self.history(&session_id).await?;
             // The log key must be the one the directory names the session's log by now.
             (located.log_key == *log_key).then_some((session_id, located.attachment_generation))
