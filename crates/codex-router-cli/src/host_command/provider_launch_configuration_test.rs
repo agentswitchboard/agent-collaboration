@@ -421,9 +421,44 @@ fn claude_sdk_path_from_settings_yields_to_one_start_flag() {
 }
 
 #[test]
+fn legacy_claude_acp_defaults_upgrade_to_node_without_rewriting_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.jsonc");
+    let homebrew = r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":"/opt/homebrew/bin/claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+    for settings in [
+        homebrew.to_owned(),
+        homebrew.replace("/opt/homebrew/bin/", ""),
+    ] {
+        std::fs::write(&path, &settings).unwrap();
+
+        let startups = configured_provider_startups(root.path(), &[]).unwrap();
+
+        let [
+            ExternalProviderStartup::Launch(claude),
+            ExternalProviderStartup::Launch(cursor),
+        ] = startups.as_slice()
+        else {
+            panic!("expected both providers to launch: {startups:?}")
+        };
+        assert_eq!(claude.provider(), ProviderKind::ClaudeCode);
+        assert_eq!(claude.launch.executable, Path::new("node"));
+        assert!(claude.launch.arguments.is_empty());
+        assert!(claude.launch.environment.is_empty());
+        assert_eq!(cursor.provider(), ProviderKind::Cursor);
+        assert_eq!(cursor.launch.arguments, ["acp"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), settings);
+    }
+}
+
+#[test]
 fn retired_claude_settings_disable_only_claude_until_sdk_path_is_selected() {
     for (executable, arguments) in [
-        (Some("claude-agent-acp"), vec![]),
+        (Some("/usr/local/bin/custom-claude-wrapper"), vec![]),
+        (Some("claude-agent-acp"), vec!["--stdio"]),
+        (
+            Some("/opt/homebrew/bin/claude-agent-acp"),
+            vec!["--dangerously-skip-permissions"],
+        ),
         (None, vec!["--permission-mode", "plan"]),
         (Some("/custom/adapter"), vec!["--inspect"]),
     ] {

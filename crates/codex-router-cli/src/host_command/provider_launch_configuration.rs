@@ -5,7 +5,10 @@ use codex_router_host::{
     load_or_create_provider_settings, router_settings_path,
 };
 use collaboration_protocol::ProviderKind;
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 #[cfg(test)]
 pub(super) fn configured_provider_startups(
@@ -157,8 +160,17 @@ pub(super) fn claude_sdk_launch(
 
 pub(crate) const RETIRED_CLAUDE_FIX: &str = "claude-agent-acp is retired; remove executable/arguments from providers.claude in settings.jsonc (or set sdkPath) and restart the Host";
 
+pub(crate) fn is_legacy_claude_acp_compat(entry: &ProviderConfigurationEntry) -> bool {
+    entry.sdk_path.is_none()
+        && entry.arguments.is_empty()
+        && entry.executable.as_deref().and_then(Path::file_name)
+            == Some(OsStr::new("claude-agent-acp"))
+}
+
 pub(crate) fn retired_claude_launch(entry: &ProviderConfigurationEntry) -> bool {
-    entry.sdk_path.is_none() && (entry.executable.is_some() || !entry.arguments.is_empty())
+    entry.sdk_path.is_none()
+        && (entry.executable.is_some() || !entry.arguments.is_empty())
+        && !is_legacy_claude_acp_compat(entry)
 }
 
 /// Doctor and foreground startup always use Node for Claude.
@@ -202,6 +214,12 @@ fn configured_provider(
                 provider,
                 "Claude ACP launch settings have been retired".to_owned(),
                 RETIRED_CLAUDE_FIX.to_owned(),
+            );
+        }
+        if is_legacy_claude_acp_compat(entry) {
+            tracing::warn!(
+                executable = ?entry.executable,
+                "Ignoring the retired claude-agent-acp executable in settings.jsonc. Launching Claude through the native Claude Agent SDK. Remove providers.claude.executable when convenient."
             );
         }
         if let Some(path) = entry.sdk_path.as_deref() {

@@ -275,8 +275,7 @@ fn install_sdk_fixture(root: &Path, version: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
+fn global_sdk_fixture() -> (tempfile::TempDir, CliContext) {
     use std::os::unix::fs::symlink;
 
     let temp = tempfile::Builder::new()
@@ -300,6 +299,13 @@ async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
         ).unwrap();
     }
     let context = CliContext::new(vec![("PATH".into(), bin.display().to_string())]);
+    (temp, context)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
+    let (temp, context) = global_sdk_fixture();
     let report = collect_doctor_report(temp.path(), &context).await;
     let sdk = report.claude_sdk.unwrap();
     assert_eq!(
@@ -313,6 +319,44 @@ async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
             .ends_with("npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
     );
     assert_eq!(sdk.warning, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_discovers_the_global_sdk_with_legacy_claude_acp_defaults() {
+    let (temp, context) = global_sdk_fixture();
+    let claude = temp.path().join("bin/claude");
+    create_fake_executable(&claude);
+    let path = temp.path().join("settings.jsonc");
+    let settings = r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":"/opt/homebrew/bin/claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+    fs::write(&path, settings).unwrap();
+
+    let report = collect_doctor_report(temp.path(), &context).await;
+
+    assert_eq!(report.settings.status, SettingsStatus::Valid);
+    let sdk = report.claude_sdk.unwrap();
+    assert_eq!(sdk.warning, None);
+    assert_eq!(sdk.global_claude, Some(claude.canonicalize().unwrap()));
+    assert!(sdk.node_version.is_some());
+    assert_eq!(sdk.installed_version.as_deref(), Some("0.3.341"));
+    assert_eq!(
+        sdk.sdk_path,
+        Some(
+            temp.path()
+                .join("npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
+                .canonicalize()
+                .unwrap()
+        )
+    );
+    let provider = &report.providers[0];
+    assert_eq!(provider.executable, "node");
+    assert!(provider.enabled && provider.found);
+    assert_eq!(
+        provider.version_status,
+        Some(ProviderVersionStatus::Qualified)
+    );
+    assert_eq!(provider.version_warning, None);
+    assert_eq!(fs::read_to_string(path).unwrap(), settings);
 }
 
 #[tokio::test]
@@ -492,17 +536,29 @@ async fn doctor_reports_retired_launch_settings_without_invoking_the_legacy_exec
         .prefix("sock-")
         .tempdir_in("/tmp")
         .unwrap();
-    let settings = serde_json::json!({"providers": {"version":1, "providers": {
-        "claude": {"enabled":true,"arguments":["--old-option"]},
-        "cursor": {"enabled":true,"arguments":["acp"]}
-    }}});
-    fs::write(temp.path().join("settings.jsonc"), settings.to_string()).unwrap();
-    let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
-    assert_eq!(report.providers[0].executable, "node");
-    assert_eq!(
-        report.claude_sdk.unwrap().warning.as_deref(),
-        Some(crate::host_command::RETIRED_CLAUDE_FIX)
-    );
+    for (executable, arguments) in [
+        (None, vec!["--old-option"]),
+        (Some("/usr/local/bin/custom-claude-wrapper"), vec![]),
+        (Some("/opt/homebrew/bin/claude-agent-acp"), vec!["--stdio"]),
+        (
+            Some("claude-agent-acp"),
+            vec!["--dangerously-skip-permissions"],
+        ),
+    ] {
+        let settings = serde_json::json!({"providers": {"version":1, "providers": {
+            "claude": {"enabled":true,"executable":executable,"arguments":arguments},
+            "cursor": {"enabled":true,"arguments":["acp"]}
+        }}});
+        fs::write(temp.path().join("settings.jsonc"), settings.to_string()).unwrap();
+        let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
+        assert_eq!(report.settings.status, SettingsStatus::Valid);
+        assert_eq!(report.providers[0].executable, "node");
+        assert_eq!(
+            report.claude_sdk.unwrap().warning.as_deref(),
+            Some(crate::host_command::RETIRED_CLAUDE_FIX),
+            "{settings}"
+        );
+    }
 }
 
 #[cfg(unix)]
