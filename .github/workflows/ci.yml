@@ -282,19 +282,28 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
-      - name: Enforce Rust file size and folder file count limits
+      - name: Enforce source size limits
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
         background: true
         env:
-          FOLDER_LIMIT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || '' }}
         run: |
-          node verification/tooling/check-rust-file-size.ts
-          if [[ -n "$FOLDER_LIMIT_BASE_SHA" ]]; then
-            git cat-file -e "${FOLDER_LIMIT_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$FOLDER_LIMIT_BASE_SHA"
-            node verification/tooling/check-folder-file-count.ts --base-ref "$FOLDER_LIMIT_BASE_SHA"
+          set -euo pipefail
+          if [[ -n "$BASE_SHA" ]]; then
+            for attempt in 1 2 3; do
+              if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+                break
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                echo "Failed to fetch base commit ${BASE_SHA}" >&2
+                exit 1
+              fi
+              sleep "$((attempt * 3))"
+            done
+            node verification/tooling/check-source-sizes.ts "$BASE_SHA"
           else
-            node verification/tooling/check-folder-file-count.ts
+            node verification/tooling/check-source-sizes.ts
           fi
       - name: Lint Rust workspace
         id: rust_lint

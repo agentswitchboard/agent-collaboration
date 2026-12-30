@@ -61,7 +61,7 @@ env -u CC -u CXX cargo clippy --locked --manifest-path crates/collaboration-cent
 env -u CC -u CXX cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
 env -u CC -u CXX cargo nextest run -p workspace-architecture-check --run-ignored only
 cargo fmt --all -- --check
-node verification/tooling/check-rust-file-size.ts
+node verification/tooling/check-source-sizes.ts
 ```
 
 ## Deciding Evidence

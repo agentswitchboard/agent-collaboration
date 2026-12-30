@@ -66,7 +66,7 @@ Metadata and architecture:
 
 ```sh
 env -u CC -u CXX node verification/tooling/prepare-sqlx.ts --check
-node verification/tooling/check-rust-file-size.ts
+node verification/tooling/check-source-sizes.ts
 env -u CC -u CXX cargo gc nextest run --locked --no-tests=fail -p workspace-architecture-check
 env -u CC -u CXX cargo gc nextest run --locked --no-tests=fail -p workspace-architecture-check --test integration --run-ignored only -E 'test(module_cycles_do_not_grow)'
 ```
