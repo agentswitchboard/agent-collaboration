@@ -21,8 +21,9 @@ unit tests remain colocated.
 The colocated Central approvals and workspace membership tests exercise argument
 parsing, then run the command functions with an isolated TLS issuer and real Tokio Central. They
 capture text, wire JSON, exit classes and the operation ID flushed to stderr
-before a reply is lost. These tests use an in-memory credential store and
-a fixture TLS root.
+before a reply is lost. The workspace directory tests also hold the save of a rotated
+login past a command's deadline and check when the command returns and what the next
+one finds. These tests use an in-memory credential store and a fixture TLS root.
 
 Case expansions and fixture data retain their existing directories. The
 compiled Host child selector derives from `module_path!()`. The enrollment
