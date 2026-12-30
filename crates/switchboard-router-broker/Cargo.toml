@@ -38,6 +38,7 @@ workspace-ids.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+central-person-link-client = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

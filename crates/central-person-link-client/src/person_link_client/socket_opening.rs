@@ -1,14 +1,17 @@
 //! Opening the person WebSocket: a Fleet access grant, a single-use CLI
 //! credential minted with it, and the upgrade that credential authorizes.
 
+use std::sync::Arc;
+
 use reqwest::StatusCode;
 use router_clock::{ClockInstant, timeout_at};
+use zeroize::Zeroizing;
 
 use super::PersonLinkClient;
 use crate::{
     PersonLinkError,
-    fleet_access::{AccessDemand, fleet_access},
-    fleet_credential::{CliMintAttempt, FleetAccessGrant},
+    fleet_access::{FleetLogin, fleet_access},
+    fleet_credential::{AccessDemand, CliMintAttempt, FleetAccessGrant},
     person_socket::{PersonSocket, upgrade},
 };
 
@@ -33,7 +36,9 @@ impl PersonLinkClient {
             let replacement = self
                 .fleet_access(
                     deadline,
-                    AccessDemand::ReplacingRejected(grant.access_token()),
+                    AccessDemand::ReplacingRejected(Zeroizing::new(
+                        grant.access_token().to_owned(),
+                    )),
                 )
                 .await?;
             grant = replacement;
@@ -65,7 +70,7 @@ impl PersonLinkClient {
         let clock = self.clock.as_ref();
         timeout_at(clock, deadline, async {
             let grant = self.fleet_access(deadline, AccessDemand::Usable).await?;
-            let mint = |grant: FleetAccessGrant| async move {
+            let mint = |grant: Arc<FleetAccessGrant>| async move {
                 let result = grant
                     .mint_upgrade(
                         &self.http,
@@ -83,7 +88,9 @@ impl PersonLinkClient {
                     let fresh = self
                         .fleet_access(
                             deadline,
-                            AccessDemand::ReplacingRejected(grant.access_token()),
+                            AccessDemand::ReplacingRejected(Zeroizing::new(
+                                grant.access_token().to_owned(),
+                            )),
                         )
                         .await?;
                     mint(fresh).await.1?
@@ -99,17 +106,15 @@ impl PersonLinkClient {
     async fn fleet_access(
         &self,
         deadline: ClockInstant,
-        demand: AccessDemand<'_>,
-    ) -> Result<FleetAccessGrant, PersonLinkError> {
-        fleet_access(
-            &self.http,
-            &self.target,
-            self.store.clone(),
-            self.clock.as_ref(),
-            deadline,
-            demand,
-        )
-        .await
+        demand: AccessDemand,
+    ) -> Result<Arc<FleetAccessGrant>, PersonLinkError> {
+        let login = FleetLogin {
+            http: self.http.clone(),
+            target: self.target.clone(),
+            store: self.store.clone(),
+            clock: self.clock.clone(),
+        };
+        fleet_access(&login, &self.refresh_coordinator, deadline, demand).await
     }
 
     async fn mint_and_upgrade(

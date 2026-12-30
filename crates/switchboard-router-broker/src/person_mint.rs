@@ -25,8 +25,15 @@ use workspace_ids::MachineId;
 use zeroize::Zeroizing;
 
 pub type MintFuture<'a> = Pin<Box<dyn Future<Output = Result<GatewayUpgrade, Reason>> + Send + 'a>>;
+pub type DrainFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 pub trait PersonMintPort: Send + Sync {
     fn mint_fresh<'a>(&'a self, machine: &'a MachineId, deadline: ClockInstant) -> MintFuture<'a>;
+
+    /// Stops new work and waits for what a finished mint may have left running. `false` when
+    /// something still runs at `deadline`.
+    fn drain<'a>(&'a self, _deadline: ClockInstant) -> DrainFuture<'a> {
+        Box::pin(async { true })
+    }
 }
 impl PersonMintPort for PersonLinkClient {
     fn mint_fresh<'a>(&'a self, machine: &'a MachineId, deadline: ClockInstant) -> MintFuture<'a> {
@@ -35,6 +42,10 @@ impl PersonMintPort for PersonLinkClient {
                 .await
                 .map_err(mint_refusal)
         })
+    }
+
+    fn drain<'a>(&'a self, deadline: ClockInstant) -> DrainFuture<'a> {
+        Box::pin(self.drain_refreshes(deadline))
     }
 }
 
@@ -273,6 +284,16 @@ impl PersonMintService {
             return Err(refused(Reason::ProviderUnavailable, None));
         }
         Ok(grant)
+    }
+
+    /// Call this once no connection can ask for a mint any more: a refresh keeps running after
+    /// its caller left, and must save what Sign-in issued before the process ends. `false` when
+    /// one still runs at `deadline`.
+    pub async fn drain(&self, deadline: ClockInstant) -> bool {
+        match &self.provider {
+            Some(provider) => provider.drain(deadline).await,
+            None => true,
+        }
     }
 
     pub(crate) async fn deliver(

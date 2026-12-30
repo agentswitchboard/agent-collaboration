@@ -36,6 +36,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
+tracing.workspace = true
 tungstenite = { version = "=0.27.0", default-features = false }
 url.workspace = true
 uuid.workspace = true
