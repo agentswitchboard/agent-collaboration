@@ -1,8 +1,8 @@
 use super::{
-    AdmittedInboxReader, AdmittedLocalSession, Arc, CustodyEventSink, CustodyTaskEvent, Future,
-    MessageCallerAdmission, MessageFront, MessageOperationFuture, MessageSessionDirectory,
-    MessageSessionPresence, Pin, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
-    RecipientSessionDirectory, RuntimeClock, SessionId, V0MessageAdmission,
+    AdmittedInboxReader, AdmittedLocalSession, Arc, Future, MessageCallerAdmission, MessageFront,
+    MessageOperationFuture, MessageSessionDirectory, MessageSessionPresence, Pin,
+    RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer, RecipientSessionDirectory, RuntimeClock,
+    SessionId, V0MessageAdmission,
 };
 struct LocalMessageDirectory {
     directory: Arc<dyn RecipientSessionDirectory>,
@@ -87,59 +87,6 @@ pub(crate) fn v0_message_admission_for_test(
     )
 }
 
-pub(in super::super) struct HostCustodyEvents;
-
-impl CustodyEventSink for HostCustodyEvents {
-    fn record_event(&self, event: CustodyTaskEvent) {
-        match event {
-            CustodyTaskEvent::Flush(report) if !report.issues.is_empty() => {
-                for issue in &report.issues {
-                    tracing::warn!(count=report.issues.len(), %issue, "Mac message custody flush issue");
-                }
-            }
-            CustodyTaskEvent::Failed(error) => {
-                tracing::error!(%error, "Mac message custody task failed")
-            }
-            CustodyTaskEvent::Operator(event) => {
-                use switchboard_message_custody::custody_operator::CustodyOperatorEvent as Operator;
-                match event {
-                    Operator::LinkFaulted { connection, cause } => tracing::warn!(
-                        event = "link_faulted",
-                        ?connection,
-                        ?cause,
-                        "Mac message custody link fault"
-                    ),
-                    Operator::CorruptInboxRow(row) => tracing::warn!(
-                        event = "corrupt_inbox_row",
-                        field = row.field,
-                        "Mac message custody found an unreadable inbox row"
-                    ),
-                    Operator::CorruptOutboxRow(row) => tracing::warn!(
-                        event = "corrupt_outbox_row",
-                        field = row.field,
-                        "Mac message custody found an unreadable outbox row"
-                    ),
-                    Operator::CorruptOutboxPoint { field, .. } => tracing::warn!(
-                        event = "corrupt_outbox_point",
-                        field,
-                        "Mac message custody found an unreadable outbox entry"
-                    ),
-                    Operator::UntouchedBatchFault(cause) => tracing::warn!(
-                        event = "untouched_batch",
-                        ?cause,
-                        "Mac message custody batch was not sent"
-                    ),
-                    Operator::TerminalProbeReapDeferred { process_id } => tracing::warn!(
-                        event = "terminal_probe_reap_deferred",
-                        process_id,
-                        "Mac message custody deferred probe cleanup"
-                    ),
-                }
-            }
-            CustodyTaskEvent::Flush(_) | CustodyTaskEvent::Receipt(_) => {}
-        }
-    }
-}
 #[cfg(test)]
 #[path = "message_caller_admission_test.rs"]
 mod tests;

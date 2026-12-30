@@ -216,16 +216,6 @@ pub struct AdmittedProviderStart {
     link: RegisteredWorkLink,
 }
 
-impl AdmittedProviderStart {
-    pub fn request(&self) -> &ConversationCreateRequest {
-        &self.request
-    }
-
-    pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
-        &self.request.operation_id
-    }
-}
-
 pub enum ProviderStartAuthority {
     Operator {
         workspace: OperatorWorkspaceSelection,

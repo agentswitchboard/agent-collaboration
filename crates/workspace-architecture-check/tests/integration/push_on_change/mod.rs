@@ -80,7 +80,7 @@ fn central_consumers_have_only_the_named_local_waits() {
         ),
         ("switchboard-message-system/src/central_work_port.rs", &[]),
         (
-            "switchboard-message-system/src/machine_change_notice_driver.rs",
+            "switchboard-message-system/src/machine_change_notice/mod.rs",
             &[],
         ),
         ("switchboard-message-system/src/keep_warm_tool_port.rs", &[]),

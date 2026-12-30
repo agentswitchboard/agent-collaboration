@@ -4,12 +4,12 @@ use claude_code_peer_messaging::{
     ClaudeCodePeerSocket, ClaudeCodeSessionRegistry, PeerSessionLookup, PeerSessionStatus,
     PeerSessionSummary, PeerSocketWriteOutcome,
 };
-use collaboration_runtime::provider_cache_warm::TerminalWarmPolicyLookup;
 use collaboration_runtime::provider_cache_warm::{
     TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
-    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmWriteOutcome,
+    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
+    WarmChangeScope,
 };
-use futures_util::future::BoxFuture;
+use futures_util::{future::BoxFuture, stream::BoxStream};
 use router_clock::RuntimeClock;
 use std::sync::{Arc, Mutex};
 use switchboard_session_registration::WakeSessionProof;
@@ -33,12 +33,7 @@ struct TerminalPolicy {
 }
 
 impl TerminalKeepWarmPolicyPort for TerminalPolicy {
-    fn changes(
-        &self,
-    ) -> futures_util::stream::BoxStream<
-        'static,
-        Option<collaboration_runtime::provider_cache_warm::WarmChangeScope>,
-    > {
+    fn changes(&self) -> BoxStream<'static, Option<WarmChangeScope>> {
         self.resolver.terminal_changes()
     }
 

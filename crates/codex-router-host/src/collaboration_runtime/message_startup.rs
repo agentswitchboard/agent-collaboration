@@ -18,15 +18,12 @@ use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, MessageOperationFuture, SessionId,
 };
-use switchboard_message_custody::{
-    custody_task::{CustodyEventSink, CustodyTaskEvent},
-    recipient_sessions::{
-        CombinedRecipientSessionDirectory, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
-        RecipientSessionDirectory, RecipientSessionSources,
-    },
+use switchboard_message_custody::recipient_sessions::{
+    CombinedRecipientSessionDirectory, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
+    RecipientSessionDirectory, RecipientSessionSources,
 };
 use switchboard_message_system::{
-    MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
+    CustodyEventLog, MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
     approval_tool_port::ApprovalCoordinator,
     keep_warm_tool_port::{KeepWarmCoordinator, KeepWarmRuntimePolicyClient},
     schedule_run_port::ScheduleRunExecutionPort,
@@ -132,7 +129,7 @@ pub(super) async fn start_message_services(
             Ok,
         )?;
     let service_id = inventories.service_id.clone();
-    let events = Arc::new(HostCustodyEvents);
+    let events = Arc::new(CustodyEventLog);
     let provider_store_for_warm = inventories.provider_store.clone();
     let claude_sessions_for_push = Arc::clone(&inventories.claude_code_sessions);
     let interactive_sessions = Arc::new(std::sync::OnceLock::new());
@@ -600,6 +597,6 @@ pub(crate) use message_start_inputs::HostMessageStartup;
 pub use message_start_inputs::HostMessageSystemFixture;
 #[path = "message_caller_admission.rs"]
 mod message_caller_admission;
+pub(super) use message_caller_admission::v0_message_admission;
 #[cfg(test)]
 pub(crate) use message_caller_admission::v0_message_admission_for_test;
-pub(super) use message_caller_admission::{HostCustodyEvents, v0_message_admission};

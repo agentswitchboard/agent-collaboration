@@ -23,7 +23,7 @@ pub(crate) mod workspace_approval_delivery;
 #[cfg(feature = "test-support")]
 #[path = "workspace_host_fixtures.rs"]
 mod workspace_host_fixtures;
-#[path = "workspace_machine_change_push.rs"]
+#[path = "machine_change_push/mod.rs"]
 mod workspace_machine_change_push;
 #[path = "workspace_remote_create.rs"]
 mod workspace_remote_create;

@@ -1,8 +1,9 @@
 //! The time capability Host creates once and passes to every time-consuming owner.
-use chrono::{DateTime, Utc};
-use runtime_primitives::{Clock, SyncTime};
+use runtime_primitives::SyncTime;
 use std::{future::Future, pin::Pin, time::Duration};
 
+mod clock_now;
+pub use clock_now::ClockNow;
 mod system_runtime_clock;
 pub use system_runtime_clock::SystemRuntimeClock;
 
@@ -50,23 +51,6 @@ impl std::ops::AddAssign<Duration> for ClockInstant {
     fn add_assign(&mut self, delay: Duration) {
         *self = self.after(delay);
     }
-}
-
-/// UTC and elapsed time have distinct meanings but one injected owner.
-///
-/// ```compile_fail,E0599
-/// fn no_delay(now: &dyn router_clock::ClockNow) {
-///     now.sleep_for(std::time::Duration::ZERO);
-/// }
-/// ```
-/// ```compile_fail,E0599
-/// fn no_deadline(now: &dyn router_clock::ClockNow) {
-///     now.sleep_until(now.monotonic_now());
-/// }
-/// ```
-pub trait ClockNow: Clock {
-    fn utc_now(&self) -> DateTime<Utc>;
-    fn monotonic_now(&self) -> ClockInstant;
 }
 
 pub trait RuntimeClock: ClockNow {

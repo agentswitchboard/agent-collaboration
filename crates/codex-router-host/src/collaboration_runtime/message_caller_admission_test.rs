@@ -1,4 +1,5 @@
-use super::{CustodyEventSink, CustodyTaskEvent, HostCustodyEvents};
+use super::super::CustodyEventLog;
+use switchboard_message_custody::custody_task::{CustodyEventSink, CustodyTaskEvent};
 use switchboard_message_custody::{
     custody_link::CustodyLinkError,
     custody_operator::CustodyOperatorEvent,
@@ -15,14 +16,14 @@ fn custody_logs_safe_failure_details_without_raw_record_keys() {
         .with_writer(events.reopen().unwrap())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    HostCustodyEvents.record_event(CustodyTaskEvent::Failed(CustodyLinkError::TaskClosed));
-    HostCustodyEvents.record_event(CustodyTaskEvent::Operator(
+    CustodyEventLog.record_event(CustodyTaskEvent::Failed(CustodyLinkError::TaskClosed));
+    CustodyEventLog.record_event(CustodyTaskEvent::Operator(
         CustodyOperatorEvent::CorruptOutboxPoint {
             request_id: "raw-record-canary".to_owned(),
             field: "outcome",
         },
     ));
-    HostCustodyEvents.record_event(CustodyTaskEvent::Flush(FlushReport {
+    CustodyEventLog.record_event(CustodyTaskEvent::Flush(FlushReport {
         issues: vec![BatchDispatchError::OversizeClaim],
         ..Default::default()
     }));

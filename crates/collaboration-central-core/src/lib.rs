@@ -124,14 +124,12 @@ pub use fleet_mail::{
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::S4aWakeCommand;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::fail_receipt_batch_after_first_step;
 pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_batch_with_wakes,
 };
+#[cfg(feature = "test-support")]
+pub use s4a_wake_composition::{S4aWakeCommand, fail_receipt_batch_after_first_step};
 mod keep_warm_calls;
 mod s4a_wake_session_calls;
 pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};

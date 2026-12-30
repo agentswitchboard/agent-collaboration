@@ -8,6 +8,7 @@ mod central_work_port;
 mod interpreter;
 pub mod keep_warm_tool_port;
 mod mac_call_demux;
+#[path = "machine_change_notice/mod.rs"]
 mod machine_change_notice_driver;
 pub use machine_change_notice_driver::{
     KeepWarmInvalidation, KeepWarmPushWake, SessionAdmissionApprovedPort,
@@ -50,7 +51,7 @@ pub use central_work_port::{
 };
 pub use interpreter::{CloseReport, MessageRoots};
 pub use machine::{ObservationPhase, State, Supervisor, SupervisorError};
-pub use message_events::MessageSystemEvents;
+pub use message_events::{CustodyEventLog, MessageSystemEvents};
 pub use message_front::MessageFront;
 pub use message_system::MessageSystem;
 pub use protocol::{

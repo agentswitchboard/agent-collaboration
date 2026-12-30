@@ -17,7 +17,7 @@ use std::{
 };
 use worker::{State, send::SendWrapper};
 
-#[path = "workspace_machine_change_push.rs"]
+#[path = "machine_change_push/mod.rs"]
 mod machine_change;
 
 pub(super) struct SessionAdmissionPush {

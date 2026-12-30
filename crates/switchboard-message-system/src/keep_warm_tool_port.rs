@@ -8,7 +8,7 @@ use central_link_protocol::{
     keep_warm_rpc::{
         CentralSessionId, EffectiveKeepWarmView, HarnessKind, KeepWarmAnswer, KeepWarmCallRequest,
         KeepWarmCommandReply, KeepWarmCommandRpc, KeepWarmModelWire, KeepWarmOperation,
-        KeepWarmResult, KeepWarmScopeWire,
+        KeepWarmPolicyWire, KeepWarmResult, KeepWarmScopeWire,
     },
 };
 use router_clock::RuntimeClock;
@@ -124,6 +124,30 @@ impl KeepWarmRuntimePolicyClient {
     #[must_use]
     pub fn new(link: CentralWorkPort) -> Self {
         Self { link }
+    }
+
+    /// Use one registered link for the local lookup and Central reply. A missing
+    /// answer leaves the terminal policy unknown, even if the old link was replaced.
+    pub async fn resolve_terminal_claude_policy(
+        &self,
+        lookup: &dyn LocalToCentralSessionLookup,
+        session: &str,
+        budget: Duration,
+    ) -> Option<KeepWarmPolicyWire> {
+        let link = self.registered_link()?;
+        let address = workspace_ids::SessionRef {
+            machine_id: link.enrollment().machine_id.clone(),
+            session_id: session.to_owned().try_into().ok()?,
+        };
+        let id = lookup.central_id(&address, &link).await.ok()??;
+        let effective = self
+            .resolve_for_session_on(&link, id.clone(), None, budget)
+            .await
+            .ok()?;
+        (effective.subject.harness == HarnessKind::Claude
+            && effective.subject.session_id == id
+            && self.registered_link().as_ref() == Some(&link))
+        .then_some(effective.policy)
     }
 
     /// Terminal sessions may be seen before their first admission.
