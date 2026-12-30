@@ -13,6 +13,7 @@ import {
   OwnedProcess,
   privateDirectory,
   qualifyArtifact,
+  readProcessIdentity,
   shellQuote,
   command,
   fingerprint,
@@ -621,6 +622,15 @@ export class Installation {
       if (child.kind === "ssh") {
         if (this.remote === undefined) throw new Error("SSH owner absent");
         ownedPids.push(...(await this.remote.capture(child.process)));
+        continue;
+      }
+      if (process.platform === "linux") {
+        try {
+          if (readProcessIdentity(child.process.pid) !== child.process.identity)
+            throw new Error("owned installation PID changed or ended");
+        } catch {
+          throw new Error("owned installation PID changed or ended");
+        }
       } else {
         const observed = await command(
           "/bin/ps",
@@ -629,8 +639,8 @@ export class Installation {
         );
         if (observed.stdout !== child.process.identity)
           throw new Error("owned installation PID changed or ended");
-        ownedPids.push(...child.process.capture());
       }
+      ownedPids.push(...child.process.capture());
     }
     await this.guard.verify(this.input.receipt, [...new Set(ownedPids)]);
     if (
