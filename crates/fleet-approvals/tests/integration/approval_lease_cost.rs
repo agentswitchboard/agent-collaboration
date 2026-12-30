@@ -432,6 +432,109 @@ async fn unrelated_live_passes_on_the_same_run_do_not_increase_work() {
     compare_costs(true).await;
 }
 
+#[tokio::test]
+async fn recovery_seeks_the_active_session_past_ended_sessions_on_the_same_enrollment() {
+    let small = recovery_steps_with_ended_sessions(100).await;
+    let large = recovery_steps_with_ended_sessions(5000).await;
+    assert!(
+        small > 0 && large > 0 && large < 2 * small,
+        "recover: {small} -> {large}"
+    );
+}
+
+async fn recovery_steps_with_ended_sessions(ended: i64) -> u64 {
+    use sqlx::Row;
+    let (fixture, scope, requester) = fixture_with_owner().await;
+    let run = LiveRun(scope);
+    allow_run(&fixture).await;
+    let web = person_attachment(&fixture, &run.0).await;
+    let pass =
+        super::approval_lease_upgrade::grant_session_pass(&fixture, &run, &web, &requester, 926)
+            .await;
+    let pool = fixture.reopen_pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let machine = run.0.run.enrollment.machine_id.as_str();
+    let enrollment = run.0.run.enrollment.enrollment_id.as_str();
+    let timestamp = "1970-01-01T00:00:00.000Z";
+    sqlx::query(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+        INSERT INTO actor_identities(actor_id, actor_kind, created_at, updated_at)
+        SELECT printf('019ac19f-aa00-7000-9600-%012x',i), 'session', ?2, ?2 FROM seq",
+    )
+    .bind(ended)
+    .bind(timestamp)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?1),
+        ids(id) AS (SELECT printf('019ac19f-aa00-7000-9600-%012x',i) FROM seq)
+        INSERT INTO actor_machine_sessions(central_session_id, launch_machine_id, launch_enrollment_id,
+            launch_agent_session_id, current_machine_id, current_enrollment_id, current_agent_session_id,
+            attachment_generation, workspace_id, agent_program, session_kind, creator_kind,
+            secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at,
+            created_at, updated_at)
+        SELECT id, ?2, ?3, id, ?2, ?3, id, 1, ?4, 'codex', 'ordinary', 'operator',
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'confirmed', 'ended', ?5, 'ended_for_good', ?5, ?5, ?5 FROM ids")
+        .bind(ended).bind(machine).bind(enrollment).bind(FIXTURE_WORKSPACE).bind(timestamp)
+        .execute(&mut *conn).await.unwrap();
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT sum(session_state='active'), sum(session_state='ended') FROM actor_machine_sessions
+         WHERE current_machine_id=? AND current_enrollment_id=? AND workspace_id=?",
+    )
+    .bind(machine)
+    .bind(enrollment)
+    .bind(FIXTURE_WORKSPACE)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, ended));
+
+    let org = run.0.organization_id.as_str();
+    let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(concat!(
+        "EXPLAIN QUERY PLAN ",
+        include_str!("../../src/queries/approval_lease_recover_grants.sql")
+    ))
+    .bind(org)
+    .bind(0_i64)
+    .bind(machine)
+    .bind(enrollment)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let steps = Arc::new(AtomicU64::new(0));
+    let observed = steps.clone();
+    conn.lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, move || {
+            observed.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    let rows = sqlx::query(include_str!(
+        "../../src/queries/approval_lease_recover_grants.sql"
+    ))
+    .bind(org)
+    .bind(0_i64)
+    .bind(machine)
+    .bind(enrollment)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    conn.lock_handle().await.unwrap().remove_progress_handler();
+    let count = steps.load(Ordering::Relaxed);
+    println!("ended_sessions={ended} recover steps={count} {plan:?}");
+    let [row] = rows.as_slice() else {
+        panic!("expected exactly one recovered session grant")
+    };
+    assert_eq!(
+        row.get::<String, _>("approval_grant_lease_id"),
+        pass.as_str()
+    );
+    drop(conn);
+    pool.close().await;
+    count
+}
+
 async fn compare_costs(live: bool) {
     let small = measure(100, live).await;
     let large = measure(5000, live).await;

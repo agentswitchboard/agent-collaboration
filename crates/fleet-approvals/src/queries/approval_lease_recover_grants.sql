@@ -8,7 +8,7 @@ WITH candidates AS (
     UNION ALL
     SELECT g.approval_grant_lease_id
     FROM login_machine_allowances a INDEXED BY login_machine_allowances_active
-    CROSS JOIN actor_machine_sessions s INDEXED BY actor_machine_sessions_by_workspace_machine_registered
+    CROSS JOIN actor_machine_sessions s INDEXED BY actor_machine_sessions_active_by_enrollment
       ON s.workspace_id=a.workspace_id AND s.current_machine_id=?3 AND s.current_enrollment_id=?4
     CROSS JOIN approval_grant_leases g INDEXED BY approval_grant_leases_one_live_top_session
       ON g.organization_id=?1 AND g.workspace_id=a.workspace_id AND g.target_session_id=s.central_session_id

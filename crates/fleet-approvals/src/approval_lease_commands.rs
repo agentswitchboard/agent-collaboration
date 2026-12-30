@@ -268,7 +268,11 @@ impl<T: ApprovalPersonStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
             )
             .await?;
         for cells in &rows.rows {
-            let mut lease = LeaseRow(&rows, cells).decode(self.transaction.organization_id())?;
+            let Ok(mut lease) = LeaseRow(&rows, cells).decode(self.transaction.organization_id())
+            else {
+                tracing::error!("skipped unreadable approval lease during overdue cleanup");
+                continue;
+            };
             self.end_lease(&mut lease, Reason::HardExpiry, now).await?;
         }
         Ok(())

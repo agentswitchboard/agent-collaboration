@@ -439,3 +439,140 @@ async fn missing_capability_and_changed_membership_never_authorize_a_new_ask() {
         ["waiting", "waiting"]
     );
 }
+
+pub(super) async fn grant_session_pass(
+    fixture: &NativeApprovalStoreFixture,
+    run: &LiveRun,
+    web: &PersonSocketAttachment,
+    target: &fleet_approvals::ApprovalSession,
+    operation: u16,
+) -> workspace_ids::ApprovalGrantLeaseId {
+    let grant = Op::Grant(GrantApprovalLeaseRequest {
+        target: ApprovalLeaseTarget::TopSession {
+            workspace_id: FIXTURE_WORKSPACE.parse().unwrap(),
+            session_id: target.session_id.clone(),
+        },
+        duration_preset: Preset::OneHour,
+        operation_id: operation_id(operation),
+    });
+    let LeaseAnswer::Grant(GrantApprovalLeaseReply::Granted { lease }) =
+        person_command(fixture, run, web, grant).await
+    else {
+        panic!("expected session grant")
+    };
+    lease.approval_grant_lease_id
+}
+
+async fn corrupt_armed_session_pass() -> (
+    NativeApprovalStoreFixture,
+    LiveRun,
+    fleet_approvals::ApprovalSession,
+    PersonSocketAttachment,
+) {
+    let (fixture, scope, requester) = super::approval_store_cases::fixture_with_owner().await;
+    let run = LiveRun(scope);
+    let web = person_attachment(&fixture, &run.0).await;
+    allow_run(&fixture).await;
+    let id = grant_session_pass(&fixture, &run, &web, &requester, 921).await;
+    let holder = ApprovalHolderAdmission::for_fixture_scope(&run.0);
+    let (result, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store.acknowledge_lease(&holder, id.clone()).await
+        })
+        .await;
+    let (proof, ack) = result.unwrap();
+    assert_eq!(
+        ack.take_fixture_reply(&proof).unwrap(),
+        ActivateApprovalLeaseAckReply::Armed {}
+    );
+    fixture
+        .alter_fixture("UPDATE approval_grant_leases SET duration_preset='invalid'")
+        .await;
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE duration_preset='invalid' AND state='active'").await, [id.as_str()]);
+    (fixture, run, requester, web)
+}
+
+#[tokio::test]
+async fn corrupt_pass_does_not_block_replacement_run_or_retirement_of_healthy_passes() {
+    use approval_request_protocol::RegisterRunReply;
+    let (fixture, run, _, web) = corrupt_armed_session_pass().await;
+    let other = session(&run.0.run.enrollment, 0xa105);
+    fixture
+        .store_session(&run.0.organization_id, &other, None, true)
+        .await;
+    let healthy = grant_session_pass(&fixture, &run, &web, &other, 922).await;
+    let mut replacement = run.0.clone();
+    replacement.run.router_run = super::fixtures::router_run(0xa106);
+    let register_run = async |scope: &ApprovalHolderScope| {
+        let holder = ApprovalHolderAdmission::for_fixture_scope(scope);
+        fixture
+            .apply(None, async |store| {
+                store.register_approval_run(&holder).await
+            })
+            .await
+            .0
+            .unwrap()
+            .reply
+    };
+    assert_eq!(
+        register_run(&replacement).await,
+        RegisterRunReply::Registered {}
+    );
+    assert_eq!(register_run(&run.0).await, RegisterRunReply::RunRetired {});
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE ended_reason='router_run_retired'").await, [healthy.as_str()]);
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT activation_state FROM approval_grant_lease_activations")
+            .await,
+        ["retired", "retired"]
+    );
+}
+
+#[tokio::test]
+async fn corrupt_pass_does_not_block_session_end_or_its_waiting_request() {
+    let (fixture, run, requester, _) = corrupt_armed_session_pass().await;
+    let request = provider(&key(&run.0.run, 923), &requester, "End this session");
+    let _ = raise_and_commit(&fixture, &run.0, &request).await;
+    fixture
+        .store_session(&run.0.organization_id, &requester, None, false)
+        .await;
+    let (ended, _) = fixture
+        .apply(None, async |store| {
+            store
+                .end_approval_session(&run.0.organization_id, &requester)
+                .await
+        })
+        .await;
+    let [offer] = ended.unwrap().ending_offers.try_into().unwrap();
+    assert_eq!(offer.request.request_id(), request.request_id());
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
+            .await,
+        ["ended"]
+    );
+}
+
+#[tokio::test]
+async fn corrupt_overdue_pass_does_not_block_expiry_or_a_new_grant() {
+    let (fixture, run, _, web) = corrupt_armed_session_pass().await;
+    let other = session(&run.0.run.enrollment, 0xa105);
+    fixture
+        .store_session(&run.0.organization_id, &other, None, true)
+        .await;
+    let healthy = grant_session_pass(&fixture, &run, &web, &other, 924).await;
+    fixture.clock.set_millis(super::fixtures::HOUR);
+    let refreshed = super::approval_atomicity_person::socket_attachment(
+        &fixture,
+        &run.0,
+        "web",
+        &["approval:decide"],
+    );
+    let replacement = grant_session_pass(&fixture, &run, &refreshed, &other, 925).await;
+    assert_ne!(replacement, healthy);
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE ended_reason='hard_expiry'").await,[healthy.as_str()]);
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE state='pending_activation'").await,[replacement.as_str()]);
+}
