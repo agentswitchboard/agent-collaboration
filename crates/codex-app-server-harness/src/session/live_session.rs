@@ -1,20 +1,30 @@
 //! One task owns a connection until the generation retires.
 use super::{
-    Arc, CodexScope, Failure, HarnessRequestPayloads, HeldThread, History, OwnerApprovalBindings,
-    ProviderAuthStatus, SessionLifecyclePort, Value, Work, item_projection, json, mpsc,
+    connection::{Failure, open_parameters},
+    session_machines::{LinkEvent, LinkState, TurnEvent, TurnState},
+    work_frame::{PendingPrompt, Work},
 };
-use crate::reply_slots::AwaitingLease;
-use crate::session_machines::{LinkEvent, LinkState, TurnEvent, TurnState};
+use crate::{
+    approvals::reply_slots::{AwaitingLease, CodexScope},
+    projection::{item_projection, thread_history::History},
+    provider::{HeldThread, ObservedLease},
+};
 use futures_util::FutureExt;
+use provider_session_machines::harness_lifecycle::SessionLifecyclePort;
 use router_clock::ClockInstant;
+use serde_json::{Value, json};
+use session_event_model::{HarnessRequestPayloads, ProviderAuthStatus};
+use std::sync::Arc;
 use std::{
     collections::{HashSet, VecDeque},
     time::Duration,
 };
+use switchboard_harness_approval_custody::OwnerApprovalBindings;
 use switchboard_harness_contracts::{
     HarnessOwnerEvents, LifecycleFact, ObservedRunActivity, RequestPolicy, SessionObservation,
     StreamTurn, TransportRun,
 };
+use tokio::sync::mpsc;
 use vendor_protocol::codex::ThreadUnsubscribeParams;
 
 // Codex can repeat an outstanding request after the resumed snapshot and an idle read.
@@ -23,12 +33,12 @@ const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Reader<P: HarnessRequestPayloads> {
     pub(crate) answers: Arc<tokio::sync::Notify>,
-    pub(crate) observed_lease: super::ObservedLease,
+    pub(crate) observed_lease: ObservedLease,
     pub(crate) awaiting_lease: VecDeque<AwaitingLease>,
     pub(crate) running_reported_at: Option<ClockInstant>,
     initialized: bool,
     pub(crate) items: item_projection::ItemStream,
-    pub(crate) prompt: Option<crate::turn_work::PendingPrompt>,
+    pub(crate) prompt: Option<PendingPrompt>,
     pub(crate) run: TransportRun,
     pub(crate) held: HeldThread,
     pub(crate) approvals: OwnerApprovalBindings<P, CodexScope>,
@@ -47,7 +57,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         events: SessionLifecyclePort,
         approvals: OwnerApprovalBindings<P, CodexScope>,
         policy: Arc<dyn RequestPolicy<P>>,
-        observed_lease: super::ObservedLease,
+        observed_lease: ObservedLease,
     ) -> Self {
         let materialized = !held.history.turns.is_empty();
         Self {
@@ -127,8 +137,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     return Err(Failure::Migrated);
                 }
                 self.link.advance(LinkEvent::Opened);
-                let params = crate::connection::open_parameters(&self.held.setup, &inputs)
-                    .map_err(|_| Failure::Invalid)?;
+                let params =
+                    open_parameters(&self.held.setup, &inputs).map_err(|_| Failure::Invalid)?;
                 next.resume(&self.held.session, params).await?;
                 let history = next.history(&self.held.session.0).await?;
                 self.held.connection = next;
@@ -226,6 +236,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 self.materialized = true;
                 if self.turn.advance(TurnEvent::Other) {
                     self.native = Some(id.into());
+                    // A delayed owner may have installed the previous turn's lease after Idle.
+                    self.observed_lease.clear();
                     self.activity(ObservedRunActivity::Running).await?;
                     self.running_reported_at =
                         Some(self.held.connection.inputs.clock.monotonic_now());

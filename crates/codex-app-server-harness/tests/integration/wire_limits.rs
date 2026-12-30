@@ -4,12 +4,14 @@ use super::{
     wire_fixture::*,
 };
 use serde_json::json;
+use session_event_model::{DraftItemBody, TypedItemFact};
 use switchboard_approval_ports::MacWaitCause;
 use switchboard_harness_contracts::{
     ActivationSetup, CloseAttempt, CloseFact, DispatchResult, LifecycleFact, ObservedRunActivity,
-    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, SessionObservation, WireOutcome,
-    WorkReply,
+    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, SessionObservation, TurnId,
+    TurnMembership, WireOutcome, WorkReply,
 };
+use switchboard_session_payloads::SessionBody;
 
 #[tokio::test]
 async fn authenticated_open_and_repair_use_session_http_headers_without_a_command() {
@@ -465,6 +467,57 @@ async fn child_death_during_backoff_reaches_the_owner_and_ends_the_wait() {
 }
 
 #[tokio::test]
+async fn a_late_lease_for_a_completed_turn_cannot_admit_the_next_turns_request() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":active()}}))
+        .await;
+    peer.send(completion()).await;
+    for expected in [ObservedRunActivity::Running, ObservedRunActivity::Idle] {
+        assert!(matches!(
+            rig.observations.recv().await,
+            Some(LifecycleFact::ObservedActivity { activity, .. }) if activity == expected
+        ));
+    }
+    // The owner handles the first Running only after the reader has published Idle.
+    rig.observe_turn();
+
+    let next_native = id(11).to_string();
+    let mut next = active();
+    next["id"] = json!(next_native);
+    peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":next}}))
+        .await;
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::ObservedActivity {
+            activity: ObservedRunActivity::Running,
+            ..
+        })
+    ));
+    let mut request = command();
+    request["params"]["turnId"] = json!(next_native);
+    peer.send(request).await;
+    peer.fence().await;
+    assert!(
+        rig.admitted.try_recv().is_err(),
+        "the first lease admitted the second turn"
+    );
+
+    rig.binding.set_scope(TurnMembership::End {
+        run: generation(),
+        turn: turn(),
+    });
+    rig.observe_as(TurnId(id(10)));
+    let ask = rig.admitted.recv().await.unwrap();
+    rig.approve(ask.waiting_request().clone());
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":0,"result":{"decision":"accept"}})
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn held_requests_are_bounded_and_resolutions_free_capacity() {
     let mut rig = Rig::new();
     let opening = rig.open(true);
@@ -491,6 +544,23 @@ async fn held_requests_are_bounded_and_resolutions_free_capacity() {
     assert_eq!(
         peer.receive().await,
         json!({"id":512,"result":{"decision":"decline"}})
+    );
+    let Some(LifecycleFact::StreamFlush { observations, .. }) = rig.observations.recv().await
+    else {
+        panic!("missing capacity notice")
+    };
+    let [
+        SessionObservation::Item(TypedItemFact::Drafted {
+            body: DraftItemBody::Session(SessionBody::Notice { text }),
+            ..
+        }),
+    ] = observations.as_slice()
+    else {
+        panic!("expected a single decline notice, got {observations:?}")
+    };
+    assert_eq!(
+        text,
+        "Codex request declined because approval capacity is full."
     );
     assert!(rig.admitted.try_recv().is_err());
     for id in 0..512 {

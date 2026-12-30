@@ -1,5 +1,5 @@
 //! One record owns the native request, its responder, and any decision awaiting confirmation.
-use crate::session_machines::{PendingServerRequestMachine, RequestEvent, RequestState};
+use crate::session::session_machines::{PendingServerRequestMachine, RequestEvent, RequestState};
 use approval_request_protocol::{ApprovalOffer, HolderEnding, QuestionAnswer, QuestionOffer};
 use serde_json::Value;
 use state_machine_core::StateMachine;
@@ -157,10 +157,15 @@ impl CodexApprovalHarness {
             capacity: Arc::new(Semaphore::new(REQUEST_LIMIT)),
         }
     }
+    fn lock_registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     // Each caller queues under the mutation lock. One caller drains outside it, including
     // any reentrant close that was published during admission.
     fn publish(&self) {
-        let mut registry = crate::lock(&self.registry);
+        let mut registry = self.lock_registry();
         if registry.dispatching {
             return;
         }
@@ -176,14 +181,14 @@ impl CodexApprovalHarness {
                     port.reply_handle_unavailable(self.values.reply_handle_unavailable(wait))
                 }
             }
-            registry = crate::lock(&self.registry);
+            registry = self.lock_registry();
         }
         registry.dispatching = false;
     }
     fn release(&self, wait: &WaitingRequestId) -> bool {
         // WriteFinished also revokes the one-use custody handle. A submitted
         // decision has already consumed its encoder and still owes Codex delivery.
-        let mut registry = crate::lock(&self.registry);
+        let mut registry = self.lock_registry();
         if registry
             .slots
             .get(wait)
@@ -204,7 +209,7 @@ impl CodexApprovalHarness {
 impl ApprovalHarnessPort for CodexApprovalHarness {
     fn submit_started_reply(&self, submission: StartedReplySubmission) -> ReplySubmissionOutcome {
         let (wait, reply) = submission.into_parts();
-        let mut registry = crate::lock(&self.registry);
+        let mut registry = self.lock_registry();
         let gone = || {
             self.values
                 .reply_submission_outcome(ReplySubmissionKind::SlotGoneBeforeSubmission)
@@ -301,7 +306,7 @@ impl CodexScope {
             None => values.admitted_ask(scope, ask.nonce, ask.table.offer),
         };
         let wait = message.waiting_request().clone();
-        let mut registry = crate::lock(&self.harness.registry);
+        let mut registry = self.harness.lock_registry();
         if registry.effects.len() >= REQUEST_LIMIT
             || registry.slots.contains_key(&wait)
             || !ask.guard.scope_is_active()
@@ -329,7 +334,9 @@ impl CodexScope {
         Some(())
     }
     pub(crate) fn begin_repair(&self, run: TransportRun) {
-        for record in crate::lock(&self.harness.registry)
+        for record in self
+            .harness
+            .lock_registry()
             .slots
             .values_mut()
             .filter(|s| s.turn.run == run)
@@ -338,7 +345,7 @@ impl CodexScope {
         }
     }
     pub(crate) fn reoffer(&self, request: &NativeRequest) -> bool {
-        let mut registry = crate::lock(&self.harness.registry);
+        let mut registry = self.harness.lock_registry();
         let Some(slot) = registry
             .slots
             .values_mut()
@@ -364,7 +371,7 @@ impl CodexScope {
         true
     }
     pub(crate) fn next_answer(&self, run: TransportRun, native: Option<&str>) -> Option<Value> {
-        let mut registry = crate::lock(&self.harness.registry);
+        let mut registry = self.harness.lock_registry();
         for record in registry.slots.values_mut() {
             if record.turn.run != run || !record.reoffered {
                 continue;
@@ -418,7 +425,7 @@ impl CodexScope {
         )
     }
     fn end(&self, filter: impl Fn(&Record) -> bool, cause: Option<MacWaitCause>) {
-        let mut registry = crate::lock(&self.harness.registry);
+        let mut registry = self.harness.lock_registry();
         let waits = registry
             .slots
             .iter()

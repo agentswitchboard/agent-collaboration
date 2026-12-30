@@ -19,3 +19,11 @@ pub(crate) enum InputKind {
     Prompt,
     Steer(SteerIdlePolicy),
 }
+
+pub(crate) struct PendingPrompt {
+    pub(crate) turn: TurnId,
+    pub(super) client_id: String,
+    pub(super) auth: DispatchAuthorization,
+    pub(super) reply: ReservedWorkReply,
+    pub(super) response: String,
+}

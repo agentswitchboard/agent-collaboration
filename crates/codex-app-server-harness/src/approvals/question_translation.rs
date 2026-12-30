@@ -1,5 +1,5 @@
 //! The wire keeps native keys and values local. Custody sees only the offered ordinals.
-use crate::{NativeAnswerTable, permission_translation::clip};
+use super::{clip, reply_slots::NativeAnswerTable};
 use approval_request_protocol::{
     Answer, ChoiceOption, ChoiceOptions, DESCRIPTION_MAX_CHARACTERS, Description, Label,
     MultiChoiceSelection, OfferView, OfferedOptionId, QuestionAnswer, QuestionAnswerValue,

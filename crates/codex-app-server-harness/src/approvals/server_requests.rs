@@ -1,11 +1,13 @@
 //! Admit only current, leased callbacks and retain the decision through a socket repair.
-use super::{CancellationToken, Failure, HarnessRequestPayloads, Value, json};
-use crate::{
-    live_session::Reader,
-    reply_slots::{Admission, AwaitingLease, NativeRequest, REQUEST_LIMIT, RequestKey},
-    session_machines::TurnState,
+use super::{
+    permission_translation,
+    reply_slots::{Admission, AwaitingLease, CodexScope, NativeRequest, REQUEST_LIMIT, RequestKey},
 };
+use crate::session::{connection::Failure, live_session::Reader, session_machines::TurnState};
+use serde_json::{Value, json};
+use session_event_model::HarnessRequestPayloads;
 use switchboard_approval_ports::ApprovalToolCallId;
+use tokio_util::sync::CancellationToken;
 use vendor_protocol::codex::{
     CommandExecutionRequestApprovalParams as Command,
     FileChangeRequestApprovalParams as FileChange,
@@ -111,7 +113,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             }
             self.awaiting_lease.remove(index);
         }
-        let capacity = scope.as_ref().and_then(super::CodexScope::reserve_request);
+        let capacity = scope.as_ref().and_then(CodexScope::reserve_request);
         // A callback buffered during resume cannot use up the owner's lease
         // window before the owner has even received Running.
         let start = self
@@ -167,12 +169,13 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                             }
                     })
             });
+        let capacity_full = scope.is_some() && capacity.is_none();
         if current
             && self.turn == TurnState::PairedClientTurn
             && context.is_none()
             && can_wait
             && self.awaiting_lease.len() < REQUEST_LIMIT
-            && (scope.is_none() || capacity.is_some())
+            && !capacity_full
         {
             self.awaiting_lease.push_back(AwaitingLease {
                 request,
@@ -186,17 +189,15 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         let changes = item
             .and_then(|id| self.items.file_changes(id))
             .and_then(|changes| {
-                serde_json::from_value::<Vec<crate::permission_translation::FileChange>>(
-                    changes.clone(),
-                )
-                .ok()
+                serde_json::from_value::<Vec<permission_translation::FileChange>>(changes.clone())
+                    .ok()
             })
             .unwrap_or_default();
 
         let tool = item.and_then(ApprovalToolCallId::from_agent);
         if let (Some(context), Some(scope), Some(capacity)) = (&context, scope.as_ref(), capacity)
             && let Some(turn) = context.exact_turn()
-            && let Ok(table) = crate::permission_translation::translate(method, params, &changes)
+            && let Ok(table) = permission_translation::translate(method, params, &changes)
             && let Ok(nonce) = (self.held.connection.inputs.next_id)().to_string().parse()
             && let Some(guard) = context.track_peer_response(
                 method,
@@ -225,19 +226,27 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .connection
             .send(json!({"id":id,"result":refusal(method)}))
             .await?;
-        if current && context.is_none() {
+        if current && (capacity_full || context.is_none()) {
+            let (reason, text) = if capacity_full {
+                (
+                    "capacity",
+                    "Codex request declined because approval capacity is full.",
+                )
+            } else {
+                (
+                    "unleased",
+                    "Codex request declined because this turn has no approval lease.",
+                )
+            };
             let notice = session_event_model::TypedItemFact::Drafted {
                 correlation: session_event_model::ItemCorrelation {
                     family: session_event_model::ItemFamily::SessionNote,
                     source_key: session_event_model::SourceItemKey::AgentNamed(format!(
-                        "unleased-{id}"
+                        "{reason}-{id}"
                     )),
                 },
                 body: session_event_model::DraftItemBody::Session(
-                    switchboard_session_payloads::SessionBody::Notice {
-                        text: "Codex request declined because this turn has no approval lease."
-                            .into(),
-                    },
+                    switchboard_session_payloads::SessionBody::Notice { text: text.into() },
                 ),
             };
             self.flush(self.native.clone().as_deref(), vec![notice])

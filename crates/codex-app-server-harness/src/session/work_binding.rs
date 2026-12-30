@@ -1,6 +1,8 @@
 //! Offers remain revocable until the caller's final question under the writer lock.
-use super::{Binding, HarnessRequestPayloads, json, lock, mpsc};
-use crate::work_frame::{InputKind, Work};
+use super::work_frame::{InputKind, Work};
+use crate::provider::{Binding, lock};
+use serde_json::json;
+use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{
     ApprovalLease, ApprovalLeaseBinding, ApprovalLeaseRefusalReason, AuthorizationTarget,
     BeforeOfferApprovalLeaseRefusal, CancelDrainStart, CancelDrainWait, DispatchAuthorization,
@@ -12,6 +14,7 @@ use switchboard_harness_contracts::{
 use switchboard_harness_shared_mechanics::run_ledger::{
     HandOverCheck, HandOverCommit, OfferRefusal,
 };
+use tokio::sync::mpsc;
 impl<P: HarnessRequestPayloads> Binding<P> {
     fn install(
         &self,

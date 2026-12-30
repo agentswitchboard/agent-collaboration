@@ -1,5 +1,5 @@
 //! Translate validated Codex callbacks directly into custody offers and exact native replies.
-use crate::NativeAnswerTable;
+use super::{clip, question_translation, reply_slots::NativeAnswerTable};
 use approval_request_protocol::{
     ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, Label, OfferedOption, OfferedOptionId,
     OfferedOptions, OptionEffect, OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject,
@@ -33,8 +33,9 @@ pub(crate) fn translate(method: &str, params: &Value, changes: &[FileChange]) ->
             operation(method, params, changes)
         }
         "item/permissions/requestApproval" => permissions(params),
-        "item/tool/requestUserInput" => crate::question_translation::questions(params)
-            .ok_or("Question cannot be represented exactly"),
+        "item/tool/requestUserInput" => {
+            question_translation::questions(params).ok_or("Question cannot be represented exactly")
+        }
         "mcpServer/elicitation/request"
             if params.get("mode").and_then(Value::as_str) == Some("form") =>
         {
@@ -43,22 +44,14 @@ pub(crate) fn translate(method: &str, params: &Value, changes: &[FileChange]) ->
                 .and_then(Value::as_str)
             {
                 Some("mcp_tool_call") => tool(params),
-                None => crate::question_translation::form(params)
-                    .ok_or("Form cannot be represented exactly"),
+                None => {
+                    question_translation::form(params).ok_or("Form cannot be represented exactly")
+                }
                 _ => Err(UNSUPPORTED),
             }
         }
         _ => Err(UNSUPPORTED),
     }
-}
-
-pub(crate) fn clip(text: String, maximum: usize) -> String {
-    if text.chars().nth(maximum).is_none() {
-        return text;
-    }
-    let mut kept: String = text.chars().take(maximum.saturating_sub(1)).collect();
-    kept.push('…');
-    kept
 }
 
 fn details(params: &Value, fields: &[(&str, &str)]) -> String {

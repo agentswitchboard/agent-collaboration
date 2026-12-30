@@ -1,23 +1,17 @@
 //! The writer publishes each taken input once. Recovery consults the persisted client id.
-use super::{Failure, HarnessRequestPayloads, History, Value, Work, json};
-use crate::{
+use super::{
+    connection::Failure,
     live_session::Reader,
     session_machines::{TurnEvent, TurnState},
-    work_frame::InputKind,
+    work_frame::{InputKind, PendingPrompt, Work},
 };
+use crate::projection::thread_history::History;
+use serde_json::{Value, json};
+use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{
-    DispatchAuthorization, DispatchResult, PromptCompletion, ReservedWorkReply, SteerIdlePolicy,
-    StopReason, TurnId, WireOutcome, WorkReply,
+    DispatchResult, PromptCompletion, SteerIdlePolicy, StopReason, TurnId, WireOutcome, WorkReply,
 };
 use vendor_protocol::codex::{TurnInterruptParams, TurnStartParams, TurnSteerParams};
-
-pub(crate) struct PendingPrompt {
-    pub turn: TurnId,
-    client_id: String,
-    auth: DispatchAuthorization,
-    reply: ReservedWorkReply,
-    pub response: String,
-}
 
 impl PendingPrompt {
     fn settle(self, outcome: WireOutcome<PromptCompletion>) {

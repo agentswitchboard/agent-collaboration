@@ -1,11 +1,19 @@
 //! Open under an exact attempt. Publish history before handing the connection to the reader.
-use super::{
-    Active, Arc, BTreeMap, Binding, CapabilityReport, CodexServerRequest, Connection,
-    ConnectionInputs, Failure, HarnessRequestPayloads, HeldThread, History,
-    SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort, SessionSettings, Value,
-    item_projection, json, live_session, lock, mpsc,
+use crate::{
+    projection::{item_projection, thread_history::History},
+    provider::{Active, Binding, HeldThread, ObservedLease, lock},
+    server_lookup::{CodexServerRequest, ConnectionInputs},
+    session::{
+        connection::{Connection, Failure, open_parameters},
+        live_session::Reader,
+    },
 };
-use std::num::NonZeroUsize;
+use provider_session_machines::harness_lifecycle::{
+    SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort,
+};
+use serde_json::{Value, json};
+use session_event_model::{CapabilityReport, HarnessRequestPayloads, SessionSettings};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 use switchboard_harness_contracts::{
     AcceptedRunSettings, ActivationRefusal, ActivationSetup, CloseAttempt, CloseFact,
     CreateAttempt, CreatedSetupFact, CreatedSetupReport, CreationEffect, EffectiveProviderSettings,
@@ -16,6 +24,7 @@ use switchboard_harness_contracts::{
     RestoredOpening, RunAttempt, RunRetirement, SessionGeneration, SessionObservation,
     SettingAttempt, SettingFact, SetupReport, TransportRun, TurnMembership,
 };
+use tokio::sync::mpsc;
 use vendor_protocol::codex::ThreadStartParams;
 
 fn setup_report() -> SetupReport<CapabilityReport, SessionSettings> {
@@ -218,7 +227,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         if owner != self.owner {
             return Err(LifecycleRefusal::AttemptMismatch);
         }
-        let params = crate::connection::open_parameters(&setup, &self.inputs)?;
+        let params = open_parameters(&setup, &self.inputs)?;
         let route = self.route.clone();
         let inputs = self.inputs.clone();
         let stopped = {
@@ -374,7 +383,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let cancel = state.stopped.child_token();
         state.ledger.open_run(run, held.session.0.clone());
         state.ledger.activate_run(run);
-        let observed_lease = super::ObservedLease::default();
+        let observed_lease = ObservedLease::default();
         state.active = Some(Active {
             observed_lease: observed_lease.clone(),
             run,
@@ -390,8 +399,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let approvals = self.approvals.clone();
         let policy = self.policy.clone();
         self.tasks.spawn(async move {
-            let mut reader =
-                live_session::Reader::new(run, held, events, approvals, policy, observed_lease);
+            let mut reader = Reader::new(run, held, events, approvals, policy, observed_lease);
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {},

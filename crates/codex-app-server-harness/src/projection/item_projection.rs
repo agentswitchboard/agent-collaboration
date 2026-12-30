@@ -290,7 +290,7 @@ const MAX_OPEN_BYTES: usize = 8 * 1024 * 1024;
 struct RunningItem {
     initial: Value,
     bytes: usize,
-    text: crate::streaming_text::StreamingText,
+    text: super::streaming_text::StreamingText,
 }
 #[derive(Default)]
 pub(crate) struct ItemStream {
@@ -334,7 +334,7 @@ impl ItemStream {
         }
         // Do not keep a second copy of an unbounded native text alongside the accumulator.
         let mut metadata = if done { Value::Null } else { item.clone() };
-        let mut text = crate::streaming_text::StreamingText::default();
+        let mut text = super::streaming_text::StreamingText::default();
         if let Some(fields) = metadata.as_object_mut() {
             for field in ["text", "aggregatedOutput", "summary", "content"] {
                 if let Some(value) = fields.remove(field) {

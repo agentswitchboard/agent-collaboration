@@ -1,5 +1,5 @@
 //! Keep turn headers and ordered item rows separate. A page cursor is opaque.
-use crate::connection::{Connection, Failure};
+use crate::session::connection::{Connection, Failure};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use vendor_protocol::codex::{ThreadItemsListParams, ThreadTurnsListParams};
