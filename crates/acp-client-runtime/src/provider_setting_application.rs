@@ -163,7 +163,7 @@ pub(crate) async fn apply_initial_settings(
             behavior,
             kind,
             value,
-            SettingReadback::Create { accepted_fallback },
+            accepted_fallback,
             SettingResponseWait { clock },
         )
         .await
@@ -349,100 +349,13 @@ fn record_confirmed_mode(
     outcome.permission_mode.actual = actual;
 }
 
-enum SettingReadback<'a> {
-    Create { accepted_fallback: Option<&'a str> },
-    Restore,
-}
-
-/// A load can reset both choices. Effort belongs to the selected model,
-/// so resolve it against the latest readback before planning mode and fast.
-pub(crate) async fn reapply_saved_model_and_effort(
-    session: InitialSettingTarget<'_>,
-    catalog: &mut ProviderSettingsCatalog,
-    behavior: &dyn crate::ProviderBehavior,
-    requested_model: Option<&String>,
-    requested_effort: Option<&String>,
-    clock: &dyn router_clock::RuntimeClock,
-) -> Result<Vec<String>, provider_session_machines::harness_lifecycle::OpeningFailure> {
-    let mut notices = Vec::new();
-    for (kind, requested) in [
-        (ProviderSettingKind::Model, requested_model),
-        (ProviderSettingKind::Effort, requested_effort),
-    ] {
-        let Some(value) = requested else { continue };
-        let current = catalog.effective_settings();
-        if kind == ProviderSettingKind::Effort {
-            if requested_model.is_some_and(|model| current.model.as_ref() != Some(model))
-                || current.effort.as_ref() == Some(value)
-            {
-                continue;
-            }
-        } else if current.model.as_ref() == Some(value) {
-            continue;
-        }
-        let result = apply_one_setting(
-            session,
-            catalog,
-            behavior,
-            kind,
-            value,
-            SettingReadback::Restore,
-            SettingResponseWait { clock },
-        )
-        .await;
-        if session.connection.is_incoming_closed() {
-            return Err(provider_session_machines::harness_lifecycle::OpeningFailure::Disconnected);
-        }
-        if let Err(failure) = result {
-            let cause = match failure {
-                SettingSetupFailure::Invalid { .. } => "is no longer offered by the agent",
-                SettingSetupFailure::Agent { .. } => "was rejected by the agent",
-                SettingSetupFailure::Uncertain { .. } => "was not confirmed by the agent",
-            };
-            tracing::warn!(?kind, cause, "saved ACP setting was not restored");
-            let active = catalog.effective_settings();
-            let actual = if kind == ProviderSettingKind::Model {
-                active.model.as_deref()
-            } else {
-                active.effort.as_deref()
-            };
-            notices.push(restore_notice(kind, value, cause, actual));
-            if kind == ProviderSettingKind::Model
-                && let Some(effort) = requested_effort
-            {
-                notices.push(restore_notice(
-                    ProviderSettingKind::Effort,
-                    effort,
-                    &format!("was not applied because model {value:?} could not be restored"),
-                    active.effort.as_deref(),
-                ));
-            }
-        }
-    }
-    Ok(notices)
-}
-
-fn restore_notice(
-    kind: ProviderSettingKind,
-    requested: &str,
-    reason: &str,
-    actual: Option<&str>,
-) -> String {
-    let name = kind.as_str();
-    let continuing = match actual {
-        Some(value) => format!("{name} {value:?}"),
-        None => format!("the agent's current {name}"),
-    };
-    format!("Saved {name} {requested:?} {reason}. Continuing with {continuing}.")
-}
-
 async fn apply_one_setting(
     session: InitialSettingTarget<'_>,
     catalog: &mut ProviderSettingsCatalog,
     behavior: &dyn crate::ProviderBehavior,
     kind: ProviderSettingKind,
     value: &String,
-    readback: SettingReadback<'_>,
+    accepted_fallback: Option<&str>,
     wait: SettingResponseWait<'_>,
 ) -> Result<(), SettingSetupFailure> {
     let advertised = catalog.advertised_values(kind);
@@ -461,9 +374,14 @@ async fn apply_one_setting(
         );
         match request.to_untyped_message() {
             Ok(request) => match send_setting_request(session.connection, request, wait).await {
-                Ok(response) => {
-                    apply_config_response(catalog, kind, value, readback, response, behavior)
-                }
+                Ok(response) => apply_config_response(
+                    catalog,
+                    kind,
+                    value,
+                    accepted_fallback,
+                    response,
+                    behavior,
+                ),
                 Err(failure) => Err(failure),
             },
             Err(_) => Err(SettingResponseFailure::Unknown),
@@ -515,7 +433,7 @@ fn apply_config_response(
     catalog: &mut ProviderSettingsCatalog,
     kind: ProviderSettingKind,
     value: &str,
-    readback: SettingReadback<'_>,
+    accepted_fallback: Option<&str>,
     response: serde_json::Value,
     behavior: &dyn crate::ProviderBehavior,
 ) -> Result<(), SettingResponseFailure> {
@@ -528,19 +446,8 @@ fn apply_config_response(
         // Fast is applied by apply_fast_off, never through this path.
         ProviderSettingKind::Fast => return Err(SettingResponseFailure::Unknown),
     };
-    if selected != Some(value) {
-        match readback {
-            SettingReadback::Restore => {
-                *catalog = updated;
-                return Err(SettingResponseFailure::Rejected {
-                    reason: "agent reported a different setting".to_owned(),
-                    confirmed_current: true,
-                });
-            }
-            SettingReadback::Create { accepted_fallback }
-                if selected.is_some() && selected == accepted_fallback => {}
-            SettingReadback::Create { .. } => return Err(SettingResponseFailure::Unknown),
-        }
+    if selected != Some(value) && (selected.is_none() || selected != accepted_fallback) {
+        return Err(SettingResponseFailure::Unknown);
     }
     *catalog = updated;
     Ok(())

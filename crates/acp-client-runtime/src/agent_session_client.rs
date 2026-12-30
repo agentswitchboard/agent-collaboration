@@ -80,7 +80,7 @@ pub struct AgentSessionClient<P: AcpRequestPayloads> {
     auth_status: Arc<tokio::sync::RwLock<session_event_model::ProviderAuthStatus>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     shutdown: CancellationToken,
-    /// A locally requested stop, distinct from transport failure breaking the task.
+    /// Cancelled when this client stops locally or its connection task ends.
     retirement: CancellationToken,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     #[cfg(feature = "test-observation")]

@@ -184,14 +184,25 @@ pub enum RestoredOpening {
     },
 }
 
+/// A saved selection and the exact write reserved to restore it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoredSetting {
+    pub application: SettingApplication,
+    pub value: SettingValueId,
+}
+
 /// The same projection used to decide restore preparation. The catalogue crosses as data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoreLoadReadback<Catalogue = ProviderSettingsCatalogRecord> {
     pub catalogue: Arc<Catalogue>,
     pub router_auto_requested: bool,
+    pub model: Option<RestoredSetting>,
+    pub effort: Option<RestoredSetting>,
     pub mode: RestoredMode,
     /// Fast was read back on. This identifies the application that puts it back to off.
     pub fast_on: Option<SettingApplication>,
+    /// A changed selection may make fast available and turn it on.
+    pub fast_fallback_application: Option<SettingApplication>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

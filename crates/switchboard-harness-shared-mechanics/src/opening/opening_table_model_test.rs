@@ -179,9 +179,11 @@ fn run_fences(case: &hegel::TestCase, reach: &mut ReachTracker) {
             catalogue: Default::default(),
             router_auto_requested: case.draw(gs::booleans()),
         };
-        let Ok(Effect::WithdrawSetters(setters, next)) =
-            table.apply(slot, &instance, Command::AcceptSettings(accepted))
-        else {
+        let Ok(Effect::WithdrawSetters(setters, next)) = table.apply(
+            slot,
+            &instance,
+            Command::AcceptSettings(accepted, Vec::new()),
+        ) else {
             panic!("acceptance must withdraw pending setters")
         };
         assert_eq!(setters.len(), claims.len());

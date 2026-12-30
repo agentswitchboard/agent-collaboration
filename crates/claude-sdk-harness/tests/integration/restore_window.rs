@@ -126,7 +126,10 @@ async fn sdk_directories(setup: OpenSetup, restore: Option<RestoreVia>) -> Vec<S
         }
         _ => panic!("failed to open session"),
     };
-    fixture.binding.accept_settings(attempt, &accepted).unwrap();
+    fixture
+        .binding
+        .accept_settings(attempt, &accepted, &[])
+        .unwrap();
     fixture
         .binding
         .activate(activation, accepted, fixture.events.clone(), live())
@@ -318,7 +321,7 @@ async fn restored_settings_are_confirmed_only_after_ingress_accepts_the_entire_r
     };
     fixture
         .binding
-        .accept_settings(OpenAttempt::Restore(run), &accepted)
+        .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
         .unwrap();
     assert!(fixture.facts.try_recv().is_err());
     fixture

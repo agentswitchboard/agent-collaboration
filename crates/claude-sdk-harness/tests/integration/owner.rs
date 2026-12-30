@@ -156,7 +156,7 @@ impl Fixture {
             router_auto_requested: false,
         };
         self.binding
-            .accept_settings(OpenAttempt::Restore(self.run), &accepted)
+            .accept_settings(OpenAttempt::Restore(self.run), &accepted, &[])
             .unwrap();
         self.binding
             .activate(
@@ -439,7 +439,7 @@ async fn created_session_uses_held_settings_and_reports_plan_model_drift() {
         router_auto_requested: false,
     };
     f.binding
-        .accept_settings(OpenAttempt::Create(attempt), &accepted)
+        .accept_settings(OpenAttempt::Create(attempt), &accepted, &[])
         .unwrap();
     let generation = f.run.generation;
     f.binding

@@ -12,7 +12,9 @@ use agent_client_protocol::{
         SetSessionModeRequest,
     },
 };
-use provider_session_machines::harness_lifecycle::{LifecycleReply, SettingFact};
+use provider_session_machines::harness_lifecycle::{
+    LifecycleReply, RestoreSettingOutcome, RestoredSetting, SettingFact,
+};
 use provider_session_machines::{FastObserved, ProviderConfigValue, ProviderSettingsCatalog};
 use provider_session_machines::{
     ProviderSettingKind,
@@ -32,6 +34,9 @@ use uuid::Uuid;
 pub(crate) mod tests;
 
 pub struct RestoreSettingPlan {
+    pub model: Option<RestoredSetting>,
+    pub effort: Option<RestoredSetting>,
+    pub fast_fallback_application: Option<SettingApplication>,
     pub mode: RestoredMode,
     pub accepted_mode_fallback: Option<String>,
     pub fast_off: Option<SettingApplication>,
@@ -42,7 +47,17 @@ impl OwnerOpenedSession {
     /// is asked for its saved mode again: agents reopen a session in their
     /// starting mode, which can be that same fallback.
     #[must_use]
-    pub fn restore_setting_plan(&self, requested_mode: Option<&str>) -> RestoreSettingPlan {
+    pub fn restore_setting_plan(
+        &self,
+        requested_mode: Option<&str>,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
+    ) -> RestoreSettingPlan {
+        let may_change_catalogue = requested_model.is_some() || requested_effort.is_some();
+        let selection = |value| RestoredSetting {
+            application: SettingApplication(Uuid::now_v7()),
+            value: SettingValueId(value),
+        };
         let current = self.catalog.effective_settings().mode;
         let (mode, accepted_mode_fallback) = if let Some(requested) = requested_mode {
             match plan_permission_mode(
@@ -54,7 +69,7 @@ impl OwnerOpenedSession {
                     mode,
                     accepted_fallback,
                     ..
-                }) if current.as_deref() != Some(mode.as_str()) => (
+                }) if may_change_catalogue || current.as_deref() != Some(mode.as_str()) => (
                     RestoredMode::Reapply {
                         application: SettingApplication(Uuid::now_v7()),
                         value: SettingValueId(mode),
@@ -72,10 +87,15 @@ impl OwnerOpenedSession {
         } else {
             (RestoredMode::Observed, None)
         };
+        let fast_off = (self.catalog.fast_observed() == FastObserved::On)
+            .then(|| SettingApplication(Uuid::now_v7()));
         RestoreSettingPlan {
+            model: requested_model.map(selection),
+            effort: requested_effort.map(selection),
             mode,
             accepted_mode_fallback,
-            fast_off: (self.catalog.fast_observed() == FastObserved::On)
+            fast_off,
+            fast_fallback_application: (may_change_catalogue && fast_off.is_none())
                 .then(|| SettingApplication(Uuid::now_v7())),
         }
     }
@@ -109,6 +129,11 @@ pub(crate) enum SettingCorrelation {
     Explicit {
         authorization: DispatchAuthorization,
         completion: ReservedWorkReply,
+    },
+    RestoreSetting {
+        run: RunAttempt<LoadAttempt>,
+        setting: OwnerSetting,
+        completion: LifecycleReply<SettingFact>,
     },
     RestoreMode {
         run: RunAttempt<LoadAttempt>,
@@ -243,7 +268,12 @@ impl CorrelatedSetting {
                     authorization,
                 )));
             }
-            SettingCorrelation::RestoreMode {
+            SettingCorrelation::RestoreSetting {
+                run,
+                setting,
+                completion,
+            }
+            | SettingCorrelation::RestoreMode {
                 run,
                 setting,
                 completion,
@@ -264,6 +294,7 @@ impl CorrelatedSetting {
     pub(crate) fn settle(
         self,
         reply: Option<Result<serde_json::Value, Error>>,
+        connection_lost: bool,
         behavior: &dyn crate::ProviderBehavior,
     ) {
         let Self {
@@ -276,14 +307,14 @@ impl CorrelatedSetting {
             && reply
                 .as_ref()
                 .is_some_and(|reply| reply.as_ref().is_ok_and(serde_json::Value::is_object));
-        let catalogue = match reply {
+        let catalogue = match &reply {
             Some(Ok(body))
                 if shape.reads_value
                     && body
                         .get("configOptions")
                         .is_some_and(serde_json::Value::is_array) =>
             {
-                serde_json::from_value::<SetSessionConfigOptionResponse>(body).ok()
+                <SetSessionConfigOptionResponse as serde::Deserialize>::deserialize(body).ok()
             }
             _ => None,
         };
@@ -371,6 +402,36 @@ impl CorrelatedSetting {
                     authorization,
                     observation,
                 }));
+            }
+            SettingCorrelation::RestoreSetting {
+                run,
+                setting,
+                completion,
+            } => {
+                let (outcome, catalogue) = if connection_lost {
+                    (RestoreSettingOutcome::Disconnected, None)
+                } else if let Some(value) = observed {
+                    let outcome = if value.0 == shape.sent {
+                        RestoreSettingOutcome::Confirmed(value)
+                    } else {
+                        RestoreSettingOutcome::ReportedOther(value)
+                    };
+                    (outcome, Some(shape.catalog.into_record()))
+                } else if let Some(Err(error)) = reply
+                    && !agent_client_protocol::is_incoming_transport_closed(&error)
+                {
+                    let reason =
+                        crate::provider_acp_error_mapping::acp_operation_error(error).to_string();
+                    (RestoreSettingOutcome::Rejected { reason }, None)
+                } else {
+                    (RestoreSettingOutcome::Unconfirmed, None)
+                };
+                completion.send(SettingFact::Setting {
+                    restore: run,
+                    setting,
+                    outcome,
+                    catalogue,
+                });
             }
             SettingCorrelation::RestoreMode {
                 run,

@@ -112,7 +112,6 @@ impl OwnerOpenings {
         }
         self.watch_route(slot, instance.clone(), resources.route);
         let restored = RestoreWorker {
-            clock: Arc::clone(&self.clock),
             attempts: Arc::clone(&self.attempts),
             wire: Arc::clone(&self.wire),
             slot,
@@ -149,26 +148,22 @@ impl OwnerOpenings {
                 } else {
                     None
                 };
-                session.restore_notices =
-                    crate::provider_setting_application::reapply_saved_model_and_effort(
-                        crate::provider_setting_application::InitialSettingTarget {
-                            connection: &session.connection,
-                            session_id: &session.provider_id,
-                        },
-                        &mut session.catalog,
-                        session.behavior.as_ref(),
-                        requested_model.as_ref(),
-                        requested_effort.as_ref(),
-                        restored.clock.as_ref(),
-                    )
-                    .await
-                    .map_err(RestoreWorkerFailure::Provider)?;
                 let RestoreSettingPlan {
+                    model,
+                    effort,
+                    fast_fallback_application,
                     mode,
                     accepted_mode_fallback,
                     fast_off,
-                } = session.restore_setting_plan(requested_mode.as_deref());
+                } = session.restore_setting_plan(
+                    requested_mode.as_deref(),
+                    requested_model,
+                    requested_effort,
+                );
                 let readback = RestoreLoadReadback {
+                    model,
+                    effort,
+                    fast_fallback_application,
                     catalogue: session.catalog().clone().into_record(),
                     router_auto_requested: requested_mode.as_deref()
                         == Some(crate::AUTO_PERMISSION_MODE),
@@ -253,7 +248,6 @@ impl OwnerOpenings {
 }
 
 struct RestoreWorker {
-    clock: Arc<dyn router_clock::RuntimeClock>,
     attempts: Arc<Mutex<OpeningAttempts>>,
     wire: Arc<OwnerAcpWire>,
     slot: OpeningSlot,

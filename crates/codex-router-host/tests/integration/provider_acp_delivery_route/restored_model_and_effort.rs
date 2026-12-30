@@ -8,11 +8,14 @@ use collaboration_protocol::{
     MessageText, OperationId, PositiveSeconds, ProviderConfigValueView, ProviderRequestedPolicy,
     ProviderSessionInspectRequest, ProviderWorkingDirectory, RouterAccess,
 };
+use collaboration_protocol::{ConversationOperationFailureKind, ConversationResumeRequest};
+use router_clock::RuntimeClock;
 use serde_json::{Value, json};
 use session_event_model::{SessionEvent, SessionItemKind};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{ProviderSessionRecord, ProviderSessionResumeInputs};
+use tokio::net::UnixListener;
 
 fn catalog(model: &str, effort: &str) -> Value {
     json!({"configOptions":[
@@ -23,14 +26,30 @@ fn catalog(model: &str, effort: &str) -> Value {
     ]})
 }
 
+enum Answer {
+    Report(Value),
+    Reject(&'static str),
+    Silent,
+    Disconnect,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Opening {
+    Load,
+    Resume,
+    SlowLoad,
+}
+
 #[expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "A failed setup or missing catalog invalidates the restore scenario."
 )]
 async fn check_restore(
+    opening: Opening,
     saved: &str,
     saved_effort: &str,
-    changes: &[(&str, &str, Value)],
+    changes: &[(&str, &str, Answer)],
     expected_model: &str,
     expected_effort: &str,
     expected_notices: &[&str],
@@ -68,24 +87,46 @@ async fn check_restore(
         .await
         .expect("seed session");
     let session = json!({"sessionId":target.session_id});
+    let gate_path = root.path().join("gate.sock");
+    let gate = UnixListener::bind(&gate_path).expect("fixture gate");
+    let (method, capabilities) = match opening {
+        Opening::Resume => (
+            "session/resume",
+            json!({"sessionCapabilities":{"resume":{}}}),
+        ),
+        Opening::Load | Opening::SlowLoad => ("session/load", json!({"loadSession":true})),
+    };
     let mut script = AcpFixtureScript::new()
         .expect_request("init", "initialize", json!({"protocolVersion":1}))
         .respond(
             "init",
-            json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
+            json!({"protocolVersion":1,"agentCapabilities":capabilities}),
         )
-        .expect_request("load", "session/load", session.clone())
-        .respond("load", catalog("default", "high"));
+        .expect_request("open", method, session.clone());
+    let silent = changes
+        .iter()
+        .any(|(_, _, reply)| matches!(reply, Answer::Silent));
+    if opening == Opening::SlowLoad || silent {
+        script = script.wait_for_socket_signal(&gate_path);
+    }
+    script = script.respond("open", catalog("default", "high"));
     for (id, value, answer) in changes {
-        script = script
-            .expect_request(
-                id,
-                "session/set_config_option",
-                json!({
-                    "sessionId":target.session_id,"configId":id,"value":value
-                }),
-            )
-            .respond(id, answer.clone());
+        script = script.expect_request(
+            id,
+            "session/set_config_option",
+            json!({
+                "sessionId":target.session_id,"configId":id,"value":value
+            }),
+        );
+        if opening == Opening::SlowLoad || matches!(answer, Answer::Silent) {
+            script = script.wait_for_socket_signal(&gate_path);
+        }
+        script = match answer {
+            Answer::Report(catalog) => script.respond(id, catalog.clone()),
+            Answer::Reject(reason) => script.respond_error_saying(id, -32000, reason),
+            Answer::Silent => script,
+            Answer::Disconnect => script.exit(),
+        };
     }
     let script = script
         .expect_request("prompt", "session/prompt", session)
@@ -95,7 +136,7 @@ async fn check_restore(
         script.launch(),
         Arc::new(tokio::sync::Mutex::new(store)),
         Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
-        clock,
+        clock.clone(),
     )
     .await
     .expect("scripted provider");
@@ -104,27 +145,84 @@ async fn check_restore(
         timeout_seconds: PositiveSeconds::try_from(5).expect("wait budget"),
     };
     let load = OperationId::generate();
-    host.load(ConversationLoadRequest {
-        operation_id: load.clone(),
-        target: target.clone(),
-        generation: Some(binding.generation.clone()),
-        working_directory,
-        requested_policy,
-        requested_by: target.clone().into(),
-        approver: target.clone().into(),
-    })
-    .await
-    .expect("load admitted");
-    let loaded = host.wait(wait(load)).await.expect("load settled");
-    assert!(
-        matches!(
-            loaded.output,
-            ConversationOperationWaitOutput::Available {
-                settlement: ConversationOperationSettlement::Loaded { .. }
-            }
-        ),
-        "{loaded:?}"
-    );
+    if opening == Opening::Resume {
+        host.resume(ConversationResumeRequest {
+            operation_id: load.clone(),
+            target: target.clone(),
+            generation: Some(binding.generation.clone()),
+            working_directory,
+            requested_policy,
+            requested_by: target.clone().into(),
+            approver: target.clone().into(),
+        })
+        .await
+        .expect("resume admitted");
+    } else {
+        host.load(ConversationLoadRequest {
+            operation_id: load.clone(),
+            target: target.clone(),
+            generation: Some(binding.generation.clone()),
+            working_directory,
+            requested_policy,
+            requested_by: target.clone().into(),
+            approver: target.clone().into(),
+        })
+        .await
+        .expect("load admitted");
+    }
+    let mut held = None;
+    let advances: &[u64] = if opening == Opening::SlowLoad {
+        &[25, 6, 6]
+    } else if silent {
+        // Start the setting a second after the load so their deadlines cannot tie.
+        &[1, 30]
+    } else {
+        &[]
+    };
+    for &seconds in advances {
+        let arrived = tokio::select! {
+            connected = gate.accept() => connected.expect("gated request").0,
+            result = host.wait(wait(load.clone())) => panic!("restore ended before the next request {result:?}"),
+        };
+        clock
+            .not_due_check_now(clock.monotonic_now().after(Duration::from_secs(30)))
+            .await;
+        clock
+            .advance(Duration::from_secs(seconds))
+            .expect("advance one stage");
+        if seconds == 30 {
+            held = Some(arrived);
+        }
+    }
+    let settlement = host.wait(wait(load)).await;
+    if changes
+        .iter()
+        .any(|(_, _, reply)| matches!(reply, Answer::Disconnect))
+    {
+        let failure = settlement.expect_err("disconnect must retire the restore");
+        assert_eq!(
+            failure.kind,
+            ConversationOperationFailureKind::OutcomeUnknown
+        );
+        assert!(String::from(failure.message).contains("disconnected"));
+        host.shutdown().await.expect("shutdown");
+        return;
+    }
+    let loaded = settlement.expect("restore settled");
+    let ConversationOperationWaitOutput::Available { settlement } = loaded.output else {
+        panic!("restore still pending");
+    };
+    match opening {
+        Opening::Resume => assert!(matches!(
+            settlement,
+            ConversationOperationSettlement::Resumed { .. }
+        )),
+        _ => assert!(matches!(
+            settlement,
+            ConversationOperationSettlement::Loaded { .. }
+        )),
+    }
+    drop(held);
     let inspected = host
         .inspect_session(ProviderSessionInspectRequest {
             target: target.clone(),
@@ -204,12 +302,25 @@ async fn check_restore(
 
 #[tokio::test]
 async fn load_restores_model_then_effort_from_the_new_catalog() {
+    successful_restore(Opening::Load).await;
+}
+
+fn model_reply() -> (&'static str, &'static str, Answer) {
+    ("model", "saved", Answer::Report(catalog("saved", "high")))
+}
+
+async fn successful_restore(opening: Opening) {
     check_restore(
+        opening,
         "saved",
         "low",
         &[
-            ("model", "saved", catalog("saved", "high")),
-            ("saved-effort", "low", catalog("saved", "low")),
+            model_reply(),
+            (
+                "saved-effort",
+                "low",
+                Answer::Report(catalog("saved", "low")),
+            ),
         ],
         "saved",
         "low",
@@ -218,9 +329,15 @@ async fn load_restores_model_then_effort_from_the_new_catalog() {
     .await;
 }
 
+const SKIPPED: &str = r#"Saved effort "low" was not applied because model "saved" could not be restored. Continuing with effort "high"."#;
+const UNCONFIRMED: &[&str] = &[
+    r#"Saved model "saved" was not confirmed by the agent; last observed model was "default"."#,
+    r#"Saved effort "low" was not applied because model "saved" could not be restored; last observed effort was "high"."#,
+];
+
 #[tokio::test]
 async fn missing_model_skips_effort_and_leaves_the_session_usable() {
-    check_restore("removed", "low", &[], "default", "high", &[
+    check_restore(Opening::Load,"removed", "low", &[], "default", "high", &[
         r#"Saved model "removed" is no longer offered by the agent. Continuing with model "default"."#,
         r#"Saved effort "low" was not applied because model "removed" could not be restored. Continuing with effort "high"."#,
     ]).await;
@@ -228,31 +345,94 @@ async fn missing_model_skips_effort_and_leaves_the_session_usable() {
 
 #[tokio::test]
 async fn different_model_readback_replaces_the_catalog_and_skips_effort() {
+    check_restore(Opening::Load,"saved","low",&[("model","saved",Answer::Report(catalog("other","high")))],"other","high",&[
+        r#"Saved model "saved" was not applied (agent reported a different setting). Continuing with model "other"."#, SKIPPED,
+    ]).await;
+}
+
+#[tokio::test]
+async fn unreadable_model_reply_keeps_last_observation_and_skips_effort() {
     check_restore(
+        Opening::Load,
         "saved",
         "low",
-        &[("model", "saved", catalog("other", "high"))],
-        "other",
+        &[("model", "saved", Answer::Report(json!({})))],
+        "default",
         "high",
-        &[
-            r#"Saved model "saved" was rejected by the agent. Continuing with model "other"."#,
-            r#"Saved effort "low" was not applied because model "saved" could not be restored. Continuing with effort "high"."#,
-        ],
+        UNCONFIRMED,
     )
     .await;
 }
 
 #[tokio::test]
-async fn unreadable_model_reply_keeps_last_observation_and_skips_effort() {
-    check_restore("saved", "low", &[("model", "saved", json!({}))], "default", "high", &[
-        r#"Saved model "saved" was not confirmed by the agent. Continuing with model "default"."#,
-        r#"Saved effort "low" was not applied because model "saved" could not be restored. Continuing with effort "high"."#,
+async fn missing_effort_emits_notice_and_leaves_session_usable() {
+    check_restore(Opening::Load,"saved", "removed-effort", &[model_reply()], "saved","high",&[
+        r#"Saved effort "removed-effort" is no longer offered by the agent. Continuing with effort "high"."#,
     ]).await;
 }
 
 #[tokio::test]
-async fn missing_effort_emits_notice_and_leaves_session_usable() {
-    check_restore("saved", "removed-effort", &[("model","saved",catalog("saved","high"))], "saved","high",&[
-        r#"Saved effort "removed-effort" is no longer offered by the agent. Continuing with effort "high"."#,
+async fn load_answered_and_silent_model_times_out_emits_notice_and_leaves_session_usable() {
+    check_restore(
+        Opening::Load,
+        "saved",
+        "low",
+        &[("model", "saved", Answer::Silent)],
+        "default",
+        "high",
+        UNCONFIRMED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn model_answered_and_silent_effort_times_out_emits_notice_and_leaves_session_usable() {
+    check_restore(
+        Opening::Load,
+        "saved",
+        "low",
+        &[model_reply(), ("saved-effort", "low", Answer::Silent)],
+        "saved",
+        "high",
+        &[r#"Saved effort "low" was not confirmed by the agent; last observed effort was "high"."#],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn slow_load_plus_slow_model_and_effort_each_within_budget_succeeds() {
+    successful_restore(Opening::SlowLoad).await;
+}
+
+#[tokio::test]
+async fn agent_error_on_model_includes_error_reason_in_notice_and_leaves_session_usable() {
+    check_restore(Opening::Load,"saved","low",&[("model","saved",Answer::Reject("model quota exceeded"))],"default","high",&[
+        r#"Saved model "saved" was rejected by the agent (provider authentication is required (ACP code -32000)). Continuing with model "default"."#, SKIPPED,
     ]).await;
+}
+
+#[tokio::test]
+async fn agent_error_on_effort_after_model_succeeded_emits_notice_and_leaves_session_usable() {
+    check_restore(Opening::Load,"saved","low",&[model_reply(),("saved-effort","low",Answer::Reject("effort unsupported"))],"saved","high",&[
+        r#"Saved effort "low" was rejected by the agent (provider authentication is required (ACP code -32000)). Continuing with effort "high"."#,
+    ]).await;
+}
+
+#[tokio::test]
+async fn disconnect_during_model_reapplication_fails_restore_as_disconnected() {
+    check_restore(
+        Opening::Load,
+        "saved",
+        "low",
+        &[("model", "saved", Answer::Disconnect)],
+        "default",
+        "high",
+        &[],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn resume_restores_saved_model_and_effort() {
+    successful_restore(Opening::Resume).await;
 }
