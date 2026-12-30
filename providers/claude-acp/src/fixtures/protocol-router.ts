@@ -25,7 +25,7 @@ export function fixtureProtocolRouter(
         const closed = new Promise<void>((resolve): void => {
           process.stdin.once("end", resolve);
         });
-        const agent = createAgent();
+        const agent = Object.assign(createAgent(), { ensureConsumer(): void {} });
         const hook = process.env.ROUTER_TEST_AUTH_HOOK;
         if (hook !== "missing") {
           const authStatus = hook === "invalid" ? {} : { useSettings(): void {} };

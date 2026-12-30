@@ -246,6 +246,7 @@ where
             let reply = reply.release(&proof, &address, target)?;
             let offers = effects
                 .release(&proof)
+                .inspect(|effects| delivery.application.mark_committed(effects))
                 .map_err(|_| StoreFailure::AnswerLost)?;
             Ok(CentralCallWork {
                 machine_change_notices: Vec::new(),

@@ -101,6 +101,7 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
             pending_create_grants: Arc::new(PendingRemoteCreateGrants::new()),
             remote_create_transport: Arc::new(NoRemoteCreateMacTransport),
             approvals: ApprovalLinkApplication {
+                live_changes: Arc::default(),
                 transactions: Arc::new(approval_transactions),
                 clock: clock.clone(),
                 ids: ids.clone(),
@@ -112,6 +113,15 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
                 observer,
             },
         }
+    }
+
+    #[must_use]
+    pub fn with_live_changes(
+        mut self,
+        changes: Arc<collaboration_central_core::LiveChanges>,
+    ) -> Self {
+        self.approvals.live_changes = changes;
+        self
     }
 
     #[must_use]

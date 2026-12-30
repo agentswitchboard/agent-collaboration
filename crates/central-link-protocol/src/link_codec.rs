@@ -1,8 +1,8 @@
 use crate::{
     CentralCall, CentralCallReply, CorrelationId, DeliveryMessage, FrameDirection, LinkRequest,
-    LinkRequestBatch, MacCall, MacCallReply, MacCapabilities, MachineTokenText, ProtocolError,
-    ReceiptBatch, ReceiptResult, ReplyPayload, RequestStatusAnswer, RequestStatusQuery,
-    SessionRequestProof, TimeLeft, TokenRenewalResult, TypedCallResult,
+    LinkRequestBatch, LiveTopic, MacCall, MacCallReply, MacCapabilities, MachineTokenText,
+    ProtocolError, ReceiptBatch, ReceiptResult, ReplyPayload, RequestStatusAnswer,
+    RequestStatusQuery, SessionRequestProof, TimeLeft, TokenRenewalResult, TypedCallResult,
     link_typed_calls::{named_map, unregistered_call},
     ticket_authority_feed::{
         RevocationPush, RevocationSyncChunk, RevocationSyncReady, SubscribeTicketAuthority,
@@ -53,6 +53,9 @@ macro_rules! define_data_frame {
 }
 
 define_data_frame! {
+    SubscribeChanges { topics: Vec<LiveTopic> },
+    ChangesSubscribed { topics: Vec<LiveTopic> },
+    CentralChanged { topics: Vec<LiveTopic> },
     Welcome {
         machine_id: MachineId,
         central_time: Timestamp,
@@ -156,6 +159,7 @@ impl LinkFrame {
                 | DataFrame::RequestStatus { .. }
                 | DataFrame::Receipts { .. }
                 | DataFrame::RenewMachineToken { .. }
+                | DataFrame::SubscribeChanges { .. }
                 | DataFrame::SubscribeTicketAuthority(_) => direction == FrameDirection::ToCentral,
                 DataFrame::CallMac { .. }
                 | DataFrame::CentralCallReply { .. }
@@ -165,6 +169,8 @@ impl LinkFrame {
                 | DataFrame::Deliver { .. }
                 | DataFrame::ReceiptResults { .. }
                 | DataFrame::MachineTokenRenewal { .. }
+                | DataFrame::ChangesSubscribed { .. }
+                | DataFrame::CentralChanged { .. }
                 | DataFrame::TicketAuthorityRefused(_)
                 | DataFrame::RevocationSyncChunk(_)
                 | DataFrame::RevocationPush(_)

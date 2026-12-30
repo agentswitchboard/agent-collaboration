@@ -91,7 +91,9 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
-            Scenario::SideQuestion => assert!(Box::pin(inline_question::check(self)).await.is_ok()),
+            Scenario::SideQuestion { .. } => {
+                assert!(Box::pin(inline_question::check(self)).await.is_ok())
+            }
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact
@@ -276,7 +278,6 @@ impl Case<'_> {
                 SqlValue::Text("ended".into())
             );
             let mut commits = self.store.lock().await.subscribe_commits();
-            self.clock.advance(Duration::from_secs(30)).unwrap();
             while self.directory.archived(&id).await.is_none() {
                 commits.changed().await.unwrap();
             }

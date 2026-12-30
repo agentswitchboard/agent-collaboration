@@ -277,6 +277,7 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
         store: Arc::clone(&store),
     });
     let app = ApprovalLinkApplication {
+        live_changes: Arc::default(),
         transactions,
         clock: Arc::new(FixedClock(2_000)),
         ids: Arc::new(CountingIds::default()),

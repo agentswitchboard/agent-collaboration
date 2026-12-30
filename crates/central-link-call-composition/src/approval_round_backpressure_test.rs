@@ -273,6 +273,7 @@ async fn setup_fixture(
         .await;
     let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b201".parse().unwrap();
     let app = ApprovalLinkApplication {
+        live_changes: Arc::default(),
         transactions: Arc::new(StoreTx {
             store: Arc::clone(&store),
         }),

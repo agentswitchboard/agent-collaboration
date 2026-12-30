@@ -271,6 +271,7 @@ impl Mailbox {
             | OwnerEffect::SteerSubmitted(_)
             | OwnerEffect::ProviderStartedTurn(_)
             | OwnerEffect::ReopenRoute(_)
+            | OwnerEffect::RecordProviderSessionReset { .. }
             | OwnerEffect::ForwardTool { .. } => {}
         }
     }

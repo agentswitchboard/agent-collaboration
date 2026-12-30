@@ -36,6 +36,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+zeroize.workspace = true
 ignore = "0.4.33"
 switchboard-agent-skill.workspace = true
 toml = "1.1.2"
@@ -122,7 +123,6 @@ switchboard-harness-controller = { workspace = true, features = ["test-support"]
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
 switchboard-account-machines.workspace = true
-zeroize.workspace = true
 switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
 switchboard-rex-delivery = { workspace = true, features = ["test-support"] }
 reach-test-support.workspace = true

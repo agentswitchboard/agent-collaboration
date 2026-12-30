@@ -5,8 +5,10 @@ import {
   deriveCiPlanFromInputs,
   evaluatePrecheck,
   isPureDocPath,
+  isUbicloudTestBuilderRunner,
   type WorkspaceMetadata,
 } from "./select-ci-plan.ts";
+import { isGlobalFullPath } from "./ci-path-obligations.ts";
 import { buildVerificationInputIndex } from "./verification-input-index.ts";
 import type { LockfileChange, WorkspaceManifestChange } from "./workspace-version-change.ts";
 
@@ -173,10 +175,12 @@ function plan(
     readonly lockfile?: LockfileChange;
     readonly eventName?: string;
     readonly mergeQueueActive?: boolean;
+    readonly testBuilderUsesUbicloud?: boolean;
   } = {},
 ): CiPlan {
   return deriveCiPlanFromInputs({
     mergeQueueActive: manifests.mergeQueueActive === true,
+    testBuilderUsesUbicloud: manifests.testBuilderUsesUbicloud === true,
     eventName: manifests.eventName ?? "pull_request",
     changedPaths,
     metadata,
@@ -764,12 +768,39 @@ test("queue scopes variants only on narrow PRs and retains full coverage of CI c
   }
   for (const path of [
     ".github/CODEOWNERS",
+    "scripts/tooling/build-sqlite-scan-shell.sh",
     "verification/tooling/check-sqlx-migration-names.ts",
     "verification/tooling/validate-flake-quarantine.ts",
     "verification/tooling/flake-quarantine.json",
   ]) {
+    assert.ok(isGlobalFullPath(path), path);
     const selected = plan([path], active);
     assert.equal(selected.mode, "full", path);
     assert.equal(selected.runVariants, true, path);
+  }
+});
+
+test("cache warming selects the separate wire writer only for x64 Ubicloud builders", () => {
+  const options = { eventName: "push", mergeQueueActive: true };
+  const standard = plan([], options);
+  for (const [runner, expected] of [
+    [undefined, false],
+    ["", false],
+    ["ubuntu-latest", false],
+    ["ubicloud-standard-8-arm", false],
+    ["ubicloud-standard-32", false],
+    ["unknown", false],
+    ["ubicloud-standard-2", true],
+    ["ubicloud-standard-4", true],
+    ["ubicloud-standard-8", true],
+    ["Ubicloud-STANDARD-16", true],
+    [" ubicloud-standard-16 ", false],
+  ] as const) {
+    const testBuilderUsesUbicloud = isUbicloudTestBuilderRunner(runner);
+    assert.equal(testBuilderUsesUbicloud, expected, runner ?? "unset");
+    assert.deepEqual(plan([], { ...options, testBuilderUsesUbicloud }), {
+      ...standard,
+      runWireContracts: expected,
+    });
   }
 });

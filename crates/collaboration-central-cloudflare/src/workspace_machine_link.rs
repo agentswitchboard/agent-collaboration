@@ -275,6 +275,9 @@ impl CentralObject {
                 | DataFrame::TicketAuthorityRefused(_)
                 | DataFrame::RevocationSyncChunk(_)
                 | DataFrame::RevocationPush(_)
+                | DataFrame::SubscribeChanges { .. }
+                | DataFrame::ChangesSubscribed { .. }
+                | DataFrame::CentralChanged { .. }
                 | DataFrame::RevocationSyncReady(_),
             ) => return self.close_machine_link(&socket, 1008, Some("unsupported link event")),
         };
@@ -297,6 +300,7 @@ impl CentralObject {
         #[cfg(feature = "test-support")]
         super::signin_launcher_controls::sample_clock(self, &organization).await?;
         let runtime = self.runtime(organization).await?;
+        let _scope = runtime.live_change_scope();
         if !socket_open(socket) {
             return Ok(());
         }

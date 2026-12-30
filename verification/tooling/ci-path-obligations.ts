@@ -69,6 +69,7 @@ const globalFullFiles = new Set([
   "verification/pnpm-lock.yaml",
   "verification/tsconfig.json",
   "scripts/tooling/bootstrap-tools.sh",
+  "scripts/tooling/build-sqlite-scan-shell.sh",
   "scripts/tooling/tool-versions.tsv",
   "scripts/tooling/ci-rust-cache-command.sh",
   // The CI planner and its modules select every other job.

@@ -98,6 +98,7 @@ where
             )) => {
                 let offers = effects
                     .release(&proof)
+                    .inspect(|effects| self.application.mark_committed(effects))
                     .map_err(|_| StoreFailure::AnswerLost)?;
                 Ok(CentralCallWork {
                     machine_change_notices: ended_session
@@ -271,6 +272,7 @@ where
         let offers = effects
             .release(&proof)
             .map_err(|_| StoreFailure::AnswerLost)?;
+        self.mark_committed(&offers);
         if !offers.endings.is_empty() || !offers.notices.is_empty() {
             return Err(corrupt("approval_requests.ended_enrollment_offer"));
         }

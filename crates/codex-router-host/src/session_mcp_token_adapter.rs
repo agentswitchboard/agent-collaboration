@@ -14,10 +14,7 @@ pub(crate) struct HostTokenCustody(pub(crate) Arc<SessionMcpTokenRegistry>);
 struct SessionLeases(GenerationTokenCustody);
 
 fn session_auth(credential: PreparedMcpCredential) -> McpSessionAuth {
-    McpSessionAuth::new(
-        credential.bearer_token.as_str(),
-        credential.stdio_token_file,
-    )
+    McpSessionAuth::new(credential.bearer_token.as_str())
 }
 
 impl SessionMcpTokenCustodyPort for HostTokenCustody {

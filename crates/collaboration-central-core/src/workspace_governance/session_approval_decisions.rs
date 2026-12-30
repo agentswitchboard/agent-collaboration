@@ -156,7 +156,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             #[cfg(feature = "test-support")]
             self.reached_governance_expiry_commit().await;
-            self.run_governance_batch(statements).await?;
+            self.run_governance_batch(statements, None).await?;
             self.notify_session_approval_change(&expired);
             return Ok(answer(&expired));
         }
@@ -231,10 +231,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         let mut statements: Vec<GuardedStatement> = caller.floor_guards()?;
         statements.extend(actor.statements);
-        let mut changed = false;
+        let mut topic = None;
         let answer = if row.is_due(now) {
             if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
-                changed = true;
+                topic = Some(central_link_protocol::LiveTopic::Approvals);
                 statements.extend(expired);
             }
             refused(Refusal::ApprovalAlreadyTerminal {})
@@ -246,7 +246,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 now,
             )? {
                 Ok((next, moved)) => {
-                    changed = true;
+                    topic = Some(central_link_protocol::LiveTopic::Approvals);
                     statements.extend(moved);
                     match event {
                         SessionApprovalEvent::Withdraw => Reply::Withdrawn {
@@ -262,9 +262,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 Err(_) => refused(Refusal::ApprovalAlreadyTerminal {}),
             }
         };
-        self.commit_governance(operation, &actor.actor, &digest, &answer, now, statements)
-            .await?;
-        if changed {
+        self.commit_governance(
+            operation,
+            &actor.actor,
+            &digest,
+            &answer,
+            now,
+            statements,
+            topic,
+        )
+        .await?;
+        if topic.is_some() {
             self.notify_session_approval_change(&row);
         }
         if let (

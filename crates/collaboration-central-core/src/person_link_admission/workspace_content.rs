@@ -249,6 +249,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::ListSessions { .. }
             | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
+            | PersonFrame::SubscribeChanges { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. }
             | PersonFrame::McpPerson { .. }

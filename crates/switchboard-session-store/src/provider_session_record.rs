@@ -16,11 +16,12 @@ use switchboard_session_store_contracts::{
 mod session_desired_state;
 use session_desired_state::decode_desired_state;
 
-/// The three resume inputs as their stored column values.
+/// The resume inputs as their stored column values.
 struct StoredResumeInputs {
     requested_mode: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
 }
 
 impl StoredResumeInputs {
@@ -34,6 +35,7 @@ impl StoredResumeInputs {
             .transpose()
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
+            provider_resume_session_id: resume.provider_resume_session_id.clone().map(String::from),
             requested_mode: resume.requested_mode.clone(),
             work_roots_json,
             scratch_folder: resume
@@ -61,6 +63,11 @@ impl StoredResumeInputs {
             })
             .transpose()?;
         Ok(ProviderSessionResumeInputs {
+            provider_resume_session_id: self
+                .provider_resume_session_id
+                .map(SessionId::try_from)
+                .transpose()
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
             requested_mode: self.requested_mode,
             work_roots,
             scratch_folder,
@@ -144,8 +151,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,provider_resume_session_id,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -159,6 +166,7 @@ impl ProviderOperationStore {
                 updated_at_ms=excluded.updated_at_ms,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
+                provider_resume_session_id=COALESCE(excluded.provider_resume_session_id,provider_session_records.provider_resume_session_id),
                 scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
                 antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
              WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id
@@ -174,6 +182,7 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            resume.provider_resume_session_id,
             record.antigravity_account_id.map(|id|id.to_string()),
             target_session_id,
             target_service_id,
@@ -209,8 +218,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,provider_resume_session_id,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -222,6 +231,7 @@ impl ProviderOperationStore {
                 updated_at_ms=excluded.updated_at_ms,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
+                provider_resume_session_id=COALESCE(excluded.provider_resume_session_id,provider_session_records.provider_resume_session_id),
                 scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
                 antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
              WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
@@ -236,6 +246,7 @@ impl ProviderOperationStore {
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
+            resume.provider_resume_session_id,
             record.antigravity_account_id.map(|id|id.to_string()),
             target_session_id,
         )
@@ -247,6 +258,34 @@ impl ProviderOperationStore {
         Ok(())
     }
 
+    pub async fn record_provider_resume_session_id(
+        &mut self,
+        target: &SessionRef,
+        resume_session_id: &SessionId,
+        updated_at_ms: i64,
+    ) -> Result<(), ProviderOperationStoreError> {
+        let service = String::from(target.endpoint.service_id.clone());
+        let endpoint = String::from(target.endpoint.endpoint_id.clone());
+        let session = String::from(target.session_id.clone());
+        let resume = String::from(resume_session_id.clone());
+        let updated = sqlx::query!(
+            "UPDATE provider_session_records
+             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
+            resume,
+            updated_at_ms,
+            service,
+            endpoint,
+            session
+        )
+        .execute_as_transaction(self)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::NotFound);
+        }
+        Ok(())
+    }
     /// Records the mode a session now runs after an explicit change the agent
     /// applied: the record's requested mode is the session's current mode,
     /// which a restore puts back (V6; owner Decision 3). A session the store
@@ -317,6 +356,7 @@ impl ProviderOperationStore {
             requested_mode: row.requested_mode,
             work_roots_json: row.work_roots_json,
             scratch_folder: row.scratch_folder,
+            provider_resume_session_id: row.provider_resume_session_id,
             antigravity_account_id: row.antigravity_account_id,
             registration_phase: row.registration_phase,
             registration_attachment_json: row.registration_attachment_json,
@@ -339,7 +379,7 @@ impl ProviderOperationStore {
         let row = sqlx::query_as!(ExactSessionRow,
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                     desired_state,closed_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    requested_mode,work_roots_json,scratch_folder,provider_resume_session_id,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -399,6 +439,7 @@ struct ExactSessionRow {
     requested_mode: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,
     registration_attachment_json: Option<String>,
@@ -447,6 +488,7 @@ impl ExactSessionRow {
                     requested_mode: self.requested_mode,
                     work_roots_json: self.work_roots_json,
                     scratch_folder: self.scratch_folder,
+                    provider_resume_session_id: self.provider_resume_session_id,
                 }
                 .decode()?,
             };
@@ -496,6 +538,7 @@ impl ListedSessionRow {
                 requested_mode: self.requested_mode,
                 work_roots_json: self.work_roots_json,
                 scratch_folder: self.scratch_folder,
+                provider_resume_session_id: self.provider_resume_session_id,
             }
             .decode()?,
         };
@@ -522,6 +565,7 @@ struct ListedSessionRow {
     requested_mode: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,
     registration_attachment_json: Option<String>,

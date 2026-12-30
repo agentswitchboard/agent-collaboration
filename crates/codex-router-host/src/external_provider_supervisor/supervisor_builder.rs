@@ -62,6 +62,26 @@ impl HostSupervisor {
     }
 
     #[cfg(test)]
+    pub(super) fn new_with_test_custody(
+        binding: ExternalProviderBinding,
+        store: Arc<Mutex<ProviderOperationStore>>,
+        hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+        tokens: Arc<SessionMcpTokenRegistry>,
+        custody: crate::session_mcp_token_port::TokenCustody,
+    ) -> Result<Self, &'static str> {
+        Self::build(
+            vec![binding],
+            store,
+            Some(hub),
+            None,
+            clock,
+            tokens,
+            Some(custody),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn new_with_session_tokens(
         bindings: Vec<ExternalProviderBinding>,
         store: Arc<Mutex<ProviderOperationStore>>,

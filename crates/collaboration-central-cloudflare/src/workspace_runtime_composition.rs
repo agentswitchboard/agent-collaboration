@@ -69,6 +69,15 @@ impl CentralObject {
                 host.clone(),
                 self.pending_mac_calls.clone(),
             ));
+        let sockets = self.state.clone();
+        let pending = self.pending_mac_calls.clone();
+        let live_clock = self.clock.clone();
+        let changes = Arc::new(collaboration_central_core::LiveChanges::new(Arc::new(
+            move |topics| {
+                workspace_person_socket::send_live_changes(&sockets, &pending, &live_clock, topics);
+            },
+        )));
+        let central = central.with_live_changes(changes.clone());
         let dispatcher = Arc::new(
             OrganizationLinkDispatcher::new(
                 WorkerSessionTransactions {
@@ -95,6 +104,7 @@ impl CentralObject {
                 fill_session_secret,
                 Arc::new(crate::signin_observation::observe_signin),
             )
+            .with_live_changes(changes)
             .with_remote_create_transport(remote_create_transport.clone()),
         );
         let central = central.with_person_approval_transactions(dispatcher.clone());

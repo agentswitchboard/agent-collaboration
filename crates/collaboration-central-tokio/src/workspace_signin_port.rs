@@ -18,7 +18,10 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
     ) -> fleet_engine::Answer<Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure>>
     {
         match self.central(&request.organization_id).await {
-            Ok(runtime) => runtime.provision(request).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.provision(request).await
+            }
             Err(_) => {
                 fleet_engine::Answer::plain(Err(fleet_contracts::ProvisionFailure::Unavailable))
             }
@@ -32,7 +35,10 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
         Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure>,
     > {
         match self.central(&request.organization_id).await {
-            Ok(runtime) => runtime.digest(request).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.digest(request).await
+            }
             Err(_) => fleet_engine::Answer::plain(Err(fleet_contracts::DigestFailure::Unavailable)),
         }
     }
@@ -44,7 +50,10 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
         Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
     > {
         match self.central(request.organization_id()).await {
-            Ok(runtime) => runtime.revision(request).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.revision(request).await
+            }
             Err(_) => fleet_engine::Answer::plain(Err(AuthorizationRevisionFailure::Unavailable)),
         }
     }
@@ -54,7 +63,10 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
         request: &fleet_contracts::DecideDeviceLogin,
     ) -> fleet_engine::Answer<Result<fleet_contracts::DeviceLoginDecision, StoreFailure>> {
         match self.central(&request.organization_id).await {
-            Ok(runtime) => runtime.device_login(request).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.device_login(request).await
+            }
             Err(error) => fleet_engine::Answer::plain(Err(error)),
         }
     }
@@ -64,7 +76,10 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
         request: &fleet_contracts::DecideMachineToken,
     ) -> fleet_engine::Answer<Result<fleet_contracts::MachineTokenDecision, StoreFailure>> {
         match self.central(&request.organization_id).await {
-            Ok(runtime) => runtime.machine_token(request).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.machine_token(request).await
+            }
             Err(error) => fleet_engine::Answer::plain(Err(error)),
         }
     }
@@ -78,7 +93,10 @@ impl collaboration_central_core::McpPortalPort for TokioWorkspaceHost {
         body: axum::body::Bytes,
     ) -> fleet_engine::Answer<collaboration_central_core::McpPortalEntryAnswer> {
         match self.central(&organization).await {
-            Ok(runtime) => runtime.handle_mcp_portal_body(&organization, &body).await,
+            Ok(runtime) => {
+                let _scope = runtime.live_change_scope();
+                runtime.handle_mcp_portal_body(&organization, &body).await
+            }
             Err(_) => fleet_engine::Answer::plain(
                 collaboration_central_core::McpPortalEntryAnswer::Unavailable,
             ),

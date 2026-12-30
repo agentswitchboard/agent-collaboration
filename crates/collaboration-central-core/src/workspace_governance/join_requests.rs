@@ -176,8 +176,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         let (answer, statements) = plan(statements).await?;
-        self.commit_governance(operation, &actor.actor, &digest, &answer, now, statements)
-            .await?;
+        self.commit_governance(
+            operation,
+            &actor.actor,
+            &digest,
+            &answer,
+            now,
+            statements,
+            None,
+        )
+        .await?;
         Ok(answer)
     }
 

@@ -77,6 +77,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             )?,
             updated_at_ms: 1_795_000_000_010,
             resume: ProviderSessionResumeInputs {
+                provider_resume_session_id: None,
                 requested_mode: Some("auto".into()),
                 work_roots: Some(vec![
                     "/v5-historical/project-a".to_owned().try_into()?,
@@ -97,6 +98,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             approver: session_ref("codex-local", "historical-approver")?.into(),
             updated_at_ms: 1_795_000_000_044,
             resume: ProviderSessionResumeInputs {
+                provider_resume_session_id: None,
                 requested_mode: None,
                 work_roots: None,
                 scratch_folder: None,
@@ -191,7 +193,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 10);
+    assert_eq!(after.len(), before.len() + 11);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -209,6 +211,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261228000001, true),
             (20261228000002, true),
             (20261229000001, true),
+            (20261230000001, true),
         ]
     );
     assert_eq!(
@@ -308,7 +311,7 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .last()
             .unwrap()
             .version,
-        20261229000001
+        20261230000001
     );
 }
 
