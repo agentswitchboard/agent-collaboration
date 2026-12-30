@@ -15,6 +15,15 @@ use super::{
 /// turn should not have to guess for longer. An earlier or later notice loses nothing.
 pub(crate) const RECORDING_WAIT_NOTICE: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn dispatch_wait_id(clock: &dyn router_clock::RuntimeClock) -> uuid::Uuid {
+    let now = clock.utc_now();
+    uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        u64::try_from(now.timestamp()).unwrap_or_default(),
+        now.timestamp_subsec_nanos(),
+    ))
+}
+
 impl SessionOwnerStorage {
     fn park(&self, input: &OwnerInput) -> CancellationToken {
         let cancelled = CancellationToken::new();
@@ -38,12 +47,7 @@ impl SessionOwnerStorage {
     ) -> Result<OwnerEvent, OwnerTaskError> {
         let completion = completions.reserve(address)?;
         let clock = self.lane.dispatch_clock();
-        let now = clock.utc_now();
-        let attempt = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
-            uuid::NoContext,
-            u64::try_from(now.timestamp()).unwrap_or_default(),
-            now.timestamp_subsec_nanos(),
-        ));
+        let attempt = dispatch_wait_id(clock.as_ref());
         let cancelled = self.park(&input);
         let ready_input = input.clone();
         self.tasks.spawn(async move {
@@ -127,7 +131,7 @@ impl SessionOwnerStorage {
             && matches!(offer, Err(SessionStoreOfferError::DispatchBusy { .. }))
             && let Some(mut changes) = changes.take()
         {
-            let attempt = uuid::Uuid::now_v7();
+            let attempt = dispatch_wait_id(lane.dispatch_clock().as_ref());
             let cancelled = self.park(&input);
             #[cfg(any(test, feature = "test-support"))]
             {
@@ -142,7 +146,11 @@ impl SessionOwnerStorage {
                 let ready = async {
                     // Subscribe before the original decision. An intervening
                     // release is visible either here or through changed().
-                    while lane.waits_for_live_dispatch_blocker(&operation, kind) {
+                    while lane.waits_for_live_dispatch_blocker(
+                        &operation,
+                        kind,
+                        ended_turn_for_dispatch(&snapshots, address, &ready_input, kind),
+                    ) {
                         if changes.changed().await.is_err() {
                             return false;
                         }
@@ -263,6 +271,26 @@ impl SessionOwnerStorage {
     }
 }
 
+/// Only an observed end on this owner and generation can identify the
+/// writer still settling the preceding turn. Recheck after each wake.
+fn ended_turn_for_dispatch(
+    snapshots: &watch::Receiver<SessionSnapshot>,
+    address: OwnerAddress,
+    input: &OwnerInput,
+    kind: LaneDispatchKind,
+) -> Option<uuid::Uuid> {
+    match kind {
+        LaneDispatchKind::Prompt | LaneDispatchKind::QueuedPrompt => {
+            let snapshot = snapshots.borrow();
+            snapshot
+                .live_idle_ended_turn()
+                .filter(|ended| snapshot.owner == address && ended.generation == input.generation)
+                .map(|ended| ended.operation)
+        }
+        LaneDispatchKind::Steer | LaneDispatchKind::Undo => None,
+    }
+}
+
 fn offer_dispatch(
     lane: &SessionStoreLane,
     snapshots: &watch::Receiver<SessionSnapshot>,
@@ -272,15 +300,7 @@ fn offer_dispatch(
     kind: LaneDispatchKind,
     deadline: Option<ClockInstant>,
 ) -> Result<SessionStoreTicket, SessionStoreOfferError> {
-    let ended_turn = if kind == LaneDispatchKind::Prompt {
-        let snapshot = snapshots.borrow();
-        snapshot
-            .live_idle_ended_turn()
-            .filter(|ended| snapshot.owner == address && ended.generation == input.generation)
-            .map(|ended| ended.operation)
-    } else {
-        None
-    };
+    let ended_turn = ended_turn_for_dispatch(snapshots, address, input, kind);
     let attempted = lane.offer_dispatch(
         address.incarnation,
         operation.clone(),
@@ -315,3 +335,7 @@ fn offer_dispatch(
     }
     attempted
 }
+
+#[cfg(test)]
+#[path = "session_owner_dispatch_mark_test.rs"]
+mod tests;

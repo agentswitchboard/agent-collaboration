@@ -601,10 +601,15 @@ async fn pending_admission_without_enrolled_origin_still_prints_approval_id_with
 #[tokio::test]
 async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admission() {
     use crate::session_test_host::{select, serve_socket_script};
-    for answer in [
-        None,
-        Some((TerminalClassification::Succeeded, "bound")),
-        Some((TerminalClassification::Unavailable, "Rex was restarted")),
+    let success = Some((TerminalClassification::Succeeded, "bound"));
+    for (session, answer) in [
+        (None, None),
+        (None, success),
+        (Some("chat-9"), success),
+        (
+            None,
+            Some((TerminalClassification::Unavailable, "Rex was restarted")),
+        ),
     ] {
         let accepted = matches!(answer, Some((TerminalClassification::Succeeded, _)));
         let root = operator_socket_root();
@@ -645,7 +650,7 @@ async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admissi
             SessionAdmitArguments {
                 router_root: Some(root.path().into()),
                 json: true,
-                ..admit(None, None)
+                ..admit(session, None)
             },
             &context,
             &idle_clock(),
@@ -702,13 +707,17 @@ async fn the_host_reads_what_a_chats_commands_announce() {
     );
 }
 #[test]
-fn rex_never_binds_an_overridden_session_or_incomplete_environment() {
-    for missing in [
-        "REX_SERVER",
-        "REX_BLOCK",
-        "explicit",
-        "switchboard",
-        "mismatch",
+fn rex_binds_only_when_every_source_identifies_the_same_chat_in_one_pane() {
+    for (missing, session, switchboard, harness, second_harness, binds) in [
+        ("REX_SERVER", None, None, None, false, false),
+        ("REX_BLOCK", None, None, None, false, false),
+        ("", Some("chat-9"), None, None, false, true),
+        ("", None, Some("chat-9"), None, false, true),
+        ("", Some("other"), None, None, false, false),
+        ("", None, Some("other"), None, false, false),
+        ("", Some("chat-9"), Some("other"), None, false, false),
+        ("", None, None, Some("codex"), false, false),
+        ("", Some("chat-9"), None, Some("claude"), true, false),
     ] {
         let mut env = vec![
             ("CLAUDE_CODE_SESSION_ID", "chat-9"),
@@ -716,17 +725,24 @@ fn rex_never_binds_an_overridden_session_or_incomplete_environment() {
             ("REX_BLOCK", "block:1"),
         ];
         env.retain(|(key, _)| *key != missing);
-        if missing == "switchboard" {
-            env.push((super::SWITCHBOARD_SESSION_VARIABLE, "chat-9"));
+        if let Some(id) = switchboard {
+            env.push((super::SWITCHBOARD_SESSION_VARIABLE, id));
+        }
+        if second_harness {
+            env.push(("CODEX_THREAD_ID", "chat-9"));
         }
         let context =
             crate::CliContext::new(env.into_iter().map(|(k, v)| (k.into(), v.into())).collect());
-        let args = admit(
-            (missing == "explicit").then_some("chat-9"),
-            (missing == "mismatch").then_some("codex"),
-        );
+        let args = admit(session, harness);
         let resolved = resolve_admission(&args, |k| context.env_var(k)).unwrap();
-        assert!(super::rex_binding_request(&args, &resolved, &context).is_none());
+        let request = super::rex_binding_request(&args, &resolved, &context);
+        if binds {
+            assert!(
+                matches!(request, Some(OperatorRequest::BindRexSurface { session_id, harness, .. }) if session_id == "chat-9" && harness == "claude")
+            );
+        } else {
+            assert_eq!(request, None);
+        }
     }
 }
 #[test]

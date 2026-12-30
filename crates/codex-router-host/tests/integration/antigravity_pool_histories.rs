@@ -217,6 +217,9 @@ impl History {
         match action {
             Action::SelectAndReserve => {
                 for j in 0..2 {
+                    if self.model.held[j] {
+                        continue;
+                    }
                     if !self.model.mismatched[j] && self.model.attempts[j].is_none() {
                         self.model.verified_revision[j] = Some(self.model.revision[j]);
                     }

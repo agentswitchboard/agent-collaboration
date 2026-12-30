@@ -4,8 +4,8 @@ use super::{
     first_retention_ms,
 };
 use collaboration_protocol::{
-    OperationId, ProviderOperationEffect, ProviderOperationStage, ProviderPromptStopReason,
-    ProviderReconciliationState, SessionRef,
+    ConversationBindingIdentity, OperationId, ProviderOperationEffect, ProviderOperationStage,
+    ProviderPromptStopReason, ProviderReconciliationState, SessionRef,
 };
 use sqlx::{Executor, Row};
 use std::{collections::HashSet, num::NonZeroU32};
@@ -157,8 +157,8 @@ impl ProviderOperationStore {
         .await
     }
 
-    /// A reserved profile without a dispatch mark is known unsent. After the
-    /// native ID is recorded, neither replay nor guessing settlement is safe.
+    /// The caller checks custody and reads this row under the same store guard.
+    /// An external provider cannot receive a send before the dispatch mark commits.
     pub async fn reconcile_unowned_operation(
         &mut self,
         record: ProviderOperationRecord,
@@ -167,22 +167,27 @@ impl ProviderOperationStore {
         if record.reconciliation_state != ProviderReconciliationState::Unresolved {
             return Ok(record);
         }
-        if record.antigravity_account_id.is_some() {
-            if record.stage == ProviderOperationStage::Admitted {
-                return self
-                    .record_terminal(
-                        &record.operation_id,
-                        ProviderOperationEffect::None,
-                        ProviderReconciliationState::Confirmed,
-                        None,
-                        observed_at_ms,
-                    )
-                    .await;
-            }
-            if record.target.is_some() && record.stage == ProviderOperationStage::MayHaveDispatched
-            {
-                return Ok(record);
-            }
+        if matches!(
+            record.binding,
+            ConversationBindingIdentity::ExternalProvider { .. }
+        ) && record.stage == ProviderOperationStage::Admitted
+        {
+            return self
+                .record_terminal(
+                    &record.operation_id,
+                    ProviderOperationEffect::None,
+                    ProviderReconciliationState::Confirmed,
+                    None,
+                    observed_at_ms,
+                )
+                .await;
+        }
+        // Keep an unresolved native Antigravity session available for recovery.
+        if record.antigravity_account_id.is_some()
+            && record.target.is_some()
+            && record.stage == ProviderOperationStage::MayHaveDispatched
+        {
+            return Ok(record);
         }
         self.record_not_reconcilable(&record.operation_id, observed_at_ms)
             .await

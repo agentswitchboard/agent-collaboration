@@ -165,6 +165,48 @@ fn row_of(
     }
 }
 
+#[test]
+fn reconciling_a_prompt_wakes_the_waiter_after_clearing_the_blocker() {
+    let mut identity = test_identity();
+    identity.endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+    identity.runtime.provider = collaboration_protocol::ProviderKind::ClaudeCode;
+    identity.runtime.runtime_name = "claude".to_owned().try_into().unwrap();
+    let target = SessionRef {
+        endpoint: identity.endpoint.clone(),
+        session_id: "waiting".to_owned().try_into().unwrap(),
+    };
+    let cell = BindingUncertainty::default();
+    cell.identity.set(identity.clone()).unwrap();
+    assert!(
+        cell.outcomes
+            .set(Mutex::new(BindingOutcomes::default()))
+            .is_ok()
+    );
+    let outcomes = cell.outcomes.get().unwrap();
+    let operation = OperationId::generate();
+    let mut row = row_of(
+        &operation,
+        ProviderOperationKind::ConversationPrompt,
+        Some(&target),
+        identity,
+    );
+    row.dispatched_at_ms = Some(1);
+    row.updated_at_ms = 1;
+    cell.refresh_durable_row(&row, None);
+    assert_eq!(lock(outcomes).blockers(Some(&target), true), [operation]);
+    let mut changes = cell.subscribe_eligibility();
+    assert!(changes.changed().now_or_never().is_none());
+
+    row.stage = ProviderOperationStage::Terminal;
+    row.reconciliation_state = ProviderReconciliationState::NotReconcilable;
+    row.terminal_at_ms = Some(2);
+    row.updated_at_ms = 2;
+    cell.refresh_durable_row(&row, None);
+
+    assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
+    assert!(lock(outcomes).blockers(Some(&target), true).is_empty());
+}
+
 /// Starts, prompts and restores in any order, over several sessions, each with a known or an
 /// unknown end, however the end is learned: a start is never held back by another
 /// operation's unknown end, and an unknown start holds nothing back.

@@ -135,6 +135,15 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     reason: CreateRemoteSessionRefusal::UnsupportedProgram {},
                 };
             };
+            // Codex delegates require a local parent. A remote session may
+            // still be the creator of an ordinary, parentless Codex session.
+            if request.agent_program == HarnessKind::Codex
+                && matches!(request.creator, RemoteCreateCreator::ParentSession { .. })
+            {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
+                };
+            }
             let create_request = match build_local_create_request(&endpoint, &request) {
                 Ok(built) => built,
                 Err(reason) => return ExecuteCreateSessionReply::Refused { reason },

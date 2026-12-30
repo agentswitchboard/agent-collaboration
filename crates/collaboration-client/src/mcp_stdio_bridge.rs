@@ -15,13 +15,13 @@
 
 use serde_json::Value;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc};
 use zeroize::Zeroizing;
 
 /// The largest bearer token file the bridge will read (prevents unbounded reads).
@@ -218,6 +218,29 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> Result<(), McpStdioBridgeError> {
+    run_mcp_stdio_bridge_with_rex(
+        endpoint,
+        tool_schema_patterns,
+        bearer_token,
+        clock,
+        input,
+        output,
+        None,
+    )
+    .await
+}
+
+/// Run the bridge while the Host checks the chat's pane. Binding ends with the
+/// bridge and never owns a request permit or writes to the client.
+pub async fn run_mcp_stdio_bridge_with_rex(
+    endpoint: RouterMcpEndpointUrl,
+    tool_schema_patterns: ToolSchemaPatterns,
+    bearer_token: Option<Zeroizing<String>>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+    rex: Option<(crate::RexPaneOfChat, PathBuf)>,
+) -> Result<(), McpStdioBridgeError> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -229,9 +252,36 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         endpoint,
         tool_schema_patterns,
         bearer_token,
+        rex,
+        admitted_call: Notify::new(),
         last_boot_epoch: Mutex::new(None),
         protocol_version: Mutex::new(None),
     });
+    let bridge = forward_messages(session.clone(), clock.clone(), input, output);
+    tokio::pin!(bridge);
+    if let Some((pane, root)) = &session.rex {
+        let bind = async {
+            if !pane.try_bind(root, clock.as_ref()).await {
+                // notify_one retains a call that completed during the first exchange.
+                session.admitted_call.notified().await;
+                pane.announce(root, clock.as_ref()).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = bind => {}
+            result = &mut bridge => return result,
+        }
+    }
+    bridge.await
+}
+
+async fn forward_messages(
+    session: Arc<BridgeSession>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> Result<(), McpStdioBridgeError> {
     let (lines, mut writer) = spawn_writer(output);
     let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut input = tokio::io::BufReader::new(input);
@@ -354,6 +404,8 @@ async fn stop_for_closed_output(
 /// One client's endpoint and the version agreed at `initialize` for messages
 /// that carry no protocol version of their own.
 struct BridgeSession {
+    rex: Option<(crate::RexPaneOfChat, PathBuf)>,
+    admitted_call: Notify,
     client: reqwest::Client,
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
@@ -424,6 +476,9 @@ impl BridgeSession {
         }
         // A notification or a response the client sent is never answered.
         let id = request_id?;
+        let ok = response
+            .as_ref()
+            .is_ok_and(|r| r.status() == reqwest::StatusCode::OK);
         let mut reply = match response {
             Ok(response) => reply::read_reply(response, &id).await,
             Err(error) => Err(format!(
@@ -432,6 +487,14 @@ impl BridgeSession {
             )),
         };
         if let Ok(body) = reply.as_mut() {
+            if ok
+                && method == Some("tools/call")
+                && let Some((pane, _)) = &self.rex
+                && let Some(call) = parsed.as_ref()
+                && admitted_tool_reply(call, body, &pane.session_id, self.bearer_token.is_some())
+            {
+                self.admitted_call.notify_one();
+            }
             if is_initialize {
                 self.remember_protocol_version(body);
             }
@@ -457,6 +520,34 @@ impl BridgeSession {
                 .unwrap_or_else(PoisonError::into_inner) = Some(version);
         }
     }
+}
+
+/// A reply is a cue to ask the Host again. The Host still verifies admission
+/// and process ancestry independently. Local inbox and address reads can
+/// succeed before an interactive chat is admitted.
+fn admitted_tool_reply(call: &Value, reply: &Value, session: &str, bearer: bool) -> bool {
+    let Some(name) = call.pointer("/params/name").and_then(Value::as_str) else {
+        return false;
+    };
+    let caller = call
+        .pointer("/params/arguments/callerSessionId")
+        .and_then(Value::as_str);
+    if caller.is_some_and(|id| id != session)
+        || (!bearer && (caller.is_none() || matches!(name, "message_inbox" | "message_address")))
+    {
+        return false;
+    }
+    let Some(result) = reply.get("result").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let structured = result.get("structuredContent").unwrap_or(&Value::Null);
+    reply.get("error").is_none()
+        && matches!(result.get("isError"), None | Some(Value::Bool(false)))
+        && !matches!(
+            structured.get("kind").and_then(Value::as_str),
+            Some("refused" | "sessionNotAdmitted" | "authenticationRequired")
+        )
+        && structured.pointer("/result/state").and_then(Value::as_str) != Some("refused")
 }
 
 /// One writer owns the client's output, so replies never interleave; it

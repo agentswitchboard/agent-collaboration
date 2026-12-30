@@ -90,6 +90,7 @@ impl SessionStoreLane {
         &self,
         operation: &OperationId,
         kind: LaneDispatchKind,
+        ended_turn: Option<Uuid>,
     ) -> bool {
         let Some(binding) = self.inner.binding.get() else {
             return false;
@@ -98,7 +99,7 @@ impl SessionStoreLane {
             return false;
         };
         matches!(
-            self.dispatch_blocker(operation, kind, None, &lock(outcomes), binding),
+            self.dispatch_blocker(operation, kind, ended_turn, &lock(outcomes), binding),
             Err(SessionStoreOfferError::DispatchBusy { .. })
         )
     }

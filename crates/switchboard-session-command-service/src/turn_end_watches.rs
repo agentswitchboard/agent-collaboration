@@ -1,7 +1,7 @@
 //! The command owner's own view of each session it has been asked about: one watcher on the
 //! log writer's live stream telling the owner each `TurnEnded` the log records (R66, D37), and,
 //! when the hub is given, one watcher on the hub's typed items telling it the agent's output
-//! (R62). Every session the log holds a placed prompt for is watched from the start; whoever
+//! (R62). Sessions with placed or waiting prompts are watched from the start; whoever
 //! drives the agent (the Host's adapter) asks for any other session to be watched. The watches
 //! run on a task tracker the composer stops.
 
@@ -81,11 +81,6 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
-        tasks.spawn(watch_recording(
-            service.clone(),
-            writer.clone(),
-            shutdown.clone(),
-        ));
         let watches = SessionWatches {
             service,
             writer,
@@ -100,9 +95,21 @@ impl TurnEndRequests {
             () = watches.shutdown.cancelled() => return,
             placed = watches.writer.sessions_with_placed_prompts() => placed.unwrap_or_default(),
         };
-        for session in placed {
+        let waiting = tokio::select! {
+            biased;
+            () = watches.shutdown.cancelled() => return,
+            waiting = watches.writer.sessions_with_waiting_prompts() => waiting.unwrap_or_default(),
+        };
+        for session in placed.into_iter().chain(waiting) {
             watches.start(session);
         }
+        // Subscribe to directory changes after recovering the startup inventory.
+        // The initial directory and authority reads include changes during the scan.
+        watches.tasks.spawn(watch_recording(
+            watches.service.clone(),
+            watches.writer.clone(),
+            watches.shutdown.clone(),
+        ));
         loop {
             let session = tokio::select! {
                 biased;
@@ -236,15 +243,27 @@ async fn watch_turn_ends(
     watched: WatchedSessions,
     shutdown: CancellationToken,
 ) {
-    // The watch has no replay. The head only confirms that the log exists.
+    // Subscribe before reconciling so a concurrent end cannot fall between the two.
     let subscription = writer.subscribe_live(&session).map(|live| live.changes);
     #[cfg(feature = "test-support")]
     if subscription.is_ok() {
         service.core.step(crate::CommandStep::TurnEndSubscribed);
     }
-    if let Ok(mut changes) = subscription
-        && has_log_for_watch(&writer, &session, &shutdown).await
-    {
+    if let Ok(mut changes) = subscription {
+        if !has_log_for_watch(&writer, &session, &shutdown).await {
+            // A post-save request could have been coalesced during the head read.
+            // Unregister before rechecking so either that request or this task wins.
+            watched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&session);
+            if !has_log_for_watch(&writer, &session, &shutdown).await
+                || !start_watching(&watched, &session)
+            {
+                return;
+            }
+        }
+        service.dispatch_waiting(&session).await;
         loop {
             let change = tokio::select! {
                 biased;

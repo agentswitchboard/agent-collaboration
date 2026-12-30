@@ -187,7 +187,10 @@ fn rex_binding_request(
     context: &crate::CliContext,
 ) -> Option<OperatorRequest> {
     let pane = RexPaneOfChat::from_environment(|name| context.env_var(name).map(OsString::from))?;
-    (arguments.session_id.is_none()
+    (arguments
+        .session_id
+        .as_ref()
+        .is_none_or(|id| id == &pane.session_id)
         && pane.session_id == resolved.session_id
         && pane.harness == resolved.harness)
         .then_some(OperatorRequest::BindRexSurface {

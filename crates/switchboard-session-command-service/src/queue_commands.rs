@@ -374,12 +374,23 @@ impl CommandCore {
         // A local fence is conclusive even if the agent is gone. Remember an
         // outside stop before recording can block dispatch and a later end
         // can replace this turn in the live snapshot.
-        if state.gate.stop_fence.as_ref() == Some(turn_id)
-            || matches!(
-                self.agent.live_state(log_key).await.and_then(|live| live.last_ended),
-                Some((ended, TurnEnding::Cancelled)) if &ended == turn_id
-            )
-        {
+        let fenced = state.gate.stop_fence.as_ref() == Some(turn_id);
+        let cancelled = if fenced {
+            true
+        } else {
+            let live = self.agent.live_state_after_turn_end(log_key, turn_id).await;
+            if live.as_ref().and_then(AgentLiveState::running_turn) == Some(turn_id) {
+                // The bounded wait expired. Do not spend a second budget on this event.
+                self.report_wait(
+                    log_key,
+                    Some(switchboard_session_payloads::WaitingReason::TurnRunning),
+                );
+                return;
+            }
+            matches!(live.and_then(|live| live.last_ended),
+                Some((ended, TurnEnding::Cancelled)) if &ended == turn_id)
+        };
+        if cancelled {
             state.advance_gate(GateEvent::SettleTurnEnd(
                 turn_id.clone(),
                 TurnEnding::Cancelled,

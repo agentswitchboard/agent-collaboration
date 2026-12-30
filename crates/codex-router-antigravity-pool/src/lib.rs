@@ -3,6 +3,7 @@
 mod account_pool_slots;
 mod account_slot_machine;
 mod account_slot_table;
+mod create_selection;
 pub use account_slot_machine::{
     AccountSlotEffect, AccountSlotEvent, AccountSlotMachine, AccountSlotRefusal, AccountSlotState,
     DoorEpoch,
@@ -22,8 +23,7 @@ pub mod test_support;
 use acp_provider_adapters::antigravity_profile_adapter::{AntigravityCliPort, UsageBucket};
 pub use codex_router_selection::antigravity_account_selection::ModelFamily;
 use codex_router_selection::antigravity_account_selection::{
-    AccountEligibility, AccountQuotaSnapshot, Candidate, ExhaustionMark, FamilyQuotaReading,
-    QuotaWindowBucket, SelectionError, family_capacity, select_antigravity_account,
+    AccountQuotaSnapshot, ExhaustionMark, FamilyQuotaReading, QuotaWindowBucket, family_capacity,
 };
 use codex_router_state::{
     antigravity_accounts::{AccountAuthState, AntigravityAccount, EnrolledPrincipal},
@@ -45,7 +45,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 /// Maximum wait for a concurrent create to release an eligible profile.
-pub const DEFAULT_CREATE_WAIT_BUDGET: Duration = Duration::from_secs(15);
+pub const DEFAULT_CREATE_WAIT_BUDGET: Duration = Duration::from_secs(60);
 const PROBE_LIMIT: Duration = Duration::from_secs(12);
 // Enrollment precedes boot. Only a bound runtime has a nonzero epoch.
 const UNBOUND_DOOR_EPOCH: DoorEpoch = DoorEpoch(0);
@@ -106,6 +106,8 @@ pub struct AntigravityAccountPool {
     state: Mutex<PoolState>,
     endpoint_retired: watch::Sender<bool>,
     create_released: Notify,
+    selection_turn: tokio::sync::Mutex<()>,
+    probe_round: tokio::sync::Mutex<()>,
 }
 
 pub struct DispatchLease {
@@ -221,6 +223,8 @@ impl AntigravityAccountPool {
             }),
             endpoint_retired: watch::Sender::new(false),
             create_released: Notify::new(),
+            selection_turn: tokio::sync::Mutex::new(()),
+            probe_round: tokio::sync::Mutex::new(()),
         }))
     }
     pub fn accounts(&self) -> impl Iterator<Item = &AntigravityAccount> {
@@ -443,127 +447,5 @@ impl AntigravityAccountPool {
                     codex_router_selection::antigravity_account_selection::Capacity::Known(_)
                 )
         });
-    }
-
-    /// Retry only contention. Each retry checks eligibility and obtains fresh dispatch leases.
-    pub async fn select_and_reserve_waiting(
-        self: &Arc<Self>,
-        family: ModelFamily,
-        wait_budget: Duration,
-    ) -> Result<AccountReservationGuard, PoolError> {
-        let deadline = self.clock.monotonic_now() + wait_budget;
-        loop {
-            // A guard can drop between the selection decision and polling this wait.
-            let notified = self.create_released.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            match self.select_and_reserve(family).await {
-                Err(PoolError::Busy) => {}
-                other => return other,
-            }
-            if self.clock.monotonic_now() >= deadline {
-                return Err(PoolError::Busy);
-            }
-            tokio::select! {
-                () = &mut notified => continue,
-                () = self.clock.sleep_until(deadline) => return Err(PoolError::Busy),
-            }
-        }
-    }
-
-    pub async fn select_and_reserve(
-        self: &Arc<Self>,
-        family: ModelFamily,
-    ) -> Result<AccountReservationGuard, PoolError> {
-        if self.is_endpoint_retired() {
-            return Err(PoolError::EndpointRetired);
-        }
-        let probes = self
-            .accounts
-            .keys()
-            .copied()
-            .map(|id| async move { (id, self.probe_account(id, Some(family)).await) });
-        let mut results = futures_util::future::join_all(probes).await;
-        results.sort_unstable_by_key(|(id, _)| *id);
-        let mut leases = std::collections::BTreeMap::new();
-        let mut failures = Vec::new();
-        for (id, result) in results {
-            match result {
-                Ok(lease) => {
-                    leases.insert(id, lease);
-                }
-                Err(error) => failures.push((
-                    id,
-                    format!("{} ({error})", self.account(id)?.label.as_str()),
-                )),
-            }
-        }
-        let mut state = lock(&self.state);
-        let now = self.clock.utc_now();
-        // An exit during the probes can retire the endpoint. Sample under the slot lock.
-        if self.is_endpoint_retired() {
-            return Err(PoolError::EndpointRetired);
-        }
-        let candidates = leases
-            .iter()
-            .filter_map(|(&id, lease)| {
-                let health = state.profiles.get(&id)?;
-                let capacity = family_capacity(
-                    health.snapshot.as_ref(),
-                    health.marks.get(&family).copied(),
-                    family,
-                    now,
-                );
-                Some(Candidate {
-                    account_id: id,
-                    eligibility: match health.slot {
-                        AccountSlotState::Retired { revision, .. } if lease.revision > revision => {
-                            AccountEligibility::Available(capacity)
-                        }
-                        AccountSlotState::Retired { .. }
-                        | AccountSlotState::Live {
-                            door_epoch: UNBOUND_DOOR_EPOCH,
-                            ..
-                        } => AccountEligibility::RuntimeUnavailable,
-                        AccountSlotState::Live { .. } | AccountSlotState::Replacing { .. } => {
-                            AccountEligibility::Available(capacity)
-                        }
-                    },
-                    live_sessions: health.live.len(),
-                    create_in_flight: health.creating,
-                })
-            })
-            .collect::<Vec<_>>();
-        let id = match select_antigravity_account(&candidates) {
-            Ok(id) => id,
-            Err(SelectionError::AllEligibleAccountsCreating) => return Err(PoolError::Busy),
-            Err(SelectionError::NoEligibleAccount(reasons)) => {
-                for (id, reason) in reasons {
-                    failures.push((
-                        id,
-                        format!("{} ({reason:?})", self.account(id)?.label.as_str()),
-                    ));
-                }
-                failures.sort_unstable_by_key(|(id, _)| *id);
-                let reasons = failures
-                    .into_iter()
-                    .map(|(_, reason)| reason)
-                    .collect::<Vec<_>>();
-                return Err(PoolError::NoEligible(reasons.join(", ")));
-            }
-        };
-        let lease = leases.remove(&id).ok_or(PoolError::Unavailable)?;
-        state
-            .profiles
-            .get_mut(&id)
-            .ok_or(PoolError::Unavailable)?
-            .creating = true;
-        Ok(AccountReservationGuard {
-            pool: self.clone(),
-            id,
-            lease,
-            session: Mutex::default(),
-            survived: Default::default(),
-        })
     }
 }

@@ -155,6 +155,72 @@ fn expected_operation() -> TestResult<ProviderOperationRecord> {
 }
 
 #[tokio::test]
+async fn reopened_claude_queue_confirms_only_the_prompt_without_a_dispatch_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let previous = expected_operation().unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let running = OperationId::generate();
+    let queued = OperationId::generate();
+    for (id, mark) in [(&running, Some(2)), (&queued, None)] {
+        let admission = switchboard_session_store_contracts::ProviderOperationAdmission {
+            operation_id: id.clone(),
+            operation_kind: ProviderOperationKind::ConversationPrompt,
+            binding: previous.binding.clone(),
+            admitted_at_ms: 1,
+        };
+        store
+            .admit_with_target(admission, previous.target.as_ref(), mark, None, || true)
+            .await
+            .unwrap()
+            .expect("admission committed");
+    }
+    store.close().await.unwrap();
+
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    for (id, stage, effect, reconciliation) in [
+        (
+            &running,
+            ProviderOperationStage::MayHaveDispatched,
+            ProviderOperationEffect::Unknown,
+            ProviderReconciliationState::NotReconcilable,
+        ),
+        (
+            &queued,
+            ProviderOperationStage::Admitted,
+            ProviderOperationEffect::None,
+            ProviderReconciliationState::Confirmed,
+        ),
+    ] {
+        let before = store.inspect(id).await.unwrap().unwrap();
+        assert_eq!(before.stage, stage);
+        let after = store
+            .reconcile_unowned_operation(before.clone(), 3)
+            .await
+            .unwrap();
+        assert_eq!(after.stage, ProviderOperationStage::Terminal);
+        assert_eq!(after.effect, effect);
+        assert_eq!(after.reconciliation_state, reconciliation);
+        assert_eq!(after.dispatched_at_ms, before.dispatched_at_ms);
+        assert_eq!(after.target, previous.target);
+        assert_eq!(
+            store
+                .reconcile_unowned_operation(after.clone(), 4)
+                .await
+                .unwrap(),
+            after
+        );
+        assert_eq!(store.inspect(id).await.unwrap(), Some(after));
+    }
+    assert_eq!(
+        store.inspect(&previous.operation_id).await.unwrap(),
+        Some(previous)
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 #[expect(
     clippy::panic_in_result_fn,
     reason = "Comparison failures show the changed historic row or migration field."

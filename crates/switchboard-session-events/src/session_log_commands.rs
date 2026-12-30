@@ -208,6 +208,19 @@ impl SessionLogWriter {
             .await?)
     }
 
+    /// Session keys only. A watch still has to check the queue's current state.
+    pub async fn sessions_with_waiting_prompts(
+        &self,
+    ) -> Result<Vec<SessionLogKey>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .sessions_with_waiting_prompts()
+            .await?)
+    }
+
     /// The next fixed place an item may be given in the session's current history.
     pub async fn next_item_place(
         &self,

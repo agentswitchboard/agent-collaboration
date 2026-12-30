@@ -9,6 +9,7 @@
 //! session owner is touched, since a prompt cannot carry them.
 
 use std::sync::Arc;
+use std::time::Duration;
 use switchboard_session_payloads::side_question::{
     SideQuestionAction, SideQuestionRefusalReason, SideQuestionReply,
 };
@@ -22,12 +23,13 @@ use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as Own
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
     ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, SessionFolder,
-    StopOutcome, TurnEnding,
+    StopOutcome, TurnEndWatches, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
-use switchboard_session_payloads::{
-    CommandRefusalCode, ItemId, TurnId, session_client::AttachmentMediaType,
+use switchboard_session_payloads::session_client::{
+    AttachmentMediaType, ClientSetting, SessionChoices, SettingReason, SettingRefusal,
 };
+use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 
@@ -36,7 +38,6 @@ use crate::external_provider_supervisor::{
 };
 
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
-use switchboard_session_command_service::TurnEndWatches;
 
 #[path = "session_command_acceptance.rs"]
 mod acceptance;
@@ -230,18 +231,11 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         &'a self,
         session: &'a SessionLogKey,
         person: &'a workspace_ids::PersonId,
-        setting: switchboard_session_payloads::session_client::ClientSetting,
+        setting: ClientSetting,
         value: String,
         expected_model: Option<String>,
-    ) -> PortCall<
-        'a,
-        Result<
-            switchboard_session_payloads::session_client::SessionChoices,
-            switchboard_session_payloads::session_client::SettingRefusal,
-        >,
-    > {
+    ) -> PortCall<'a, Result<SessionChoices, SettingRefusal>> {
         Box::pin(async move {
-            use switchboard_session_payloads::session_client::{SettingReason, SettingRefusal};
             let target = provider_session(session)
                 .filter(|_| self.owns_machine(person))
                 .ok_or_else(|| SettingRefusal {
@@ -445,13 +439,39 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         })
     }
 
+    fn ensure_turn_end_watch(&self, session: &SessionLogKey) {
+        self.turn_ends.watch(session);
+    }
+
+    fn live_state_after_turn_end<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+        ended_turn: &'call TurnId,
+    ) -> PortCall<'call, Option<AgentLiveState>> {
+        Box::pin(async move {
+            let target = provider_session(session)?;
+            if let Some(ended) = owner_turn(ended_turn)
+                && let Some(mut snapshots) = self.supervisor.owner_session_snapshots(&target)
+            {
+                let clock = self.supervisor.clock();
+                let settled = snapshots.wait_for(|s| {
+                    !matches!(s.turn, SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }
+                        if turn == ended)
+                });
+                let _ =
+                    router_clock::timeout(clock.as_ref(), Duration::from_secs(5), settled).await;
+            }
+            self.live_state(session).await
+        })
+    }
+
     fn live_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
     ) -> PortCall<'call, Option<AgentLiveState>> {
         Box::pin(async move {
             let target = provider_session(session)?;
-            self.turn_ends.watch(session);
+            self.ensure_turn_end_watch(session);
             let snapshot = self.supervisor.owner_session_snapshot(&target);
             if !self.supervisor.has_binding(&target.endpoint) {
                 return None;

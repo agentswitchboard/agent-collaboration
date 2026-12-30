@@ -22,13 +22,14 @@ enum Row {
     Admitted,
     Marked,
     Terminal(ProviderOperationEffect),
+    ReconciledUnsent,
     NotReconcilable(ProviderOperationEffect),
 }
 
 impl Row {
     fn effect(self) -> ProviderOperationEffect {
         match self {
-            Self::Absent | Self::Admitted => ProviderOperationEffect::None,
+            Self::Absent | Self::Admitted | Self::ReconciledUnsent => ProviderOperationEffect::None,
             Self::Marked => ProviderOperationEffect::Unknown,
             Self::Terminal(effect) | Self::NotReconcilable(effect) => effect,
         }
@@ -189,7 +190,7 @@ impl OperationTrace {
             && end == CustodyEnd::Written
         {
             assert!(
-                !matches!(self.row, Row::NotReconcilable(_)),
+                !matches!(self.row, Row::ReconciledUnsent | Row::NotReconcilable(_)),
                 "I-a: reconcile took the row before the writer finished"
             );
             self.row = Row::Terminal(observed);
@@ -223,7 +224,11 @@ impl OperationTrace {
         {
             // Model only the durable projection of the SQL update. The real
             // Host witnesses exercise this guarded write against SQLite.
-            self.row = Row::NotReconcilable(before.effect());
+            self.row = if before == Row::Admitted {
+                Row::ReconciledUnsent
+            } else {
+                Row::NotReconcilable(before.effect())
+            };
         }
         assert_eq!(
             self.row.effect(),

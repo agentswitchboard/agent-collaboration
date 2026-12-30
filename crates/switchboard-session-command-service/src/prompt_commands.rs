@@ -341,6 +341,7 @@ impl CommandCore {
         let Ok(numbers) = saved else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        self.agent.ensure_turn_end_watch(&admitted.log_key);
         if waiting.entries.is_empty() {
             state.advance_gate(GateEvent::RecordClosedCount(prompt.closed_count));
         }

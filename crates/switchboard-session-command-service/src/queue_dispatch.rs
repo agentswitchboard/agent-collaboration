@@ -146,7 +146,20 @@ impl CommandCore {
             if state.gate.stop_fence.is_some() {
                 return Ok(Some(WaitingReason::StopSettling));
             }
-            let live = self.agent.live_state(log_key).await;
+            let mut live = self.agent.live_state(log_key).await;
+            // Initial attachment and broadcast lag can both lose the live event.
+            // Wait only when this exact turn has a durable end in the current history.
+            if let Some(turn) = live.as_ref().and_then(|snapshot| snapshot.running_turn())
+                && (matches!(trigger, QueueTrigger::TurnEnded(ended) if ended == turn)
+                    || self
+                        .writer
+                        .turn_end_outcome(log_key, turn)
+                        .await
+                        .map_err(|_| RecordingBlocked)?
+                        .is_some())
+            {
+                live = self.agent.live_state_after_turn_end(log_key, turn).await;
+            }
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended
                 && (snapshot.running_turn().is_none()

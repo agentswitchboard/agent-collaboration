@@ -14,6 +14,7 @@ use collaboration_protocol::{
     ProviderOperationKind, SessionRef,
 };
 
+use provider_session_machines::session_owner::SessionSnapshot;
 use session_event_model::CapabilityReport;
 
 use tokio::sync::Mutex;
@@ -131,13 +132,22 @@ impl ExternalProviderSupervisor {
             })
     }
 
-    pub fn owner_session_snapshot(
+    /// Subscribe to the existing owner on the target's pinned door without opening a session.
+    pub fn owner_session_snapshots(
         &self,
         target: &SessionRef,
-    ) -> Option<provider_session_machines::session_owner::SessionSnapshot> {
-        let owner = self.inner.for_session(target)?.owners.existing(target)?;
-        let snapshot = owner.snapshots().borrow().clone();
-        Some(snapshot)
+    ) -> Option<tokio::sync::watch::Receiver<SessionSnapshot>> {
+        Some(
+            self.inner
+                .for_session(target)?
+                .owners
+                .existing(target)?
+                .snapshots(),
+        )
+    }
+
+    pub fn owner_session_snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot> {
+        Some(self.owner_session_snapshots(target)?.borrow().clone())
     }
 
     pub fn has_binding(&self, endpoint: &EndpointRef) -> bool {
