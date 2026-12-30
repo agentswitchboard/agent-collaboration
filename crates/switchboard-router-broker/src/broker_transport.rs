@@ -33,6 +33,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// One login refresh may run this long after the last caller left.
+const MINT_DRAIN_BUDGET: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 enum SocketKind {
     Mint,
@@ -131,6 +134,12 @@ impl BrokerServer {
             self.services
                 .accept(&self.broker, SocketKind::Broker, &stop)
         );
+        let clock = &self.services.registry.clock;
+        let deadline = clock.monotonic_now().after(MINT_DRAIN_BUDGET);
+        // Stopping at the deadline never sends a refresh token twice. If the predecessor was
+        // sent, its `LoginRequired` marker was committed first. A blocked load or a pending
+        // marker save that outlives the drain never started an exchange.
+        self.services.mint.drain(deadline).await;
         mint.and(broker)
     }
 }
