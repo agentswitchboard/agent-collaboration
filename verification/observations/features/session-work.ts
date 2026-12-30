@@ -3,6 +3,7 @@ import { z } from "zod";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
 import {
   RouterRefusal,
+  lastJsonLine,
   reasonsIn,
   waitFor,
   type Caller,
@@ -17,6 +18,22 @@ const sessionRefSchema = z.looseObject({
 });
 export type SessionRef = z.infer<typeof sessionRefSchema>;
 
+const steeredDetailSchema = z.discriminatedUnion("kind", [
+  z.looseObject({ kind: z.literal("providerSteered") }),
+  z.looseObject({ kind: z.literal("providerSteerStartedTurn"), turnId: z.string().min(1) }),
+]);
+const steeredPromptSchema = z.looseObject({
+  target: sessionRefSchema,
+  kind: z.literal("completed"),
+  settlement: z.looseObject({
+    stopReason: z.null().optional(),
+    detail: steeredDetailSchema,
+  }),
+});
+const steeredAnswerSchema = z.union([
+  z.looseObject({ prompt: steeredPromptSchema }).transform((answer) => answer.prompt),
+  steeredPromptSchema,
+]);
 const settledPromptSchema = z.looseObject({
   target: sessionRefSchema,
   kind: z.string(),
@@ -32,6 +49,59 @@ const promptAnswerSchema = z.union([
   z.looseObject({ prompt: settledPromptSchema }).transform((answer) => answer.prompt),
   settledPromptSchema,
 ]);
+const observationCursorSchema = z.looseObject({
+  epoch: z.number().int().nonnegative(),
+  afterSequence: z.number().int().nonnegative(),
+});
+const stopReasonValueSchema = z.union([z.string(), z.looseObject({ unknown: z.string() })]);
+const turnEndedOutcomeSchema = z.looseObject({
+  kind: z.string(),
+  stop_reason: stopReasonValueSchema.nullish(),
+  stopReason: stopReasonValueSchema.nullish(),
+  reason: z.string().nullish(),
+});
+type TurnEndedOutcome = z.infer<typeof turnEndedOutcomeSchema>;
+const observedItemSchema = z.looseObject({
+  itemId: z.string(),
+  kind: z.looseObject({ kind: z.string() }),
+  text: z.string().nullish(),
+});
+const sessionEventSchema = z.discriminatedUnion("kind", [
+  z.looseObject({ kind: z.literal("turnStarted"), turnId: z.string() }),
+  z.looseObject({ kind: z.literal("inputAccepted"), turnId: z.string() }),
+  z.looseObject({
+    kind: z.literal("turnEnded"),
+    turnId: z.string(),
+    outcome: turnEndedOutcomeSchema,
+  }),
+  z.looseObject({ kind: z.literal("itemStarted"), item: observedItemSchema }),
+  z.looseObject({ kind: z.literal("itemUpdated"), item: observedItemSchema }),
+  z.looseObject({
+    kind: z.literal("itemCompleted"),
+    itemId: z.string(),
+    item: observedItemSchema.optional(),
+  }),
+  z.looseObject({ kind: z.literal("resyncRequired") }),
+]);
+const sequencedEventSchema = z.looseObject({
+  sequence: z.number().int().nonnegative(),
+  event: z.looseObject({ kind: z.string() }),
+});
+const snapshotEndMarkerSchema = z.looseObject({
+  kind: z.literal("snapshotEnd"),
+  cursor: observationCursorSchema,
+});
+const resyncMarkerSchema = z.looseObject({ kind: z.literal("resyncRequired") });
+const boundedObservationSchema = z.looseObject({
+  events: z.array(z.unknown()),
+  endReason: z.string().optional(),
+  epoch: z.number().int().nonnegative().optional(),
+});
+const streamedEventLineSchema = z.looseObject({
+  kind: z.literal("observationEvent"),
+  event: z.unknown(),
+  cursor: observationCursorSchema.nullish(),
+});
 const createdSchema = z.looseObject({ kind: z.literal("created"), target: sessionRefSchema });
 const inboxSchema = z.looseObject({
   value: z.looseObject({
@@ -65,6 +135,8 @@ export interface ToolCall {
 export interface FinishedTurn {
   readonly session: SessionRef;
   readonly answer: string;
+  readonly steered?: true;
+  readonly turnId?: string;
 }
 
 /** A word that appears nowhere else, so an effect can be tied to this run. */
@@ -95,6 +167,13 @@ export function finishedTurn(answer: unknown): FinishedTurn {
       `the turn did not finish in time (${kind}${operationId ? `, operation ${operationId}` : ""})`,
     );
   }
+  const steered = steeredAnswerSchema.safeParse(answer);
+  if (steered.success) {
+    const { detail } = steered.data.settlement;
+    return detail.kind === "providerSteerStartedTurn"
+      ? { session: steered.data.target, answer: "", steered: true, turnId: detail.turnId }
+      : { session: steered.data.target, answer: "", steered: true };
+  }
   const parsed = promptAnswerSchema.safeParse(answer);
   if (!parsed.success) {
     const kind = z.object({ kind: z.string() }).safeParse(raw);
@@ -111,6 +190,216 @@ export function finishedTurn(answer: unknown): FinishedTurn {
   return { session: prompt.target, answer: detail.output?.text ?? "" };
 }
 
+interface ObservationPage {
+  readonly events: readonly unknown[];
+  readonly endReason: string | undefined;
+  readonly epoch: number | undefined;
+}
+
+interface TurnRecord {
+  readonly agentMessages: Map<string, string>;
+  sawInputAccepted: boolean;
+  endedOutcome?: TurnEndedOutcome;
+}
+
+function parseObservationPage(output: string): ObservationPage {
+  const last = lastJsonLine(output);
+  const bounded = boundedObservationSchema.safeParse(last);
+  if (bounded.success) {
+    return {
+      events: bounded.data.events,
+      endReason: bounded.data.endReason,
+      epoch: bounded.data.epoch,
+    };
+  }
+  const events: unknown[] = [];
+  let epoch: number | undefined;
+  for (const line of output.split("\n")) {
+    const parsed = streamedEventLineSchema.safeParse(parsedLine(line));
+    if (!parsed.success) continue;
+    events.push(parsed.data.event);
+    if (parsed.data.cursor != null) epoch = parsed.data.cursor.epoch;
+  }
+  if (events.length > 0) return { events, endReason: undefined, epoch };
+  throw new Error("unexpected events observe output");
+}
+
+function validateTurnEndedOutcome(outcome: TurnEndedOutcome): void {
+  if (outcome.kind === "lost") {
+    throw new Error(`the steered turn was lost: ${outcome.reason ?? "unknown"}`);
+  }
+  if (outcome.kind !== "ended") {
+    throw new Error(`the steered turn ended with ${outcome.kind}`);
+  }
+  const raw = outcome.stop_reason ?? outcome.stopReason;
+  const stopReason = typeof raw === "string" ? raw : raw?.unknown;
+  if (stopReason === undefined || stopReason === null) {
+    throw new Error("the steered turn ended without a stop reason");
+  }
+  if (stopReason !== "endTurn" && stopReason !== "completed" && stopReason !== "provider_idle") {
+    throw new Error(`the steered turn ended with ${stopReason}`);
+  }
+}
+
+class SteeredTurnTracker {
+  private readonly pinnedTurnId: string | undefined;
+  private readonly turns = new Map<string, TurnRecord>();
+  private readonly turnOrder: string[] = [];
+  private currentTurnId: string | undefined;
+  private resolvedTurnId: string | undefined;
+  epoch: number | undefined;
+  afterSequence: number | undefined;
+
+  constructor(turnId: string | undefined) {
+    this.pinnedTurnId = turnId;
+    this.resolvedTurnId = turnId;
+  }
+
+  reset(): void {
+    this.turns.clear();
+    this.turnOrder.length = 0;
+    this.currentTurnId = undefined;
+    this.resolvedTurnId = this.pinnedTurnId;
+    this.epoch = undefined;
+    this.afterSequence = undefined;
+  }
+
+  private turnFor(turnId: string): TurnRecord {
+    const existing = this.turns.get(turnId);
+    if (existing !== undefined) return existing;
+    const created: TurnRecord = { agentMessages: new Map(), sawInputAccepted: false };
+    this.turns.set(turnId, created);
+    this.turnOrder.push(turnId);
+    return created;
+  }
+
+  private applySessionEvent(raw: unknown): "resync" | "applied" {
+    const parsed = sessionEventSchema.safeParse(raw);
+    if (!parsed.success) return "applied";
+    const event = parsed.data;
+    switch (event.kind) {
+      case "resyncRequired":
+        return "resync";
+      case "turnStarted":
+        this.turnFor(event.turnId);
+        this.currentTurnId = event.turnId;
+        return "applied";
+      case "inputAccepted":
+        this.turnFor(event.turnId).sawInputAccepted = true;
+        return "applied";
+      case "turnEnded":
+        this.turnFor(event.turnId).endedOutcome = event.outcome;
+        if (this.currentTurnId === event.turnId) this.currentTurnId = undefined;
+        return "applied";
+      case "itemStarted":
+      case "itemUpdated":
+      case "itemCompleted": {
+        const item = event.item;
+        if (
+          item !== undefined &&
+          item.kind.kind === "agentMessage" &&
+          typeof item.text === "string" &&
+          this.currentTurnId !== undefined
+        ) {
+          this.turnFor(this.currentTurnId).agentMessages.set(item.itemId, item.text);
+        }
+        return "applied";
+      }
+    }
+  }
+
+  applyPage(page: ObservationPage): "resync" | "applied" {
+    if (page.epoch !== undefined) this.epoch = page.epoch;
+    for (const entry of page.events) {
+      if (resyncMarkerSchema.safeParse(entry).success) return "resync";
+      const snapshot = snapshotEndMarkerSchema.safeParse(entry);
+      if (snapshot.success) {
+        this.epoch = snapshot.data.cursor.epoch;
+        this.afterSequence = Math.max(this.afterSequence ?? 0, snapshot.data.cursor.afterSequence);
+        continue;
+      }
+      const sequenced = sequencedEventSchema.safeParse(entry);
+      if (!sequenced.success) continue;
+      this.afterSequence = Math.max(this.afterSequence ?? 0, sequenced.data.sequence);
+      if (this.applySessionEvent(sequenced.data.event) === "resync") return "resync";
+    }
+    return page.endReason === "resyncRequired" ? "resync" : "applied";
+  }
+
+  completedTurn(): { readonly outcome: TurnEndedOutcome; readonly answer: string } | undefined {
+    if (this.resolvedTurnId === undefined) {
+      if (this.currentTurnId !== undefined) {
+        this.resolvedTurnId = this.currentTurnId;
+        return undefined;
+      }
+      const candidates = [...this.turnOrder].reverse();
+      const matchedId =
+        candidates.find((id) => {
+          const turn = this.turns.get(id);
+          return turn?.sawInputAccepted === true && turn.endedOutcome !== undefined;
+        }) ?? candidates.find((id) => this.turns.get(id)?.endedOutcome !== undefined);
+      if (matchedId === undefined) return undefined;
+      this.resolvedTurnId = matchedId;
+    }
+    const turn = this.turns.get(this.resolvedTurnId);
+    if (turn?.endedOutcome === undefined) return undefined;
+    return { outcome: turn.endedOutcome, answer: [...turn.agentMessages.values()].join("\n") };
+  }
+}
+
+async function waitForSteeredTurn(
+  cli: RouterCli,
+  session: SessionRef,
+  turnId: string | undefined,
+  timeoutSeconds: number,
+  deadlineMs: number,
+): Promise<FinishedTurn> {
+  const tracker = new SteeredTurnTracker(turnId);
+  for (;;) {
+    const remainingMs = deadlineMs - runtimeClock.monotonicNow();
+    if (remainingMs <= 0) {
+      throw new Error(`the steered turn did not finish within ${timeoutSeconds} s`);
+    }
+    const sliceSeconds = Math.min(5, Math.max(1, Math.ceil(remainingMs / 1000)));
+    const cursorArgs =
+      tracker.epoch !== undefined && tracker.afterSequence !== undefined
+        ? ["--after-sequence", String(tracker.afterSequence), "--epoch", String(tracker.epoch)]
+        : [];
+    const output = await cli.text(
+      [
+        "events",
+        "observe",
+        "--attach",
+        "--timeout-seconds",
+        String(sliceSeconds),
+        "--endpoint",
+        session.endpoint.endpointId,
+        "--session",
+        session.sessionId,
+        "--max-events",
+        "4096",
+        "--max-bytes",
+        "1048576",
+        ...cursorArgs,
+      ],
+      sliceSeconds + 20,
+    );
+    const page = parseObservationPage(output);
+    if (tracker.applyPage(page) === "resync") {
+      tracker.reset();
+      continue;
+    }
+    const finished = tracker.completedTurn();
+    if (finished !== undefined) {
+      validateTurnEndedOutcome(finished.outcome);
+      return { session, answer: finished.answer };
+    }
+    if (page.endReason === "backendDisconnected") {
+      throw new Error("steered turn observation disconnected before turn ended");
+    }
+  }
+}
+
 export async function startAndAsk(
   cli: RouterCli,
   program: AgentProgram,
@@ -119,6 +408,7 @@ export async function startAndAsk(
   request: string,
   timeoutSeconds = 240,
 ): Promise<FinishedTurn> {
+  const deadlineMs = runtimeClock.monotonicNow() + timeoutSeconds * 1000;
   let answer: unknown;
   try {
     answer = await cli.call(
@@ -140,7 +430,11 @@ export async function startAndAsk(
       ],
       timeoutSeconds + 20,
     );
-    return finishedTurn(answer);
+    const turn = finishedTurn(answer);
+    if (turn.steered === true) {
+      return await waitForSteeredTurn(cli, turn.session, turn.turnId, timeoutSeconds, deadlineMs);
+    }
+    return turn;
   } catch (error) {
     // The session may exist although its first turn failed; it must not stay behind.
     const session =
@@ -166,7 +460,9 @@ export async function askAgain(
   cli: RouterCli,
   session: SessionRef,
   request: string,
+  timeoutSeconds = 240,
 ): Promise<FinishedTurn> {
+  const deadlineMs = runtimeClock.monotonicNow() + timeoutSeconds * 1000;
   // For a second prompt Codex must be told the folder again; the other programs refuse it.
   const folderAgain =
     session.endpoint.endpointId === "codex-local" ? ["--cwd", cli.target.folder] : [];
@@ -180,11 +476,15 @@ export async function askAgain(
       "--text",
       request,
       "--timeout-seconds",
-      "240",
+      String(timeoutSeconds),
     ],
-    260,
+    timeoutSeconds + 20,
   );
-  return finishedTurn(answer);
+  const turn = finishedTurn(answer);
+  if (turn.steered === true) {
+    return waitForSteeredTurn(cli, turn.session, turn.turnId, timeoutSeconds, deadlineMs);
+  }
+  return turn;
 }
 
 export async function startOnOtherMac(

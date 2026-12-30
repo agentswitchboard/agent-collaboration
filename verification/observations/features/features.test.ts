@@ -31,6 +31,7 @@ import {
   type RouterCli,
 } from "./router-cli.ts";
 import {
+  askAgain,
   closeSessionArguments,
   finishedTurn,
   startAndAsk,
@@ -171,7 +172,11 @@ const session = {
   sessionId: "session",
 };
 const caller = { address: { machineId: "here", sessionId: "caller" }, routerVersion: "test" };
-function stubCli(handler: (args: readonly string[]) => unknown): RouterCli {
+function stubCli(
+  handler: (args: readonly string[]) => unknown,
+  text: (args: readonly string[]) => Promise<string> = () =>
+    Promise.reject(new Error("unexpected text command")),
+): RouterCli {
   return {
     target: {
       name: "test",
@@ -184,7 +189,7 @@ function stubCli(handler: (args: readonly string[]) => unknown): RouterCli {
     },
     call: async (args): Promise<unknown> => handler(args),
     caller: () => Promise.resolve(caller),
-    text: () => Promise.reject(new Error("unexpected text command")),
+    text,
   };
 }
 
@@ -890,3 +895,104 @@ void test(
     });
   },
 );
+
+const sr = (detail: unknown, stopReason?: unknown): unknown => ({
+  kind: "completed",
+  target: session,
+  settlement: { target: session, ...(stopReason === undefined ? {} : { stopReason }), detail },
+});
+
+void test("finishedTurn accepts steered completions and rejects invalid ones", () => {
+  const st = { kind: "providerSteered" };
+  const nw = { kind: "providerSteerStartedTurn", turnId: "t-4" };
+  for (const x of [sr(st), sr({ ...st, turnApprover: { id: "u1" } }), { prompt: sr(st) }])
+    assert.deepEqual(finishedTurn(x), { session, answer: "", steered: true });
+  for (const x of [sr(nw), { prompt: sr(nw) }])
+    assert.deepEqual(finishedTurn(x), { session, answer: "", steered: true, turnId: "t-4" });
+  const gone = { kind: "providerPrompt", output: { kind: "unavailable", reason: "lost" } };
+  assert.throws(() => finishedTurn(sr(gone)), /unexpected turn answer: lost/u);
+  for (const b of [sr({ kind: "providerSteerStartedTurn", turnId: "" }), sr({})])
+    assert.throws(() => finishedTurn(b), /unexpected turn answer: completed/u);
+  for (const s of ["cancelled", "refusal"])
+    assert.throws(() => finishedTurn(sr(st, s)), new RegExp(s, "u"));
+});
+
+void test("askAgain observes steered turns until turnEnded and fails closed", async (context) => {
+  const ev = (sequence: number, event: unknown) => ({ sequence, event });
+  const msg = (itemId: string, text: string) => ({ itemId, kind: { kind: "agentMessage" }, text });
+  const te = (turnId: string, outcome: unknown) => ({ kind: "turnEnded", turnId, outcome });
+  const end = (id: string, s: unknown = "endTurn") => te(id, { kind: "ended", stop_reason: s });
+  const base = { attached: true, endReason: "deadlineReached", epoch: 2 };
+  const obs = (events: unknown[]) => JSON.stringify({ ...base, events });
+  const turn = (n: number, id: string, text: string, stop: unknown = "endTurn") => [
+    ev(n, { kind: "turnStarted", turnId: id, inputId: "i" }),
+    ev(n + 1, { kind: "itemUpdated", item: msg(id, text) }),
+    ev(n + 2, end(id, stop)),
+  ];
+  const calls: string[][] = [];
+  const run = (d: unknown, pages: unknown[][]) => {
+    const q = [...pages];
+    const next: RouterCli["text"] = async (a) => (calls.push([...a]), obs(q.shift() ?? []));
+    const cli = stubCli(() => sr(d), next);
+    return askAgain(cli, session, "q");
+  };
+  const p1 = [
+    ...turn(1, "t-1", "OK"),
+    ev(4, { kind: "turnStarted", turnId: "t-2", inputId: "2" }),
+    ev(5, { kind: "inputAccepted", turnId: "t-2", inputId: "3" }),
+    ev(6, { kind: "itemStarted", item: msg("a2", "part") }),
+    { kind: "snapshotEnd", cursor: { epoch: 2, afterSequence: 6 } },
+  ];
+  const p2 = [
+    ev(7, { kind: "itemUpdated", item: msg("a2", "remember-xyz") }),
+    ev(8, { kind: "itemCompleted", itemId: "a2" }),
+    ev(9, end("t-2")),
+  ];
+  const r1 = await run({ kind: "providerSteered" }, [p1, p2]);
+  assert.deepEqual(r1, { session, answer: "remember-xyz" });
+  assert.ok(["--after-sequence", "6", "--epoch", "2"].every((x) => calls[1]?.includes(x)));
+  const nw = { kind: "providerSteerStartedTurn", turnId: "t-4" };
+  const idle = { unknown: "provider_idle" };
+  const t4 = [...turn(1, "t-3", "old"), ...turn(4, "t-4", "new-reply", idle)];
+  assert.deepEqual(await run(nw, [t4]), { session, answer: "new-reply" });
+  const lost = te("t-4", { kind: "lost", reason: "providerTurnFailed" });
+  for (const o of [end("t-4", "cancelled"), lost])
+    await assert.rejects(run(nw, [[ev(1, o)]]), /steered turn/u);
+  let now = 0;
+  context.mock.method(runtimeClock, "monotonicNow", () => (now += 150_000));
+  await assert.rejects(run(nw, [[]]), /did not finish within 240 s/u);
+});
+
+void test("approval watcher matches Antigravity Router MCP offers and rejects unsafe ones", () => {
+  type O = ApprovalOfferView;
+  const rs = "router-session";
+  const title = "MCP Tool message_send";
+  const top: O = { title, tool: "call_mcp_tool", kind: "execute", options };
+  const toJson = (p: unknown) => (typeof p === "string" ? p : JSON.stringify(p));
+  const rep = (json: string) => ({ kind: "reported" as const, json });
+  const mk = (p: unknown, x?: Partial<O>): O => ({ ...top, input: rep(toJson(p)), ...x });
+  const d = (t: string, s = `Run ${t}`, kind = "other") => ({ title: s, tool: t, kind, options });
+  const ok = (ServerName: string, x?: object) => ({ ServerName, ToolName: "message_send", ...x });
+  const no = (o: O) => assert.equal(isRouterMcpToolOffer(o), false, o.title);
+  for (const base of "router-session router-coordination router-workspace".split(" ")) {
+    for (const s of [base, `${base}_14574590`]) {
+      const offer = mk(ok(s, { Arguments: { body: "m1" } }));
+      assert.equal(isRouterMcpToolOffer(offer), true, s);
+      assert.equal(matchesScopedRouterToolOffer(offer, { marks: ["m1"] }, "other"), true, s);
+      assert.equal(isRouterMcpToolOffer(mk(ok(s), { kind: "other" })), true, s);
+      assert.equal(isRouterMcpToolOffer(d(`mcp_${s}_message_send`)), true, s);
+    }
+  }
+  for (const s of "third-party router-session_1457459 router-session_1457459A".split(" "))
+    no(mk(ok(s)));
+  for (const p of ["{", "[]", { ServerName: rs }, { ServerName: rs, ToolName: "a b" }]) no(mk(p));
+  for (const e of [{ Command: "x" }, { Arguments: [] }, { Arguments: null }]) no(mk(ok(rs, e)));
+  const b1: Partial<O>[] = [{ title: "MCP Tool other" }, { input: { kind: "notReported" } }];
+  for (const x of [...b1, { kind: "read" }, { locations: [{ path: "/x" }] }]) no(mk(ok(rs), x));
+  for (const t of "mcp_github_x mcp_router-session_1457459_x mcp_router-session_x;rm".split(" "))
+    no(d(t));
+  no(d("run_command", "Run command", "execute"));
+  no({ title: "Run router-coordination/message_send", kind: "execute", options });
+  no(d("mcp_router-session_x", "Run mcp_router-session_x", "execute"));
+  no(d("mcp_router-session_x", "Run mcp_router-session_y"));
+});
