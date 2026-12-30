@@ -1,3 +1,3 @@
 fn main() {
-    let _query = sqlx::query!("SELECT 1 AS ok");
+    let _query = sqlx::query!("SELECT organization_statment FROM signin_organization_identity");
 }
