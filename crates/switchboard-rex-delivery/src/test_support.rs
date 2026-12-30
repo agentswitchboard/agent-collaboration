@@ -144,7 +144,12 @@ impl OpenChatPort for FakeRex {
 }
 impl RexBindingStorePort for FakeRex {
     fn load(&self) -> BoxFuture<'_, Result<Vec<(SessionRef, SavedRexPane)>, RexBindingStoreError>> {
-        Box::pin(std::future::ready(Ok(self.state().saved.clone())))
+        let state = self.state();
+        Box::pin(std::future::ready(if state.failure == Some("load") {
+            Err(RexBindingStoreError("unreadable".into()))
+        } else {
+            Ok(state.saved.clone())
+        }))
     }
     fn save<'a>(
         &'a self,

@@ -4,6 +4,7 @@
 //! Host text is proved against a native socket in collaboration-service.
 
 use super::*;
+use collaboration_contracts::{DeliveryContractError, NativeRefusalCode, UnsentCause};
 use std::{sync::Mutex, time::Duration};
 
 use collaboration_protocol::DeliveryClientReceipt;
@@ -16,6 +17,7 @@ use crate::push_delivery_test_support::{
 type RecordedWrite = (String, String, NativeMessageDelivery);
 
 struct ScriptedCodexRoute {
+    gate: ResumeGate,
     presence: RoutePresence,
     answer: fn() -> Result<NativeDeliveryResult, DeliveryContractError>,
     writes: Mutex<Vec<RecordedWrite>>,
@@ -27,6 +29,7 @@ impl ScriptedCodexRoute {
         answer: fn() -> Result<NativeDeliveryResult, DeliveryContractError>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            gate: ResumeGate::Allow,
             presence,
             answer,
             writes: Mutex::new(Vec::new()),
@@ -43,6 +46,14 @@ impl ScriptedCodexRoute {
 }
 
 impl CodexHostTextRoute for ScriptedCodexRoute {
+    fn before_resume<'a>(
+        &'a self,
+        _: &'a MailSessionRef,
+        _: &'a SessionRef,
+        _: DeliveryKind,
+    ) -> futures_util::future::BoxFuture<'a, ResumeGate> {
+        Box::pin(std::future::ready(self.gate))
+    }
     fn presence<'call>(
         &'call self,
         target: &'call SessionRef,
@@ -253,7 +264,6 @@ async fn a_lost_or_refused_codex_answer_settles_the_notice_without_claiming_a_wr
 #[tokio::test]
 async fn a_thread_codex_is_not_running_is_not_open_and_is_never_written() {
     for presence in [
-        RoutePresence::Wakeable,
         RoutePresence::NotRunning,
         RoutePresence::NotMine,
         RoutePresence::NotFound {
@@ -311,13 +321,10 @@ async fn an_expired_or_retired_claim_is_never_handed_to_codex() {
 }
 
 fn wake_adapter(route: Arc<ScriptedCodexRoute>) -> CodexAppServerWakeAdapter {
-    CodexAppServerWakeAdapter::new(
-        route,
-        codex_endpoint(),
-        MACHINE.parse().expect("machine"),
-        "Build Mac".to_owned().try_into().expect("machine label"),
-        manual_clock(),
-    )
+    CodexAppServerWakeAdapter {
+        codex: notice_adapter(route, manual_clock()),
+        label: "Build Mac".to_owned().try_into().expect("machine label"),
+    }
 }
 
 #[tokio::test]
@@ -396,7 +403,7 @@ async fn codex_refusals_and_lost_answers_settle_the_wake_by_mode() {
 
 #[tokio::test]
 async fn a_wake_for_a_thread_codex_is_not_running_is_left_to_the_next_harness() {
-    let route = ScriptedCodexRoute::new(RoutePresence::Wakeable, turn_started);
+    let route = ScriptedCodexRoute::new(RoutePresence::NotRunning, turn_started);
     assert_eq!(
         wake_adapter(route.clone())
             .offer_wake(&wake_request(MessageDelivery::Auto, false))
@@ -532,7 +539,6 @@ async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
         ),
         (RoutePresence::NotMine, Answer::NotHere),
         (RoutePresence::NotRunning, Answer::NotHere),
-        (RoutePresence::Wakeable, Answer::NotHere),
         (
             RoutePresence::Unreachable {
                 reason: "Codex down".to_owned(),
@@ -555,3 +561,112 @@ async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
         assert!(route.writes().is_empty());
     }
 }
+
+#[tokio::test]
+async fn sleeping_codex_checks_all_three_surfaces_before_writing() {
+    use WakeHandoverOutcome::{Deferred, Refused};
+    use WakeTierOutcome::{Handled, NotMine};
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    let target = mail_target(MACHINE);
+    let mut route = ScriptedCodexRoute::new(RoutePresence::Wakeable, turn_started);
+    for (gate, notice, wake, approval) in [
+        (
+            ResumeGate::Closed,
+            NoticeDeferred::NotOpen,
+            Handled(Ok(Refused(MessageRefusal::SessionClosed))),
+            Answer::NotHere,
+        ),
+        (
+            ResumeGate::Fallback,
+            NoticeDeferred::NotOpen,
+            NotMine,
+            Answer::NotHere,
+        ),
+        (
+            ResumeGate::Defer,
+            NoticeDeferred::WaitingForSession,
+            Handled(Ok(Deferred)),
+            Answer::Failed,
+        ),
+    ] {
+        Arc::get_mut(&mut route).unwrap().gate = gate;
+        let adapter = notice_adapter(route.clone(), manual_clock());
+        assert_eq!(adapter.ready(&target).await.err(), Some(notice));
+        assert_eq!(adapter.approval(&target, "id".into()).await, approval);
+        assert_eq!(
+            wake_adapter(route.clone())
+                .offer_wake(&wake_request(MessageDelivery::Queue, false))
+                .await,
+            wake
+        );
+        assert!(route.writes().is_empty());
+    }
+    Arc::get_mut(&mut route).unwrap().gate = ResumeGate::Allow;
+    let wakes = wake_adapter(route.clone());
+    assert_eq!(
+        wakes
+            .offer_wake(&wake_request(MessageDelivery::Steer, false))
+            .await,
+        Handled(Ok(Refused(MessageRefusal::CannotSteer)))
+    );
+    assert!(route.writes().is_empty());
+    assert!(matches!(
+        wakes
+            .offer_wake(&wake_request(MessageDelivery::Queue, false))
+            .await,
+        Handled(Ok(WakeHandoverOutcome::Accepted { .. }))
+    ));
+    assert!(matches!(
+        notice_outcome(route.clone()).await,
+        NoticeWriteOutcome::Written { .. }
+    ));
+    assert_eq!(
+        notice_adapter(route.clone(), manual_clock())
+            .approval(&target, "id".into())
+            .await,
+        Answer::Received
+    );
+    assert_eq!(route.writes().len(), 3);
+}
+
+#[tokio::test]
+async fn writer_conflict_is_a_proved_non_write_and_unsupported_queue_waits() {
+    use collaboration_protocol::DeliveryRejectionReason as Reason;
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    let route = ScriptedCodexRoute::new(RoutePresence::Wakeable, || {
+        Ok(NativeDeliveryResult::not_submitted(
+            "writer",
+            false,
+            UnsentCause::for_rejection(Reason::LiveElsewhere),
+        ))
+    });
+    let request = wake_request(MessageDelivery::Queue, false);
+    assert_eq!(
+        wake_adapter(route.clone()).offer_wake(&request).await,
+        WakeTierOutcome::NotMine
+    );
+    assert_eq!(
+        notice_outcome(route.clone()).await,
+        NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake)
+    );
+    assert_eq!(
+        notice_adapter(route, manual_clock())
+            .approval(&request.target, "id".into())
+            .await,
+        Answer::NotHere
+    );
+    let busy = ScriptedCodexRoute::running(|| {
+        Ok(NativeDeliveryResult::not_submitted(
+            "queue",
+            false,
+            UnsentCause::for_rejection(Reason::QueueUnsupported),
+        ))
+    });
+    assert_eq!(
+        wake_adapter(busy).offer_wake(&request).await,
+        WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Deferred))
+    );
+}
+
+#[path = "sleeping_codex_test.rs"]
+mod sleeping_codex;

@@ -331,6 +331,9 @@ struct ClaimFixture {
 
 impl ClaimFixture {
     async fn new() -> Self {
+        Self::with_delivery(MessageDelivery::Auto).await
+    }
+    async fn with_delivery(delivery: MessageDelivery) -> Self {
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(
             ManualClock::starting_at(SyncTime::from_unix_millis(1_763_380_800_000)).unwrap(),
@@ -345,7 +348,7 @@ impl ClaimFixture {
             MessageBody::Wake {
                 wake_id: "019f0000-0000-7000-8000-000000000013".parse().unwrap(),
                 text: PostText::try_from("read the result".to_owned()).unwrap(),
-                delivery: Some(MessageDelivery::Auto),
+                delivery: Some(delivery),
                 generation_guard: None,
             },
             clock.utc_now(),
@@ -616,3 +619,74 @@ async fn rex_slow_consumer_does_not_delay_wake_handover_completion() {
 
 #[path = "wake_handover_concurrency_test.rs"]
 mod concurrency_tests;
+
+#[tokio::test]
+async fn turn_completion_reoffers_deferred_queue_once_without_another_mark() {
+    struct BusyPort {
+        rescan: Arc<tokio::sync::Notify>,
+        offers: mpsc::UnboundedSender<WakeHandoverOutcome>,
+        busy: std::sync::atomic::AtomicBool,
+        clock: Arc<ManualClock>,
+    }
+    impl WakeDeliveryPort for BusyPort {
+        fn wake_rescan(&self) -> Option<Arc<tokio::sync::Notify>> {
+            Some(self.rescan.clone())
+        }
+        fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_> {
+            assert_eq!(request.delivery, MessageDelivery::Queue);
+            let result = if self.busy.load(Ordering::Acquire) {
+                WakeHandoverOutcome::Deferred
+            } else {
+                WakeHandoverOutcome::Accepted {
+                    accepted_at: self.clock.utc_now(),
+                }
+            };
+            self.offers.send(result).unwrap();
+            Box::pin(ready(Ok(result)))
+        }
+    }
+    let fixture = ClaimFixture::with_delivery(MessageDelivery::Queue).await;
+    let clock = fixture.clock.clone();
+    let (offers, mut receive) = mpsc::unbounded_channel();
+    let port = Arc::new(BusyPort {
+        rescan: Arc::default(),
+        offers,
+        busy: true.into(),
+        clock: clock.clone(),
+    });
+    let stop = CustodyStop::new();
+    let runner = WakeHandoverRunner::new(
+        Some(port.clone()),
+        fixture.inbox.clone(),
+        clock.clone(),
+        stop.0.subscribe(),
+    );
+    let task = tokio::spawn(runner.run(|e| panic!("{e:?}")));
+    clock.advance_to(next_mark_after(clock.now())).unwrap();
+    assert_eq!(receive.recv().await, Some(WakeHandoverOutcome::Deferred));
+    port.busy.store(false, Ordering::Release);
+    port.rescan.notify_one();
+    assert_eq!(
+        receive.recv().await,
+        Some(WakeHandoverOutcome::Accepted {
+            accepted_at: clock.utc_now()
+        })
+    );
+    stop.request();
+    task.await.unwrap();
+    assert!(receive.try_recv().is_err());
+    let scan = fixture
+        .inbox
+        .lock()
+        .await
+        .store
+        .scan_wake_handoffs()
+        .await
+        .unwrap();
+    assert!(
+        scan.healthy
+            .iter()
+            .any(|row| row.message_id == fixture.record.message_id
+                && matches!(row.handoff, WakeHandoff::Seen { .. }))
+    );
+}

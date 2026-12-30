@@ -34,8 +34,17 @@ pub struct CodexAppServerDeliveryRoute {
     holder: std::sync::Arc<crate::UnmaterializedThreadHolder>,
 }
 
+pub struct CodexHostText {
+    pub target: SessionRef,
+    pub text: MessageText,
+    pub load_policy: collaboration_contracts::LoadPolicy,
+    pub mode: MessageDelivery,
+    pub attempt: String,
+}
+
 struct NativeRouteDeliveryRequest {
     target: SessionRef,
+    load_policy: collaboration_contracts::LoadPolicy,
     body: NativeMessageBody,
     mode: MessageDelivery,
     precondition: DeliveryPrecondition,
@@ -59,6 +68,19 @@ impl CodexAppServerDeliveryRoute {
         }
     }
 
+    pub fn wake_rescan(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.holder.wake_rescan.clone()
+    }
+
+    /// Recheck the native catalog before a Host notice takes custody.
+    pub async fn can_resume(&self, target: &SessionRef) -> Result<bool, DeliveryContractError> {
+        let id = String::from(target.session_id.clone());
+        codex_native_integration::StoredThreadCatalog::archived_at(&self.backend.codex_home, &id)
+            .await
+            .map(|flag| flag != Some(true))
+            .map_err(|_| DeliveryContractError::ClientOperation)
+    }
+
     /// Writes Host-composed text (an inbox notice or a wake line) into a Codex thread.
     /// It keeps every native admission, held-thread and outcome rule of `deliver`, and
     /// skips only the prepared-push link check because this text names no pushed message.
@@ -71,9 +93,49 @@ impl CodexAppServerDeliveryRoute {
         correlation: DeliveryCorrelationId,
         attempt: agent_automation::AttemptId,
     ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
+        self.deliver_host_text_with_policy(
+            target,
+            text,
+            mode,
+            correlation,
+            attempt,
+            collaboration_contracts::LoadPolicy::MayLoad,
+        )
+        .await
+    }
+
+    pub async fn write_host_text(
+        &self,
+        input: CodexHostText,
+    ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
+        let correlation = DeliveryCorrelationId::try_from(input.attempt.clone())
+            .map_err(|_| DeliveryContractError::InvalidEvidence)?;
+        let attempt = agent_automation::AttemptId::try_from(input.attempt)
+            .map_err(|_| DeliveryContractError::InvalidEvidence)?;
+        self.deliver_host_text_with_policy(
+            input.target,
+            input.text,
+            input.mode,
+            correlation,
+            attempt,
+            input.load_policy,
+        )
+        .await
+    }
+
+    async fn deliver_host_text_with_policy(
+        &self,
+        target: SessionRef,
+        text: MessageText,
+        mode: MessageDelivery,
+        correlation: DeliveryCorrelationId,
+        attempt: agent_automation::AttemptId,
+        load_policy: collaboration_contracts::LoadPolicy,
+    ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
         self.deliver_native(
             NativeRouteDeliveryRequest {
                 target,
+                load_policy,
                 body: NativeMessageBody::PreparedPush(text),
                 mode,
                 precondition: DeliveryPrecondition::Unpinned,
@@ -262,6 +324,7 @@ impl CodexAppServerDeliveryRoute {
                         held_connection: None,
                     },
                     Some(&self.holder),
+                    request.load_policy,
                 )
                 .await;
                 (response, false)
@@ -437,6 +500,7 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
             self.deliver_native(
                 NativeRouteDeliveryRequest {
                     target: request.target,
+                    load_policy: request.payload.load_policy,
                     body: NativeMessageBody::PreparedPush(request.payload.line),
                     mode: request.mode,
                     precondition: request.precondition,

@@ -54,6 +54,13 @@ struct CodexRouteFixture {
 fn codex_route_fixture(
     activate_backend: bool,
 ) -> Result<CodexRouteFixture, Box<dyn std::error::Error + Send + Sync>> {
+    route_with_queue_support(activate_backend, true)
+}
+
+fn route_with_queue_support(
+    activate_backend: bool,
+    supports_queue: bool,
+) -> Result<CodexRouteFixture, Box<dyn std::error::Error + Send + Sync>> {
     let root = tempfile::Builder::new()
         .prefix("sock-")
         .tempdir_in("/tmp")?;
@@ -78,6 +85,9 @@ fn codex_route_fixture(
         "TurnInterrupt",
         "ThreadQueueAdd",
     ] {
+        if name == "ThreadQueueAdd" && !supports_queue {
+            continue;
+        }
         definitions.insert(format!("{name}Params"), json!({"type":"object"}));
         definitions.insert(format!("{name}Response"), json!({"type":"object"}));
     }
@@ -285,7 +295,7 @@ async fn loaded_only_refuses_not_loaded_codex_thread_without_resuming_it()
     });
 
     let target = fixture.target;
-    let push_id = PushId::try_from(agent_automation::AttemptId::generate().as_str().to_owned())?;
+    let push_id = PushId::try_from("019f0000-0000-7000-8000-000000000901".to_owned())?;
     let correlation = DeliveryCorrelationId::try_from(push_id.as_str().to_owned())?;
     let line = MessageText::try_from(format!(
         "✉️ sender · \"held notification\" · router://{}/push/{}",
@@ -305,7 +315,9 @@ async fn loaded_only_refuses_not_loaded_codex_thread_without_resuming_it()
                 mode: MessageDelivery::Auto,
                 precondition: DeliveryPrecondition::Unpinned,
                 correlation,
-                attempt: agent_automation::AttemptId::generate(),
+                attempt: "019f0000-0000-7000-8000-000000000902"
+                    .to_owned()
+                    .try_into()?,
             },
             &sink,
         )
@@ -326,7 +338,7 @@ async fn loaded_only_refuses_not_loaded_codex_thread_without_resuming_it()
     clippy::panic_in_result_fn,
     reason = "Contract assertions panic on a wrong result; Result propagates fixture failures."
 )]
-async fn may_load_refuses_not_loaded_codex_thread_without_resuming_it()
+async fn may_load_refuses_unverifiable_permissions_without_resuming()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = codex_route_fixture(true)?;
     let target = fixture.target.clone();
@@ -355,7 +367,7 @@ async fn may_load_refuses_not_loaded_codex_thread_without_resuming_it()
         Ok(())
     });
 
-    let push_id = PushId::try_from(agent_automation::AttemptId::generate().as_str().to_owned())?;
+    let push_id = PushId::try_from("019f0000-0000-7000-8000-000000000901".to_owned())?;
     let correlation = DeliveryCorrelationId::try_from(push_id.as_str().to_owned())?;
     let line = MessageText::try_from(format!(
         "✉️ sender · \"hello\" · router://{}/push/{}",
@@ -374,7 +386,9 @@ async fn may_load_refuses_not_loaded_codex_thread_without_resuming_it()
                 mode: MessageDelivery::Auto,
                 precondition: DeliveryPrecondition::Unpinned,
                 correlation,
-                attempt: agent_automation::AttemptId::generate(),
+                attempt: "019f0000-0000-7000-8000-000000000902"
+                    .to_owned()
+                    .try_into()?,
             },
             &RecordingEvidenceSink(Mutex::new(Vec::new())),
         )
@@ -382,7 +396,136 @@ async fn may_load_refuses_not_loaded_codex_thread_without_resuming_it()
     server.await??;
     assert!(matches!(
         receipt.receipt().outcome.clone(),
-        DeliveryOutcome::NotSubmitted { retryable: false, ref reason } if reason == "notLoaded"
+        DeliveryOutcome::NotSubmitted { retryable: false, ref reason } if reason.contains("permissions")
     ));
     Ok(())
+}
+
+#[tokio::test]
+async fn explicit_queue_without_native_queue_support_never_steers_and_checks_saved_permissions() {
+    use collaboration_contracts::UnsentCause;
+    use collaboration_protocol::DeliveryRejectionReason::{
+        NotResumable, QueueUnsupported, SettingsUnresolved,
+    };
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    for (status, case, refusal) in [
+        ("active", "busy", Some(QueueUnsupported)),
+        ("idle", "idle", None),
+        ("notLoaded", "sleeping", None),
+        ("notLoaded", "archive", Some(NotResumable)),
+        ("notLoaded", "missing", Some(SettingsUnresolved)),
+        ("notLoaded", "unreadable", Some(SettingsUnresolved)),
+        ("notLoaded", "approval", Some(SettingsUnresolved)),
+        ("notLoaded", "sandbox", Some(SettingsUnresolved)),
+        ("notLoaded", "readback", Some(SettingsUnresolved)),
+    ] {
+        let fixture = route_with_queue_support(true, false).unwrap();
+        let db = fixture._root.path().join("state_5.sqlite");
+        if case == "unreadable" {
+            std::fs::write(db, b"not sqlite").unwrap();
+        } else {
+            let mut writer = SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(db)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+            sqlx::raw_sql("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, approval_mode TEXT, sandbox_policy TEXT, cwd TEXT)").execute(&mut writer).await.unwrap();
+            if case != "missing" {
+                sqlx::query("INSERT INTO threads VALUES('thread-one',?,?,?,'/work')")
+                    .bind(i64::from(case == "archive"))
+                    .bind(if case == "approval" {
+                        "future"
+                    } else {
+                        "untrusted"
+                    })
+                    .bind(if case == "sandbox" {
+                        r#"{"type":"read-only","unexpected":true}"#
+                    } else {
+                        r#"{"type":"read-only"}"#
+                    })
+                    .execute(&mut writer)
+                    .await
+                    .unwrap();
+            }
+            writer.close().await.unwrap();
+        }
+        let server = async {
+            let (stream, _) = fixture.listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let init = receive_native_frame(&mut socket).await.unwrap();
+            send_native_result(&mut socket, &init["id"], json!({}))
+                .await
+                .unwrap();
+            let _ = receive_native_frame(&mut socket).await.unwrap();
+            let read = receive_native_frame(&mut socket).await.unwrap();
+            assert_eq!(read["method"], "thread/read");
+            send_native_result(
+                &mut socket,
+                &read["id"],
+                json!({"thread":{"id":"thread-one","status":{"type":status}}}),
+            )
+            .await
+            .unwrap();
+            if refusal.is_none() || case == "readback" {
+                let resume = receive_native_frame(&mut socket).await.unwrap();
+                assert_eq!(resume["method"], "thread/resume");
+                if status == "notLoaded" {
+                    assert_eq!(
+                        resume["params"],
+                        json!({"threadId":"thread-one","approvalPolicy":"untrusted","sandbox":"read-only","cwd":"/work"})
+                    );
+                }
+                let approval = if case == "readback" {
+                    "never"
+                } else {
+                    "untrusted"
+                };
+                send_native_result(&mut socket,&resume["id"],json!({"approvalPolicy":approval,"sandbox":{"type":"readOnly","networkAccess":false},"cwd":"/work","thread":{"id":"thread-one","status":{"type":"idle"},"turns":[]}})).await.unwrap();
+                if refusal.is_none() {
+                    let start = receive_native_frame(&mut socket).await.unwrap();
+                    assert_eq!(start["method"], "turn/start");
+                    assert_eq!(start["params"]["clientUserMessageId"], CORRELATION);
+                    assert!(start["params"].get("approvalsReviewer").is_none());
+                    send_native_result(
+                        &mut socket,
+                        &start["id"],
+                        json!({"turn":{"id":"new-turn"}}),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            expect_native_connection_closed_without_followup(&mut socket)
+                .await
+                .unwrap();
+        };
+        const CORRELATION: &str = "019f0000-0000-7000-8000-000000000903";
+        let call = fixture.route.deliver_host_text(
+            fixture.target,
+            "wake".to_owned().try_into().unwrap(),
+            MessageDelivery::Queue,
+            CORRELATION.to_owned().try_into().unwrap(),
+            CORRELATION.to_owned().try_into().unwrap(),
+        );
+        let (result, ()) = tokio::join!(call, server);
+        let result = result.unwrap();
+        assert_eq!(
+            result.unsent_cause(),
+            refusal.map(UnsentCause::for_rejection),
+            "{case}"
+        );
+        if refusal.is_none() {
+            assert!(matches!(
+                result.receipt().outcome,
+                DeliveryOutcome::StartedOrSteered
+            ));
+        } else {
+            assert!(matches!(
+                result.receipt().outcome,
+                DeliveryOutcome::NotSubmitted { .. }
+            ));
+        }
+    }
 }

@@ -380,7 +380,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     let rex_task = tokio::spawn(rex_worker.run(rex_shutdown.clone()));
     let admitted_target = mail_target_for(MACHINE, ADMITTED_CURSOR);
     RexBindingRegistrar {
-        services: rex_services,
+        services: rex_services.clone(),
         enabled: true,
     }
     .bind(RexBindRequest {
@@ -396,6 +396,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
 
     let recorded_fallback = Arc::new(RecordingFallback::default());
     let push = HostPushDelivery {
+        rex: Some(rex_services),
         credentials: notice_credentials,
         endpoints: Arc::new(FixedAdmittedEndpoints {
             admitted: admitted_target.clone(),
