@@ -103,6 +103,50 @@ fn message_chunk(id: &str, text: &str) -> Dispatch {
     )
 }
 
+#[test]
+fn conversation_reset_only_projects_nonempty_nul_free_ids_up_to_4096_bytes() {
+    let buffer = Arc::new(super::ProjectionBuffer::default());
+    let mut projection = super::ProviderItemProjection::new(
+        SESSION.to_owned(),
+        buffer.clone(),
+        Arc::new(TestProviderBehavior),
+    );
+    let limit = "é".repeat(2048);
+    for (id, valid) in [
+        ("a", true),
+        (limit.as_str(), true),
+        ("", false),
+        ("a\0b", false),
+        (&format!("{limit}b"), false),
+    ] {
+        let notification = UntypedMessage::new(
+            "session/update",
+            json!({
+                "sessionId": SESSION,
+                "update": {"sessionUpdate": "router_conversation_reset", "newSessionId": id}
+            }),
+        )
+        .unwrap();
+        super::project_update(
+            super::SessionMessage::SessionMessage(Dispatch::Notification(notification)),
+            &mut projection,
+            &TestProviderBehavior,
+            &buffer,
+            |_| false,
+            |_| {},
+        )
+        .unwrap();
+        let facts = buffer.take();
+        if valid {
+            assert!(
+                matches!(facts.as_slice(), [super::StreamFact::ConversationReset(reset)] if reset.0 == id)
+            );
+        } else {
+            assert!(facts.is_empty());
+        }
+    }
+}
+
 fn flushed_message(
     events: &mut mpsc::UnboundedReceiver<SessionLifecycleFact>,
     expected_turn: Option<TurnId>,

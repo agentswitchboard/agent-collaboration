@@ -57,10 +57,10 @@ pub(super) fn project_update(
         if let Some(id) = raw_update
             .and_then(|update| update.get("newSessionId"))
             .and_then(serde_json::Value::as_str)
-            .and_then(|id| collaboration_protocol::SessionId::try_from(id.to_owned()).ok())
+            .filter(|id| (1..=4096).contains(&id.len()) && !id.contains('\0'))
         {
             buffer.facts().push(StreamFact::ConversationReset(
-                switchboard_harness_contracts::HarnessSessionId(id.into()),
+                switchboard_harness_contracts::HarnessSessionId(id.to_owned()),
             ));
         } else {
             tracing::warn!("ignored invalid provider conversation reset");

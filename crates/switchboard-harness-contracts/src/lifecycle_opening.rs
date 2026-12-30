@@ -2,14 +2,12 @@
 
 use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
 
+use crate::harness_identity::HarnessSessionId;
 use crate::{
     LifecycleMove, LifecycleRefusal, LoadAttempt, OwnerAddress, ProviderSettingsCatalogRecord,
     ProviderWireFailure, RestoreVia, RunAttempt, SessionGeneration, SettingApplication,
     SettingValueId,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HarnessSessionId(pub String);
 
 /// The caller supplies the current create operation UUID before a generation exists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]

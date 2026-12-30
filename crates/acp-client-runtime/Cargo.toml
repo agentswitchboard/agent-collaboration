@@ -17,7 +17,6 @@ test-observation = ["switchboard-harness-contracts/test-support"]
 test-support = ["harness-work-observation", "router-clock/test-support"]
 
 [dependencies]
-collaboration-protocol = { version = "0.1.14", path = "../collaboration-protocol" }
 approval-request-protocol.workspace = true
 switchboard-approval-ports.workspace = true
 switchboard-harness-contracts.workspace = true

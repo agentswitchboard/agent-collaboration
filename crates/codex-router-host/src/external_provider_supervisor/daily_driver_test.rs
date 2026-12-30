@@ -127,7 +127,13 @@ async fn run_driver(scenario: DriverScenario) {
         .expect("bind tcp");
     let tcp_addr = tcp_listener.local_addr().expect("tcp addr");
     let mcp_session_url = format!("http://{tcp_addr}/mcp/session");
+    let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
     let boot = managed::Boot {
+        fail_fork_mint: matches!(
+            scenario,
+            DriverScenario::Case(Scenario::ForkFailure(fork_reasons::Failure::Mint))
+        )
+        .then(|| Arc::new(fork_reasons::FailForkMint::new(mcp_tokens.clone()))),
         path: &capture_path,
         binding: &binding,
         machine: enrolled.address.machine_id.clone(),
@@ -136,7 +142,6 @@ async fn run_driver(scenario: DriverScenario) {
         clock: clock.clone(),
         server: &mcp_session_url,
     };
-    let mcp_tokens = Arc::new(fork_reasons::tokens_for(scenario, &capture_path));
     let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
@@ -602,6 +607,9 @@ async fn run_driver(scenario: DriverScenario) {
                 command: &command,
             };
             Box::pin(case.check(scenario)).await;
+            if let Some(failure) = &boot.fail_fork_mint {
+                failure.assert_fork_mint_attempted_once();
+            }
         }
     }
     service.stop_forks().await;
