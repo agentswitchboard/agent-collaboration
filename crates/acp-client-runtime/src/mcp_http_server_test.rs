@@ -1,6 +1,3 @@
-//! Oracle: D84 "MCP is crucial ... we configure it properly when starting the
-//! harness, for each harness" and the Antigravity real-session record: agy
-//! advertises no HTTP MCP but runs client-supplied stdio servers.
 use super::*;
 
 fn bridge() -> McpStdioBridge {
@@ -49,7 +46,7 @@ fn an_agent_with_http_mcp_gets_every_server_over_http() {
 fn http_sessions_request_re2_without_losing_query_parameters_or_the_bearer() {
     use crate::McpToolSchemaPatterns::{Ecma262, Re2};
 
-    let auth = McpSessionAuth::new("sb_mcp_test", None);
+    let auth = McpSessionAuth::new("sb_mcp_test");
     let existing_query = "http://127.0.0.1:9/mcp/session?trace=a%2Bb";
     let already_re2 = "http://127.0.0.1:9/mcp/session?schemaPatterns=re2&trace=1";
     for (url, expected_re2) in [
@@ -77,50 +74,25 @@ fn http_sessions_request_re2_without_losing_query_parameters_or_the_bearer() {
 }
 
 #[test]
-fn an_agent_without_http_mcp_gets_the_bridged_servers_over_stdio_only() {
-    let injected = servers().for_agent(false, crate::McpToolSchemaPatterns::Ecma262);
-
-    assert_eq!(injected.router_tools.len(), 1);
-    assert_eq!(
-        injected.servers,
-        [McpServer::Stdio(
-            McpServerStdio::new("router-session", "/opt/codex-router").args(vec![
-                "mcp-stdio-bridge".to_owned(),
-                "--url".to_owned(),
-                "http://127.0.0.1:9/mcp/session".to_owned(),
-            ])
-        )]
-    );
-}
-
-#[test]
-fn an_re2_agent_s_bridge_rewrites_its_tool_schema_patterns() {
-    let injected = servers().for_agent(false, crate::McpToolSchemaPatterns::Re2);
-
-    let [McpServer::Stdio(stdio)] = injected.servers.as_slice() else {
-        panic!("one bridged server: {injected:?}")
-    };
-    assert_eq!(
-        stdio.args,
-        [
-            "mcp-stdio-bridge",
-            "--re2-schema-patterns",
-            "--url",
-            "http://127.0.0.1:9/mcp/session"
-        ]
-    );
+fn without_http_no_servers_or_tools_are_offered_even_with_a_bridge() {
+    for patterns in [
+        crate::McpToolSchemaPatterns::Re2,
+        crate::McpToolSchemaPatterns::Ecma262,
+    ] {
+        let injected = servers().for_agent(false, patterns);
+        assert!(injected.servers.is_empty() && injected.router_tools.is_empty());
+        assert!(
+            servers()
+                .for_session(false, patterns, Some(&McpSessionAuth::new("fixture")))
+                .is_empty()
+        );
+    }
 }
 
 #[test]
 fn http_mcp_attaches_per_session_authorization_bearer_header_without_leaking_secret() {
-    let auth_a = McpSessionAuth::new(
-        "sb_mcp_aaaa",
-        Some(PathBuf::from("/tmp/mcp-tokens/a.token")),
-    );
-    let auth_b = McpSessionAuth::new(
-        "sb_mcp_bbbb",
-        Some(PathBuf::from("/tmp/mcp-tokens/b.token")),
-    );
+    let auth_a = McpSessionAuth::new("sb_mcp_aaaa");
+    let auth_b = McpSessionAuth::new("sb_mcp_bbbb");
     assert!(!format!("{auth_a:?}").contains("sb_mcp_aaaa"));
 
     let session_a =
@@ -142,33 +114,4 @@ fn http_mcp_attaches_per_session_authorization_bearer_header_without_leaking_sec
         ]
     );
     assert_ne!(session_a, session_b);
-}
-
-#[test]
-fn stdio_mcp_passes_bearer_token_file_path_and_never_embeds_raw_token_in_argv() {
-    let auth = McpSessionAuth::new(
-        "sb_mcp_secret_never_in_argv",
-        Some(PathBuf::from("/var/tmp/mcp-tokens/session.token")),
-    );
-    let injected = servers().for_session(false, crate::McpToolSchemaPatterns::Re2, Some(&auth));
-    let [McpServer::Stdio(stdio)] = injected.as_slice() else {
-        panic!("expected one bridged stdio server: {injected:?}");
-    };
-    assert_eq!(
-        stdio.args,
-        [
-            "mcp-stdio-bridge",
-            "--re2-schema-patterns",
-            "--url",
-            "http://127.0.0.1:9/mcp/session",
-            "--bearer-token-file",
-            "/var/tmp/mcp-tokens/session.token",
-        ]
-    );
-    assert!(
-        stdio
-            .args
-            .iter()
-            .all(|arg| !arg.contains("sb_mcp_secret_never_in_argv"))
-    );
 }

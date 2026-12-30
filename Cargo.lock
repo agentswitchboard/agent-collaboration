@@ -1317,8 +1317,10 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -7294,6 +7296,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]

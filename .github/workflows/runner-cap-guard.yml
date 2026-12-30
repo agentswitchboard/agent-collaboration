@@ -30,16 +30,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -o pipefail
-          run_id="$(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20" |
-              jq -r --arg repo "$GITHUB_REPOSITORY" '
-                [.workflow_runs[] | select(
+          set -euo pipefail
+          run_id=""
+          checked=0
+          for ((page=1; page <= 5; page++)); do
+            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20&page=${page}")"
+            candidates="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+                .workflow_runs[] | select(
                   (.conclusion == "success" or .conclusion == "failure") and
                   (.event == "schedule" or .event == "workflow_dispatch") and
                   .head_branch == "main" and .head_repository.full_name == $repo
-                )][0].id // ""'
-          )"
+                ) | .id' <<< "$runs")"
+            while IFS= read -r candidate; do
+              [[ -n "$candidate" ]] || continue
+              has_ledger="$(
+                gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts?name=ubicloud-guard-ledger&per_page=100" |
+                  jq 'any(.artifacts[]; .name == "ubicloud-guard-ledger" and .expired == false)'
+              )"
+              if [[ "$has_ledger" == true ]]; then
+                run_id="$candidate"
+                break 2
+              fi
+              ((++checked))
+              if ((checked == 20)); then break 2; fi
+            done <<< "$candidates"
+            if (( $(jq '.workflow_runs | length' <<< "$runs") < 20 )); then break; fi
+          done
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - name: Download previous guard ledger
         if: steps.prev.outputs.run_id != ''
@@ -61,7 +77,7 @@ jobs:
           UBICLOUD_MONTHLY_CAP_USD: ${{ vars.UBICLOUD_MONTHLY_CAP_USD || '32' }}
           UBICLOUD_GUARD_FRACTION: ${{ vars.UBICLOUD_GUARD_FRACTION || '0.85' }}
           UBICLOUD_STUCK_QUEUE_SECONDS: ${{ vars.UBICLOUD_STUCK_QUEUE_SECONDS || '300' }}
-          UBICLOUD_SOFT_DEADLINE_SECONDS: ${{ vars.UBICLOUD_SOFT_DEADLINE_SECONDS || '180' }}
+          UBICLOUD_SOFT_DEADLINE_SECONDS: ${{ vars.UBICLOUD_SOFT_DEADLINE_SECONDS || '360' }}
           UBICLOUD_TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
           UBICLOUD_PREFERRED_RUNNER: ${{ vars.UBICLOUD_PREFERRED_RUNNER || '' }}
           UBICLOUD_CAP_TRIPPED_MONTH: ${{ vars.UBICLOUD_CAP_TRIPPED_MONTH || '' }}

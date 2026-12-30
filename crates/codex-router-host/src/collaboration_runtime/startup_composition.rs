@@ -199,15 +199,17 @@ impl CollaborationRuntime {
         let registration: RegistrationSlot = external_provider_supervisor
             .as_ref()
             .map_or_else(Arc::default, |supervisor| supervisor.registration_slot());
+        let codex_bearers = Arc::new(collaboration_service::CodexSessionBearerCustody::new(
+            mcp_tokens.clone(),
+        ));
         let codex_lifecycle = enforce_mcp_session_auth.then(|| Arc::new(
             switchboard_session_registration::managed_codex_lifecycle::ManagedCodexSessionLifecycle::new(
-                registration.clone(), CodexBearers(mcp_tokens.clone()), shutdown.clone(),
+                registration.clone(), CodexBearers(codex_bearers.clone()), shutdown.clone(),
             ),
         ));
         let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
             servers: harness_mcp_servers,
             codex_home: inputs.codex_home.clone(),
-            bridge: inputs.mcp_stdio_bridge.clone(),
         };
         let unmaterialized_threads = Arc::new(CodexAccess::holder(
             codex_lifecycle.clone(),
@@ -414,6 +416,7 @@ impl CollaborationRuntime {
                 host_text_routes: host_text_routes.clone(),
                 antigravity_conversations_directory,
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
+                codex_bearers: codex_bearers.clone(),
                 session_log,
                 approval_log_effects: session_log_lifecycle.approval_log_effects(),
                 owner_human_id: owner_human_id.clone(),
@@ -539,7 +542,7 @@ impl CollaborationRuntime {
             #[cfg(any(test, feature = "runtime-test-support"))]
             provider_test_hub,
             external_provider_supervisor,
-            mcp_tokens,
+            codex_bearers,
             rex_binding: message_services.rex_binding,
             interactive_admission,
             provider_cache_warms,

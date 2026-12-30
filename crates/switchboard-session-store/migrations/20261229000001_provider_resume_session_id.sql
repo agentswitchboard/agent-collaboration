@@ -1,0 +1,1 @@
+ALTER TABLE provider_session_records ADD COLUMN provider_resume_session_id TEXT;

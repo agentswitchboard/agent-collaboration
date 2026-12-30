@@ -3,7 +3,7 @@
 //! Keeps pending-to-bound settlement and generation-scoped lease revocation in
 //! `collaboration-service` so the Host composition layer remains thin wiring (R004).
 
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, io, sync::Arc};
 
 use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
 use zeroize::Zeroizing;
@@ -13,13 +13,12 @@ use crate::{PendingMcpTokenGuard, SessionMcpTokenLease, SessionMcpTokenRegistry}
 /// Prepared per-session Hop 1 credential material ready to hand to an ACP open request.
 pub struct PreparedMcpCredential {
     pub bearer_token: Zeroizing<String>,
-    pub stdio_token_file: Option<PathBuf>,
 }
 
 /// Custody handle for a pending create operation's Hop 1 bearer token.
 ///
 /// Dropping this handle without settling to `Some(session)` revokes the pending
-/// credential and unlinks any `0600` stdio token file automatically.
+/// credential automatically.
 pub struct PendingCreateTokenCustody {
     guard: Option<PendingMcpTokenGuard>,
     bearer_token: Option<Zeroizing<String>>,
@@ -41,12 +40,11 @@ impl PendingCreateTokenCustody {
                 },
             ));
         };
-        let pending = registry.mint_pending(endpoint, operation_id, registry.stdio_token_dir())?;
-        let (handle, bearer_token, stdio_token_file) = pending.into_parts();
+        let pending = registry.mint_pending(endpoint, operation_id, None)?;
+        let (handle, bearer_token, _) = pending.into_parts();
         Ok((
             Some(PreparedMcpCredential {
                 bearer_token: bearer_token.clone(),
-                stdio_token_file,
             }),
             Self {
                 guard: Some(PendingMcpTokenGuard::new(Arc::clone(registry), handle)),
@@ -116,16 +114,13 @@ impl GenerationTokenCustody {
         let Some(registry) = &self.registry else {
             return Ok(None);
         };
-        let bound = registry.mint_bound(self.target.clone(), registry.stdio_token_dir())?;
-        let (lease, bearer_token, stdio_token_file) = bound.into_lease_parts();
+        let bound = registry.mint_bound(self.target.clone(), None)?;
+        let (lease, bearer_token, _) = bound.into_lease_parts();
         if let Some(previous) = self.leases_by_generation.insert(generation, lease) {
             registry.revoke_lease(&self.target, &previous);
         }
         Ok(Some((
-            PreparedMcpCredential {
-                bearer_token,
-                stdio_token_file,
-            },
+            PreparedMcpCredential { bearer_token },
             GenerationLeaseRevoker {
                 registry: Arc::clone(registry),
                 target: self.target.clone(),

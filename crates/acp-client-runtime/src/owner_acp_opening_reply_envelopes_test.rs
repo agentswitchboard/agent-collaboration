@@ -20,8 +20,8 @@ use provider_session_machines::{
     ProviderSettingChoice, ProviderSettingKind, ProviderSettingsCatalog,
     ProviderSettingsCatalogRecord,
 };
+use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::{num::NonZeroUsize, sync::OnceLock};
 use switchboard_harness_contracts::{
     ConnectionEpoch, CreateAttempt, HarnessSessionId, LoadAttempt, OwnerAddress, OwnerIncarnation,
     OwnerSetting, RestoreVia, RunAttempt, SessionGeneration, SettingApplication, SettingAttempt,
@@ -179,7 +179,7 @@ async fn admit(
     let binding = OwnerOpenings::new(
         owner,
         Arc::clone(wire),
-        Arc::<OnceLock<String>>::default(),
+        Arc::default(),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         tasks.clone(),
         connection.clone(),
@@ -283,10 +283,15 @@ async fn admit(
             } else {
                 ProviderSettingKind::Fast
             };
-            binding
-                .session
-                .set("queued-session".into())
-                .expect("bind preexisting provider session");
+            assert!(
+                binding
+                    .session
+                    .lock()
+                    .unwrap()
+                    .current
+                    .replace("queued-session".into())
+                    .is_none()
+            );
             let mut session = fixture_session().await;
             if kind == ProviderSettingKind::Fast {
                 session.catalog =

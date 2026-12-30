@@ -292,7 +292,12 @@ impl ExternalProviderSupervisor {
             return UNLOADED;
         }
         let opening = ForkOpening {
-            parent: HarnessSessionId(String::from(target.session_id)),
+            parent: HarnessSessionId(String::from(
+                record
+                    .resume
+                    .provider_resume_session_id
+                    .unwrap_or(target.session_id),
+            )),
             cut_message_id: None,
             mode: "plan".into(),
             setup: OpenSetup {

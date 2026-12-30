@@ -2,7 +2,7 @@
 //! thread, so Codex unloads it and forgets its tool servers (T-0317).
 use super::personal_plain_set::PLAIN;
 use super::reloaded_thread::{
-    Created, RunningBridge, assert_has_our_set_once, lead_with_token, stop,
+    Created, assert_has_our_set_once, bearer, lead_with_token, stop, workspace_call,
 };
 use super::*;
 use collaboration_client::{ConversationPromptInput, NativeObservation};
@@ -126,10 +126,8 @@ async fn a_thread_that_a_watcher_loaded_has_the_routers_tools_at_the_next_prompt
     stop(stack, runtime).await;
 }
 
-/// Without its bridge the Router can give a thread no tools. It says so instead of loading the
-/// thread without them.
 #[tokio::test]
-async fn a_load_without_the_bridge_is_refused_with_its_reason() {
+async fn a_load_without_a_bridge_uses_http() {
     let stack = ManagedCodexStack::start().await;
     let runtime = stack.start_host().await;
     let session = Created::by_a_lead(&stack, &runtime).await;
@@ -140,7 +138,7 @@ async fn a_load_without_the_bridge_is_refused_with_its_reason() {
     let access =
         CollaborationAccess::api_with_bearer_token(&stack.service, session.lead_token.clone());
 
-    let refused = ConversationClient::connect(&access, &session.target.endpoint)
+    ConversationClient::connect(&access, &session.target.endpoint)
         .await
         .expect("Codex endpoint")
         .load(
@@ -156,22 +154,24 @@ async fn a_load_without_the_bridge_is_refused_with_its_reason() {
             CALL_BUDGET,
         )
         .await
-        .expect_err("the session cannot have its tools");
-    let watcher = NativeObservation::attach(&access, session.target.clone()).await;
-
-    assert_eq!(
-        said(refused),
-        "the session was not opened, because the Router cannot give it its tools: Router stdio bridge unavailable"
-    );
-    assert!(
-        watcher.is_err(),
-        "a watcher loaded the thread without tools"
-    );
+        .expect("HTTP MCP load");
     let requests = stack.native.requests().await;
+    let request = requests[before..]
+        .iter()
+        .find(|r| r["method"] == "thread/resume")
+        .unwrap();
+    let server = &request["params"]["config"]["mcp_servers"]["router-workspace"];
     assert!(
-        requests[before..]
-            .iter()
-            .all(|request| request["method"] != "thread/resume")
+        workspace_call(server, bearer(server))
+            .await
+            .unwrap()
+            .to_string()
+            .contains(SESSION_WORKSPACE)
+    );
+    drop(
+        NativeObservation::attach(&access, session.target.clone())
+            .await
+            .unwrap(),
     );
     stop(stack, runtime).await;
 }
@@ -266,28 +266,26 @@ async fn a_watcher_gives_a_closed_session_no_credential_and_does_not_load_it() {
     stop(stack, runtime).await;
 }
 
-/// Codex drops the thread of a closed session with its bridges. The next load starts new ones,
-/// which call with the credential that the session still has.
 #[tokio::test]
-async fn a_session_reopened_after_codex_dropped_its_thread_has_bridges_that_call() {
+async fn reopened_unloaded_thread_uses_the_original_http_credential() {
     let stack = ManagedCodexStack::start().await;
     write_plain_settings(&stack);
     let runtime = stack.start_host().await;
     let session = Created::by_a_lead(&stack, &runtime).await;
     prompt(&stack, &session).await;
-    let first_day = session.credential(&stack);
-    assert!(first_day.is_some());
+    let first_config = configs_of_turns(&stack);
+    let first_day = bearer(&first_config[0]["mcp_servers"]["router-workspace"]);
 
     session.close(&stack).await;
     stack.native.unloaded(FIRST_MANAGED_CHAT).await;
     session.reopen(&stack).await;
     prompt(&stack, &session).await;
 
-    assert_eq!(session.credential(&stack), first_day);
+    assert!(session.credential(&stack).is_none());
     let server = &configs_of_turns(&stack)[1]["mcp_servers"]["router-workspace"];
-    let mut bridge = RunningBridge::start(&stack, server).await;
-    let listed = bridge.list_workspaces().await;
+    assert!(bearer(server) == first_day);
+    let listed = workspace_call(server, first_day).await.unwrap();
     assert!(listed.to_string().contains(SESSION_WORKSPACE), "{listed}");
-    bridge.stop().await;
+
     stop(stack, runtime).await;
 }
