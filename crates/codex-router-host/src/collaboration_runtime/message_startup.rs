@@ -60,6 +60,7 @@ pub(super) struct HostMessageInventory {
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
     pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
+    pub(super) codex_bearers: Arc<collaboration_service::CodexSessionBearerCustody>,
     pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     /// The Router's one session-log writer, shared with provider startup.
     pub(super) session_log: Arc<switchboard_session_events::SessionLogWriter>,
@@ -283,7 +284,7 @@ pub(super) async fn start_message_services(
             )),
             retire: Box::new(super::managed_codex_composition::codex_retirement(
                 &inventories.unmaterialized_threads,
-                &inventories.mcp_tokens,
+                &inventories.codex_bearers,
             )),
         };
         use switchboard_session_registration::remote_session_runtime::RemoteSessionRuntime;
@@ -426,7 +427,7 @@ pub(super) async fn start_message_services(
         super::managed_codex_composition::codex_release(&inventories.unmaterialized_threads);
     let close_codex = super::managed_codex_composition::codex_retirement(
         &inventories.unmaterialized_threads,
-        &inventories.mcp_tokens,
+        &inventories.codex_bearers,
     );
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(

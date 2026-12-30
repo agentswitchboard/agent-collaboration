@@ -10,6 +10,7 @@ autotests = false
 test-support = []
 
 [dependencies]
+zeroize.workspace = true
 central-link-protocol.workspace = true
 chrono.workspace = true
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4" }

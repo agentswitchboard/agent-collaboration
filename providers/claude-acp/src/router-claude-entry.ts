@@ -7,6 +7,7 @@ import type { MetadataQuery } from "./skill-metadata.ts";
 import { ModelMetadataDecorator, decorateSessionMethods } from "./model-metadata.ts";
 import type { ModelMetadataSession } from "./model-metadata.ts";
 import { captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
+import { forwardConversationResets } from "./conversation-reset.ts";
 import { SettingsFiles } from "./settings-files.ts";
 
 function isPublicObject(value: unknown): value is Record<string, unknown> {
@@ -84,6 +85,9 @@ function onAgent(created: unknown): void {
   const originalUpdate = client.sessionUpdate;
   if (typeof originalUpdate !== "function")
     throw new Error("Qualified Claude client lacks sessionUpdate");
+  forwardConversationResets(agent, async (notification: unknown): Promise<void> => {
+    await Reflect.apply(originalUpdate, client, [notification]);
+  });
   function modelSession(sessionId: string): ModelMetadataSession | undefined {
     const sessions = publicObject(agent.sessions);
     const candidate = sessions[sessionId];

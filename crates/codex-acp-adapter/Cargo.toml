@@ -13,6 +13,8 @@ test-support = []
 workspace = true
 
 [dependencies]
+zeroize.workspace = true
+url.workspace = true
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114" }
 approval-request-protocol.workspace = true
 switchboard-approval-ports.workspace = true

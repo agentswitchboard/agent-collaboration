@@ -53,6 +53,20 @@ pub(super) fn project_update(
     let kind = raw_update
         .and_then(|raw| raw.get("sessionUpdate"))
         .and_then(serde_json::Value::as_str);
+    if kind == Some("router_conversation_reset") {
+        if let Some(id) = raw_update
+            .and_then(|update| update.get("newSessionId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| (1..=4096).contains(&id.len()) && !id.contains('\0'))
+        {
+            buffer.facts().push(StreamFact::ConversationReset(
+                switchboard_harness_contracts::HarnessSessionId(id.to_owned()),
+            ));
+        } else {
+            tracing::warn!("ignored invalid provider conversation reset");
+        }
+        return Ok(None);
+    }
     if kind == Some("usage_update") {
         if let Err(crate::provider_item_projection::ItemProjectionError::SinkClosed) =
             projection.observe_usage(params)

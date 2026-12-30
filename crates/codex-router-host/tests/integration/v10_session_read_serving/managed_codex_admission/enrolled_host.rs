@@ -1,5 +1,6 @@
 //! Startup shared by single-Mac and two-Mac managed Codex journeys.
 use super::*;
+use std::os::unix::fs::PermissionsExt as _;
 
 /// The service binds router-sessions/<endpoint>.sock below this private root.
 pub(super) fn socket_directory() -> tempfile::TempDir {

@@ -138,6 +138,19 @@ impl OwnerTransition {
                 expected_turn,
                 observations,
             } => self.observe_stream_flush(run, expected_turn, observations),
+            OwnerEvent::ConversationReset {
+                run,
+                new_provider_session_id,
+            } => {
+                if !self.is_live(run) {
+                    return Err(OwnerRejection::IgnoredLate);
+                }
+                self.effects.push(OwnerEffect::RecordProviderSessionReset {
+                    run,
+                    new_provider_session_id,
+                });
+                Ok(())
+            }
             OwnerEvent::CatalogueObserved { run, update } => {
                 self.observe_live_catalogue(run, update)
             }

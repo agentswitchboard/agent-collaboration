@@ -2,7 +2,7 @@ use super::{
     AdapterOperationFailure, Arc, CancellationToken, ConversationCreateOutcome,
     ConversationOperationFailureKind, ConversationOperationFailureStage, EndpointRef, HashSet,
     ManagedCodexBearerPort, ManagedCodexFailure, ManagedCodexLaunchPort,
-    ManagedCodexSessionLifecycle, Mutex, OnceLock, OperationId, PanicCleanupHandle, PathBuf,
+    ManagedCodexSessionLifecycle, Mutex, OnceLock, OperationId, PanicCleanupHandle,
     ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState, SessionRef,
 };
 use crate::registration_fixture::{
@@ -36,18 +36,21 @@ impl ManagedCodexBearerPort for Bearers {
         &self,
         _: EndpointRef,
         operation: OperationId,
-    ) -> std::io::Result<((), PathBuf)> {
+    ) -> std::io::Result<((), zeroize::Zeroizing<String>)> {
         self.minted
             .lock()
             .map_err(|_| std::io::Error::other("mint log poisoned"))?
             .push(operation);
-        Ok(((), PathBuf::from("pending")))
+        Ok(((), zeroize::Zeroizing::new("pending".to_owned())))
     }
     fn settle_for_activation(&self, (): (), target: &SessionRef) -> bool {
         self.bound.lock().unwrap().push(target.clone());
         true
     }
-    fn ensure_bound_if_missing(&self, _: &SessionRef) -> std::io::Result<Option<PathBuf>> {
+    fn ensure_bound_if_missing(
+        &self,
+        _: &SessionRef,
+    ) -> std::io::Result<Option<zeroize::Zeroizing<String>>> {
         Err(std::io::Error::other("unexpected resume"))
     }
     fn revoke_session(&self, target: &SessionRef) {
@@ -135,7 +138,7 @@ impl ManagedCodexLaunchPort for Launch {
 
     async fn launch(
         &mut self,
-        _: PathBuf,
+        _: zeroize::Zeroizing<String>,
     ) -> Result<(SessionRef, ()), Box<AdapterOperationFailure>> {
         self.launches.lock().unwrap().push(self.operation.clone());
         if let LaunchResult::Panic { dispatched } = self.result {

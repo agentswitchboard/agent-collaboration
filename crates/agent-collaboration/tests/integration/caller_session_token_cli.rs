@@ -44,7 +44,7 @@ async fn run_as_session(
 }
 
 #[tokio::test]
-async fn managed_create_bearer_authenticates_the_cli_on_the_real_collaboration_router() {
+async fn managed_create_leaves_the_cli_without_a_bearer_on_the_real_collaboration_router() {
     // Use workspace scratch when the test runner's temp directory is too long for a Unix socket.
     let mut socket_root = std::env::temp_dir().canonicalize().unwrap();
     if socket_root.as_os_str().len() > 80 {
@@ -94,26 +94,39 @@ async fn managed_create_bearer_authenticates_the_cli_on_the_real_collaboration_r
     )
     .unwrap();
 
-    let authenticated = run_as_session(
+    assert!(
+        ManagedSessionTokenFiles::new(service.path())
+            .read(SESSION)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::read_dir(service.path().join("mcp-tokens"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let live = run_as_session(
         service.path(),
         "ANTIGRAVITY_CONVERSATION_ID",
-        ["message", "inbox"],
+        ["endpoints", "list"],
     )
     .await;
-    assert_eq!(authenticated.status.code(), Some(3));
-    let refusal: Value = serde_json::from_slice(&authenticated.stdout).unwrap();
-    // Passing the Hop 1 guard reaches the fixture's downstream message-link boundary.
-    assert_eq!(
-        refusal["value"]["kind"],
-        json!("noMessageLink"),
-        "{refusal}"
-    );
-    assert!(authenticated.stderr.is_empty());
+    assert!(live.status.success(), "the served Router must be reachable");
 
-    // The registry still holds the active lease and refuses bearerless calls for this session.
-    ManagedSessionTokenFiles::new(service.path())
-        .remove(SESSION)
-        .unwrap();
+    // Approval commands preserve the Router's caller refusal, whereas the
+    // message command below also reports a dead socket as transportUnavailable.
+    let approvals = run_as_session(
+        service.path(),
+        "ANTIGRAVITY_CONVERSATION_ID",
+        ["approval", "list"],
+    )
+    .await;
+    assert_eq!(approvals.status.code(), Some(3));
+    let refused: Value = serde_json::from_slice(&approvals.stdout).unwrap();
+    assert_eq!(refused["kind"], "refused");
+    assert_eq!(refused["value"]["kind"], "authenticationRequired");
+
     let bearerless = run_as_session(
         service.path(),
         "ANTIGRAVITY_CONVERSATION_ID",

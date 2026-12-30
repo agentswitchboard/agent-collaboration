@@ -895,3 +895,30 @@ fn setting_cannot_overtake_an_input_waiting_for_its_dispatch_mark() {
     end_turn(&mut state, key);
     setting_authorized(&mut state, setting, 3);
 }
+
+#[test]
+fn conversation_reset_only_changes_reload_target_for_the_live_generation() {
+    let mut state = fresh();
+    let ended = restore_live(&mut state, 1);
+    apply(&mut state, OwnerEvent::RunLost(ended.generation));
+    let live = restore_live(&mut state, 2);
+    let before = state.snapshot();
+    let reset = |run| OwnerEvent::ConversationReset {
+        run,
+        new_provider_session_id: switchboard_harness_contracts::HarnessSessionId(
+            "inner".to_owned(),
+        ),
+    };
+    assert_late(&state, reset(ended.generation));
+    let effects = apply(&mut state, reset(live.generation));
+    assert_eq!(
+        effects,
+        vec![OwnerEffect::RecordProviderSessionReset {
+            run: live.generation,
+            new_provider_session_id: switchboard_harness_contracts::HarnessSessionId(
+                "inner".to_owned()
+            )
+        }]
+    );
+    assert_eq!(state.snapshot(), before);
+}

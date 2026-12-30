@@ -91,7 +91,9 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
-            Scenario::SideQuestion => assert!(Box::pin(inline_question::check(self)).await.is_ok()),
+            Scenario::SideQuestion { .. } => {
+                assert!(Box::pin(inline_question::check(self)).await.is_ok())
+            }
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact

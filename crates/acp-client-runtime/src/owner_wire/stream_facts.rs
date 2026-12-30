@@ -4,6 +4,7 @@ use super::{
     SessionObservation, SkillView, StreamTurn, TurnId, TypedItemFact,
 };
 pub(crate) enum StreamFact {
+    ConversationReset(switchboard_harness_contracts::HarnessSessionId),
     Event(SessionEvent),
     Item(TypedItemFact),
     Catalogue(ProviderSettingsUpdate),
@@ -33,6 +34,13 @@ pub(crate) fn live_facts(
         match fact {
             StreamFact::Event(event) => observations.push(SessionObservation::Event(event)),
             StreamFact::Item(fact) => observations.push(SessionObservation::Item(fact)),
+            StreamFact::ConversationReset(new_provider_session_id) => {
+                flush(&mut observations, &mut lifecycle);
+                lifecycle.push(SessionLifecycleFact::ConversationReset {
+                    run,
+                    new_provider_session_id,
+                });
+            }
             StreamFact::Catalogue(update) => {
                 flush(&mut observations, &mut lifecycle);
                 lifecycle.push(SessionLifecycleFact::CatalogueObserved { run, update });
@@ -116,6 +124,7 @@ impl ReplayedSessionFacts {
                 StreamFact::Event(event) => result.history.push(SessionObservation::Event(event)),
                 StreamFact::Item(fact) => result.history.push(SessionObservation::Item(fact)),
                 StreamFact::Skills(view) => result.skills = Some(view),
+                StreamFact::ConversationReset(_) => {}
                 StreamFact::Catalogue(_) => {
                     return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
                 }
