@@ -1,4 +1,4 @@
-//! FIFO admission covers selection only. Each create retains its own profile guard.
+//! FIFO admission is per model family. Only active probe rounds share a lock.
 use super::{
     AccountReservationGuard, AccountSlotState, AntigravityAccountPool, ModelFamily, PoolError,
     UNBOUND_DOOR_EPOCH, lock,
@@ -12,6 +12,13 @@ use std::{
 };
 
 impl AntigravityAccountPool {
+    fn selection_turn(&self, family: ModelFamily) -> &tokio::sync::Mutex<()> {
+        match family {
+            ModelFamily::Gemini => &self.gemini_selection_turn,
+            ModelFamily::ThirdParty => &self.third_party_selection_turn,
+        }
+    }
+
     /// Tokio's FIFO lock removes cancelled tickets and hands off on guard drop.
     /// The timeout covers queueing, revalidation and any number of releases.
     pub async fn select_and_reserve_waiting(
@@ -21,7 +28,7 @@ impl AntigravityAccountPool {
     ) -> Result<AccountReservationGuard, PoolError> {
         let deadline = self.clock.monotonic_now().after(wait_budget);
         let reserve = async {
-            let _turn = self.selection_turn.lock().await;
+            let _turn = self.selection_turn(family).lock().await;
             loop {
                 let released = self.create_released.notified();
                 tokio::pin!(released);

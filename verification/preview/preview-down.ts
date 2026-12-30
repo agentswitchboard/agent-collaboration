@@ -230,7 +230,15 @@ export async function reservePorts(count: number, fixedFirst?: number): Promise<
 export function connectionsTo(port: number, pids: readonly number[]): string[] {
   if (pids.length === 0) throw new Error("no process to inspect");
   // Without `-a` lsof answers "either of them", which would list every file of every process.
-  return listing(lsofCommand() ?? "lsof", ["-nP", "-a", "-p", pids.join(","), `-iTCP:${port}`])
+  // Suppress unrelated mount warnings so an empty socket search has empty stderr.
+  return listing(lsofCommand() ?? "lsof", [
+    "-w",
+    "-nP",
+    "-a",
+    "-p",
+    pids.join(","),
+    `-iTCP:${port}`,
+  ])
     .split("\n")
     .slice(1)
     .filter((line) => line !== "");
@@ -240,7 +248,7 @@ function listenersOn(ports: readonly number[]): { port: number; pid: number }[] 
   const lsof = lsofCommand();
   return ports.flatMap((port) => {
     if (lsof) {
-      const output = listing(lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]);
+      const output = listing(lsof, ["-w", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]);
       return [...output.matchAll(/^p(\d+)$/gmu)].map(([, pid]) => ({ port, pid: Number(pid) }));
     }
     const ss = ssCommand();

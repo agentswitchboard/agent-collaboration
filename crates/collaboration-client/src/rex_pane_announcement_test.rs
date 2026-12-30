@@ -33,6 +33,22 @@ fn only_matching_session_overrides_preserve_the_harness_identity() {
 }
 
 #[test]
+fn blank_session_overrides_leave_the_sole_harness_in_control() {
+    for blank in ["", "   ", "\t\n"] {
+        let chat = read_from(&[
+            ("HOME", "/home/test"),
+            ("REX_BLOCK", BLOCK),
+            ("ANTIGRAVITY_CONVERSATION_ID", "chat-1"),
+            ("SWITCHBOARD_SESSION_ID", blank),
+        ])
+        .expect("blank override uses the harness");
+        assert_eq!(chat.session_id, "chat-1");
+        assert_eq!(chat.harness, "antigravity");
+        assert_eq!(chat.rex_block, BLOCK);
+    }
+}
+
+#[test]
 fn a_real_pane_names_no_server_so_rex_own_address_is_used() {
     let pane = [
         ("HOME", "/Users/a tester"),

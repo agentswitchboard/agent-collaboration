@@ -106,7 +106,8 @@ pub struct AntigravityAccountPool {
     state: Mutex<PoolState>,
     endpoint_retired: watch::Sender<bool>,
     create_released: Notify,
-    selection_turn: tokio::sync::Mutex<()>,
+    gemini_selection_turn: tokio::sync::Mutex<()>,
+    third_party_selection_turn: tokio::sync::Mutex<()>,
     probe_round: tokio::sync::Mutex<()>,
 }
 
@@ -223,7 +224,8 @@ impl AntigravityAccountPool {
             }),
             endpoint_retired: watch::Sender::new(false),
             create_released: Notify::new(),
-            selection_turn: tokio::sync::Mutex::new(()),
+            gemini_selection_turn: tokio::sync::Mutex::new(()),
+            third_party_selection_turn: tokio::sync::Mutex::new(()),
             probe_round: tokio::sync::Mutex::new(()),
         }))
     }

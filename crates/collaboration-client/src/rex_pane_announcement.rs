@@ -47,7 +47,7 @@ impl RexPaneOfChat {
             .filter_map(|(variable, harness)| Some((present(variable)?, *harness)));
         let (session_id, harness) = chats.next()?;
         if chats.next().is_some()
-            || read("SWITCHBOARD_SESSION_ID").is_some_and(|id| id != session_id.as_str())
+            || present("SWITCHBOARD_SESSION_ID").is_some_and(|id| id != session_id)
         {
             return None;
         }

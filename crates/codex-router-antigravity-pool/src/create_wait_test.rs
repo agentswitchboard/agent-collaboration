@@ -6,6 +6,7 @@ use crate::DEFAULT_CREATE_WAIT_BUDGET;
 use central_engine_test_support::reach::ReachTracker;
 use futures_util::poll;
 use hegel::generators as gs;
+use router_clock::RuntimeClock;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, Copy)]
@@ -17,9 +18,11 @@ enum Schedule {
     Retire,
     ExhaustBoth,
     ExhaustOne,
+    OtherFamilyIdle,
+    OtherFamilyExhausted,
 }
 
-const SCHEDULES: [Schedule; 7] = [
+const SCHEDULES: [Schedule; 9] = [
     Schedule::Fifo,
     Schedule::Cancel,
     Schedule::CancelOnRelease,
@@ -27,9 +30,15 @@ const SCHEDULES: [Schedule; 7] = [
     Schedule::Retire,
     Schedule::ExhaustBoth,
     Schedule::ExhaustOne,
+    Schedule::OtherFamilyIdle,
+    Schedule::OtherFamilyExhausted,
 ];
 
 impl Schedule {
+    fn mixes_families(self) -> bool {
+        matches!(self, Self::OtherFamilyIdle | Self::OtherFamilyExhausted)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Fifo => "fifo after 15 seconds",
@@ -39,11 +48,16 @@ impl Schedule {
             Self::Retire => "retirement",
             Self::ExhaustBoth => "none eligible",
             Self::ExhaustOne => "one eligible",
+            Self::OtherFamilyIdle => "other family claims idle profile",
+            Self::OtherFamilyExhausted => "other family immediately ineligible",
         }
     }
 }
 
 async fn exercise_waiters(schedule: Schedule, reverse: bool, hold_secs: u64, commit: bool) {
+    if schedule.mixes_families() {
+        return exercise_other_family(schedule, reverse).await;
+    }
     let clock = test_clock();
     let cli = Arc::new(ProfileProbes::default());
     let (_root, pool, ids) = enrolled_profiles(clock.clone(), cli.clone()).await;
@@ -163,11 +177,116 @@ async fn exercise_waiters(schedule: Schedule, reverse: bool, hold_secs: u64, com
     }
 }
 
+async fn exercise_other_family(schedule: Schedule, reverse: bool) {
+    let (waiting, other) = if reverse {
+        (ModelFamily::ThirdParty, ModelFamily::Gemini)
+    } else {
+        (ModelFamily::Gemini, ModelFamily::ThirdParty)
+    };
+    let clock = test_clock();
+    let cli = Arc::new(ProfileProbes::default());
+    let (_root, pool, ids) = enrolled_profiles(clock.clone(), cli.clone()).await;
+    bind_profiles(&pool, ids);
+    let reserve = |family| pool.select_and_reserve_waiting(family, DEFAULT_CREATE_WAIT_BUDGET);
+    let first = reserve(waiting).await.unwrap();
+    let remaining = ids.into_iter().find(|id| *id != first.id()).unwrap();
+    let second = if matches!(schedule, Schedule::OtherFamilyExhausted) {
+        let held = reserve(waiting).await.unwrap();
+        assert_eq!(held.id(), remaining);
+        pool.set_session_family("empty".into(), other);
+        for id in ids {
+            pool.inspector(id).unwrap().coded_exhaustion("empty");
+        }
+        Some(held)
+    } else {
+        pool.set_session_family("empty".into(), waiting);
+        pool.inspector(remaining).unwrap().coded_exhaustion("empty");
+        None
+    };
+
+    let start = clock.monotonic_now();
+    cli.calls.store(0, Ordering::SeqCst);
+    cli.usage_calls.store(0, Ordering::SeqCst);
+    let mut parked = Box::pin(reserve(waiting));
+    // Poll the head first, then wait until its active probes have finished.
+    tokio::select! {
+        biased;
+        _ = &mut parked => panic!("the first family should be waiting for its profile"),
+        _round = pool.probe_round.lock() => {}
+    }
+    let idle_count = usize::from(second.is_none());
+    assert_eq!(cli.calls.load(Ordering::SeqCst), idle_count);
+    // An independent caller must finish in its first probe round. If it
+    // parks instead, the round lock is free while its result is pending.
+    let result = tokio::select! {
+        biased;
+        result = reserve(other) => result,
+        _round = pool.probe_round.lock() => panic!("other family blocked behind a parked caller"),
+    };
+    let claimed = if second.is_some() {
+        assert!(matches!(result, Err(PoolError::NoEligible(_))));
+        None
+    } else {
+        let guard = result.unwrap();
+        assert_eq!(guard.id(), remaining);
+        Some(guard)
+    };
+    assert_eq!(clock.monotonic_now(), start);
+    assert_eq!(cli.calls.load(Ordering::SeqCst), 2 * idle_count);
+    assert_eq!(cli.usage_calls.load(Ordering::SeqCst), 0);
+    assert!(poll!(&mut parked).is_pending());
+    let released = first.id();
+    drop(first);
+    assert_eq!(parked.await.unwrap().id(), released);
+    drop((second, claimed));
+}
+
+#[tokio::test]
+async fn third_party_claims_idle_profile_while_gemini_waits() {
+    exercise_other_family(Schedule::OtherFamilyIdle, false).await;
+}
+
+#[tokio::test]
+async fn third_party_reports_no_eligible_profile_while_gemini_waits() {
+    exercise_other_family(Schedule::OtherFamilyExhausted, false).await;
+}
+
+#[tokio::test]
+async fn both_family_heads_wake_but_only_one_takes_each_released_profile() {
+    let cli = Arc::new(ProfileProbes::default());
+    let (_root, pool, ids) = enrolled_profiles(test_clock(), cli.clone()).await;
+    bind_profiles(&pool, ids);
+    let reserve = |family| pool.select_and_reserve_waiting(family, DEFAULT_CREATE_WAIT_BUDGET);
+    let first = reserve(ModelFamily::Gemini).await.unwrap();
+    let second = reserve(ModelFamily::ThirdParty).await.unwrap();
+    let mut gemini = Box::pin(reserve(ModelFamily::Gemini));
+    let mut third_party = Box::pin(reserve(ModelFamily::ThirdParty));
+    assert!(poll!(&mut gemini).is_pending());
+    assert!(poll!(&mut third_party).is_pending());
+    cli.calls.store(0, Ordering::SeqCst);
+
+    let released = first.id();
+    drop(first);
+    let (winner, mut waiting) = tokio::select! {
+        guard = &mut gemini => (guard.unwrap(), third_party),
+        guard = &mut third_party => (guard.unwrap(), gemini),
+    };
+    assert_eq!(winner.id(), released);
+    assert!(poll!(&mut waiting).is_pending());
+    assert_eq!(cli.calls.load(Ordering::SeqCst), 1);
+
+    let remaining = second.id();
+    drop(second);
+    assert_eq!(waiting.await.unwrap().id(), remaining);
+    assert_ne!(winner.id(), remaining);
+}
+
 #[tokio::test]
 async fn two_simultaneous_creates_release_to_waiters_in_order() {
     assert_eq!(DEFAULT_CREATE_WAIT_BUDGET, Duration::from_secs(60));
     for schedule in SCHEDULES {
-        exercise_waiters(schedule, false, 25, false).await;
+        // The two named regressions start with Gemini. Pin the reverse direction here.
+        exercise_waiters(schedule, schedule.mixes_families(), 25, false).await;
     }
 }
 
@@ -221,7 +340,7 @@ fn generated_waiter_lifetimes_preserve_fifo_and_family_eligibility() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut reach = ReachTracker::new(&SCHEDULES.map(Schedule::label));
     hegel::Hegel::new(|case| {
-        let schedule = SCHEDULES[usize::from(case.draw(gs::integers::<u8>().max_value(6)))];
+        let schedule = case.draw(gs::sampled_from(&SCHEDULES[..]));
         let reverse = case.draw(gs::booleans());
         let seconds = case.draw(gs::integers::<u64>().min_value(16).max_value(59));
         let commit = case.draw(gs::booleans());
