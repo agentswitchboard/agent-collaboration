@@ -1,4 +1,122 @@
 use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+async fn resolved_profile(root: &Path, access: RouterAccess) -> RouterSessionProfile {
+    let host = HostLocations::resolve_for_paths(
+        access,
+        root.join("home"),
+        &root.join("active"),
+        &root.join("system"),
+        current_effective_uid(),
+        &[root.join("explicit"), root.join("alias")],
+    )
+    .await
+    .unwrap();
+    RouterSessionProfile::with_host(access, &root.join("work"), &root.join("scratch/abc"), &host)
+}
+
+#[tokio::test]
+async fn workspace_grants_only_verified_private_pnpm_directories() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let system = root.join("system");
+    std::fs::create_dir(&system).unwrap();
+    let uid = current_effective_uid();
+    let locks = [
+        "pnpm-store-operation-locks",
+        "pnpm-dir-locks",
+        "pnpm-verify-deps-install-locks",
+        "pnpm-modules-swaps",
+    ]
+    .map(|prefix| system.join(format!("{prefix}-{uid}")));
+
+    let workspace = resolved_profile(&root, RouterAccess::WorkspaceWrite).await;
+    let grants = filesystem(&workspace.native_config(), workspace.name());
+    assert!(!grants.contains_key(system.to_str().unwrap()));
+    for lock in &locks {
+        let metadata = lock.symlink_metadata().unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+        assert_eq!(grants[lock.to_str().unwrap()], "write");
+    }
+
+    let moved = root.join("moved");
+    std::fs::rename(&locks[0], &moved).unwrap();
+    symlink(&moved, &locks[0]).unwrap();
+    let filtered = resolved_profile(&root, RouterAccess::WorkspaceWrite).await;
+    let mut expected = workspace.writable_roots;
+    assert!(expected.remove(locks[0].to_str().unwrap()));
+    assert_eq!(filtered.writable_roots, expected);
+}
+
+#[tokio::test]
+async fn restricted_tsx_cache_excludes_a_symlink_for_the_current_uid() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let cache = root.join(format!("home/.cache/tsx-{}", current_effective_uid()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let restricted = resolved_profile(&root, RouterAccess::WriteRestricted).await;
+    let mut expected = restricted.writable_roots;
+    assert!(expected.remove(cache.to_str().unwrap()));
+
+    let moved = root.join("moved");
+    std::fs::rename(&cache, &moved).unwrap();
+    symlink(&moved, &cache).unwrap();
+    let filtered = resolved_profile(&root, RouterAccess::WriteRestricted).await;
+    assert_eq!(filtered.writable_roots, expected);
+}
+
+#[tokio::test]
+async fn both_profiles_include_only_real_default_and_explicit_skill_roots_as_reads() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    for path in [
+        "home/.agents/skills",
+        "active/skills",
+        "explicit",
+        "system",
+        "elsewhere",
+    ] {
+        std::fs::create_dir_all(root.join(path)).unwrap();
+    }
+    for alias in ["active/plugins", "alias"] {
+        symlink(root.join("elsewhere"), root.join(alias)).unwrap();
+    }
+    for access in [RouterAccess::WorkspaceWrite, RouterAccess::WriteRestricted] {
+        let profile = resolved_profile(&root, access).await;
+        let grants = filesystem(&profile.native_config(), profile.name());
+        for path in ["home/.agents/skills", "active/skills", "explicit"] {
+            let skill = root.join(path);
+            let key = skill.to_str().unwrap();
+            assert_eq!(grants[key], "read");
+            assert!(!profile.writable_roots.contains(key));
+        }
+        for path in ["active/plugins", "alias", "elsewhere"] {
+            assert!(!grants.contains_key(root.join(path).to_str().unwrap()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn workspace_rejects_symlinked_scratch_before_creating_temp() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("scratch")).unwrap();
+    std::fs::create_dir(root.join("elsewhere")).unwrap();
+    let scratch = root.join("scratch/abc");
+    symlink(root.join("elsewhere"), &scratch).unwrap();
+    let result = RouterSessionProfile::for_session_with_skill_roots(
+        RouterAccess::WorkspaceWrite,
+        &root,
+        &scratch,
+        &[],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SessionSetupError::HostLocationsUnavailable { location }) if location == "session temporary directory")
+    );
+    assert!(!root.join("t").try_exists().unwrap());
+}
 
 const HOME: &str = "/Users/owner";
 const SCRATCH: &str = "/owner/scratch/abc";

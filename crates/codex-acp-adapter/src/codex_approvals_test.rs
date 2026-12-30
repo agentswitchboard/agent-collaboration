@@ -18,6 +18,24 @@ fn guardian_notice() -> Value {
 }
 
 #[test]
+fn unmanaged_guardian_notice_is_consumed_without_admitting_an_ask() {
+    let (mut reader, custody) = fixture();
+    let (sender, _commands) = mpsc::unbounded_channel();
+    reader.registry.attach_guardian_dispatcher(sender).unwrap();
+    let notice = guardian_notice();
+
+    assert!(CodexTurn::observe_guardian_review(None, &notice));
+    assert!(custody.asks.lock().unwrap().is_empty());
+
+    // The same notice is actionable when the prompt has a managed profile.
+    assert!(CodexTurn::observe_guardian_review(
+        Some(&mut reader),
+        &notice
+    ));
+    assert_eq!(custody.asks.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn guardian_decision_survives_turn_end_and_only_allow_dispatches_once() {
     for decision in [Some(1), Some(2), None] {
         let (mut reader, custody) = fixture();

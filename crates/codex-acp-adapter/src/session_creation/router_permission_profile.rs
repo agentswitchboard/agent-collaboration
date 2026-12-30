@@ -73,6 +73,29 @@ impl HostLocations {
             .ok_or_else(|| SessionSetupError::HostLocationsUnavailable {
                 location: "HOME".to_owned(),
             })?;
+        let codex_home = std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".codex"));
+        Self::resolve_for_paths(
+            access,
+            home,
+            &codex_home,
+            Path::new(SYSTEM_TMP_ROOT),
+            current_effective_uid(),
+            explicit_skill_roots,
+        )
+        .await
+    }
+
+    async fn resolve_for_paths(
+        access: RouterAccess,
+        home: PathBuf,
+        codex_home: &Path,
+        system_tmp_root: &Path,
+        uid: u32,
+        explicit_skill_roots: &[PathBuf],
+    ) -> Result<Self, SessionSetupError> {
         let mut temporary_directories = Vec::new();
         if access == RouterAccess::WriteRestricted {
             let candidates = std::env::var_os("TMPDIR")
@@ -97,12 +120,10 @@ impl HostLocations {
                 symlinked_locations.insert(*location);
             }
         }
-        let uid = current_effective_uid();
         let mut extra_writes = Vec::new();
         match access {
             RouterAccess::WorkspaceWrite => {
-                extra_writes =
-                    verified_pnpm_lock_directories(Path::new(SYSTEM_TMP_ROOT), uid).await;
+                extra_writes = verified_pnpm_lock_directories(system_tmp_root, uid).await;
             }
             RouterAccess::WriteRestricted => {
                 for path in restricted_uid_tool_locations(uid) {
@@ -112,10 +133,6 @@ impl HostLocations {
                 }
             }
         }
-        let codex_home = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| home.join(".codex"));
         let mut skill_roots = Vec::new();
         for path in [
             home.join(".agents/skills"),
