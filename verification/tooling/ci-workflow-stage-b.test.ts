@@ -241,6 +241,37 @@ test("Clippy starts all eight script checks in the background before linting", (
   }
 });
 
+test("Clippy installs shared verification dependencies before starting consumers", (): void => {
+  const install = clippyStep("Install TypeScript verification dependencies");
+  const position = clippyJob.indexOf(install);
+  assert.doesNotMatch(install, /^        (?:background|if):/mu);
+  assert.match(install, /^          pnpm --dir verification install --frozen-lockfile$/mu);
+  assert.match(install, /^          sudo install -d -m 1777 \/private\/tmp$/mu);
+  assert.ok(clippyJob.indexOf(clippyStep("Restore pnpm store")) < position);
+  assert.ok(position < clippyJob.indexOf(clippyStep("Wait for runner disk cleanup")));
+  assert.ok(position < clippyJob.indexOf("uses: actions/setup-node@v5"));
+  for (const name of [...earlyScripts, harnessCheck])
+    assert.ok(position < clippyJob.indexOf(clippyStep(name)), name);
+  assert.doesNotMatch(clippyStep(harnessCheck), /pnpm --dir verification install|sudo install/u);
+});
+
+test("Clippy never ignores background step failures", (): void => {
+  for (const body of clippyJob.split(/^      - /mu).slice(1)) {
+    if (/^(?: {8})?background: +true/mu.test(body))
+      assert.doesNotMatch(body, /^(?: {8})?continue-on-error: +true/mu);
+  }
+});
+
+test("Clippy keeps shared scripts enabled on TypeScript-only plans", (): void => {
+  for (const name of [...earlyScripts, harnessCheck]) {
+    if (name === tuiCheck || name === bridgeCheck || name === guidanceCheck) continue;
+    assert.doesNotMatch(clippyStep(name), /^        if:/mu, name);
+  }
+  const tsOrRust =
+    "if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'";
+  assert.ok(clippyStep(guidanceCheck).includes(`\n        ${tsOrRust}\n`));
+});
+
 test("CI wait and wait-all steps are unconditional in every job", (): void => {
   const steps = workflow.split(/^      - /mu).slice(1);
   const waits = steps.filter((body) => /^(?: {8})?wait(?:-all)?:/mu.test(body));
@@ -313,7 +344,39 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
   assert.match(harness, /^        id: verification_tests$/mu);
   assert.doesNotMatch(harness, /^        if:/mu);
-  assert.match(harness, /^          nice -n 10 pnpm --dir verification test$/mu);
+  assert.ok(harness.includes("env:\n          RUN_RUST: ${{ needs.plan.outputs.run_rust }}\n"));
+});
+
+test("Clippy runs every harness command at idle priority only on Rust plans", (): void => {
+  const harness = clippyStep(harnessCheck);
+  const start = harness.indexOf("run_harness() {");
+  assert.ok(start >= 0, "expected the harness priority helper");
+  // Record the selected command without depending on the host's Linux tools or running pnpm.
+  const script = `
+    PATH=""
+    ionice() { if [[ $3 == true ]]; then [[ $IO == yes ]]; else echo "ionice $*"; fi; }
+    chrt() { if [[ $3 == true ]]; then [[ $CPU == yes ]]; else echo "chrt $*"; fi; }
+    nice() { echo "nice $*"; }
+    pnpm() { echo "pnpm $*"; }
+    ${harness.slice(start)}
+  `;
+  const commands = ["run check", "run lint", "run format:check", "test"];
+  for (const [RUN_RUST, IO, CPU, prefix] of [
+    ["true", "yes", "yes", "chrt -i 0 ionice -c 3 "],
+    ["true", "no", "yes", "chrt -i 0 "],
+    ["true", "yes", "no", "nice -n 19 ionice -c 3 "],
+    ["true", "no", "no", "nice -n 19 "],
+    ["false", "yes", "yes", ""],
+  ] as const) {
+    const env = { RUN_RUST, IO, CPU };
+    const result = spawnSync("bash", ["-ec", script], { env, encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      result.stdout.trimEnd().split("\n"),
+      commands.map((args) => `${prefix}pnpm --dir verification ${args}`),
+    );
+  }
 });
 
 test("Clippy always joins background checks after linting and before cache writes", (): void => {

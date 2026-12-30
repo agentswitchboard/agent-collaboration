@@ -155,6 +155,13 @@ jobs:
         with:
           path: ${{ steps.store.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      # TUI and the Claude SDK bridge import packages from verification/node_modules.
+      - name: Install TypeScript verification dependencies
+        run: |
+          pnpm --dir verification install --frozen-lockfile
+          # Stopped-root fixtures retain the declared macOS-shaped staging path.
+          # Ubuntu lacks its parent; children still enforce private ownership.
+          sudo install -d -m 1777 /private/tmp
       # Join only disk cleanup here. A later wait would block Clippy on the scripts.
       - name: Wait for runner disk cleanup
         wait-all:
@@ -217,22 +224,34 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Release fixtures invoke Cargo, so start after Rust setup. Use Node 26.11.1
-      # and lower test priority so Clippy gets CPU first if they overlap.
+      # Release fixtures invoke Cargo, so start after Rust setup. Keep Node 26.11.1
+      # and yield CPU and I/O to Clippy only on Rust plans.
       - name: Check and test TypeScript verification harness
         id: verification_tests
         background: true
+        env:
+          RUN_RUST: ${{ needs.plan.outputs.run_rust }}
         run: |
           export PATH="$NODE_26_11_BIN:$PATH"
           echo "Verification harness Node: $(node -v)"
-          pnpm --dir verification install --frozen-lockfile
-          pnpm --dir verification run check
-          pnpm --dir verification run lint
-          pnpm --dir verification run format:check
-          # Stopped-root fixtures retain the declared macOS-shaped staging path.
-          # Ubuntu lacks its parent; children still enforce private ownership.
-          sudo install -d -m 1777 /private/tmp
-          nice -n 10 pnpm --dir verification test
+          run_harness() {
+            local cmd=("$@")
+            if [[ "${RUN_RUST:-}" == "true" ]]; then
+              if command -v ionice >/dev/null 2>&1 && ionice -c 3 true 2>/dev/null; then
+                cmd=(ionice -c 3 "${cmd[@]}")
+              fi
+              if command -v chrt >/dev/null 2>&1 && chrt -i 0 true 2>/dev/null; then
+                cmd=(chrt -i 0 "${cmd[@]}")
+              else
+                cmd=(nice -n 19 "${cmd[@]}")
+              fi
+            fi
+            "${cmd[@]}"
+          }
+          run_harness pnpm --dir verification run check
+          run_harness pnpm --dir verification run lint
+          run_harness pnpm --dir verification run format:check
+          run_harness pnpm --dir verification test
       - if: needs.plan.outputs.run_rust == 'true'
         uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
