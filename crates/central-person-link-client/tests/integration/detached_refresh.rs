@@ -5,13 +5,10 @@
 //! the caller's access token.
 
 use std::{
-    fs::{File, TryLockError},
-    path::Path,
     pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc,
     },
     time::Duration,
 };
@@ -23,10 +20,11 @@ use axum::{
     response::IntoResponse,
 };
 use central_person_link_client::{
-    FleetCredentialError, FleetCredentialStore, PersonLinkClient, PersonLinkError,
+    FleetCredentialError, PersonLinkClient, PersonLinkError,
     test_support::{
         fixture_authority::{FixtureCredential, IssuerKey},
         fixture_signin::TestSignIn,
+        hung_successor_save::HungSuccessorSave,
     },
 };
 use chrono::{DateTime, Utc};
@@ -34,7 +32,6 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use tokio::sync::Notify;
 use workspace_ids::MachineId;
-use zeroize::Zeroizing;
 
 use super::{PERSON, test_issuer::TestIssuer};
 
@@ -121,61 +118,6 @@ struct RefusedMint {
     armed: Mutex<bool>,
     arrived: Notify,
     refuse: Notify,
-}
-
-/// The fixture item, whose save of a new login blocks like a hung Keychain.
-struct HungSuccessorSave {
-    item: Arc<FixtureCredential>,
-    started: Notify,
-    released: Mutex<mpsc::Receiver<()>>,
-}
-
-impl HungSuccessorSave {
-    fn around(item: Arc<FixtureCredential>) -> (Arc<Self>, mpsc::Sender<()>) {
-        let (release, released) = mpsc::channel();
-        let store = Arc::new(Self {
-            item,
-            started: Notify::new(),
-            released: Mutex::new(released),
-        });
-        (store, release)
-    }
-
-    /// Whether another process could take the refresh lock now.
-    fn refresh_lock_is_free(&self) -> bool {
-        let attempt = File::open(self.refresh_lock_path()).unwrap().try_lock();
-        assert!(!matches!(attempt, Err(TryLockError::Error(_))));
-        attempt.is_ok()
-    }
-}
-
-impl FleetCredentialStore for HungSuccessorSave {
-    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError> {
-        self.item.load()
-    }
-
-    fn compare_and_save(
-        &self,
-        expected: Option<&[u8]>,
-        replacement: &[u8],
-    ) -> Result<(), FleetCredentialError> {
-        let incoming: serde_json::Value =
-            serde_json::from_slice(replacement).map_err(|_| FleetCredentialError::Save)?;
-        if incoming.get("state").and_then(serde_json::Value::as_str) == Some("ready") {
-            self.started.notify_one();
-            // A test that fails first drops the sender, which also ends this wait.
-            let _ = self
-                .released
-                .lock()
-                .map_err(|_| FleetCredentialError::Save)?
-                .recv();
-        }
-        self.item.compare_and_save(expected, replacement)
-    }
-
-    fn refresh_lock_path(&self) -> &Path {
-        self.item.refresh_lock_path()
-    }
 }
 
 /// Spends the refresh token and leaves the save of its successor running past its deadline.

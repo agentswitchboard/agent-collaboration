@@ -8,3 +8,4 @@
 mod approval_relay_fault;
 pub mod fixture_authority;
 pub mod fixture_signin;
+pub mod hung_successor_save;
