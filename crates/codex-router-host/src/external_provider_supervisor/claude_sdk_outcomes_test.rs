@@ -7,19 +7,7 @@ use collaboration_protocol::{
 async fn interrupt_confirms_the_cancel_and_the_queued_prompt_finishes_without_reconciliation() {
     let host = Host::start(false).await;
     let target = host.create().await;
-    let board = ProviderIdentity::session_to_board(&target).unwrap();
-    let mut items = host.hub.follow_typed_items_live(board).await.unwrap();
-    let held = host
-        .submit(&target, "hold", MessageDelivery::Auto)
-        .await
-        .unwrap();
-    loop {
-        if let TypedItemChange::Placed(item) = items.receiver.recv().await.unwrap()
-            && matches!(item.body, ItemBody::Assistant {body:AssistantBody::Message {text},..} if text.text() == "part")
-        {
-            break;
-        }
-    }
+    let held = host.submit_held_prompt(&target).await;
     let queued = host
         .submit(&target, "queued", MessageDelivery::Queue)
         .await

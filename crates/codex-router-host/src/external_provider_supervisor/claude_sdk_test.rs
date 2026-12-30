@@ -25,14 +25,16 @@ use switchboard_account_contracts::{
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalCustodyPort, MacWaitEnded, ProviderAskOffer, ReplyHandleUnavailable,
 };
-use switchboard_session_events::{ProviderSessionEventHub, SessionLogWriter, TypedItemChange};
+use switchboard_session_events::{
+    ProviderSessionEventHub, SessionLogWriter, TypedItemChange, TypedItemsAttachment,
+};
 use switchboard_session_payloads::{
     AssistantBody, ItemBody, ToolAction, ToolState,
     side_question::{SideQuestionAction, SideQuestionReply},
 };
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{ProviderSessionRecord, ProviderSessionResumeInputs};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, broadcast::error::RecvError, mpsc};
 
 // Observe the boundary without replacing custody's decision or reply route.
 struct ObserveAsks {
@@ -309,6 +311,62 @@ impl Host {
         Ok(operation_id)
     }
 
+    async fn wait_for_typed_item(
+        &self,
+        board: &message_board::SessionRef,
+        mut items: TypedItemsAttachment,
+        predicate: impl Fn(&ItemBody) -> bool,
+    ) {
+        loop {
+            // A rebase replaces the sender. Its successor may already hold the item.
+            if items
+                .snapshot
+                .items
+                .iter()
+                .any(|item| predicate(&item.body))
+            {
+                return;
+            }
+            loop {
+                match items.receiver.recv().await {
+                    Ok(TypedItemChange::Placed(item) | TypedItemChange::Updated(item)) => {
+                        if predicate(&item.body) {
+                            return;
+                        }
+                    }
+                    Ok(TypedItemChange::Completed(_)) => {}
+                    Ok(TypedItemChange::Reset { .. })
+                    | Err(RecvError::Closed | RecvError::Lagged(_)) => break,
+                }
+            }
+            items = self
+                .hub
+                .follow_typed_items_live(board.clone())
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn submit_held_prompt(&self, target: &SessionRef) -> OperationId {
+        let board = ProviderIdentity::session_to_board(target).unwrap();
+        let items = self
+            .hub
+            .follow_typed_items_live(board.clone())
+            .await
+            .unwrap();
+        let held = self
+            .submit(target, "hold", MessageDelivery::Auto)
+            .await
+            .unwrap();
+        self.wait_for_typed_item(&board, items, |body| {
+            matches!(body, ItemBody::Assistant {
+                body: AssistantBody::Message { text }, ..
+            } if text.text() == "part")
+        })
+        .await;
+        held
+    }
+
     async fn completed(&self, id: OperationId) -> String {
         let Settlement::PromptCompleted {
             response: Some(text),
@@ -371,22 +429,21 @@ async fn managed_profile_starts_native_session_and_publishes_typed_tool_output_a
     let host = Host::start(true).await;
     let target = host.create().await;
     let board = ProviderIdentity::session_to_board(&target).unwrap();
-    let mut items = host.hub.follow_typed_items_live(board).await.unwrap();
+    let items = host
+        .hub
+        .follow_typed_items_live(board.clone())
+        .await
+        .unwrap();
     let op = host
         .submit(&target, "drift", MessageDelivery::Auto)
         .await
         .unwrap();
     assert_eq!(host.completed(op).await, "done");
-    loop {
-        let (TypedItemChange::Updated(item) | TypedItemChange::Placed(item)) =
-            items.receiver.recv().await.unwrap()
-        else {
-            continue;
-        };
+    host.wait_for_typed_item(&board, items, |body| {
         if let ItemBody::Assistant {
             body: AssistantBody::ToolCall { call },
             ..
-        } = item.body
+        } = body
             && let ToolState::Completed {
                 output: Some(output),
                 ..
@@ -396,9 +453,11 @@ async fn managed_profile_starts_native_session_and_publishes_typed_tool_output_a
                 matches!(&call.action,ToolAction::Shell{command,..} if command.text()=="echo hi")
             );
             assert!(output.text().contains("hi"));
-            break;
+            return true;
         }
-    }
+        false
+    })
+    .await;
     let snapshot = host.supervisor.owner_session_snapshot(&target).unwrap();
     let effective = snapshot.settings_catalogue.unwrap().effective_settings();
     assert_eq!(effective.mode.as_deref(), Some("plan"));
@@ -418,21 +477,7 @@ async fn only_a_running_turn_accepts_steer_and_queue_runs_after_idle() {
         Ok(id) => host.settle(id).await.unwrap_err(),
     };
     assert_eq!(refused.kind, ConversationOperationFailureKind::NoActiveTurn);
-    let board = ProviderIdentity::session_to_board(&target).unwrap();
-    let mut items = host.hub.follow_typed_items_live(board).await.unwrap();
-    let hold = host
-        .submit(&target, "hold", MessageDelivery::Auto)
-        .await
-        .unwrap();
-    loop {
-        let TypedItemChange::Placed(item) = items.receiver.recv().await.unwrap() else {
-            continue;
-        };
-        if matches!(item.body,ItemBody::Assistant{body:AssistantBody::Message{text},..} if text.text()=="part")
-        {
-            break;
-        }
-    }
+    let hold = host.submit_held_prompt(&target).await;
     let queued = host
         .submit(&target, "queued", MessageDelivery::Queue)
         .await
