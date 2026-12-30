@@ -163,11 +163,6 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
             return DispatchResult::DefinitelyUnsent(authorization);
         };
         let drain = self.cancel_drains.take_report(&authorization, wait);
-        crate::approval_cancel_drain::send_after_drain(
-            &self.wire,
-            session,
-            authorization,
-            drain,
-        )
+        crate::approval_cancel_drain::send_after_drain(&self.wire, session, authorization, drain)
     }
 }

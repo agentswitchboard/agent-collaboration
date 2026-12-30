@@ -60,6 +60,8 @@ impl SocketConnector for UnixConnector {
         })
     }
 }
+/// Codex uses only the endpoint name and URL for per-session HTTP MCP.
+/// The executable and arguments are never sent to the app-server.
 pub struct StdioBridge {
     pub name: String,
     pub url: String,
