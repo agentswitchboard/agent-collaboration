@@ -282,11 +282,13 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
-      - name: Enforce Rust file size limit
+      - name: Enforce Rust file size and folder file count limits
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
         background: true
-        run: node verification/tooling/check-rust-file-size.ts
+        run: |
+          node verification/tooling/check-rust-file-size.ts
+          node verification/tooling/check-folder-file-count.ts
       - name: Lint Rust workspace
         id: rust_lint
         if: needs.plan.outputs.run_rust == 'true'
