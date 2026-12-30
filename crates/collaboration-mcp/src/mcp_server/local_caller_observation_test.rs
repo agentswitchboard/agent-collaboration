@@ -122,6 +122,14 @@ struct Rig {
 }
 
 impl Rig {
+    fn last_observation(&self) -> String {
+        self.log()
+            .lines()
+            .rfind(|line| line.contains("local_caller_observation:"))
+            .expect("tool call must produce an observation")
+            .to_owned()
+    }
+
     async fn start(signature: SignatureCase, below_router: bool, nested: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let subscriber = tracing_subscriber::fmt()
@@ -291,14 +299,14 @@ async fn one_scan_per_connection_one_signature_per_run_and_each_call_names_its_c
 }
 
 #[tokio::test]
-async fn duplicate_run_disappears_when_the_first_run_exits() {
+async fn earlier_codex_calls_show_possible_overlap_only_while_the_run_is_alive() {
     let rig = Rig::start(SignatureCase::Codex, false, false).await;
     let first = rig.call(&Client::new(), "admitted", false).await;
     assert_answer(&first);
     rig.inspector.pid.store(42, SeqCst);
     let other = Client::new();
     assert_eq!(first, rig.call(&other, "admitted", false).await);
-    assert!(rig.log().contains("ConflictingChatRuns"));
+    assert!(!rig.log().contains("ConflictingChatRuns"));
     rig.inspector.alive.store(false, SeqCst);
     assert_eq!(first, rig.call(&other, "admitted", false).await);
     let log = rig.log();
@@ -307,7 +315,10 @@ async fn duplicate_run_disappears_when_the_first_run_exits() {
         .filter(|line| line.contains("local_caller_observation:"))
         .collect();
     assert_eq!(observations.len(), 3);
-    assert!(observations[1].contains("conflicting_live_pids=[41]"));
+    assert!(observations[1].contains("other_live_runs_seen_for_chat=[41]"));
+    assert!(observations[1].contains("conflicting_live_pids=[]"));
+    assert!(observations[1].contains("WouldAllow"));
+    assert!(observations[2].contains("other_live_runs_seen_for_chat=[]"));
     assert!(observations[2].contains("WouldAllow"));
     rig.api.stop().await;
 }
@@ -318,7 +329,7 @@ async fn failures_and_nested_agents_leave_the_tool_answer_unchanged() {
         (SignatureCase::Unknown, false, "UnrecognizedProgram"),
         (SignatureCase::Failed, false, "SignatureUnavailable"),
         (SignatureCase::Codex, true, "NestedBelowAgentChat"),
-        (SignatureCase::Held, false, "ConnectionHolderUnknown"),
+        (SignatureCase::Held, false, "ObservationTimedOut"),
     ] {
         let rig = Rig::start(case, false, nested).await;
         let client = Client::new();
@@ -343,4 +354,137 @@ async fn failures_and_nested_agents_leave_the_tool_answer_unchanged() {
         assert_eq!(log.matches("local_caller_observation:").count(), 1);
         rig.api.stop().await;
     }
+}
+
+#[tokio::test]
+async fn conversation_tools_compare_the_claim_even_when_they_do_not_require_proof() {
+    use crate::admitted_chat_http_tests::{chat, session_tools_that_name_their_caller};
+
+    let rig = Rig::start(SignatureCase::Codex, false, false).await;
+    let mut actor = chat();
+    actor.session_id = "other-chat".to_owned().try_into().unwrap();
+    let mut checked = Vec::new();
+    for (tool, wants_proof, arguments) in session_tools_that_name_their_caller(&actor) {
+        if wants_proof {
+            continue;
+        }
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments, "_meta": {"threadId":"admitted"}}
+        });
+        let (status, body) = rig.api.post_to(McpEndpoint::Session, &request).await;
+        assert_eq!(status, StatusCode::OK);
+        // The empty fixture has no provider endpoint. The request reached the provider lookup.
+        let answer = &body["result"]["structuredContent"];
+        assert!(
+            matches!(
+                answer["kind"].as_str(),
+                Some("protocolViolation" | "unavailable")
+            ) && answer["message"].as_str().unwrap().contains("endpoint"),
+            "{tool}: {body}"
+        );
+        let line = rig.last_observation();
+        for field in [
+            format!("tool={tool:?}"),
+            "claimed_session_id=\"other-chat\"".into(),
+            "UnprovenToolAllowed".into(),
+            "WouldRefuse".into(),
+            "ClaimedSessionMismatch".into(),
+            "disagreement=true".into(),
+        ] {
+            assert!(line.contains(&field), "missing {field} in {line}");
+        }
+        checked.push(tool);
+    }
+    checked.sort_unstable();
+    assert_eq!(
+        checked,
+        [
+            "conversation_cancel",
+            "conversation_load",
+            "conversation_prompt",
+            "conversation_resume"
+        ]
+    );
+    rig.api.stop().await;
+}
+
+#[test]
+fn observed_proof_requirements_match_the_listener_contract() {
+    use super::super::named_caller::refuses_unproven_caller;
+    use crate::admitted_chat_http_tests::{
+        SESSION_TOOLS_WITHOUT_A_CALLER, chat, session_tools_that_name_their_caller,
+    };
+    for (tool, wants_proof, _) in session_tools_that_name_their_caller(&chat()) {
+        assert_eq!(
+            refuses_unproven_caller(McpEndpoint::Session, tool),
+            wants_proof,
+            "{tool}"
+        );
+    }
+    for tool in SESSION_TOOLS_WITHOUT_A_CALLER {
+        assert!(
+            !refuses_unproven_caller(McpEndpoint::Session, tool),
+            "{tool}"
+        );
+    }
+    for endpoint in [McpEndpoint::Coordination, McpEndpoint::Workspace] {
+        for tool in crate::endpoint_tool_names(endpoint) {
+            assert!(refuses_unproven_caller(endpoint, &tool), "{tool}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn owner_keep_warm_tools_log_the_same_refusal_as_the_listener() {
+    let rig = Rig::start(SignatureCase::Codex, false, false).await;
+    for tool in [
+        "keep_warm_list",
+        "keep_warm_set",
+        "keep_warm_clear",
+        "keep_warm_effective",
+    ] {
+        let request = json!({
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":tool, "arguments":{}, "_meta":{"threadId":"unadmitted"}}
+        });
+        let (status, body) = rig.api.post_to(McpEndpoint::Coordination, &request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["result"]["structuredContent"]["value"]["kind"], "ownerSocketRequired",
+            "{body}"
+        );
+        let line = rig.last_observation();
+        assert!(
+            line.contains(&format!("tool={tool:?}"))
+                && line.contains("UnprovenWillBeRefused")
+                && line.contains("WouldRefuse")
+                && line.contains("disagreement=false"),
+            "{line}"
+        );
+    }
+    rig.api.stop().await;
+}
+
+#[tokio::test]
+async fn unknown_tool_log_stops_at_the_last_complete_character_within_128_bytes() {
+    let rig = Rig::start(SignatureCase::Codex, false, false).await;
+    for length in [126, 127, 128] {
+        let prefix = "a".repeat(length);
+        let name = format!("{prefix}éextra");
+        let request = json!({
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":name, "arguments":{}}
+        });
+        let (_, body) = rig.api.post_to(McpEndpoint::Session, &request).await;
+        assert!(body.get("error").is_some(), "{body}");
+        let expected = if length == 126 {
+            format!("{prefix}é")
+        } else {
+            prefix
+        };
+        let line = rig.last_observation();
+        assert!(line.contains(&format!("tool={expected:?}")), "{line}");
+    }
+    rig.api.stop().await;
 }

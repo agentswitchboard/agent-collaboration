@@ -3,7 +3,10 @@
 #[path = "local_caller_observation_test.rs"]
 mod tests;
 
-use super::{CollaborationMcpServer, named_caller::CallerArgument};
+use super::{
+    CollaborationMcpServer,
+    named_caller::{self, CallerArgument},
+};
 use crate::collaboration_api_router::local_callers::{
     LONGEST_LOOK, LocalConnection, LocalListener, LookStarted,
 };
@@ -30,6 +33,7 @@ struct ChatObservation {
     root: Option<String>,
     conversation: Option<String>,
     conflicts: Vec<i32>,
+    other_live_runs_seen: Vec<i32>,
     admitted: Option<String>,
 }
 
@@ -129,14 +133,13 @@ impl Observation {
         if let Some(program) = self.program {
             self.identity = ChatObservation::read(program, run, observer, meta).await;
             if let Some(chat) = self.identity.chat.as_deref() {
-                self.identity.conflicts.extend(
-                    local
+                // Only Claude's current session files can establish competing claims.
+                if matches!(program, Program::Codex | Program::Antigravity) {
+                    self.identity.other_live_runs_seen = local
                         .callers
-                        .conflicts(observer, run, program.as_str(), chat)
-                        .await,
-                );
-                self.identity.conflicts.sort_unstable();
-                self.identity.conflicts.dedup();
+                        .other_live_runs_seen(observer, run, program.as_str(), chat)
+                        .await;
+                }
                 self.identity.admitted = SessionId::try_from(chat.to_owned())
                     .ok()
                     .and_then(|id| admission?.admitted_interactive_session(&id))
@@ -185,7 +188,12 @@ pub(super) async fn observe_bearerless_tool_call(
         McpAuthenticatedCaller::Session(chat) => OldCallerAnswer::BelievedAdmittedChat {
             session_id: chat.session_id.clone().into(),
         },
-        McpAuthenticatedCaller::Unproven if caller_arg.is_some() => {
+        McpAuthenticatedCaller::Unproven
+            if named_caller::refuses_unproven_caller(
+                server.surface.endpoint,
+                request.name.as_ref(),
+            ) =>
+        {
             OldCallerAnswer::UnprovenWillBeRefused
         }
         McpAuthenticatedCaller::Unproven => OldCallerAnswer::UnprovenToolAllowed,
@@ -217,7 +225,7 @@ pub(super) async fn observe_bearerless_tool_call(
     let verdict = match result {
         Some(Ok(verdict)) => verdict,
         Some(Err(reason)) => ShadowVerdict::WouldRefuse(reason),
-        None => ShadowVerdict::WouldRefuse(Why::ConnectionHolderUnknown {
+        None => ShadowVerdict::WouldRefuse(Why::ObservationTimedOut {
             detail: "observation cancelled or timed out".into(),
         }),
     };
@@ -262,7 +270,7 @@ pub(super) async fn observe_bearerless_tool_call(
     tracing::info!(
         target: "local_caller_observation",
         endpoint = server.surface.endpoint.path(),
-        tool = request.name.as_ref(),
+        tool = logged_tool_name(request.name.as_ref()),
         user_agent,
         proxy_headers_present,
         old_answer_kind,
@@ -288,8 +296,14 @@ pub(super) async fn observe_bearerless_tool_call(
         observed_conversation_id = identity.conversation.as_deref(),
         admitted_session_id = identity.admitted.as_deref(),
         conflicting_live_pids = ?identity.conflicts,
+        other_live_runs_seen_for_chat = ?identity.other_live_runs_seen,
         shadow_verdict,
         shadow_refusal_reason,
         disagreement = disagrees_with_old_answer(&old, &verdict),
     );
+}
+
+fn logged_tool_name(name: &str) -> &str {
+    const MAX_TOOL_BYTES: usize = 128;
+    name.split_at(name.floor_char_boundary(MAX_TOOL_BYTES)).0
 }

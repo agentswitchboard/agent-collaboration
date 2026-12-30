@@ -159,7 +159,7 @@ type ChatRuns = HashMap<(&'static str, String), Vec<ObservedRunKey>>;
 struct ObservationCache {
     signatures: Mutex<HashMap<ObservedRunKey, Arc<OnceCell<ObservedProcessSignature>>>>,
     logged: Mutex<HashSet<(ObservedRunKey, Option<String>)>>,
-    active: Mutex<ChatRuns>,
+    seen_by_chat: Mutex<ChatRuns>,
 }
 
 /// How the listener for this Mac tells its callers apart.
@@ -259,7 +259,9 @@ impl LocalCallers {
         Ok((sig.clone(), false))
     }
 
-    pub(crate) async fn conflicts(
+    /// A shared server can call on behalf of several chats. Its continued existence
+    /// says nothing about which of those chats it still has open.
+    pub(crate) async fn other_live_runs_seen(
         &self,
         observer: &dyn LocalPeerObserver,
         run: ObservedRunKey,
@@ -267,15 +269,15 @@ impl LocalCallers {
         chat: &str,
     ) -> Vec<i32> {
         let key = (program, chat.to_owned());
-        let active = || {
+        let history = || {
             self.cache
-                .active
+                .seen_by_chat
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
-        // Publish before probing, so simultaneous claimants cannot both see an empty set.
+        // Record the call before probing, so concurrent callers cannot both see an empty set.
         let previous = {
-            let mut map = active();
+            let mut map = history();
             if map.len() >= 1024 && !map.contains_key(&key) {
                 map.clear()
             }
@@ -288,15 +290,17 @@ impl LocalCallers {
             }
             runs.clone()
         };
-        let mut conflicts = Vec::new();
+        let mut live_pids = Vec::new();
         for other in previous.into_iter().filter(|other| *other != run) {
             if observer.is_run_alive(other).await {
-                conflicts.push(other.process)
-            } else if let Some(runs) = active().get_mut(&key) {
+                live_pids.push(other.process)
+            } else if let Some(runs) = history().get_mut(&key) {
                 runs.retain(|old| *old != other)
             }
         }
-        conflicts
+        live_pids.sort_unstable();
+        live_pids.dedup();
+        live_pids
     }
 
     async fn place(&self) -> Option<LookPlace> {

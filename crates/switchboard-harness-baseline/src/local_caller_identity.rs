@@ -248,6 +248,9 @@ pub enum OldCallerAnswer {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ShadowRefusalReason {
+    ObservationTimedOut {
+        detail: String,
+    },
     ConnectionHolderUnknown {
         detail: String,
     },

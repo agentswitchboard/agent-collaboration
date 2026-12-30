@@ -120,6 +120,53 @@ fn caller_is_not_its_own_ancestor_and_shared_router_is_not_an_agent() {
 }
 
 #[test]
+fn versioned_agent_installations_identify_the_ancestor_by_path() {
+    let caller = RunningProgram {
+        process: 91,
+        name: "shell",
+        file: None,
+        is_of_this_user: true,
+    };
+    for (name, file, expected) in [
+        (
+            "2.1.356",
+            "/home/user/.local/share/claude/versions/2.1.356",
+            Some("claude"),
+        ),
+        (
+            "node",
+            "/home/user/.local/share/cursor-agent/versions/2026.12.15/node",
+            Some("cursor-agent"),
+        ),
+        (
+            "node",
+            "/home/user/.local/share/other/versions/2026.12.15/node",
+            None,
+        ),
+        (
+            "2.1.356",
+            "/home/user/.local/share/other/versions/2.1.356",
+            None,
+        ),
+    ] {
+        let parent = RunningProgram {
+            process: 90,
+            name,
+            file: Some(std::path::Path::new(file)),
+            ..caller
+        };
+        assert_eq!(
+            nested_agent_ancestor(&[caller, parent]),
+            expected.map(|program| NestedAgentAncestor {
+                program: program.to_owned(),
+                process: 90
+            }),
+            "{file}"
+        );
+    }
+}
+
+#[test]
 fn chat_identity_uses_the_programs_own_fields() {
     let mut meta = json!({"sessionId":"wrong","threadId":"thread","antigravity.google/conversation_id":"child","antigravity.google/root_conversation_id":"root"});
     let map = meta.as_object_mut().unwrap();
