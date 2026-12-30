@@ -94,10 +94,8 @@ fn conversation_snippets_skip_codex_transcript_wrappers() {
 
 #[test]
 fn conversation_preview_reads_rollout_path_with_fallback() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-session-history-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let sessions = codex_home.join("sessions");
     fs::create_dir_all(&sessions).expect("create sessions");
@@ -120,15 +118,12 @@ fn conversation_preview_reads_rollout_path_with_fallback() {
         missing.unavailable_reason.as_deref(),
         Some("history unavailable")
     );
-    fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]
 fn deferred_rollout_source_avoids_filesystem_validation_during_session_load() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-history-source-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let inside = codex_home.join("sessions/missing.jsonl");
     let outside = root.join("outside/missing.jsonl");
@@ -143,10 +138,8 @@ fn deferred_rollout_source_avoids_filesystem_validation_during_session_load() {
 
 #[test]
 fn rollout_path_validation_rejects_paths_outside_codex_sessions() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-history-containment-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let sessions = codex_home.join("sessions");
     let outside = root.join("outside");
@@ -170,15 +163,12 @@ fn rollout_path_validation_rejects_paths_outside_codex_sessions() {
             .as_deref(),
         Some("history unavailable")
     );
-    fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]
 fn conversation_preview_recovers_when_tail_starts_inside_utf8_character() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-history-tail-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let sessions = codex_home.join("sessions");
     fs::create_dir_all(&sessions).expect("create sessions");
@@ -200,15 +190,12 @@ fn conversation_preview_recovers_when_tail_starts_inside_utf8_character() {
         read_session_conversation_history(Some(&source)).snippets,
         ["message after split UTF-8 boundary"]
     );
-    fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]
 fn conversation_preview_reads_message_beyond_the_previous_tail_limit() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-expanded-history-tail-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let sessions = codex_home.join("sessions");
     fs::create_dir_all(&sessions).expect("create sessions");
@@ -230,5 +217,4 @@ fn conversation_preview_reads_message_beyond_the_previous_tail_limit() {
         read_session_conversation_history(Some(&source)).snippets,
         ["message inside the expanded tail"]
     );
-    fs::remove_dir_all(root).expect("remove fixture");
 }

@@ -1,11 +1,9 @@
 use super::*;
-pub(super) use std::env;
 pub(super) use std::path::PathBuf;
 pub(super) use std::sync::Arc;
 pub(super) use std::sync::Mutex;
 pub(super) use std::sync::MutexGuard;
 pub(super) use std::sync::atomic::AtomicBool;
-pub(super) use std::sync::atomic::AtomicUsize;
 pub(super) use std::sync::mpsc;
 pub(super) use std::time::Duration;
 
@@ -23,8 +21,6 @@ pub(super) use codex_router_state::credential_maintenance::CredentialMaintenance
 pub(super) use codex_router_state::repositories::AccountStateRepository;
 pub(super) use codex_router_state::sqlite::SqliteStateStore;
 pub(super) use tokio::io::AsyncWriteExt;
-
-pub(super) static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn local_router_token(token: &str, generation: u64) -> LocalRouterTokenRecord {
     LocalRouterTokenRecord::new(
@@ -83,7 +79,7 @@ pub(super) fn claude_edge_local_token_is_scoped_and_reloaded_without_enabling_co
         .expect("test upstream listener address should be available");
     let bind_address =
         LoopbackBindAddress::new("127.0.0.1", 0).expect("router loopback address should validate");
-    let database_path = test_database_path("claude_local_token_admission");
+    let (_directory, database_path) = test_database_path("claude_local_token_admission");
     let secret_root = database_path.with_extension("secrets");
     let config = LoopbackRouterRuntimeConfig::new_tokenless(
         bind_address,
@@ -219,8 +215,9 @@ pub(super) fn proxy_refresh_fixture(
     AccountId,
     PathBuf,
     EncryptedCredentialStore,
+    tempfile::TempDir,
 ) {
-    let database_path = test_database_path(case);
+    let (directory, database_path) = test_database_path(case);
     let secret_root = database_path.with_extension("secrets");
     let account_id = AccountId::new("proxy-shutdown-account").expect("account id");
     let state = SqliteStateStore::open(&database_path).expect("fixture state");
@@ -260,5 +257,5 @@ pub(super) fn proxy_refresh_fixture(
     let router = LoopbackRouterRuntime::start(config, secrets.clone().into())
         .expect("fixture router should start")
         .with_credential_refresh_shutdown_drain(drain_limit);
-    (router, account_id, database_path, secrets)
+    (router, account_id, database_path, secrets, directory)
 }

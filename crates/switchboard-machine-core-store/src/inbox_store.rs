@@ -412,7 +412,7 @@ impl InboxStore {
         message_id: &MessageId,
         project: impl FnOnce(StoredDelivery) -> Option<Value>,
     ) -> Result<StoreScan<Option<Value>>, InboxStoreError> {
-        let row = read_delivery_row(&mut self.store.connection, message_id).await?;
+        let row = read_delivery_row(self.store.connection_mut().await?, message_id).await?;
         match row.map(InboxRow::decode).transpose() {
             Ok(delivery) => Ok(StoreScan {
                 healthy: delivery.and_then(project),

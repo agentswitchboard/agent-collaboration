@@ -588,7 +588,10 @@ impl Fixture {
 #[tokio::test]
 #[ignore = "requires installed codex binary on PATH; run with --run-ignored only"]
 async fn real_codex_app_server_native_schedule_journey() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = Fixture::new(root.path().canonicalize().unwrap(), &listener).await;
     tokio::select! {

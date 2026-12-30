@@ -29,6 +29,7 @@ workspace-ids.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+sqlite-storage-maintenance = { path = "../sqlite-storage-maintenance", version = "0.1.118", features = ["test-support"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"

@@ -629,7 +629,16 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
         .build()
         .expect("runtime");
     let coverage = Mutex::new(Coverage::default());
-    let seed = RandomState::new().hash_one("saved lifecycle");
+    let seed = std::env::var_os("SAVED_LIFECYCLE_SEED").map_or_else(
+        || RandomState::new().hash_one("saved lifecycle"),
+        |value| {
+            let hex = value
+                .to_str()
+                .expect("SAVED_LIFECYCLE_SEED must be hexadecimal");
+            u64::from_str_radix(hex.strip_prefix("0x").unwrap_or(hex), 16)
+                .expect("SAVED_LIFECYCLE_SEED must be a hexadecimal u64")
+        },
+    );
     eprintln!("saved lifecycle seed={seed:#x}");
     // Eleven groups of five and nine unrestricted histories, 64 total.
     for (index, (target, cases)) in draw::groups().enumerate() {

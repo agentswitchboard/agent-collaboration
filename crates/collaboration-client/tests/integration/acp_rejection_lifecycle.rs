@@ -8,7 +8,7 @@ mod tests {
     use collaboration_mcp::test_support::ServedCollaborationApi;
     use collaboration_service::ApplicationFixture;
     use serde_json::{Value, json};
-    use std::{os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio_util::sync::CancellationToken;
 
@@ -57,15 +57,13 @@ mod tests {
         ready_count: usize,
     }
 
-    async fn exercise_rejected_load(suffix: &str, error: Value, reopen: bool) -> RejectionResult {
-        let root = PathBuf::from(format!(
-            "/tmp/acp-rejection-{}-{suffix}",
-            std::process::id()
-        ));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap_or_else(|error| panic!("fixture directory: {error}"));
+    async fn exercise_rejected_load(_suffix: &str, error: Value, reopen: bool) -> RejectionResult {
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = directory.path().to_owned();
         let service_id = "00000000-0000-4000-8000-000000000001";
         let endpoint = serde_json::from_value(json!({
             "endpoint":{"serviceId":service_id,"endpointId":"codex-local"},
@@ -210,7 +208,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("service: {error}"));
         std::fs::remove_file(root.join("acp.sock"))
             .unwrap_or_else(|error| panic!("socket cleanup: {error}"));
-        std::fs::remove_dir(root).unwrap_or_else(|error| panic!("directory cleanup: {error}"));
+
         RejectionResult {
             load_error,
             next_failed,

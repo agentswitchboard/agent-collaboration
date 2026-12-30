@@ -71,7 +71,7 @@ impl ProviderOperationStore {
             "SELECT 1 FROM provider_session_records WHERE target_session_id = ? LIMIT 1",
             target_session_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         .is_some())
     }
@@ -81,7 +81,7 @@ impl ProviderOperationStore {
         &mut self,
     ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
         let rows = sqlx::query(MANAGED_IDS)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let mut reserved = std::collections::BTreeSet::new();
         for row in rows {
@@ -194,7 +194,7 @@ impl ProviderOperationStore {
              LIMIT 2",
             target_session_id,
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection_mut().await?)
         .await?;
         let mut rows = rows.into_iter();
         let (Some(row), None) = (rows.next(), rows.next()) else {
@@ -229,7 +229,7 @@ impl ProviderOperationStore {
              WHERE target_session_id=? AND registration_phase IS NOT NULL",
             agent_session_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);
@@ -307,7 +307,7 @@ impl ProviderOperationStore {
         &mut self,
     ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, ProviderOperationStoreError> {
         let rows = sqlx::query(include_str!("queries/unsettled_provider_registrations.sql"))
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let mut registrations = Vec::with_capacity(rows.len());
         let mut skipped = std::collections::BTreeSet::new();
@@ -411,7 +411,7 @@ impl ProviderOperationStore {
         &mut self,
         target: &SessionRef,
     ) -> Result<Option<ProviderRegistrationState>, ProviderOperationStoreError> {
-        read_registration_state(&mut self.connection, target).await
+        read_registration_state(self.connection_mut().await?, target).await
     }
 
     /// Cached readers must apply the current enrollment gate to managed rows.

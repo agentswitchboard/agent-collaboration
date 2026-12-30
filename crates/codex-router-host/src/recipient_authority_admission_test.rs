@@ -103,13 +103,19 @@ impl HostAdmission {
 
 #[tokio::test]
 async fn managed_claude_is_kept_only_with_a_conclusive_codex_miss() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     prove_managed_admission(0, root.path(), CodexCatalogue::Missing).await;
 }
 
 #[tokio::test]
 async fn managed_cursor_is_kept_only_with_a_conclusive_codex_miss() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     prove_managed_admission(1, root.path(), CodexCatalogue::Empty).await;
 }
 
@@ -129,7 +135,10 @@ fn loaded(ids: &[&str]) -> serde_json::Value {
 
 #[tokio::test]
 async fn live_terminal_is_kept_only_with_a_conclusive_codex_miss() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path().join("registry");
     std::fs::create_dir(&path).unwrap();
     seed_peer(&path, std::process::id(), SAVED, true);
@@ -146,7 +155,10 @@ async fn live_terminal_is_kept_only_with_a_conclusive_codex_miss() {
 #[tokio::test]
 async fn uncovered_codex_miss_with_zero_matches_leaves_no_refusal() {
     for state in [CodexCatalogue::Missing, CodexCatalogue::Empty] {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let mut host = HostAdmission::new(root.path(), state).await;
         let target = session_id(SAVED);
 
@@ -158,7 +170,10 @@ async fn uncovered_codex_miss_with_zero_matches_leaves_no_refusal() {
 #[tokio::test]
 async fn non_uuid_address_with_no_matches_gets_a_durable_unknown_session_refusal() {
     for state in [CodexCatalogue::Missing, CodexCatalogue::Empty] {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let native = NativeListFixture::bind(root.path());
         let mut host = HostAdmission::with_gate(root.path(), state, native.gate.clone()).await;
         let target = session_id("provider-session-without-a-uuid");
@@ -177,7 +192,10 @@ async fn non_uuid_address_with_no_matches_gets_a_durable_unknown_session_refusal
 
 #[tokio::test]
 async fn saved_codex_row_is_evidence_even_with_a_non_uuid_id() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let mut host = HostAdmission::new(root.path(), CodexCatalogue::Empty).await;
     let target = session_id("historical-catalogue-id");
     let mut catalog = SqliteConnection::connect_with(
@@ -196,7 +214,10 @@ async fn saved_codex_row_is_evidence_even_with_a_non_uuid_id() {
 
 #[tokio::test]
 async fn relay_thread_with_no_turn_is_kept_then_same_uuid_in_claude_is_ambiguous() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = root.path();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let native = NativeListFixture::bind(root);
@@ -238,7 +259,10 @@ async fn relay_thread_with_no_turn_is_kept_then_same_uuid_in_claude_is_ambiguous
 
 #[tokio::test]
 async fn materialize_and_unload_after_first_catalogue_miss_is_kept() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = root.path();
     let native = NativeListFixture::bind(root);
     let mut host = HostAdmission::with_gate(root, CodexCatalogue::Empty, native.gate.clone()).await;
@@ -266,7 +290,10 @@ async fn materialize_and_unload_after_first_catalogue_miss_is_kept() {
 
 #[tokio::test]
 async fn continued_native_list_defers_even_with_a_matching_id_on_the_page() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -280,7 +307,10 @@ async fn continued_native_list_defers_even_with_a_matching_id_on_the_page() {
 
 #[tokio::test]
 async fn malformed_native_list_cannot_authorize_a_refusal() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -294,7 +324,10 @@ async fn malformed_native_list_cannot_authorize_a_refusal() {
 
 #[tokio::test]
 async fn injected_custody_deadline_defers_when_native_list_is_held() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -312,7 +345,10 @@ async fn injected_custody_deadline_defers_when_native_list_is_held() {
 
 #[tokio::test]
 async fn generation_replacement_makes_the_outstanding_native_list_inconclusive() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -331,7 +367,10 @@ async fn generation_replacement_makes_the_outstanding_native_list_inconclusive()
 
 #[tokio::test]
 async fn all_authorities_empty_refuse_once_and_a_fresh_lookup_can_see_a_new_thread() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -347,7 +386,10 @@ async fn all_authorities_empty_refuse_once_and_a_fresh_lookup_can_see_a_new_thre
 
 #[tokio::test]
 async fn hung_codex_app_server_waits_the_ten_second_budget_then_admits_a_known_session() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let native = NativeListFixture::bind(root.path());
     let mut host =
         HostAdmission::with_gate(root.path(), CodexCatalogue::Empty, native.gate.clone()).await;
@@ -373,7 +415,10 @@ async fn hung_codex_app_server_waits_the_ten_second_budget_then_admits_a_known_s
 
 #[tokio::test]
 async fn failed_codex_read_still_admits_a_known_managed_claude_match_and_defers_unknown() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let mut host = HostAdmission::new(root.path(), CodexCatalogue::Unreadable).await;
     let target = session_id("managed-provider-only-session");
     host.save_managed(0, root.path(), &target).await;
@@ -389,7 +434,10 @@ async fn failed_codex_read_still_admits_a_known_managed_claude_match_and_defers_
 
 #[tokio::test]
 async fn two_managed_matches_are_ambiguous_with_an_uncovered_codex_miss() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let mut host = HostAdmission::new(root.path(), CodexCatalogue::Empty).await;
     let target = session_id(SAVED);
     host.save_managed(0, root.path(), &target).await;
@@ -401,7 +449,10 @@ async fn two_managed_matches_are_ambiguous_with_an_uncovered_codex_miss() {
 
 #[tokio::test]
 async fn unidentified_live_terminal_still_admits_single_codex_match_and_defers_unknown() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path().join("registry");
     std::fs::create_dir(&path).unwrap();
     let pid = std::process::id();
@@ -424,7 +475,10 @@ async fn unidentified_live_terminal_still_admits_single_codex_match_and_defers_u
 
 #[tokio::test]
 async fn verified_terminal_claim_survives_unreadable_live_peer_through_custody() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path().join("registry");
     std::fs::create_dir(&path).unwrap();
     let unreadable = LivePeer::new();
@@ -443,7 +497,10 @@ async fn verified_terminal_claim_survives_unreadable_live_peer_through_custody()
 
 #[tokio::test]
 async fn reused_terminal_pid_cannot_create_a_permanent_custody_refusal() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let path = root.path().join("registry");
     std::fs::create_dir(&path).unwrap();
     let unrelated_process = LivePeer::new();
@@ -466,7 +523,10 @@ async fn reused_terminal_pid_cannot_create_a_permanent_custody_refusal() {
 
 #[tokio::test]
 async fn managed_claude_stays_one_recipient_when_its_worker_is_registered() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = root.path();
     let native = NativeListFixture::bind(root);
     let mut host = HostAdmission::with_gate(root, CodexCatalogue::Empty, native.gate.clone()).await;
@@ -497,7 +557,10 @@ async fn managed_claude_can_read_its_inbox_until_an_independent_caller_claim() {
     use central_tool_port::MessageCallerRefusal;
     use switchboard_coordination_ports::message_tools::MessageToolRefusal;
 
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = root.path();
     let target = session_id("managed-claude-inbox-caller");
     let mut host = HostAdmission::new(root, CodexCatalogue::Empty).await;
@@ -522,7 +585,10 @@ async fn managed_claude_can_read_its_inbox_until_an_independent_caller_claim() {
 
 #[tokio::test]
 async fn cursor_and_terminal_claude_without_managed_claude_refuse_custody() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = root.path();
     let target = session_id("cursor-and-terminal-claude");
     let mut host = HostAdmission::new(root, CodexCatalogue::Empty).await;

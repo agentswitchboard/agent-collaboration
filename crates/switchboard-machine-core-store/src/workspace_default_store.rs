@@ -127,7 +127,7 @@ impl WorkspaceDefaultStore {
     pub async fn read(&mut self) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
         use sqlx::FromRow;
         let rows = sqlx::query(READ_DEFAULTS)
-            .fetch_all(&mut self.0.connection)
+            .fetch_all(self.0.connection_mut().await?)
             .await?;
         let mut result = WorkspaceDefaults::default();
         for row in rows {

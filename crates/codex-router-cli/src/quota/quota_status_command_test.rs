@@ -30,14 +30,8 @@ fn tui_weekly_floor_errors_are_closed_and_redacted() {
 
 #[tokio::test]
 async fn interactive_weekly_floor_saver_persists_by_stable_account_id() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock should be after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "agent-collaboration-tui-weekly-floor-{}-{unique}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     std::fs::create_dir_all(&root).expect("temporary router root should be created");
     let database_path = codex_router_state::provider_proxy_database_path(&root);
     let account_id = AccountId::new("tui-floor-account").expect("account id should be valid");
@@ -73,19 +67,12 @@ async fn interactive_weekly_floor_saver_persists_by_stable_account_id() {
         1_500
     );
     state.close().await.expect("read-only state should close");
-    std::fs::remove_dir_all(root).expect("temporary router root should be removed");
 }
 
 #[tokio::test]
 async fn interactive_credit_policy_saver_reads_back_and_rejects_replaced_generation() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock should be after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "agent-collaboration-tui-credit-policy-{}-{unique}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     std::fs::create_dir_all(&root).expect("temporary router root should be created");
     let database_path = codex_router_state::provider_proxy_database_path(&root);
     let account_id = AccountId::new("tui-credit-policy").expect("account id should be valid");
@@ -142,5 +129,4 @@ async fn interactive_credit_policy_saver_reads_back_and_rejects_replaced_generat
         .close()
         .await
         .expect("read-only state should close");
-    std::fs::remove_dir_all(root).expect("temporary router root should be removed");
 }

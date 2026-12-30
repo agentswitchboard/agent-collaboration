@@ -15,7 +15,7 @@ async fn create_and_load_return_permission_differences_from_acp_setup() {
         let directory = tempfile::Builder::new()
             .prefix("")
             .rand_bytes(4)
-            .tempdir()
+            .tempdir_in("/tmp")
             .unwrap();
         let root = directory.path().join("s");
         std::fs::create_dir(&root).unwrap();
@@ -123,7 +123,7 @@ async fn codex_create_reports_requested_and_actual_permission_mode() {
         let directory = tempfile::Builder::new()
             .prefix("")
             .rand_bytes(4)
-            .tempdir()
+            .tempdir_in("/tmp")
             .unwrap();
         let root = directory.path().join("s");
         std::fs::create_dir(&root).unwrap();

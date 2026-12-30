@@ -181,7 +181,10 @@ fn no_steering_prompt_fixture(event_socket: &Path) -> ExternalProviderLaunch {
 async fn no_steering_auto_queues_without_second_concurrent_prompt() {
     // R10: a running Session without steering queues auto delivery; a second
     // session/prompt would cancel some agents' first Turn.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let event_socket = root.path().join("no-steer-events.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("fixture events");
     let (route, supervisor, target, _, fixture_retirement) =
@@ -237,7 +240,10 @@ async fn no_steering_auto_queues_without_second_concurrent_prompt() {
 async fn unadvertised_steering_is_rejected_on_any_provider_endpoint() {
     // ACP v1 initialization.mdx:100-115 treats omitted capabilities as
     // unsupported. R10 rejects steer by advertisement, not endpoint ID.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let socket = root.path().join("negotiation-events.sock");
     let listener = tokio::net::UnixListener::bind(&socket).expect("fixture events");
     let (route, supervisor, target, _, _) =
@@ -303,7 +309,10 @@ fn request(target: SessionRef, mode: MessageDelivery) -> DeliveryRequest {
 
 #[tokio::test]
 async fn running_claude_auto_and_steer_name_the_running_operation() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let event_socket = root.path().join("prompt-event.sock");
     let listener = tokio::net::UnixListener::bind(&event_socket).expect("event listener");
     let (route, supervisor, target, generation, fixture_retirement) =
@@ -356,7 +365,10 @@ async fn running_claude_auto_and_steer_name_the_running_operation() {
 
 #[tokio::test]
 async fn idle_claude_steer_is_not_submitted_and_the_same_input_can_prompt() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let wire = root.path().join("idle-wire.jsonl");
     let (route, supervisor, target, _, _) = prepared_route(
         root.path(),
@@ -456,7 +468,10 @@ fn assert_no_active_turn(receipt: &collaboration_contracts::NativeDeliveryResult
 
 #[tokio::test]
 async fn idle_claude_auto_starts_one_normal_prompt() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let (route, supervisor, target, _, _) = prepared_route(
         root.path(),
         idle_steering_fixture(
@@ -489,7 +504,10 @@ async fn idle_claude_auto_starts_one_normal_prompt() {
 
 #[tokio::test]
 async fn prompt_required_for_named_claude_steer_is_not_submitted() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let (route, supervisor, target) = active_steering_route(root.path(), "prompt-required").await;
     let evidence = RecordedEvidence(tokio::sync::Mutex::new(Vec::new()));
 
@@ -511,7 +529,10 @@ async fn prompt_required_for_named_claude_steer_is_not_submitted() {
 async fn started_new_turn_steer_outcome_is_reported_as_started() {
     // R10: an agent's startedNewTurn is a new Turn even when Router asked
     // for promptRequired idle behavior.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let (route, supervisor, target) = active_steering_route(root.path(), "started").await;
     let evidence = RecordedEvidence(tokio::sync::Mutex::new(Vec::new()));
     let receipt = route
@@ -533,7 +554,10 @@ async fn started_new_turn_steer_outcome_is_reported_as_started() {
 #[tokio::test]
 async fn failed_steer_outcome_is_not_submitted_without_agent_text() {
     // R10: failed is not evidence that an Input was steered or prompted.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let (route, supervisor, target) = active_steering_route(root.path(), "failed").await;
     let evidence = RecordedEvidence(tokio::sync::Mutex::new(Vec::new()));
     let receipt = route
@@ -554,7 +578,10 @@ async fn failed_steer_outcome_is_not_submitted_without_agent_text() {
 
 #[tokio::test]
 async fn dropped_steering_reply_remains_unknown() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let (route, supervisor, target) = active_steering_route(root.path(), "drop").await;
     let evidence = RecordedEvidence(tokio::sync::Mutex::new(Vec::new()));
 

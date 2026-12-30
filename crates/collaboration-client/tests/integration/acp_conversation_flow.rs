@@ -178,7 +178,10 @@ async fn refused_turn_keeps_cancellation_and_reason_on_every_acp_prompt_route() 
         Stream,
     }
     for route in [Route::Create, Route::Existing, Route::Stream] {
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = directory.path().join("service");
         let open_method = match route {
             Route::Create | Route::Stream => "session/new",
@@ -251,7 +254,10 @@ async fn public_codex_prompt_preserves_each_acp_stop_reason_in_its_settlement() 
         } else {
             json!({"stopReason":reason})
         };
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = directory.path().join("service");
         let (served, peer, request) =
             first_prompt_fixture(&root, "session/load", reply.clone()).unwrap();

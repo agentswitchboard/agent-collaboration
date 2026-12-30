@@ -333,7 +333,7 @@ impl ProviderOperationStore {
             endpoint,
             id
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);
@@ -388,7 +388,7 @@ impl ProviderOperationStore {
             target_endpoint_id,
             target_session_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?;
         let Some(row) = row else { return Ok(None) };
         let desired_state = decode_desired_state(&row.desired_state, row.closed_at_ms)?;
@@ -407,7 +407,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query(include_str!("queries/list_provider_sessions.sql"))
             .bind(target_service_id)
             .bind(&target_endpoint_id)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let mut sessions = Vec::new();
         let mut skipped_ids = Vec::new();

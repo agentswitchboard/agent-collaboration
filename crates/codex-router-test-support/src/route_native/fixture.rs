@@ -1,9 +1,6 @@
-use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::thread;
 
 use codex_router_core::ids::AccountId;
@@ -68,29 +65,20 @@ pub(super) struct RouteNativeAccountFixture {
 
 pub(super) struct RouteNativeTempRoot {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl RouteNativeTempRoot {
-    pub(super) fn new(name: &str) -> Result<Self, String> {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-{name}-{}-{counter}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .map_err(|error| format!("failed to create temp root {}: {error}", path.display()))?;
-        Ok(Self { path })
+    pub(super) fn new(_name: &str) -> Result<Self, String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for RouteNativeTempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
     }
 }
 

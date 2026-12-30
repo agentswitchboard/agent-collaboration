@@ -158,7 +158,10 @@ async fn private_lock_is_single_link_even_for_default_home() {
 
 #[test]
 fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let parent = temp.path().join("real");
     fs::create_dir(&parent).unwrap();
     let alias = temp.path().join("alias");

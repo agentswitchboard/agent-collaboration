@@ -293,6 +293,11 @@ jobs:
         run: |
           node verification/tooling/assert-tls-provider-graph.ts native-no-ring --per-package -- cargo clippy --workspace --all-targets -- -D warnings
           mbx clippy --workspace --all-targets -- -D warnings
+      - name: Lint Worker integration tests
+        if: needs.plan.outputs.run_rust == 'true'
+        run: |
+          node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings
+          mbx clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings
       - name: Lint the non-default sign-in launcher
         if: needs.plan.outputs.run_rust == 'true'
         run: |
@@ -1663,7 +1668,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/3" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "hash:${{ matrix.partition }}/3" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1

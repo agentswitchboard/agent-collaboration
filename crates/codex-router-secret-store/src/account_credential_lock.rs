@@ -94,14 +94,10 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use std::process::Command;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
-
-    static TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn symlinked_state_path_waits_on_the_same_cross_process_account_lock() {
@@ -124,12 +120,9 @@ mod tests {
             return;
         }
 
-        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "router-account-lock-test-{}-{sequence}",
-            std::process::id(),
-        ));
-        fs::create_dir(&root).expect("test root should create");
+        let temp_root = tempfile::tempdir().unwrap();
+        let root = temp_root.path().to_owned();
+
         let database_path = root.join("state.sqlite");
         let alias_path = root.join("alias.sqlite");
         let ready_path = root.join("child-ready");
@@ -172,7 +165,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("alias should acquire after child release");
         lock_thread.join().expect("alias lock thread should finish");
-        fs::remove_dir_all(root).expect("test root should remove");
     }
 }
 

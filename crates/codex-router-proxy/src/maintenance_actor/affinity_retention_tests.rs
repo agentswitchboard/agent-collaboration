@@ -1,7 +1,5 @@
-use std::env;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+
 use std::sync::mpsc;
 
 use codex_router_core::affinity::AffinityKeyHash;
@@ -23,8 +21,6 @@ use super::MaintenanceHint;
 use super::previous_response_affinity_owner_retention_cutoff;
 use crate::test_log_capture::capture_log_output_async;
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
 #[test]
 fn previous_response_affinity_owner_retention_cutoff_uses_injected_clock() {
     const INJECTED_NOW_UNIX_SECONDS: u64 = 31 * 86_400;
@@ -43,7 +39,7 @@ async fn maintenance_actor_prunes_old_response_affinity_owner_retention_and_keep
     let cutoff_unix_seconds =
         previous_response_affinity_owner_retention_cutoff(INJECTED_NOW_UNIX_SECONDS);
     let (rendered_log, ()) = capture_log_output_async(async {
-        let database_path = test_database_path();
+        let (_directory, database_path) = test_database_path();
         let store = AsyncSqliteStateStore::open(&database_path)
             .await
             .unwrap_or_else(|error| panic!("test state store should open: {error}"));
@@ -167,10 +163,8 @@ async fn maintenance_actor_prunes_old_response_affinity_owner_retention_and_keep
     assert!(rendered_log.contains("maintenance.batch_count=3"));
 }
 
-fn test_database_path() -> PathBuf {
-    let process_id = std::process::id();
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    env::temp_dir().join(format!(
-        "codex-router-proxy-affinity-retention-{process_id}-{counter}.sqlite"
-    ))
+fn test_database_path() -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    (directory, database)
 }

@@ -182,7 +182,7 @@ impl<'store> MacOutbox<'store> {
         request: &RequestId,
     ) -> Result<bool, OutboxStoreError> {
         Ok(
-            read_owned_outbox(&mut self.store.connection, caller, request)
+            read_owned_outbox(self.store.connection_mut().await?, caller, request)
                 .await?
                 .is_none_or(|row| row.notify_sender),
         )
@@ -194,7 +194,8 @@ impl<'store> MacOutbox<'store> {
         caller: &Caller,
         request: &RequestId,
     ) -> Result<OutboxRequestStatus, OutboxStoreError> {
-        let Some(stored) = read_owned_outbox(&mut self.store.connection, caller, request).await?
+        let Some(stored) =
+            read_owned_outbox(self.store.connection_mut().await?, caller, request).await?
         else {
             return Ok(OutboxRequestStatus::NotFound);
         };

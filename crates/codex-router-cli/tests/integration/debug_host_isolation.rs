@@ -4,14 +4,11 @@ use std::process::Command;
 #[cfg(debug_assertions)]
 fn debug_host_rejects_unsafe_endpoint_before_creating_runtime_state() {
     // Arrange: endpoint-validation fixture; no actual Codex executable or home is used.
-    let root = std::path::PathBuf::from("/tmp").join(format!(
-        "h-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = directory.path();
     let native_home = root.join("native-home");
     std::fs::create_dir_all(&native_home).unwrap();
     std::fs::write(native_home.join("codex-router-debug.config.toml"), "model_provider = \"codex-router-debug\"\n\n[model_providers.codex-router-debug]\nname = \"OpenAI\"\nbase_url = \"http://127.0.0.1:18787/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nsupports_websockets = true\n\n[features]\nenable_request_compression = false\n").unwrap();
@@ -51,20 +48,17 @@ fn debug_host_rejects_unsafe_endpoint_before_creating_runtime_state() {
         }
         assert!(!router_root.exists());
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn required_debug_isolation_in_home_default_mode_requires_profile() {
+    let missing = tempfile::tempdir().unwrap();
     // Arrange / Act: the explicit flag stays isolated even in home-default mode.
     let output = Command::new(env!("CARGO_BIN_EXE_codex-router"))
         .args(["host", "--require-debug-isolation"])
         .env("CODEX_ROUTER_USE_HOME_DEFAULT", "1")
-        .env("HOME", std::env::temp_dir().join("missing-host-home"))
-        .env(
-            "CODEX_HOME",
-            std::env::temp_dir().join("missing-host-codex-home"),
-        )
+        .env("HOME", missing.path().join("missing-host-home"))
+        .env("CODEX_HOME", missing.path().join("missing-host-codex-home"))
         .env("OTEL_SDK_DISABLED", "true")
         .output()
         .unwrap();

@@ -35,6 +35,26 @@ const offerSchema = z.object({
 });
 const requestSchema = z.object({ value: z.object({ view: z.object({ offer: offerSchema }) }) });
 export type ApprovalOfferView = z.infer<typeof offerSchema>;
+const questionOfferSchema = z.object({
+  prompt: z.string(),
+  fields: z.array(
+    z.object({
+      kind: z.literal("singleChoice"),
+      fieldId: z.number(),
+      options: z.array(z.object({ optionId: z.number(), label: z.string() })),
+    }),
+  ),
+});
+const questionRequestSchema = z.object({
+  value: z.object({
+    view: z.object({
+      kind: z.literal("providerQuestion"),
+      state: z.object({ kind: z.literal("waiting") }),
+      offer: questionOfferSchema,
+    }),
+  }),
+});
+export type QuestionOfferView = z.infer<typeof questionOfferSchema>;
 export interface WaitingSummary {
   readonly requestId: string;
   readonly sessionId: string;
@@ -63,6 +83,25 @@ export async function readApprovalOffer(
 ): Promise<ApprovalOfferView | undefined> {
   const request = requestSchema.safeParse(await cli.call(["approval", "read", requestId]));
   return request.success ? request.data.value.view.offer : undefined;
+}
+
+export async function readQuestionOffer(
+  cli: RouterCli,
+  requestId: string,
+): Promise<QuestionOfferView | undefined> {
+  const request = questionRequestSchema.safeParse(await cli.call(["approval", "read", requestId]));
+  return request.success ? request.data.value.view.offer : undefined;
+}
+
+export function findQuestionChoice(
+  offer: QuestionOfferView,
+  expectedLabel: string,
+): { readonly fieldId: number; readonly optionId: number } | undefined {
+  for (const field of offer.fields) {
+    const choice = field.options.find(({ label }) => label === expectedLabel);
+    if (choice !== undefined) return { fieldId: field.fieldId, optionId: choice.optionId };
+  }
+  return undefined;
 }
 
 export function offerSearchText(offer: ApprovalOfferView): string {

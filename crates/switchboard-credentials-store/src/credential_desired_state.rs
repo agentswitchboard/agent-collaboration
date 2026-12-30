@@ -14,7 +14,7 @@ impl CredentialsStore {
     ) -> Result<Option<StoredCredentialState>, Error> {
         let id = session_id.as_str();
         sqlx::query_file!("src/queries/session_desired_state_by_id.sql", id)
-            .fetch_optional(&mut self.connection)
+            .fetch_optional(self.connection_mut().await?)
             .await?
             .map(|row| StoredCredentialState::decode(&row.desired_state, row.closed_at_ms))
             .transpose()
@@ -87,7 +87,7 @@ impl CredentialsStore {
     ) -> Result<Vec<StoredSessionCredential>, Error> {
         let rows = sqlx::query(include_str!("queries/closed_session_credentials.sql"))
             .bind(enrollment_id)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         Ok(super::readable_credentials(rows))
     }

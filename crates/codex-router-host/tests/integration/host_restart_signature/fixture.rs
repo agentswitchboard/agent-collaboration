@@ -4,7 +4,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
@@ -26,9 +26,6 @@ use tokio::io::AsyncWriteExt;
 use crate::host_replacement_cleanup::{finish_fixture_proof, terminate_logged_fixture_processes};
 #[cfg(target_os = "macos")]
 use crate::operator_client::send_operator_request;
-
-#[cfg(target_os = "macos")]
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "macos")]
 fn pinned_router_policy()
@@ -529,30 +526,21 @@ pub(super) fn required_path(name: &str) -> Result<PathBuf, Box<dyn std::error::E
 
 #[cfg(target_os = "macos")]
 pub(super) struct TestDirectory {
-    path: PathBuf,
+    path: tempfile::TempDir,
 }
 
 #[cfg(target_os = "macos")]
 impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        // The collaboration sockets add a directory component. macOS's per-user
-        // temporary root can otherwise exhaust sockaddr_un.sun_path.
-        let path =
-            PathBuf::from("/tmp").join(format!("crhs-{name}-{}-{counter}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
-        Ok(Self { path })
+    fn new(_name: &str) -> std::io::Result<Self> {
+        Ok(Self {
+            path: tempfile::Builder::new()
+                .prefix("sock-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir_in("/tmp")?,
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        self.path.path()
     }
 }

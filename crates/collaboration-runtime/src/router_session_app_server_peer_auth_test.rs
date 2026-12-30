@@ -47,7 +47,10 @@ fn bind_test_router_session_listener(
 
 #[tokio::test]
 async fn router_session_app_server_admits_pinned_gateway_peer() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_router_session_listener(
@@ -98,7 +101,10 @@ async fn assert_ws_refused_before_handshake(
     policy: switchboard_local_peer_auth::OwnProgramPolicy,
     label: &str,
 ) {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_router_session_listener(root.path(), policy);
@@ -150,7 +156,10 @@ async fn router_session_app_server_refuses_unapproved_signed_identifier() {
 async fn router_session_app_server_refuses_system_binary_peer() {
     use tokio::io::AsyncWriteExt as _;
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_router_session_listener(
@@ -205,7 +214,10 @@ async fn router_session_app_server_refuses_system_binary_peer() {
 async fn router_session_app_server_closes_silent_unapproved_peer_before_handshake() {
     use tokio::io::AsyncReadExt as _;
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_router_session_listener(
@@ -234,7 +246,10 @@ async fn router_session_app_server_closes_silent_unapproved_peer_before_handshak
 async fn router_session_app_server_refuses_ws_upgrade_and_ping_without_101_or_pong() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_router_session_listener(
@@ -288,7 +303,10 @@ async fn router_session_app_server_refuses_handed_on_connection_at_first_request
     else {
         return;
     };
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let helper_c = root.path().join("handoff_ws_peer.c");

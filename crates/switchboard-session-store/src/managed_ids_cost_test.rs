@@ -15,13 +15,13 @@ async fn managed_id_inventory_is_one_covering_index_walk() {
             INSERT INTO provider_session_records(target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms)
             SELECT '019abcde-f001-7a23-8b45-6789abcdef20','claude-local','chat-'||n,'/fixture','{"access":"write-restricted"}','{"humanId":"creator"}','{"humanId":"approver"}',1 FROM ids"#)
             .bind(size)
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN {MANAGED_IDS}"
         )))
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .unwrap();
         eprintln!("managed {plan:?}");
@@ -32,7 +32,9 @@ async fn managed_id_inventory_is_one_covering_index_walk() {
         let steps = Arc::new(AtomicUsize::new(0));
         let counter = steps.clone();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -42,7 +44,9 @@ async fn managed_id_inventory_is_one_covering_index_walk() {
             });
         let ids = store.managed_session_ids().await.unwrap();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()

@@ -73,7 +73,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query(include_str!("queries/pending_ephemeral_forks.sql"))
             .bind(service)
             .bind(adapter)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         Ok(rows
             .iter()

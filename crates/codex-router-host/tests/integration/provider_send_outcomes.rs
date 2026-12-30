@@ -41,7 +41,10 @@ fn claude_steering() -> ExternalProviderLaunchBinding {
 /// receipt naming the operation; a queued message: it runs once after the
 /// turn ends), and no session/cancel at the agent.
 async fn outcome_through(door: Door, state: SessionStateAtSend) -> SendOutcome {
-    let staging = tempfile::tempdir().expect("receipt folder");
+    let staging = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("receipt folder");
     let receipt = staging.path().join("wire.json");
     let (binding, endpoint) = match state {
         SessionStateAtSend::Idle => (cursor_reactive(&receipt, &[]), "cursor-local"),
@@ -191,7 +194,10 @@ async fn mail_and_cli_outcomes_for_each_session_state() {
 /// T2 refuses an explicit steer while idle or when the running agent cannot steer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_steer_refuses_idle_and_an_unsupported_active_turn() {
-    let staging = tempfile::tempdir().expect("receipt folder");
+    let staging = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("receipt folder");
     let idle_wire = staging.path().join("idle-wire.json");
     let steering = ComposedHost::start(cursor_reactive(&idle_wire, &[]), "cursor-local").await;
     let steering_owner = ComposedHost::human("steer-owner");
@@ -293,7 +299,10 @@ async fn named_steer_reports_no_active_turn_through_the_prompt_api() {
     use collaboration_protocol::{ConversationOperationFailureKind, ProviderOperationEffect};
     use tokio::io::AsyncReadExt as _;
 
-    let receipts = tempfile::tempdir().expect("provider receipts");
+    let receipts = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider receipts");
     let wire = receipts.path().join("wire.jsonl");
     let foreground_socket = receipts.path().join("foreground.sock");
     let foreground_listener =

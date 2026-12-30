@@ -44,7 +44,7 @@ async fn uncertainty_ignores_completed_history() {
             SELECT printf('019abcde-f001-7a23-8b44-%012x',n),operation_kind,binding_json,'terminal','applied','confirmed',1,2,3,3 FROM ids CROSS JOIN provider_operations WHERE operation_id=?")
             .bind(size)
             .bind(prompt.operation_id.as_str())
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         assert_eq!(seeded.rows_affected(), u64::try_from(size).unwrap());
@@ -56,7 +56,7 @@ async fn uncertainty_ignores_completed_history() {
         .bind("conversationCreate")
         .bind("terminal")
         .bind("notReconcilable")
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .unwrap();
         eprintln!("uncertainty {plan:?}");
@@ -68,7 +68,9 @@ async fn uncertainty_ignores_completed_history() {
         let steps = Arc::new(AtomicUsize::new(0));
         let counter = steps.clone();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -78,7 +80,9 @@ async fn uncertainty_ignores_completed_history() {
             });
         let rows = store.stored_uncertain_operations(&binding).await.unwrap();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()

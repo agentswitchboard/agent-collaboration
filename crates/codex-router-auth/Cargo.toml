@@ -30,6 +30,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4", features = ["keychain-test-guard", "test-support"] }
 codex-router-state = { path = "../codex-router-state", version = "0.1.4", features = ["sync-rusqlite-fixtures"] }
 outbound-tls-peer-test-support.workspace = true

@@ -60,7 +60,7 @@ async fn caller_views_seek_past_other_callers_and_limit_answers() {
             .bind(size)
             .bind(other)
             .bind(id)
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         assert_eq!(seeded.rows_affected(), u64::try_from(size).unwrap());
@@ -72,30 +72,28 @@ async fn caller_views_seek_past_other_callers_and_limit_answers() {
                 "EXPLAIN QUERY PLAN {sql}"
             )))
             .bind(serde_json::to_string(&caller).unwrap())
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection_mut().await.unwrap())
             .await
             .unwrap();
             eprintln!("{index} {plan:?}");
             assert!(plan.iter().any(|r| r.3.contains(index)));
             assert!(!plan.iter().any(|r| r.3.contains("TEMP B-TREE")));
         }
-        let (pending, p) = count_sqlite_steps(
-            &mut store,
-            |s| &mut s.connection,
-            async |s| MacOutbox::new(s).pending_for(&caller).await,
-        )
-        .await
-        .unwrap();
+        let (pending, p) =
+            count_sqlite_steps(&mut store, MachineLocalStore::connection_mut, async |s| {
+                MacOutbox::new(s).pending_for(&caller).await
+            })
+            .await
+            .unwrap();
         let pending = pending.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].request_id, write.request);
-        let (outgoing, o) = count_sqlite_steps(
-            &mut store,
-            |s| &mut s.connection,
-            async |s| MacOutbox::new(s).outgoing_for(&caller, 1).await,
-        )
-        .await
-        .unwrap();
+        let (outgoing, o) =
+            count_sqlite_steps(&mut store, MachineLocalStore::connection_mut, async |s| {
+                MacOutbox::new(s).outgoing_for(&caller, 1).await
+            })
+            .await
+            .unwrap();
         let outgoing = outgoing.unwrap();
         assert_eq!(outgoing.len(), 1);
         assert_eq!(outgoing[0].request_id, write.request);

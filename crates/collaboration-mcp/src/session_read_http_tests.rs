@@ -419,7 +419,7 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
     let directory = tempfile::Builder::new()
         .prefix("d")
         .rand_bytes(5)
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let path = directory.path().join("mcp.sock");
     let unix = tokio::net::UnixListener::bind(&path).unwrap();

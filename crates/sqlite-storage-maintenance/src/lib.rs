@@ -2,6 +2,10 @@
 
 mod calendar_retention;
 pub use calendar_retention::{first_deletable_at, months_before};
+mod connection_recovery;
+pub use connection_recovery::{
+    is_connection_stuck_in_transaction, is_pool_connection_healthy_after_release,
+};
 mod commit_signal;
 mod failed_pass_backoff;
 #[cfg(feature = "test-support")]
@@ -421,3 +425,6 @@ fn database_directory(database_path: &Path) -> &Path {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "test-support")]
+pub mod full_disk_fixture;

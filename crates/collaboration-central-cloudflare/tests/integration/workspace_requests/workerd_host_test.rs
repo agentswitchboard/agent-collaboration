@@ -170,3 +170,41 @@ async fn control_http_connection_reopens_after_real_upstream_idle_close() {
         );
     }
 }
+
+#[tokio::test]
+async fn log_wait_observes_a_later_line() {
+    let logs = Mutex::new(Vec::new());
+    let (writer, reader) = tokio::sync::watch::channel(0);
+    let mut waiting = std::pin::pin!(wait_for_logs(&logs, reader, |lines| lines
+        .iter()
+        .any(|line| line == "ready")));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    logs.lock().unwrap().push("ready".into());
+    writer.send(1).unwrap();
+    drop(writer);
+    waiting.await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "worker log stream ended before event")]
+async fn log_wait_detects_eof() {
+    let (writer, reader) = tokio::sync::watch::channel(0);
+    drop(writer);
+    wait_for_logs(&Mutex::new(Vec::new()), reader, |_| false).await;
+}
+
+#[tokio::test]
+async fn log_wait_reads_the_last_line_before_observing_eof() {
+    let logs = Mutex::new(vec!["old".to_owned()]);
+    let (sender, receiver) = tokio::sync::watch::channel(1);
+    logs.lock().unwrap().push("ready".into());
+    sender.send(2).unwrap();
+    drop(sender);
+    wait_for_logs(&logs, receiver, |lines| {
+        lines.iter().skip(1).any(|line| line == "ready")
+    })
+    .await;
+}

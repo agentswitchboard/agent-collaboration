@@ -1,11 +1,9 @@
 use super::*;
 
-pub(super) fn proxy_test_database_path(name: &str) -> PathBuf {
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    env::temp_dir().join(format!(
-        "codex-router-proxy-{name}-{}-{counter}.sqlite",
-        std::process::id()
-    ))
+pub(super) fn proxy_test_database_path(_name: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    (directory, database)
 }
 
 pub(super) async fn wait_for_active_client_count(

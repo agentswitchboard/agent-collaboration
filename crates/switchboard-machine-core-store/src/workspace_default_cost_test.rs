@@ -9,7 +9,7 @@ async fn folder_inventory_reads_once_per_returned_default() {
             WorkspaceDefaultStore::open(&root.path().join(crate::MACHINE_LOCAL_DATABASE))
                 .await
                 .unwrap();
-        let db = &mut store.0.connection;
+        let db = store.0.connection_mut().await.unwrap();
         sqlx::query("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
             INSERT INTO workspace_defaults(default_id,folder_path,workspace_id,created_at,updated_at)
             SELECT printf('019abcde-f001-7a23-8b44-%012x',n),printf('/folder/%06d',n),'019abcde-f001-7a23-8b45-6789abcdef24',?2,?2 FROM ids")
@@ -31,7 +31,7 @@ async fn folder_inventory_reads_once_per_returned_default() {
         );
         let (result, work) = count_sqlite_steps(
             &mut store,
-            |s| &mut s.0.connection,
+            async |s| s.0.connection_mut().await,
             async |s| s.read().await,
         )
         .await

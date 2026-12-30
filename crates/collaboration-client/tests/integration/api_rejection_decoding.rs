@@ -13,7 +13,10 @@ async fn rpc_error_requires_matching_call_id_before_preserving_rejection() {
     // Exercise the real Unix HTTP decoder in both supported response carriers.
     for streaming in [false, true] {
         for response_id in [json!(1), json!(9), Value::Null] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::Builder::new()
+                .prefix("sock-")
+                .tempdir_in("/tmp")
+                .unwrap();
             let listener =
                 tokio::net::UnixListener::bind(directory.path().join("control.sock")).unwrap();
             std::fs::write(

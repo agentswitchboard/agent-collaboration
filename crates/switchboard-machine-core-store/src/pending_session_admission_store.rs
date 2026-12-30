@@ -147,7 +147,7 @@ impl PendingSessionAdmissionStore {
         &mut self,
     ) -> Result<Vec<PendingSessionAdmissionRow>, PendingSessionAdmissionError> {
         let rows = sqlx::query(LIST_ADMISSIONS)
-            .fetch_all(&mut self.0.connection)
+            .fetch_all(self.0.connection_mut().await?)
             .await?;
         Ok(read_pending_admissions(rows))
     }

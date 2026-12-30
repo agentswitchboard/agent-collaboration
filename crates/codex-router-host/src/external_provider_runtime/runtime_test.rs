@@ -78,7 +78,10 @@ fn steering_fixture(observed_prompt_socket: &std::path::Path) -> ExternalProvide
 #[cfg(unix)]
 #[tokio::test]
 async fn steering_injects_during_a_prompt_and_is_refused_when_idle() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let marker = root.path().join("prompt.sock");
     let listener = tokio::net::UnixListener::bind(&marker).expect("prompt event listener");
     let runtime = std::sync::Arc::new(

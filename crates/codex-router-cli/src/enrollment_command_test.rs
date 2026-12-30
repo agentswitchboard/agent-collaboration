@@ -145,11 +145,13 @@ fn enrollment_status_arguments_parse_optional_router_root() {
 async fn enrollment_commands_thread_explicit_router_root_through_cli_dispatch() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-    let temp = tempfile::tempdir().expect("temp root");
-    let custom_root = temp.path().join("custom-router");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&custom_root)
+    // Leave space for the operator socket under the per-process test directory.
+    let temp = tempfile::Builder::new()
+        .prefix("r")
+        .tempdir()
+        .expect("temp root");
+    let custom_root = temp.path().to_owned();
+    std::fs::set_permissions(&custom_root, std::fs::Permissions::from_mode(0o700))
         .expect("private custom root");
     let machine_id =
         switchboard_credentials_store::load_or_create_machine_id(&custom_root, 1_790_000_000_000)

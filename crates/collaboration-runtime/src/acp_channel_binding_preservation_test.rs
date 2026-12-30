@@ -184,7 +184,9 @@ struct ListenerFixture {
 impl ListenerFixture {
     fn start(probe: &Arc<PreservationProbe>) -> Result<(Self, UnixListener), FixtureError> {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
         let backend_socket = root.path().join("native.sock");
         let backend = UnixListener::bind(&backend_socket)?;

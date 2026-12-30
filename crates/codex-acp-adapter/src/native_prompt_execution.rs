@@ -130,9 +130,13 @@ impl PendingAcpPrompt {
             .map_err(|_| PromptExecutionError::InvalidPrompt)?;
         // Without a requested effort the turn inherits the thread's own.
         let mut turn = json!({"threadId":pending.session.session_id,"input":translated.input()});
-        if let (Some(fields), Some(effort)) =
-            (turn.as_object_mut(), pending.requested_effort.as_ref())
-        {
+        let fields = turn
+            .as_object_mut()
+            .ok_or(PromptExecutionError::InvalidPrompt)?;
+        if pending.session.created_profile.is_some() {
+            codex_native_integration::set_router_approvals_reviewer(fields);
+        }
+        if let Some(effort) = pending.requested_effort.as_ref() {
             fields.insert("effort".into(), json!(effort));
         }
         let result = pending

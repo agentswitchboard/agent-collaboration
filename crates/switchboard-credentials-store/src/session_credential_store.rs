@@ -385,7 +385,7 @@ impl CredentialsStore {
         &mut self,
         central_session_id: &CentralSessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
-        read_credential_by_central_id(&mut self.connection, central_session_id).await
+        read_credential_by_central_id(self.connection_mut().await?, central_session_id).await
     }
 
     pub async fn lookup_session_credential_by_agent_session_id(
@@ -393,7 +393,7 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
-        read_credential(&mut self.connection, BY_AGENT, agent_id).await
+        read_credential(self.connection_mut().await?, BY_AGENT, agent_id).await
     }
 
     /// Resolves an uncertain commit through a fresh read-only SQLite connection.
@@ -465,7 +465,7 @@ impl CredentialsStore {
         &mut self,
     ) -> Result<Vec<SqliteRow>, SessionCredentialStoreError> {
         Ok(sqlx::query(LIST_CREDENTIALS)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?)
     }
 

@@ -40,17 +40,17 @@ pub(crate) fn run_stored_model_terminal_fixture() -> io::Result<()> {
 }
 
 struct SealedPickerCatalog {
+    _directory: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl SealedPickerCatalog {
     fn create() -> io::Result<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "agent-sessions-terminal-catalog-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root)?;
-        let catalog = Self { root };
+        let directory = tempfile::tempdir()?;
+        let catalog = Self {
+            root: directory.path().to_owned(),
+            _directory: directory,
+        };
         let home = catalog.root.join(".codex");
         std::fs::create_dir(&home)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -83,12 +83,6 @@ impl SealedPickerCatalog {
             result.map(|_| ())
         })?;
         Ok(catalog)
-    }
-}
-
-impl Drop for SealedPickerCatalog {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

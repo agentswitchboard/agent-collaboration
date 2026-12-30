@@ -88,7 +88,10 @@ async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
             r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":null,"arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":0,"forHours":2}}}}}"#,
         ),
     ] {
-        let temp = tempfile::tempdir().expect("temp dir");
+        let temp = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
         fs::write(temp.path().join("settings.jsonc"), settings_jsonc).expect("write settings");
         let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
         assert!(
@@ -101,7 +104,10 @@ async fn doctor_reports_invalid_ports_and_provider_settings_as_invalid() {
 
 #[tokio::test]
 async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let absent_root = temp.path().join("absent-router-root");
     let bin_dir = temp.path().join("bin");
     fs::create_dir(&bin_dir).expect("create bin dir");
@@ -209,7 +215,10 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
 
 #[tokio::test]
 async fn doctor_tells_for_each_program_how_its_skill_stands() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let home = temp.path().join("home");
     fs::create_dir_all(home.join(".codex")).expect("a program was used");
     let context = CliContext::new(vec![("HOME".to_owned(), home.display().to_string())]);
@@ -271,7 +280,10 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         ("0.117.0", "qualified", false),
         ("0.118.0", "unqualified_newer", true),
     ] {
-        let temp = tempfile::tempdir().expect("temp dir");
+        let temp = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
         let bin = install_fake_claude_acp_package(temp.path(), version);
         let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
         let absent_root = temp.path().join("absent-router-root");
@@ -348,7 +360,10 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
 
 #[tokio::test]
 async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_package() {
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).expect("create bin dir");
     create_fake_executable(&bin.join("claude-agent-acp"));
@@ -419,7 +434,10 @@ async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
         ("", None, ProviderVersionStatus::Unknown),
     ] {
         // Arrange
-        let temp = tempfile::tempdir().expect("temp dir");
+        let temp = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
         let bin = install_local_pnpm_claude_acp(temp.path(), "0.118.0", target);
         let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
 
@@ -469,7 +487,10 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     const SIGN_IN: &str = "https://signin.example/";
     const NOW_MS: i64 = 1_790_000_000_000;
 
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temp dir");
     let router_root = temp.path().join("doctor-router");
     fs::DirBuilder::new()
         .mode(0o700)

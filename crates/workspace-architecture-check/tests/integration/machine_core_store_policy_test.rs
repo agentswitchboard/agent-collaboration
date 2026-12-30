@@ -129,23 +129,23 @@ fn approved_names_require_the_repo_source_and_the_correct_kind() {
 
 #[test]
 fn declared_features_reject_runtime_test_support_and_non_sqlite_sqlx() {
-    let approved_clock = metadata(
-        workspace_edge("router-clock", Some("dev"), &["test-support"]),
-        true,
-        None,
-    );
-    assert!(check_declared(&approved_clock).is_ok());
-    let production_clock = metadata(
-        workspace_edge("router-clock", None, &["test-support"]),
-        true,
-        None,
-    );
-    assert!(
-        check_declared(&production_clock)
-            .unwrap_err()
-            .to_string()
-            .contains("declared Normal features")
-    );
+    for name in ["router-clock", "sqlite-storage-maintenance"] {
+        let approved = metadata(
+            workspace_edge(name, Some("dev"), &["test-support"]),
+            true,
+            Some(Some("dev")),
+        );
+        check_declared(&approved).unwrap();
+        check_resolved(&approved).unwrap();
+        for (kind, feature, reason) in [
+            (None, "test-support", "declared Normal features"),
+            (Some("dev"), "unexpected", "declared Dev features"),
+        ] {
+            let invalid = metadata(workspace_edge(name, kind, &[feature]), true, None);
+            let error = check_declared(&invalid).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
     let ids = metadata(
         workspace_edge("workspace-ids", None, &["wire-export"]),
         true,
@@ -242,16 +242,18 @@ fn isolated_trees_reject_transitively_enabled_features_by_build_view() {
     assert!(check_tree(&store_test_feature, BuildView::AllStoreFeatures).is_ok());
     assert!(check_tree(&store_test_feature, BuildView::Tests).is_ok());
 
-    let tree = format!("{CORE_STORE} v1\t\t\nrouter-clock v1\ttest-support\t (*)");
-    assert!(check_tree(&tree, BuildView::Tests).is_ok());
-    let error = check_tree(&tree, BuildView::Production)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("router-clock/test-support"), "{error}");
+    for (name, suffix) in [("router-clock", " (*)"), ("sqlite-storage-maintenance", "")] {
+        let tree = format!("{CORE_STORE} v1\t\t\n{name} v1\ttest-support\t{suffix}");
+        check_tree(&tree, BuildView::Tests).unwrap();
+        for view in [BuildView::Production, BuildView::AllStoreFeatures] {
+            let error = check_tree(&tree, view).unwrap_err().to_string();
+            assert!(error.contains(&format!("{name}/test-support")), "{error}");
+        }
+    }
     for (package, feature) in [
         (CORE_STORE, "unexpected"),
         ("workspace-ids", "wire-export"),
-        ("sqlite-storage-maintenance", "test-support"),
+        ("sqlite-storage-maintenance", "unexpected"),
         ("sqlx", "postgres"),
     ] {
         let tree = format!("{CORE_STORE} v1\t\t\n{package} v1\t{feature}\t");

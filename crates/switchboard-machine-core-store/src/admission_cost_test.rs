@@ -10,7 +10,7 @@ async fn expiry_seeks_only_candidates_and_inventory_tracks_returned_rows() {
             PendingSessionAdmissionStore::open(&root.path().join(crate::MACHINE_LOCAL_DATABASE))
                 .await
                 .unwrap();
-        let db = &mut store.0.connection;
+        let db = store.0.connection_mut().await.unwrap();
         let stamp = "2030-01-01T00:00:00.000000000Z";
         let seeded = sqlx::query("WITH RECURSIVE ids(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM ids WHERE n<?)
             INSERT INTO pending_session_admissions(pending_admission_id,approval_id,agent_session_id,endpoint_service_id,endpoint_id,harness,workspace_id,machine_id,enrollment_id,organization_id,expires_at,created_at,updated_at)
@@ -49,7 +49,7 @@ async fn expiry_seeks_only_candidates_and_inventory_tracks_returned_rows() {
         }
         let (listed, list) = count_sqlite_steps(
             &mut store,
-            |s| &mut s.0.connection,
+            async |s| s.0.connection_mut().await,
             async |s| s.list().await,
         )
         .await
@@ -58,7 +58,7 @@ async fn expiry_seeks_only_candidates_and_inventory_tracks_returned_rows() {
         let now = stamp.parse().unwrap();
         let (removed, prune) = count_sqlite_steps(
             &mut store,
-            |s| &mut s.0.connection,
+            async |s| s.0.connection_mut().await,
             async |s| s.prune_expired(now).await,
         )
         .await

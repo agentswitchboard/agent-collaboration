@@ -518,7 +518,7 @@ async fn a_corrupt_attempt_does_not_hide_another_valid_direct_row() {
     )
     .bind(update.to_string())
     .bind(corrupt.message_id.as_str())
-    .execute(&mut store.store.connection)
+    .execute(store.store.connection_mut().await.unwrap())
     .await
     .unwrap();
 
@@ -580,11 +580,14 @@ async fn owed_seen_is_independent_of_delivery_confirmation_and_sixty_day_retenti
             .is_empty()
     );
     assert_eq!(
-        read_delivery(&mut store.store.connection, &notice.message_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .direct_handoff(),
+        read_delivery(
+            store.store.connection_mut().await.unwrap(),
+            &notice.message_id
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .direct_handoff(),
         Some(seen)
     );
 
@@ -640,7 +643,7 @@ async fn direct_handoffs_among_returns_each_direct_row_of_the_session_once() {
         .unwrap();
     sqlx::query("UPDATE inbox_messages SET delivery_state_json = '{' WHERE message_id = ?")
         .bind(damaged.message_id.as_str())
-        .execute(&mut store.store.connection)
+        .execute(store.store.connection_mut().await.unwrap())
         .await
         .unwrap();
 

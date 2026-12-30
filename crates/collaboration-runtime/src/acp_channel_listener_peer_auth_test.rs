@@ -53,7 +53,10 @@ const ACP_INITIALIZE_LINE: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"in
 
 #[tokio::test]
 async fn acp_listener_admits_pinned_signed_peer_on_first_request() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_acp_listener(
@@ -89,7 +92,10 @@ async fn acp_listener_admits_pinned_signed_peer_on_first_request() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn acp_listener_refuses_unapproved_signed_identifier_on_first_request() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     // Release policy accepts only the five fixed Switchboard identifiers, never
@@ -126,7 +132,10 @@ async fn acp_listener_refuses_unapproved_signed_identifier_on_first_request() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn acp_listener_refuses_system_binary_peer_on_first_request() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_acp_listener(
@@ -174,7 +183,10 @@ async fn acp_listener_admits_signed_peer_whose_file_was_removed_after_start() {
     else {
         return;
     };
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let helper_c = root.path().join("unlinked_acp_peer.c");
@@ -285,7 +297,10 @@ int main(int argc, char **argv) {
 async fn acp_listener_closes_silent_unapproved_peer_immediately() {
     use tokio::io::AsyncReadExt as _;
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_acp_listener(
@@ -317,7 +332,10 @@ async fn acp_listener_closes_silent_unapproved_peer_immediately() {
 async fn acp_listener_closes_partial_line_unapproved_peer_immediately() {
     use tokio::io::AsyncReadExt as _;
 
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let (socket_path, listener) = bind_test_acp_listener(
@@ -354,7 +372,10 @@ async fn acp_listener_refuses_handed_on_connection_at_first_request() {
     else {
         return;
     };
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("tempdir");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private dir");
     let helper_c = root.path().join("handoff_acp_peer.c");

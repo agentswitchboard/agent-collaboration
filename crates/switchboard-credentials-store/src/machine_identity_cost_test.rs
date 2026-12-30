@@ -18,14 +18,14 @@ async fn singleton_identity_ignores_credential_history() {
  '019abcde-f001-7a23-8b45-6789abcdef24','claude','service','claude-local','chat-'||n,x'01',1,2 FROM ids")
             .bind(size)
             .bind(expected.as_str())
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         assert_eq!(seeded.rows_affected(), u64::try_from(size).unwrap());
         let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN {READ_IDENTITY}"
         )))
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .unwrap();
         eprintln!("identity {plan:?}");
@@ -33,7 +33,9 @@ async fn singleton_identity_ignores_credential_history() {
         let steps = Arc::new(AtomicUsize::new(0));
         let counter = steps.clone();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -43,7 +45,9 @@ async fn singleton_identity_ignores_credential_history() {
             });
         let read = store.load_or_create_machine_id(2).await.unwrap();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()

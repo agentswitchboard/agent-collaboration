@@ -128,3 +128,166 @@ async fn assert_uncertainty_admission(targetless: bool, previous_generation: boo
         "earlier generations must not block; current generation must block"
     );
 }
+
+#[tokio::test]
+async fn unreadable_unknown_blocks_only_its_own_session() {
+    use sqlx::Connection as _;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    let runtime = ExternalProviderRuntime::initialize(
+        create_fixture(),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+    )
+    .await
+    .unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let target = SessionRef {
+        endpoint: endpoint(),
+        session_id: SessionId::try_from("blocked".to_owned()).unwrap(),
+    };
+    let id = OperationId::generate();
+    store
+        .admit_with_target(
+            ProviderOperationAdmission {
+                operation_id: id.clone(),
+                operation_kind: ProviderOperationKind::ConversationPrompt,
+                binding: ConversationBindingIdentity::ExternalProvider { binding: binding() },
+                admitted_at_ms: 1,
+            },
+            Some(&target),
+            Some(2),
+            None,
+            || true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let healthy = OperationId::generate();
+    store
+        .admit(ProviderOperationAdmission {
+            operation_id: healthy.clone(),
+            operation_kind: ProviderOperationKind::ConversationPrompt,
+            binding: ConversationBindingIdentity::ExternalProvider { binding: binding() },
+            admitted_at_ms: 3,
+        })
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut damage = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE provider_operations SET stage='broken' WHERE operation_id=?")
+        .bind(id.as_str())
+        .execute(&mut damage)
+        .await
+        .unwrap();
+    damage.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.inspect(&healthy).await.unwrap().unwrap().operation_id,
+        healthy
+    );
+    let backend = ExternalProviderSupervisor::new(
+        vec![runtime.into_binding(binding())],
+        Arc::new(Mutex::new(store)),
+        crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+    )
+    .unwrap();
+    let other = SessionRef {
+        endpoint: endpoint(),
+        session_id: SessionId::try_from("unrelated".to_owned()).unwrap(),
+    };
+    for session in [&target, &other] {
+        let requested = OperationId::generate();
+        let admission = backend
+            .prepare_operation_for_test(
+                backend.admission_deadline_for_test(),
+                requested.clone(),
+                ProviderOperationKind::ConversationPrompt,
+                binding(),
+                Some(session),
+            )
+            .await;
+        match admission {
+            Err(failure) if session == &target => {
+                assert_eq!(failure.kind, ConversationOperationFailureKind::Busy);
+                assert!(String::from(failure.message).contains(id.as_str()));
+            }
+            Ok(PreparedOperation::Admitted { live, .. }) if session == &other => {
+                live.finish_write(CustodyEnd::NoWrite);
+                *live.result.lock().await = Some(Err(unavailable_failure(requested, None)));
+            }
+            _ => panic!("admission escaped the damaged session boundary"),
+        }
+    }
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn damaged_unknown_creates_do_not_prevent_healthy_prompt_admission_after_restart() {
+    for (broken_binding, target_endpoint, target_session) in [
+        (true, None, None),
+        (true, Some("cursor-local"), Some("healthy")),
+        (false, None, Some("partial")),
+        (false, Some("claude-local"), Some("healthy")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("operations.sqlite");
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        let record = switchboard_session_store::write_fixture::seed_damaged_create(
+            &mut store,
+            &binding(),
+            broken_binding,
+            target_endpoint,
+            target_session,
+        )
+        .await;
+        let target = record.target;
+        store.close().await.unwrap();
+
+        let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
+        assert_eq!(
+            reopened
+                .session_record(&target)
+                .await
+                .unwrap()
+                .unwrap()
+                .target,
+            target
+        );
+        let runtime = ExternalProviderRuntime::initialize(
+            create_fixture(),
+            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+            crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+        )
+        .await
+        .unwrap();
+        let backend = ExternalProviderSupervisor::new(
+            vec![runtime.into_binding(binding())],
+            Arc::new(Mutex::new(reopened)),
+            crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+        )
+        .unwrap();
+        let requested = OperationId::generate();
+        let admission = backend
+            .prepare_operation_for_test(
+                backend.admission_deadline_for_test(),
+                requested.clone(),
+                ProviderOperationKind::ConversationPrompt,
+                binding(),
+                Some(&target),
+            )
+            .await;
+        let Ok(PreparedOperation::Admitted { live, .. }) = admission else {
+            panic!(
+                "damaged create prevented admission: {broken_binding} {target_endpoint:?} {target_session:?}"
+            );
+        };
+        live.finish_write(CustodyEnd::NoWrite);
+        *live.result.lock().await = Some(Err(unavailable_failure(requested, None)));
+        backend.shutdown().await.unwrap();
+    }
+}

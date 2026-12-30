@@ -456,9 +456,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_result_maps_missing_replacement_endpoint_to_manual_recovery() {
-        let directory =
-            std::env::temp_dir().join(format!("codex-router-update-result-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("fixture directory must create");
+        let socket_root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("fixture directory must create");
+        let directory = socket_root.path();
         let paths = HostCoordinationPaths::new(
             directory.join("missing.sock"),
             directory.join("instance.lock"),
@@ -469,7 +471,6 @@ mod tests {
             Duration::from_millis(20),
         )
         .await;
-        let _cleanup_result = std::fs::remove_dir(&directory);
         assert!(matches!(
             result,
             UpdateResult::UpdatedButReplacementFailed { recovery_action, .. }
@@ -480,11 +481,10 @@ mod tests {
     #[tokio::test]
     async fn update_result_maps_ready_replacement_to_updated_and_restarted()
     -> Result<(), Box<dyn std::error::Error>> {
-        let directory = std::env::temp_dir().join(format!(
-            "codex-router-update-success-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&directory)?;
+        let socket_root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
+        let directory = socket_root.path();
         let paths = HostCoordinationPaths::new(
             directory.join("operator.sock"),
             directory.join("instance.lock"),
@@ -520,7 +520,6 @@ mod tests {
         .await;
         server.await??;
         let _socket_cleanup = std::fs::remove_file(paths.operator_socket());
-        let _directory_cleanup = std::fs::remove_dir(&directory);
         if !matches!(result, UpdateResult::UpdatedAndHostRestarted { .. }) {
             return Err("ready replacement did not produce updated-and-restarted".into());
         }

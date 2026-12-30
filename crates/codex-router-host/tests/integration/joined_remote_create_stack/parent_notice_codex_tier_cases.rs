@@ -56,7 +56,10 @@ struct ScriptedCodexAppServer {
 
 impl ScriptedCodexAppServer {
     fn start(live_thread_id: Option<&'static str>) -> Result<Self, String> {
-        let root = tempfile::tempdir().map_err(|err| format!("{err:?}"))?;
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .map_err(|err| format!("{err:?}"))?;
         let socket_path = root.path().join("native.sock");
         let listener =
             tokio::net::UnixListener::bind(&socket_path).map_err(|err| format!("{err:?}"))?;

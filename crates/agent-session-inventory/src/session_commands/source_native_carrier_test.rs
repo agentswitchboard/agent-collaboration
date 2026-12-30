@@ -150,7 +150,10 @@ fn source_carrier_arguments_keep_source_target_profile_cwd_and_explicit_model_pr
 
 #[tokio::test]
 async fn source_carrier_child_exit_before_connect_reaps_process_and_removes_private_socket() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prepared = prepared_launch(root.path(), "new");
     let record = root.path().join("child.json");
     let (connection, mut backend) = native_connection_pair(prepared.endpoint.clone()).await;
@@ -178,7 +181,10 @@ async fn source_carrier_child_exit_before_connect_reaps_process_and_removes_priv
 
 #[tokio::test]
 async fn source_carrier_forwards_native_child_messages_once_and_cleans_up_after_child_exit() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prepared = prepared_launch(root.path(), "resume");
     let record = root.path().join("child.json");
     let (connection, mut backend) = native_connection_pair(prepared.endpoint.clone()).await;
@@ -212,7 +218,10 @@ async fn source_carrier_forwards_native_child_messages_once_and_cleans_up_after_
 
 #[tokio::test]
 async fn source_carrier_forwards_flushed_frames_when_child_exits_before_forwarding_resumes() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prepared = prepared_launch(root.path(), "resume");
     let record = root.path().join("child.json");
     let witness_path = root.path().join("exit-witness.sock");
@@ -273,7 +282,10 @@ async fn source_carrier_forwards_flushed_frames_when_child_exits_before_forwardi
 
 #[tokio::test]
 async fn source_carrier_backend_loss_settles_its_child_and_never_reconnects() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prepared = prepared_launch(root.path(), "new");
     let record = root.path().join("child.json");
     let (connection, mut backend) = native_connection_pair(prepared.endpoint.clone()).await;

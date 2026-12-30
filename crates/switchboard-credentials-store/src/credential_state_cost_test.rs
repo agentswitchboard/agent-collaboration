@@ -23,7 +23,7 @@ async fn measure_credential_work(history: i64) -> [usize; 10] {
            '019abcde-f001-7a23-8b45-6789abcdef99', workspace_id,agent_program,endpoint_service_id,endpoint_id,
            'before-'||i,secret_sealed,1,2,'closed',2
        FROM ids CROSS JOIN session_credentials WHERE central_session_id=?")
-       .bind(history).bind(write.central_session_id().as_str()).execute(&mut store.connection).await.unwrap();
+       .bind(history).bind(write.central_session_id().as_str()).execute(store.connection_mut().await.unwrap()).await.unwrap();
     assert_eq!(seeded.rows_affected(), u64::try_from(history).unwrap());
     for (query, index) in [
         (
@@ -45,7 +45,7 @@ async fn measure_credential_work(history: i64) -> [usize; 10] {
     ] {
         let explanation = format!("EXPLAIN QUERY PLAN {query}");
         let rows = sqlx::query(sqlx::AssertSqlSafe(explanation))
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection_mut().await.unwrap())
             .await
             .unwrap();
         let details = rows
@@ -85,7 +85,10 @@ async fn measure_credential_work(history: i64) -> [usize; 10] {
         if let Some(id) = id {
             query = query.bind(id);
         }
-        let plan = query.fetch_all(&mut store.connection).await.unwrap();
+        let plan = query
+            .fetch_all(store.connection_mut().await.unwrap())
+            .await
+            .unwrap();
         eprintln!("{idx} {plan:?}");
         assert!(plan.iter().any(|row| row.3.contains(idx)));
         assert!(!plan.iter().any(|row| row.3.contains("TEMP B-TREE")));
@@ -93,7 +96,9 @@ async fn measure_credential_work(history: i64) -> [usize; 10] {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
@@ -187,7 +192,9 @@ async fn measure_credential_work(history: i64) -> [usize; 10] {
     );
     let reopen = measured();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
