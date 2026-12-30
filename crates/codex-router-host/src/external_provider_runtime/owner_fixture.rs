@@ -435,7 +435,7 @@ impl ExternalProviderRuntime {
         let value = SettingValueId(request.value.clone());
         let command = match request.intent {
             session_event_model::SettingApplicationIntent::ExplicitChange => {
-                owner.expect_confirmed_mode(setting, request.value.clone());
+                owner.expect_confirmed_setting(setting, request.value.clone());
                 SessionOwnerCommand::Set {
                     input,
                     setting,

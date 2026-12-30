@@ -5,8 +5,7 @@ use super::*;
 use codex_router_host::MessageUnitExhaustionDelivery;
 use delivery::{Observations, Routes};
 
-/// What the Claude ACP adapter forwards on a `usage_update` when a turn hits a
-/// rejected five-hour window that resets at 201 s.
+/// Usage metadata for a rejected five-hour window that resets at 201 s.
 const REJECTED_USAGE: &str = r#"{"used":1,"size":200000,"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour","resetsAt":201}}}"#;
 
 #[tokio::test]

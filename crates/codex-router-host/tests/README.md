@@ -290,7 +290,7 @@ checks each kind of chain with such links instead of the installed programs.
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
 `V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),
 `V10_LIVE_CLAUDE_PROXY_PORT`
-(free loopback port), `V10_LIVE_CLAUDE_ACP_ADAPTER` (JavaScript entry point)
+(free loopback port), `V10_LIVE_CLAUDE_SDK_PATH` (Claude Agent SDK sdk.mjs entry point)
 and `V10_LIVE_CLAUDE_EXECUTABLE` (Claude CLI). Paths must be absolute.
 `V10_LIVE_CLAUDE_MODEL` defaults to `haiku` and `V10_LIVE_CLAUDE_DEBUG_ROOT`
 defaults to the existing debug root. With that root locked, the test sends

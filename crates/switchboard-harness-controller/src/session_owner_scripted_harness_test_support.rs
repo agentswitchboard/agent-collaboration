@@ -126,6 +126,7 @@ pub enum ScriptedSetting {
     #[default]
     Unavailable,
     UnknownReply,
+    ConfirmedReply(&'static str),
 }
 
 #[derive(Clone, Default)]

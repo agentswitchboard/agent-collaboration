@@ -99,7 +99,7 @@ export function adaptRuntimeLaunch(props: {
   readonly input: RuntimeLaunch;
   readonly plan: Pick<
     import("../../runtime/runtime-plan.ts").RuntimePlan,
-    "router_root" | "claude_adapter"
+    "router_root" | "claude_adapter" | "claude_sdk_path"
   >;
   readonly socketDirectory: string;
 }): RuntimeLaunch {
@@ -114,12 +114,21 @@ export function adaptRuntimeLaunch(props: {
       throw new Error("canonical runtime proxy command changed");
   }
   if (command[1] === "host") {
+    const sdkIndex = command.indexOf("--claude-sdk-path");
     const executableIndex = command.indexOf("--claude-acp-executable");
-    if (
-      executableIndex < 0 ||
-      command[executableIndex + 1] !== plan.claude_adapter ||
-      command.includes("--claude-acp-arguments")
-    )
+    const matchesSdk =
+      plan.claude_sdk_path !== undefined &&
+      sdkIndex >= 0 &&
+      command[sdkIndex + 1] === plan.claude_sdk_path &&
+      executableIndex < 0 &&
+      !command.includes("--claude-acp-arguments");
+    const matchesLegacyAcp =
+      plan.claude_sdk_path === undefined &&
+      plan.claude_adapter !== undefined &&
+      executableIndex >= 0 &&
+      command[executableIndex + 1] === plan.claude_adapter &&
+      !command.includes("--claude-acp-arguments");
+    if (!matchesSdk && !matchesLegacyAcp)
       throw new Error("canonical runtime Claude launch changed");
   }
   const environment =

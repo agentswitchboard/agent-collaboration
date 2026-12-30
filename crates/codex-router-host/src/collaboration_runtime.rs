@@ -61,8 +61,31 @@ fn names_launch_flag(argument: &str, flag: &str) -> bool {
 /// Why a launch that switches every permission check off is refused (D1 R19).
 pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every permission check off; full access is refused until the Router can prove the request comes from you (session authentication, D1 R19): remove that argument";
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub(crate) struct FixtureBehavior(pub std::sync::Arc<dyn acp_client_runtime::ProviderBehavior>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq for FixtureBehavior {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Eq for FixtureBehavior {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Debug for FixtureBehavior {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FixtureBehavior")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunchBinding {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fixture_behavior: Option<FixtureBehavior>,
     #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pub fixture_principal: Option<String>,
     pub antigravity_root: Option<PathBuf>,
@@ -84,6 +107,17 @@ pub struct ExternalProviderLaunchBinding {
     pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
+    /// Give a scripted ACP peer its own protocol behavior in Host tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_fixture_behavior(
+        mut self,
+        behavior: std::sync::Arc<dyn acp_client_runtime::ProviderBehavior>,
+    ) -> Self {
+        self.fixture_behavior = Some(FixtureBehavior(behavior));
+        self
+    }
+
     /// Sessions of an agent without HTTP MCP reach the Router's MCP
     /// endpoints through `bridge`.
     #[must_use]
@@ -132,6 +166,8 @@ impl ExternalProviderLaunchBinding {
             return Err(FULL_ACCESS_LAUNCH_REFUSAL);
         }
         Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
+            fixture_behavior: None,
             #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
             fixture_principal: None,
             antigravity_root: None,
@@ -165,7 +201,7 @@ impl ExternalProviderLaunchBinding {
     }
 
     #[must_use]
-    pub const fn command_flags(&self) -> (&'static str, &'static str) {
+    pub const fn command_flags(&self) -> (&'static str, Option<&'static str>) {
         crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
     }
 }

@@ -123,7 +123,7 @@ interface ProviderSettings {
 export function routerSettings(
   enabled: boolean,
   folder?: string,
-  adapter?: string,
+  proxyNode?: string,
   antigravity = false,
 ): string {
   const program = (args: readonly string[]): ProviderSettings => ({
@@ -135,7 +135,14 @@ export function routerSettings(
   const providers = {
     version: 1,
     providers: {
-      claude: { ...program([]), enabled: enabled || !!adapter, executable: adapter ?? null },
+      claude: {
+        ...program([]),
+        enabled: enabled || !!proxyNode,
+        executable: proxyNode ?? null,
+        sdkPath: proxyNode
+          ? fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"))
+          : undefined,
+      },
       cursor: program(["acp", "--model", "grok-4.7-low"]),
       antigravity: { ...program(["acp"]), enabled: enabled || antigravity },
     },

@@ -15,17 +15,28 @@ const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
 async fn assert_plans(store: &mut ProviderOperationStore) {
     use sqlx::Row;
     for (statement, index) in [
- ("UPDATE provider_session_records
+        (
+            "UPDATE provider_session_records
              SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
-               AND (registration_phase IS NULL OR registration_phase='registered')","sqlite_autoindex_provider_session_records_1"),
-        (
-            "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    desired_state,closed_at_ms,requested_mode,work_roots_json,scratch_folder,provider_resume_session_id,antigravity_account_id,
-                    registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_settlement_json FROM provider_session_records
-             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+               AND (registration_phase IS NULL OR registration_phase='registered')",
             "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/record_session_selection.sql"),
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/record_provider_session.sql"),
+            "provider_session_managed_agent_id",
+        ),
+        (
+            include_str!("queries/settle_provider_session.sql"),
+            "provider_session_managed_agent_id",
+        ),
+        (
+            include_str!("queries/record_provider_launch.sql"),
+            "provider_session_target_id",
         ),
         (
             include_str!("queries/session_desired_state_by_id.sql"),
@@ -65,19 +76,20 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
             .iter()
             .map(|row| row.get::<String, _>("detail"))
             .collect::<Vec<_>>();
-        eprintln!("{index} {plan:?}");
+        eprintln!("{index} {statement} => {plan:?}");
         assert!(plan.iter().any(|detail| detail.contains(index)), "{plan:?}");
-        // Unsettled enumerates its open-set index, not the table.
+        // INSERT ... SELECT visits a single constant row. Unsettled enumerates its open-set index.
         assert!(
             plan.iter().all(|detail| !detail.contains("TEMP B-TREE")
                 && (!detail.starts_with("SCAN ")
+                    || (statement.starts_with("INSERT ") && detail == "SCAN CONSTANT ROW")
                     || detail.contains("provider_session_records_unsettled"))),
             "{plan:?}"
         );
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 13] {
+async fn measure_provider_work(count: i64) -> [usize; 19] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -167,7 +179,7 @@ async fn measure_provider_work(count: i64) -> [usize; 13] {
     let unsettled = measured();
     assert_eq!(
         store.list_sessions(&target.endpoint).await.unwrap(),
-        [record]
+        std::slice::from_ref(&record)
     );
     let list = measured();
     // Put the unrelated rows in the closed index under another enrollment.
@@ -239,6 +251,76 @@ async fn measure_provider_work(count: i64) -> [usize; 13] {
             .unwrap()
     );
     let reopen = measured();
+    let mut new_session = record;
+    new_session.target.session_id = "new-session".to_owned().try_into().unwrap();
+    let inner = collaboration_protocol::SessionId::try_from("new-transcript".to_owned()).unwrap();
+    new_session.resume.provider_resume_session_id = Some(inner.clone());
+    new_session.resume.requested_model = Some("sonnet".into());
+    new_session.resume.requested_effort = Some("high".into());
+    store.record_session(&new_session).await.unwrap();
+    let create = measured();
+    store
+        .record_session_selection(&new_session.target, Some("haiku"), None, 14)
+        .await
+        .unwrap();
+    let model = measured();
+    let changed_model = store
+        .session_record(&new_session.target)
+        .await
+        .unwrap()
+        .unwrap();
+    let read_selection = measured();
+    assert_eq!(
+        changed_model.resume.requested_model.as_deref(),
+        Some("haiku")
+    );
+    assert_eq!(changed_model.resume.requested_effort, None);
+    assert_eq!(
+        changed_model.resume.provider_resume_session_id.as_ref(),
+        Some(&inner)
+    );
+    store
+        .record_session_selection(&new_session.target, None, Some("low"), 15)
+        .await
+        .unwrap();
+    let effort = measured();
+
+    let mut admission = crate::write_fixture::prompt_admission(&new_session.target, 1);
+    admission.operation_kind = collaboration_protocol::ProviderOperationKind::ConversationLoad;
+    let operation = admission.operation_id.clone();
+    store
+        .admit_with_target(admission, Some(&new_session.target), Some(2), None, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    new_session.resume.requested_model = None;
+    new_session.resume.requested_effort = None;
+    new_session.resume.provider_resume_session_id = None;
+    new_session.updated_at_ms = 16;
+    measured();
+    store
+        .settle_session_operation(&operation, &new_session)
+        .await
+        .unwrap();
+    let settle = measured();
+    let resumed = store
+        .session_record(&new_session.target)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.resume.requested_model.as_deref(), Some("haiku"));
+    assert_eq!(resumed.resume.requested_effort.as_deref(), Some("low"));
+    assert_eq!(resumed.resume.provider_resume_session_id, Some(inner));
+
+    new_session.target.session_id = "managed-launch".to_owned().try_into().unwrap();
+    new_session.resume.requested_model = Some("sonnet".into());
+    new_session.resume.requested_effort = Some("medium".into());
+    measured();
+    store
+        .record_provider_launch(&new_session, &attachment, &launch)
+        .await
+        .unwrap();
+    let managed_launch = measured();
     store
         .record_provider_resume_session_id(
             &target,
@@ -256,6 +338,16 @@ async fn measure_provider_work(count: i64) -> [usize; 13] {
         .await
         .unwrap()
         .remove_progress_handler();
+    let managed_binding =
+        ProviderSessionBinding::new("019abcde-f001-7a23-8b45-6789abcdef26".parse().unwrap());
+    store
+        .save_provider_registration(&new_session.target, &attachment, &managed_binding, 16)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session_record(&new_session.target).await.unwrap(),
+        Some(new_session)
+    );
     let results = [
         unsettled,
         list,
@@ -269,10 +361,16 @@ async fn measure_provider_work(count: i64) -> [usize; 13] {
         reopen,
         folder_miss,
         folder_page,
+        create,
+        model,
+        read_selection,
+        effort,
+        settle,
+        managed_launch,
         save_resume,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,save_resume] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,create,model,read_selection,effort,settle,managed_launch,save_resume] = {results:?}"
     );
     results
 }

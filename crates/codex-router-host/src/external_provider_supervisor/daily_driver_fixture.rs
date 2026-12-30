@@ -6,6 +6,58 @@ use central_storage::{
 use serde_json::json;
 use switchboard_credentials_store::{CredentialsStore, SessionCredentialWrite};
 
+use acp_client_runtime::{
+    AutoPermissionMode, ModelMetadataSource, PreparedCompact, ProviderBehavior, ProviderError,
+    ProviderFacts, ProviderInitializationAuthentication, ProviderUpdate, SessionWorkRoots,
+    test_behavior::ClaudeLikeAutoBehavior,
+};
+use acp_provider_adapters::{AntigravityAcpBehavior, StandardAcpBehavior};
+use session_event_model::{PromptContent, ProviderSubmission};
+
+/// The scripted ACP peer supports a mode hint at fork/load time, a fallback
+/// for bounded forks, and the same compact prompt as Antigravity.
+pub(super) struct CommandPeer;
+impl ProviderBehavior for CommandPeer {
+    fn initialization_authentication(&self) -> ProviderInitializationAuthentication {
+        StandardAcpBehavior.initialization_authentication()
+    }
+    fn can_reuse_setting_confirmation(
+        &self,
+        kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        ClaudeLikeAutoBehavior.can_reuse_setting_confirmation(kind)
+    }
+    fn model_metadata_source(&self) -> ModelMetadataSource {
+        StandardAcpBehavior.model_metadata_source()
+    }
+    fn decode_model_metadata(
+        &self,
+        value: &serde_json::Value,
+    ) -> provider_session_machines::ModelReasoningMetadata {
+        StandardAcpBehavior.decode_model_metadata(value)
+    }
+    fn auto_permission_mode(&self) -> AutoPermissionMode {
+        ClaudeLikeAutoBehavior.auto_permission_mode()
+    }
+    fn session_new_meta(
+        &self,
+        roots: &SessionWorkRoots,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        roots.router_auto.then(|| {
+            serde_json::Map::from_iter([("codexRouter".into(), json!({"startMode":"auto"}))])
+        })
+    }
+    fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        StandardAcpBehavior.observe(update)
+    }
+    fn prepare(&self, submission: ProviderSubmission) -> Result<Vec<PromptContent>, ProviderError> {
+        StandardAcpBehavior.prepare(submission)
+    }
+    fn compact(&self) -> Result<PreparedCompact, ProviderError> {
+        AntigravityAcpBehavior.compact()
+    }
+}
+
 pub(super) fn script(
     path: &std::path::Path,
     scenario: DriverScenario,
@@ -30,8 +82,7 @@ pub(super) fn script(
             .expect_recorded_request("dispose","session/delete",json!({"sessionId":"child-session"}),path)
             .respond("dispose",json!({})),
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
-        Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_))=>setup,
-        Case(Scenario::ManagedLostPlacement)=>setup.expect_recorded_request("close", "session/close", json!({"sessionId":"main-session"}),path).respond("close",json!({})),
+        Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_)|Scenario::ManagedLostPlacement)=>panic!("managed cases must start the SDK"),
         DriverScenario::ForkWithoutModes {archived} => super::bounded_fork::script(setup, path, archived),
         DriverScenario::Fork { transcript }=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":transcript.unwrap_or("main-session")}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"auto","name":"Auto"}]}}))

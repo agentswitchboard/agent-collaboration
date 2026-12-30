@@ -438,8 +438,8 @@ impl AntigravityCliPort for Cli {
 impl crate::external_provider_supervisor::harness_connection::HostConnection for MockConnection {
     fn attach_approval_custody(
         &self,
-        attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+        attachment: crate::external_provider_supervisor::harness_connection::HostApprovalAttachment,
     ) {
-        self.client.attach_approval_custody(attachment);
+        self.client.attach_approval_custody(attachment.acp);
     }
 }

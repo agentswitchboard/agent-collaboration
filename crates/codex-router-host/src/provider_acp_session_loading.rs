@@ -273,7 +273,7 @@ async fn checked_loadability(
     let clock = supervisor.clock();
     router_clock::timeout(
         clock.as_ref(),
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         check_load_inputs(supervisor, store, ownership, target, policy),
     )
     .await

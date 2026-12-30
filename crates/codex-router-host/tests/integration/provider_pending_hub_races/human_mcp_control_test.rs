@@ -1,5 +1,6 @@
 //! Actual MCP → application → Host/runtime → external controlled ACP peer.
 use super::*;
+use codex_router_host::ExternalProviderLaunchBinding;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 
 fn scenario_error(error: impl std::fmt::Display) -> Box<dyn std::error::Error + Send + Sync> {
@@ -176,7 +177,7 @@ async fn human_mcp_prompt_and_exact_cancel_reach_real_host_runtime() -> TestResu
     let provider = inventory
         .endpoints
         .iter()
-        .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == "claude-local")
+        .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == "cursor-local")
         .ok_or("controlled endpoint missing")?;
     let generation = provider
         .channels

@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
-fn explicit_root_and_acp_command_are_admitted_for_isolated_interaction_proof() {
+fn explicit_root_and_sdk_path_are_admitted_for_isolated_interaction_proof() {
     let result = parse_options_from(
         [
             "--run-directory",
@@ -11,18 +11,14 @@ fn explicit_root_and_acp_command_are_admitted_for_isolated_interaction_proof() {
             "/tmp/router",
             "--router-root",
             "/tmp/sqlite-proof-account",
-            "--claude-acp-executable",
-            "/opt/homebrew/bin/pnpm",
-            "--claude-acp-arguments",
-            "dlx",
-            "--claude-acp-arguments",
-            "@agentclientprotocol/claude-agent-acp@0.81.2",
+            "--claude-sdk-path",
+            "/opt/Claude SDK/sdk.mjs",
         ]
         .map(OsString::from),
     );
     assert!(
         result.is_ok(),
-        "explicit isolated ACP launch was rejected: {result:?}"
+        "explicit isolated SDK launch was rejected: {result:?}"
     );
 }
 
@@ -265,7 +261,7 @@ fn resume_rejects_symlinked_context_marker() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
-fn isolated_acp_options() -> launch_options::DebugHostOptions {
+fn isolated_sdk_options() -> launch_options::DebugHostOptions {
     parse_options_from(
         [
             "--run-directory",
@@ -276,22 +272,18 @@ fn isolated_acp_options() -> launch_options::DebugHostOptions {
             "/tmp/sqlite-proof-account",
             "--port",
             "28787",
-            "--claude-acp-executable",
-            "/opt/homebrew/bin/pnpm",
-            "--claude-acp-arguments",
-            "dlx",
-            "--claude-acp-arguments",
-            "@agentclientprotocol/claude-agent-acp@0.81.2",
+            "--claude-sdk-path",
+            "/opt/Claude SDK/sdk.mjs",
         ]
         .map(OsString::from),
     )
-    .expect("valid ACP options")
+    .expect("valid SDK options")
     .expect("launch options")
 }
 
 #[test]
-fn isolated_acp_options_attach_actual_provider_and_global_selector() {
-    let options = isolated_acp_options();
+fn isolated_sdk_options_attach_actual_provider_and_global_selector() {
+    let options = isolated_sdk_options();
     let config = HostConfig::new(HostConfigInputs {
         coordination_paths: options.host_coordination_paths(Path::new("/tmp/sqlite-proof-account")),
         router_endpoint: "127.0.0.1:28787".parse().expect("loopback endpoint"),
@@ -313,20 +305,21 @@ fn isolated_acp_options_attach_actual_provider_and_global_selector() {
     else {
         panic!("real launch binding required")
     };
-    assert_eq!(
-        binding.launch.executable,
-        PathBuf::from("/opt/homebrew/bin/pnpm")
-    );
-    assert_eq!(
-        binding.launch.arguments,
-        ["dlx", "@agentclientprotocol/claude-agent-acp@0.81.2"]
-    );
+    assert!(binding.launch.executable.is_absolute());
+    assert!(binding.launch.executable.ends_with("node"));
+    assert!(binding.launch.arguments.is_empty());
     assert_eq!(
         binding.launch.environment,
-        [(
-            "CLAUDE_CODE_EXECUTABLE".to_owned(),
-            "/global/claude".to_owned()
-        )]
+        [
+            (
+                "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+                "/opt/Claude SDK/sdk.mjs".to_owned()
+            ),
+            (
+                "CLAUDE_CODE_EXECUTABLE".to_owned(),
+                "/global/claude".to_owned()
+            )
+        ]
     );
     assert!(options.attach_provider(config.clone(), None).is_err());
     assert!(
@@ -338,7 +331,7 @@ fn isolated_acp_options_attach_actual_provider_and_global_selector() {
 
 #[test]
 fn isolated_router_child_uses_selected_root_and_debug_isolation() {
-    let options = isolated_acp_options();
+    let options = isolated_sdk_options();
     let expected = ChildCommandSpec::new("/tmp/router".into())
         .with_arguments([
             "serve",
@@ -364,7 +357,7 @@ fn isolated_router_child_uses_selected_root_and_debug_isolation() {
 
 #[test]
 fn host_and_router_share_declared_root_without_copying_tokens() {
-    let options = isolated_acp_options();
+    let options = isolated_sdk_options();
     let paths = options.host_coordination_paths(Path::new("/tmp/sqlite-proof-account"));
     assert_eq!(
         paths.router_secret_root(),
@@ -403,7 +396,7 @@ fn host_and_router_share_declared_root_without_copying_tokens() {
 
 #[test]
 fn resumed_host_preserves_declared_root_local_token_owner() {
-    let options = isolated_acp_options();
+    let options = isolated_sdk_options();
     let resumed = parse_options_from(options.resume_arguments())
         .expect("resume options")
         .expect("launch");
@@ -424,7 +417,7 @@ fn resumed_host_preserves_declared_root_local_token_owner() {
 
 #[test]
 fn default_host_uses_resolved_debug_root_for_local_token_owner() {
-    let mut options = isolated_acp_options();
+    let mut options = isolated_sdk_options();
     options.router_root = None;
     options.claude_provider = None;
     let paths = options.host_coordination_paths(Path::new("/tmp/default-debug-account"));
@@ -444,7 +437,7 @@ fn default_host_uses_resolved_debug_root_for_local_token_owner() {
 
 #[test]
 fn replacement_preserves_root_provider_and_port_without_shared_fallback() {
-    let options = isolated_acp_options();
+    let options = isolated_sdk_options();
     let resumed = parse_options_from(options.resume_arguments())
         .expect("resume options")
         .expect("launch");
@@ -462,7 +455,7 @@ fn replacement_preserves_root_provider_and_port_without_shared_fallback() {
 fn resume_refuses_changed_credential_root_or_provider_command()
 -> Result<(), Box<dyn std::error::Error>> {
     let run = TestRunDirectory::create()?;
-    let mut options = isolated_acp_options();
+    let mut options = isolated_sdk_options();
     options.run_directory = run.0.clone();
     run.write_context(stopped_process_id()?)?;
     let mut context = read_existing_context(&run.0)?;
@@ -476,24 +469,23 @@ fn resume_refuses_changed_credential_root_or_provider_command()
         .claude_provider
         .as_mut()
         .expect("provider")
-        .arguments
-        .push("--different".into());
+        .arguments[0] = "/different/sdk.mjs".into();
     ensure_test!(validate_resume_binding(&context, &options).is_err());
     Ok(())
 }
 
 #[test]
-fn acp_options_require_explicit_absolute_root_and_executable() {
+fn sdk_options_require_explicit_absolute_root_and_sdk_path() {
     for extras in [
-        vec!["--claude-acp-executable", "/absolute/acp"],
+        vec!["--claude-sdk-path", "/absolute/sdk"],
         vec!["--router-root", "relative/root"],
         vec![
             "--router-root",
             "/tmp/owned",
-            "--claude-acp-executable",
-            "relative/acp",
+            "--claude-sdk-path",
+            "relative/sdk",
         ],
-        vec!["--claude-acp-arguments", "dlx"],
+        vec!["--claude-sdk-path"],
     ] {
         let mut arguments = vec![
             "--run-directory",

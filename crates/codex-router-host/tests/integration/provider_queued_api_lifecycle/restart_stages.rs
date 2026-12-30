@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::{sync::Arc, time::Duration};
 
 /// The endpoint the send-race steering fixture serves.
-const CLAUDE_ENDPOINT: &str = "claude-local";
+const STEERING_ENDPOINT: &str = "cursor-local";
 /// The exit code a hard-stopped child returns once its prompt waits in the line.
 const HARD_STOP_EXIT: i32 = 72;
 const CHILD_ROOT: &str = "D1_R14_CHILD_ROOT";
@@ -283,12 +283,12 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
     stopped.expect("second Host shutdown");
 }
 
-/// The Claude binding for the send-race steering fixture with `behaviours`.
+/// The Cursor binding for the send-race steering fixture with `behaviours`.
 #[expect(
     clippy::expect_used,
     reason = "A fixture that cannot launch must fail its test."
 )]
-fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
+fn cursor_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
     let mut arguments = vec![
         node_test_fixture::fixture_program("provider-steering-agent.ts")
             .to_string_lossy()
@@ -296,12 +296,13 @@ fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaun
         "send-race".to_owned(),
         receipt.display().to_string(),
     ];
+    arguments.push("cursor-login".into());
     arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
-    ExternalProviderLaunchBinding::claude(
+    ExternalProviderLaunchBinding::cursor(
         node_test_fixture::node_executable().expect("Node"),
         arguments,
     )
-    .expect("Claude binding")
+    .expect("Cursor binding")
 }
 
 /// Oracle: D1 spec R14 — "If ... the Router shuts down before it runs, it
@@ -423,8 +424,8 @@ async fn queued_api_prompt_after_restart_shows_admitted_never_sent() {
     .expect("stale endpoint sockets cleared");
     let host = LifecycleHost::start_on(
         HostRoot::Owned(root),
-        claude_send_race(&restarted_receipt, &[]),
-        CLAUDE_ENDPOINT,
+        cursor_send_race(&restarted_receipt, &[]),
+        STEERING_ENDPOINT,
     )
     .await;
     let shown = host.show(&queued).await;
@@ -482,8 +483,8 @@ async fn hard_stop_child_queues_one_prompt_then_exits() {
     let record = PathBuf::from(std::env::var(CHILD_RECORD).expect("child record"));
     let host = LifecycleHost::start_on(
         HostRoot::Borrowed(PathBuf::from(root)),
-        claude_send_race(&receipt, &["first-steer-before-turn-end"]),
-        CLAUDE_ENDPOINT,
+        cursor_send_race(&receipt, &["first-steer-before-turn-end"]),
+        STEERING_ENDPOINT,
     )
     .await;
     let owner = human("hard-stop-owner");

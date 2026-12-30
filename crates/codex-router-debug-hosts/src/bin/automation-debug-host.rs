@@ -10,6 +10,7 @@ mod host_replacement;
 mod launch_options;
 #[path = "automation_debug_host/proof_permissions.rs"]
 mod proof_permissions;
+mod provider_command;
 #[path = "automation_debug_host/startup_diagnostics.rs"]
 mod startup_diagnostics;
 
@@ -449,7 +450,7 @@ fn validate_resume_binding(
         || context.cursor_provider != options.cursor_provider
         || context.peer_registry_directory != options.peer_registry_directory
     {
-        return Err("resume refused: Router root or ACP command changed");
+        return Err("resume refused: Router root or provider launch changed");
     }
     Ok(())
 }

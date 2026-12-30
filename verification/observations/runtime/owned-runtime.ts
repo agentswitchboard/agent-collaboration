@@ -45,7 +45,12 @@ import {
   stopOwned,
   type CleanupResult,
 } from "./runtime-processes.ts";
-import { qualifyGlobalClaude, qualifyNormalBinaries, sha256 } from "./runtime-qualification.ts";
+import {
+  qualifyClaudeSdkPackage,
+  qualifyGlobalClaude,
+  qualifyNormalBinaries,
+  sha256,
+} from "./runtime-qualification.ts";
 import {
   AllocationTimeout,
   deadlineEpoch,
@@ -85,6 +90,7 @@ export const runtimeOperations = {
   process: processOperations,
   qualifyBinaries: qualifyNormalBinaries,
   qualifyClaude: qualifyGlobalClaude,
+  qualifyClaudeSdk: qualifyClaudeSdkPackage,
   checkConsumers: checkRootConsumers,
   assertPortAvailable,
   launch: launchRuntimeChild,
@@ -136,6 +142,10 @@ async function prepareRuntime(
     plan.session_control?.endpoint === "cursor-local"
       ? null
       : operations.qualifyClaude(plan.claude_executable, hostEnvironment.PATH);
+  const claudeSdkBinding =
+    plan.session_control?.endpoint === "cursor-local" || plan.claude_sdk_path === undefined
+      ? null
+      : operations.qualifyClaudeSdk(plan.claude_sdk_path);
   operations.checkConsumers(plan.router_root);
   await operations.assertPortAvailable(plan.port);
   mkdirSync(plan.evidence, { mode: 0o700, recursive: true });
@@ -145,6 +155,7 @@ async function prepareRuntime(
     qualificationSHA256: sha256(plan.qualification),
     observedSource: head,
     claudeGlobalExecutable: claudeBinding,
+    claudeSdkPackage: claudeSdkBinding,
   });
   const workspace = join(plan.evidence, "workspace");
   const nativeDirectory = join(plan.evidence, "native");
@@ -310,8 +321,15 @@ function hostCommand(plan: RuntimePlan, prepared: PreparedRuntime, gate?: string
     ])
       command.push("--cursor-acp-arguments", argument);
   }
-  if (plan.session_control?.endpoint !== "cursor-local")
-    command.push("--claude-acp-executable", plan.claude_adapter);
+  if (plan.session_control?.endpoint !== "cursor-local") {
+    if (plan.claude_sdk_path !== undefined) {
+      command.push("--claude-sdk-path", plan.claude_sdk_path);
+    } else if (plan.claude_adapter !== undefined) {
+      command.push("--claude-acp-executable", plan.claude_adapter);
+    } else {
+      throw new Error("Claude launch requires claude_sdk_path (or legacy claude_adapter)");
+    }
+  }
   return command;
 }
 
@@ -411,6 +429,11 @@ async function runHostPhase(
       RUST_LOG: "off",
     };
     if (gate !== undefined && plan.session_control?.endpoint === "claude-local") {
+      if (plan.claude_adapter === undefined) {
+        throw new Error(
+          "ACP session-control preload gate requires legacy claude_adapter; native Claude SDK uses verification/observations/providers/claude-sdk/claude-sdk-live.ts",
+        );
+      }
       environment["CODEX_ROUTER_SESSION_CONTROL_GATE"] = gate;
       const packageDirectory = dirname(realpathSync(plan.claude_adapter));
       environment["CODEX_ROUTER_SESSION_CONTROL_CLAUDE_LIBRARY"] = pathToFileURL(

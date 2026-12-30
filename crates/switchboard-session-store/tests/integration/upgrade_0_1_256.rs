@@ -1,4 +1,4 @@
-//! Open the last released registration layout with the archive-generation migration.
+//! Open filled registration and conversation-reset layouts through the real store.
 use collaboration_protocol::{
     EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef,
 };
@@ -124,6 +124,29 @@ fn target(id: &str) -> TestResult<SessionRef> {
     })
 }
 
+fn expected_record(id: &str) -> TestResult<ProviderSessionRecord> {
+    Ok(ProviderSessionRecord {
+        desired_state: if id == "finished" {
+            SessionDesiredState::Archived
+        } else {
+            SessionDesiredState::Open
+        },
+        target: target(id)?,
+        antigravity_account_id: None,
+        working_directory: "/fixture/project".to_owned().try_into()?,
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        created_by: ProviderIdentity::try_human("creator".into())?,
+        approver: ProviderIdentity::try_human("approver".into())?,
+        updated_at_ms: 1798027200000,
+        resume: ProviderSessionResumeInputs {
+            requested_mode: Some("default".into()),
+            ..Default::default()
+        },
+    })
+}
+
 fn expected_states() -> TestResult<[(&'static str, State); 5]> {
     let attachment = ProviderRegistrationAttachment {
         machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse()?,
@@ -237,22 +260,7 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
             Some(expected),
             "{id}"
         );
-        let record = ProviderSessionRecord {
-            desired_state: desired,
-            target: target.clone(),
-            antigravity_account_id: None,
-            working_directory: "/fixture/project".to_owned().try_into()?,
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WriteRestricted,
-            },
-            created_by: ProviderIdentity::try_human("creator".into())?,
-            approver: ProviderIdentity::try_human("approver".into())?,
-            updated_at_ms: 1798027200000,
-            resume: ProviderSessionResumeInputs {
-                requested_mode: Some("default".into()),
-                ..Default::default()
-            },
-        };
+        let record = expected_record(id)?;
         assert_eq!(
             store.session_record(&target).await?,
             readable.then_some(record),
@@ -331,6 +339,93 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
         .await?
         .ok_or("missing history")?;
     assert_eq!((history.target, history.generation), (parent, generation));
+    reopened.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Report the exact row or transcript mismatch while propagating store errors."
+)]
+async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("operations.sqlite");
+    let versions = write_rows_at(&path, 20261229000001).await?;
+    assert_eq!(versions.last(), Some(&20261229000001));
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    let reset = sqlx::query(
+        "UPDATE provider_session_records
+         SET provider_resume_session_id = 'inner-' || target_session_id
+         WHERE target_session_id IN ('registered', 'legacy')",
+    )
+    .execute(&mut db)
+    .await?;
+    assert_eq!(reset.rows_affected(), 2);
+    sqlx::query("UPDATE provider_session_records SET desired_state='archived' WHERE target_session_id='finished'")
+        .execute(&mut db).await?;
+    db.close().await?;
+
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let mut expected_list = Vec::new();
+    for (id, state) in expected_states()? {
+        let outer = target(id)?;
+        assert_eq!(
+            store.provider_registration_state(&outer).await?,
+            Some(state),
+            "{id}"
+        );
+        let actual = store.session_record(&outer).await?;
+        if matches!(id, "launched" | "revoked") {
+            assert_eq!(actual, None, "{id}");
+            continue;
+        }
+        let inner = match id {
+            "registered" | "legacy" => Some(format!("inner-{id}").try_into()?),
+            _ => None,
+        };
+        let mut expected = expected_record(id)?;
+        expected.resume.provider_resume_session_id = inner;
+        assert_eq!(actual.as_ref(), Some(&expected), "{id}");
+        expected_list.push(expected);
+    }
+    assert!(matches!(
+        store.session_record(&target("damaged")?).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    expected_list.sort_by(|a, b| a.target.session_id.cmp(&b.target.session_id));
+    let outer = target("registered")?;
+    assert_eq!(store.list_sessions(&outer.endpoint).await?, expected_list);
+    store
+        .record_session_selection(&outer, Some("sonnet"), Some("high"), 1798027200001)
+        .await?;
+    store.close().await?;
+
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    let installed: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
+            .fetch_all(&mut db)
+            .await?;
+    db.close().await?;
+    assert_eq!(installed, [versions, vec![20261230000001]].concat());
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    let saved = reopened
+        .session_record(&outer)
+        .await?
+        .ok_or("missing registered session")?;
+    assert_eq!(saved.target, outer);
+    assert_eq!(
+        saved
+            .resume
+            .provider_resume_session_id
+            .map(String::from)
+            .as_deref(),
+        Some("inner-registered")
+    );
+    assert_eq!(saved.resume.requested_model.as_deref(), Some("sonnet"));
+    assert_eq!(saved.resume.requested_effort.as_deref(), Some("high"));
     reopened.close().await?;
     Ok(())
 }

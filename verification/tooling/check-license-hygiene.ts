@@ -21,7 +21,7 @@ const requiredFiles = [
   template,
   "CONTRIBUTING.md",
   "THIRD_PARTY_NOTICES.md",
-  "providers/claude-acp/package.json",
+  "providers/claude-sdk/package.json",
   "review/package.json",
   "scripts/one-off/package.json",
   "scripts/verification/tui/package.json",

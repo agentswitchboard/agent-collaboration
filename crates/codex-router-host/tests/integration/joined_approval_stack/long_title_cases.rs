@@ -21,7 +21,7 @@ async fn a_bash_command_longer_than_an_approval_title_reaches_central_whole() {
         .owner_approval_bindings()
         .install(AGENT_SESSION.to_owned(), stack.run, stack.turn, 1)
         .expect("turn lease");
-    // claude-agent-acp names the whole Bash command as the tool title.
+    // A provider can name the whole Bash command as the tool title.
     let command = format!(
         "cd /work/repo && env -u CC -u CXX cargo metadata --offline --format-version 1 --no-deps {}",
         "--manifest-path crates/example/Cargo.toml ".repeat(6)
