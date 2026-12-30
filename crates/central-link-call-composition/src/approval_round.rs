@@ -230,6 +230,10 @@ pub struct SocketApprovalRounds {
 
 #[derive(Default)]
 struct SocketActivity {
+    activating: std::collections::HashMap<
+        (workspace_ids::ApprovalGrantLeaseId, RouterRunId),
+        futures_util::future::AbortHandle,
+    >,
     live: Vec<MacCallDeliveryKey>,
     recovery_run: bool,
     recovery_due: Option<RecoveryDemand>,
@@ -316,7 +320,49 @@ impl Drop for RecoveryOfferGuard {
     }
 }
 
+pub(crate) struct ActivationClaim {
+    owner: Arc<SocketApprovalRounds>,
+    key: (workspace_ids::ApprovalGrantLeaseId, RouterRunId),
+}
+
+impl Drop for ActivationClaim {
+    fn drop(&mut self) {
+        self.owner.pending().activating.remove(&self.key);
+    }
+}
+
 impl SocketApprovalRounds {
+    pub(crate) fn claim_activation(
+        self: &Arc<Self>,
+        key: (workspace_ids::ApprovalGrantLeaseId, RouterRunId),
+    ) -> Option<(ActivationClaim, futures_util::future::AbortRegistration)> {
+        let mut pending = self.pending();
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            pending.activating.entry(key.clone())
+        else {
+            return None;
+        };
+        let (handle, registration) = futures_util::future::AbortHandle::new_pair();
+        entry.insert(handle);
+        Some((
+            ActivationClaim {
+                owner: self.clone(),
+                key,
+            },
+            registration,
+        ))
+    }
+
+    pub(crate) fn settle_activation(
+        &self,
+        key: (workspace_ids::ApprovalGrantLeaseId, RouterRunId),
+    ) {
+        let handle = self.pending().activating.get(&key).cloned();
+        if let Some(handle) = handle {
+            handle.abort();
+        }
+    }
+
     fn pending(&self) -> MutexGuard<'_, SocketActivity> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

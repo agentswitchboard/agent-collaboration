@@ -47,6 +47,7 @@ pub(super) fn session_caller() -> Result<Caller> {
 }
 
 pub(super) struct Fixture {
+    pub lease_costs: std::sync::Mutex<std::collections::BTreeMap<&'static str, [u64; 2]>>,
     pub host: WorkerdHost,
     pub clock: Arc<ManualClock>,
     pub organization: OrganizationId,
@@ -161,6 +162,7 @@ impl Fixture {
             grant_expires_at.0,
         )?;
         Ok(Self {
+            lease_costs: Default::default(),
             host,
             clock,
             organization: provision.organization_id,

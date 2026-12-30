@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
+async fn measure(history: i64, live: bool) -> BTreeMap<&'static str, u64> {
     let (fixture, scope, requester) = fixture_with_owner().await;
     allow_run(&fixture).await;
     let pool = fixture.reopen_pool().await;
@@ -33,9 +33,9 @@ async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
     let expired = "019ac19f-aa00-7000-8000-000000000001";
     sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
         INSERT INTO approval_grant_leases(approval_grant_lease_id,organization_id,workspace_id,issuer_person_id,
-        issuer_org_revision,issuer_person_revision,issuer_membership_generation,target_kind,duration_preset,duration_ms,
+        issuer_org_revision,issuer_person_revision,issuer_membership_generation,issuer_workspace_auth_epoch,target_kind,duration_preset,duration_ms,
         granted_at_ms,hard_expires_at_ms,state,ended_at_ms,ended_reason,erase_after_ms,created_at,updated_at)
-        SELECT printf('019ac19f-aa00-7000-8000-%012x',i),?,?,?,1,1,1,'workspace_root','1h',3600000,0,3600000,
+        SELECT printf('019ac19f-aa00-7000-8000-%012x',i),?,?,?,1,1,1,1,'workspace_root','1h',3600000,0,3600000,
         'expired',3600000,'hard_expiry',608400000,?,? FROM seq")
         .bind(history).bind(org).bind(workspace).bind(member).bind(timestamp).bind(timestamp).execute(&mut *conn).await.unwrap();
     sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
@@ -78,6 +78,7 @@ async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
         1,
         1,
         1,
+        1,
         "top_session",
         session,
         "1h",
@@ -116,22 +117,21 @@ async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
     );
     probe!("due", "overdue_grants", 1, org, 3600000);
     probe!("session", "session_grants", 1, org, session);
-    probe!("recover", "recover_grants", 1, org, 0);
+    probe!("recover", "recover_grants", 1, org, 0, machine, enrollment);
+    let batch = serde_json::to_string(&[(activation, lease, run, machine, enrollment)]).unwrap();
+    probe!("stage", "stage_activation", 0, &batch, org, timestamp);
+    probe!("pending", "pending_activation", 1, &batch, org);
     probe!(
-        "stage",
-        "stage_activation",
-        0,
-        activation,
+        "retry",
+        "retry_activation",
+        1,
         lease,
+        run,
         org,
         machine,
         enrollment,
-        run,
-        timestamp,
-        workspace,
-        session
+        0
     );
-    probe!("pending", "pending_activation", 1, lease, run);
     probe!("run", "run_grants", 1, org, run);
     probe!("arm", "arm_activation", 0, 1, timestamp, lease, run);
     probe!("activate", "activate_grant", 0, timestamp, lease, 1);
@@ -158,6 +158,17 @@ async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
         1
     );
     probe!("get", "read_grant", 1, lease, org);
+    probe!(
+        "retry_armed",
+        "retry_activation",
+        0,
+        lease,
+        run,
+        org,
+        machine,
+        enrollment,
+        1
+    );
     probe!("miss", "read_grant", 0, activation, org);
     probe!("old", "read_grant", 1, expired, org);
     probe!(
@@ -196,6 +207,73 @@ async fn measure(history: i64) -> BTreeMap<&'static str, u64> {
         1,
         11
     );
+    if live {
+        let other = "019ac19f-aa00-7000-8000-00000000f901";
+        sqlx::query(
+            "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at)
+            VALUES (?, 'Unrelated', 'active', ?, ?)",
+        )
+        .bind(other)
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+            INSERT INTO approval_grant_leases(approval_grant_lease_id,organization_id,workspace_id,issuer_person_id,
+            issuer_org_revision,issuer_person_revision,issuer_membership_generation,issuer_workspace_auth_epoch,
+            target_kind,target_session_id,duration_preset,duration_ms,granted_at_ms,hard_expires_at_ms,state,created_at,updated_at)
+            SELECT printf('019ac19f-aa00-7000-9300-%012x',i),?,CASE WHEN i%2=0 THEN ? ELSE ? END,?,
+            1,1,1,1,'top_session',printf('019ac19f-aa00-7000-9400-%012x',i),'1h',3600000,0,3600000,'active',?,? FROM seq")
+            .bind(history).bind(org).bind(other).bind(workspace).bind(member).bind(timestamp).bind(timestamp)
+            .execute(&mut *conn).await.unwrap();
+        let result=sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+            INSERT INTO approval_grant_lease_activations(activation_id,approval_grant_lease_id,organization_id,
+            machine_id,enrollment_id,router_run_id,activation_state,armed_at_ms,created_at,updated_at)
+            SELECT printf('019ac19f-aa00-7000-9500-%012x',i),printf('019ac19f-aa00-7000-9300-%012x',i),
+            ?,?,?,?,'armed',1,?,? FROM seq")
+            .bind(history).bind(org).bind(machine).bind(enrollment).bind(run).bind(timestamp).bind(timestamp)
+            .execute(&mut *conn).await.unwrap();
+        assert_eq!(result.rows_affected(), u64::try_from(history).unwrap());
+        probe!(
+            "live_match_hit",
+            "matching_grants",
+            1,
+            org,
+            workspace,
+            session,
+            run,
+            machine,
+            enrollment,
+            1
+        );
+        probe!(
+            "live_match_miss",
+            "matching_grants",
+            0,
+            org,
+            workspace,
+            activation,
+            run,
+            machine,
+            enrollment,
+            1
+        );
+        probe!("live_session_hit", "session_grants", 1, org, session);
+        probe!("live_session_miss", "session_grants", 0, org, activation);
+        probe!(
+            "live_recover",
+            "recover_grants",
+            1,
+            org,
+            1,
+            machine,
+            enrollment
+        );
+        drop(conn);
+        pool.close().await;
+        return work;
+    }
     probe!("live_arms", "live_activations", 1, lease);
     probe!("retired_arms", "live_activations", 0, expired);
     probe!("retire", "retire_activations", 0, 2, timestamp, org, run);
@@ -346,8 +424,17 @@ async fn measure_calls(
 
 #[tokio::test]
 async fn lease_queries_seek_past_unrelated_history() {
-    let small = measure(100).await;
-    let large = measure(5000).await;
+    compare_costs(false).await;
+}
+
+#[tokio::test]
+async fn unrelated_live_passes_on_the_same_run_do_not_increase_work() {
+    compare_costs(true).await;
+}
+
+async fn compare_costs(live: bool) {
+    let small = measure(100, live).await;
+    let large = measure(5000, live).await;
     for (key, count) in small {
         let later = large[key];
         assert!(
@@ -378,12 +465,28 @@ async fn large_live_sets_neither_refuse_a_new_target_nor_truncate_recovery_and_r
     let timestamp = "1970-01-01T00:00:00.000Z";
     sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<300)
         INSERT INTO approval_grant_leases(approval_grant_lease_id,organization_id,workspace_id,issuer_person_id,
-        issuer_org_revision,issuer_person_revision,issuer_membership_generation,target_kind,target_session_id,
+        issuer_org_revision,issuer_person_revision,issuer_membership_generation,issuer_workspace_auth_epoch,target_kind,target_session_id,
         duration_preset,duration_ms,granted_at_ms,hard_expires_at_ms,state,created_at,updated_at)
         SELECT printf('019ac19f-aa00-7000-8100-%012x',i),?,?,'019ac19f-aa00-7000-8000-00000000000b',
-        1,1,1,'top_session',printf('019ac19f-aa00-7000-8200-%012x',i),'1h',3600000,0,3600000,
+        1,1,1,1,'top_session',printf('019ac19f-aa00-7000-8200-%012x',i),'1h',3600000,0,3600000,
         'pending_activation',?,? FROM seq")
         .bind(org).bind(FIXTURE_WORKSPACE).bind(timestamp).bind(timestamp).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at)
+        SELECT target_session_id,'session',?1,?1 FROM approval_grant_leases",
+    )
+    .bind(timestamp)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO actor_machine_sessions (central_session_id, launch_machine_id, launch_enrollment_id,
+        launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,
+        attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,
+        session_state,registered_at,created_at,updated_at)
+        SELECT target_session_id,?1,?2,target_session_id,?1,?2,target_session_id,1,workspace_id,'codex','ordinary','operator',
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?3,?3,?3 FROM approval_grant_leases")
+        .bind(enrollment.machine_id.as_str()).bind(enrollment.enrollment_id.as_str()).bind(timestamp)
+        .execute(&pool).await.unwrap();
     sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<40)
         INSERT INTO approval_grant_lease_activations(activation_id,approval_grant_lease_id,organization_id,
         machine_id,enrollment_id,router_run_id,activation_state,created_at,updated_at)
@@ -462,6 +565,8 @@ async fn large_live_sets_neither_refuse_a_new_target_nor_truncate_recovery_and_r
         ))
         .bind(org)
         .bind(0_i64)
+        .bind(enrollment.machine_id.as_str())
+        .bind(enrollment.enrollment_id.as_str())
         .fetch_all(&pool)
         .await
         .unwrap()
@@ -490,6 +595,35 @@ async fn large_live_sets_neither_refuse_a_new_target_nor_truncate_recovery_and_r
         .unwrap()
         .len(),
         41
+    );
+    let (recovered, evidence) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store.offer_run_leases(&holder).await?;
+            Ok(store.finish_effects())
+        })
+        .await;
+    let (proof, pending) = recovered.unwrap();
+    assert_eq!(pending.release(&proof).unwrap().leases.len(), 300);
+    assert_eq!(
+        evidence
+            .sql_writes
+            .iter()
+            .filter(|(sql, _)| *sql
+                == include_str!("../../src/queries/approval_lease_stage_activation.sql"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        evidence
+            .sql_reads
+            .iter()
+            .filter(|sql| **sql
+                == include_str!("../../src/queries/approval_lease_pending_activation.sql"))
+            .count(),
+        3
     );
     let revoke = Op::Revoke(RevokeApprovalLeaseRequest {
         approval_grant_lease_id: id.clone(),

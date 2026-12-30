@@ -37,6 +37,13 @@ impl<'a> LeaseRow<'a> {
         Ok(value.get())
     }
 
+    fn epoch(&self, field: &str) -> Result<std::num::NonZeroU64, StoreFailure> {
+        u64::try_from(self.number(field)?)
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+            .ok_or_else(|| corrupt(field))
+    }
+
     pub fn time(&self, field: &str) -> Result<Option<CentralTime>, StoreFailure> {
         if matches!(column(self.0, self.1, field)?, SqlValue::Null) {
             return Ok(None);
@@ -81,7 +88,23 @@ impl<'a> LeaseRow<'a> {
             organization: self.number("org_revision")?.try_into()?,
             person: self.number("person_revision")?.try_into()?,
             membership: membership.generation,
+            workspace_auth_epoch: self.epoch("workspace_auth_epoch")?,
         }))
+    }
+
+    pub fn decode_armed(&self, organization: &OrganizationId) -> Result<StoredLease, StoreFailure> {
+        let lease = self.decode(organization)?;
+        let _: workspace_ids::ApprovalGrantLeaseActivationId = self
+            .text("activation_id")?
+            .parse()
+            .map_err(|_| corrupt("activation_id"))?;
+        let armed_at = self
+            .time("armed_at_ms")?
+            .ok_or_else(|| corrupt("armed_at_ms"))?;
+        if armed_at < lease.view.granted_at || armed_at >= lease.view.hard_expires_at {
+            return Err(corrupt("armed_at_ms"));
+        }
+        Ok(lease)
     }
 
     pub fn decode(&self, organization: &OrganizationId) -> Result<StoredLease, StoreFailure> {
@@ -142,8 +165,18 @@ impl<'a> LeaseRow<'a> {
             Some(_) => return Err(corrupt("ended_reason")),
         };
         let ended_at = self.time("ended_at_ms")?;
-        let armed_run_count = u16::try_from(self.number("armed_run_count")?)
-            .map_err(|_| corrupt("armed_run_count"))?;
+        let count_column = if self
+            .0
+            .columns
+            .iter()
+            .any(|name| name == "armed_run_count!: i64")
+        {
+            "armed_run_count!: i64"
+        } else {
+            "armed_run_count"
+        };
+        let armed_run_count =
+            u16::try_from(self.number(count_column)?).map_err(|_| corrupt("armed_run_count"))?;
         if state != State::Active && armed_run_count != 0 {
             return Err(corrupt("armed_run_count"));
         }
@@ -160,6 +193,7 @@ impl<'a> LeaseRow<'a> {
             issuer: LeaseStanding {
                 organization: self.number("issuer_org_revision")?.try_into()?,
                 person: self.number("issuer_person_revision")?.try_into()?,
+                workspace_auth_epoch: self.epoch("issuer_workspace_auth_epoch")?,
                 membership: MembershipGeneration::from_stored(
                     self.number("issuer_membership_generation")?,
                 )

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT l.*, (SELECT count(*) FROM approval_grant_lease_activations live\n    WHERE live.approval_grant_lease_id=l.approval_grant_lease_id AND live.activation_state='armed') AS armed_run_count, a.activation_id, a.armed_at_ms\nFROM approval_grant_leases l\nJOIN approval_grant_lease_activations a ON a.approval_grant_lease_id=l.approval_grant_lease_id\nJOIN login_machine_allowances m ON m.machine_id=a.machine_id AND m.workspace_id=l.workspace_id AND m.state='active'\nJOIN approval_router_runs r ON r.router_run_id=a.router_run_id AND r.retired_at IS NULL\nWHERE l.organization_id=? AND l.workspace_id=? AND l.state='active'\nAND (l.target_kind='workspace_root' OR (l.target_kind='top_session' AND l.target_session_id=?))\nAND a.organization_id=l.organization_id AND a.router_run_id=? AND a.machine_id=? AND a.enrollment_id=?\nAND a.activation_state='armed' AND a.armed_at_ms<=? AND a.ended_at_ms IS NULL\nORDER BY l.target_kind\nLIMIT 2\n",
+  "query": "WITH visible_ids AS (\n    SELECT entry.value AS lease_id\n    FROM json_each(?2) AS workspace\n    CROSS JOIN json_each(CASE WHEN ?5 THEN '[\"pending_activation\",\"active\",\"expired\",\"revoked\",\"target_ended\"]'\n                              ELSE '[\"pending_activation\",\"active\"]' END) AS phase\n    CROSS JOIN json_each((\n        SELECT json_group_array(approval_grant_lease_id) FROM (\n            SELECT approval_grant_lease_id FROM approval_grant_leases INDEXED BY approval_grant_leases_by_workspace\n            WHERE organization_id=?1 AND workspace_id=workspace.value AND state=phase.value\n              AND approval_grant_lease_id>?4\n              AND (erase_after_ms IS NULL OR erase_after_ms>?6)\n            ORDER BY approval_grant_lease_id LIMIT ?7\n        )\n    )) AS entry\n    WHERE ?3 IS NULL OR workspace.value=?3\n    ORDER BY entry.value LIMIT ?7\n)\nSELECT l.*, (SELECT count(*) FROM approval_grant_lease_activations a\n    WHERE a.approval_grant_lease_id=l.approval_grant_lease_id AND a.activation_state='armed') AS armed_run_count, m.role AS current_role, m.state AS membership_state, m.membership_generation, m.workspace_auth_epoch, m.added_via,\n       m.removed_at, m.removed_by_person_id, o.minimum_revision AS org_revision, o.state AS org_state,\n       p.minimum_revision AS person_revision, p.state AS person_state\nFROM visible_ids v CROSS JOIN approval_grant_leases l ON l.approval_grant_lease_id=v.lease_id\nLEFT JOIN workspace_members m ON m.workspace_id=l.workspace_id AND m.person_id=l.issuer_person_id\nLEFT JOIN signin_authorization_floors o ON o.id=l.organization_id\nLEFT JOIN signin_person_authorization_floors p ON p.organization_id=l.organization_id AND p.person_id=l.issuer_person_id\nORDER BY v.lease_id LIMIT ?7\n",
   "describe": {
     "columns": [
       {
@@ -81,8 +81,19 @@
         }
       },
       {
-        "name": "target_kind",
+        "name": "issuer_workspace_auth_epoch",
         "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_workspace_auth_epoch"
+          }
+        }
+      },
+      {
+        "name": "target_kind",
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "target_session_id",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "duration_preset",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "duration_ms",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "granted_at_ms",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "hard_expires_at_ms",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "state",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "ended_at_ms",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "ended_reason",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "erase_after_ms",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -214,29 +225,128 @@
       },
       {
         "name": "armed_run_count",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "activation_id",
-        "ordinal": 20,
+        "name": "current_role",
+        "ordinal": 21,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "approval_grant_lease_activations",
-            "name": "activation_id"
+            "table": "workspace_members",
+            "name": "role"
           }
         }
       },
       {
-        "name": "armed_at_ms",
-        "ordinal": 21,
+        "name": "membership_state",
+        "ordinal": 22,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "membership_generation",
+        "ordinal": 23,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "approval_grant_lease_activations",
-            "name": "armed_at_ms"
+            "table": "workspace_members",
+            "name": "membership_generation"
+          }
+        }
+      },
+      {
+        "name": "workspace_auth_epoch",
+        "ordinal": 24,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "workspace_auth_epoch"
+          }
+        }
+      },
+      {
+        "name": "added_via",
+        "ordinal": 25,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "added_via"
+          }
+        }
+      },
+      {
+        "name": "removed_at",
+        "ordinal": 26,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "removed_at"
+          }
+        }
+      },
+      {
+        "name": "removed_by_person_id",
+        "ordinal": 27,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "removed_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "org_revision",
+        "ordinal": 28,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signin_authorization_floors",
+            "name": "minimum_revision"
+          }
+        }
+      },
+      {
+        "name": "org_state",
+        "ordinal": 29,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signin_authorization_floors",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "person_revision",
+        "ordinal": 30,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signin_person_authorization_floors",
+            "name": "minimum_revision"
+          }
+        }
+      },
+      {
+        "name": "person_state",
+        "ordinal": 31,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signin_person_authorization_floors",
+            "name": "state"
           }
         }
       }
@@ -253,21 +363,31 @@
       false,
       false,
       false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
       true,
       false,
       false,
       false,
-      false,
-      false,
       true,
       true,
       true,
-      false,
-      false,
-      false,
-      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "35ab00ba7b0014ce15c0de4ac15b89f9181b4d799d08980d20586f1d0f79dffb"
+  "hash": "bf0fe38e2e5c7f2f63d1d340f0d18908652b261f8a9864e8843e99387118716e"
 }

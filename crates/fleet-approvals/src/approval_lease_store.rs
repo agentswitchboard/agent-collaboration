@@ -261,18 +261,12 @@ impl<T: ApprovalStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
             )
             .await?;
         for cells in &rows.rows {
-            let mut lease = LeaseRow(&rows, cells).decode(self.transaction.organization_id())?;
-            let row = LeaseRow(&rows, cells);
-            let _: workspace_ids::ApprovalGrantLeaseActivationId = row
-                .text("activation_id")?
-                .parse()
-                .map_err(|_| corrupt("activation_id"))?;
-            let armed_at = row
-                .time("armed_at_ms")?
-                .ok_or_else(|| corrupt("armed_at_ms"))?;
-            if armed_at < lease.view.granted_at || armed_at >= lease.view.hard_expires_at {
-                return Err(corrupt("armed_at_ms").into());
-            }
+            let Ok(mut lease) =
+                LeaseRow(&rows, cells).decode_armed(self.transaction.organization_id())
+            else {
+                tracing::error!("unreadable approval lease at human gate, leaving request waiting");
+                return Ok(None);
+            };
             let id = lease.view.approval_grant_lease_id.clone();
             self.refresh_lease(&mut lease, now).await?;
             if lease.view.state != State::Active || now < lease.view.granted_at {

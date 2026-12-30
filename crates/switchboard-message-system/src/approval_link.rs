@@ -337,7 +337,7 @@ impl ApprovalLinkBridge {
                         &mut last_enrollment,
                     );
                     if let Some(current) = &self.lock().current {
-                        leases.countdowns.retain_run(&current.router_run);
+                        leases.retain_run(&current.router_run);
                     }
                     // Drop the awaited reservation only if `sync_registered` actually replaced or
                     // cleared its connection; early returns keep both `active` and `Awaiting(id)`.
@@ -377,7 +377,7 @@ impl ApprovalLinkBridge {
                         drop(unused_held);
                     }
                 }
-                () = lease_timer, if active.is_some() => {
+                () = lease_timer => {
                     leases.expire_due(self);
                 }
                 Some(result) = leases.pending.next(), if !leases.pending.is_empty() => leases.settled(result),

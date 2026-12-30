@@ -388,14 +388,11 @@ where
                             .delivery
                             .reclaim_settled(offers.settled_mac_calls)
                             .await;
-                        for lease in offers.leases {
-                            state
-                                .delivery
-                                .transport
-                                .send_lease(crate::approval_delivery::lease_call(lease))
-                                .await;
-                        }
                         state.page.extend(offers.endings);
+                        // The socket runs countdown delivery concurrently with the ending stream.
+                        for lease in offers.leases {
+                            state.delivery.schedule_lease(lease);
+                        }
                         state.cursor = next;
                         if state.cursor.is_none() {
                             state.done = true;

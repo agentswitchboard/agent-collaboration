@@ -27,7 +27,7 @@ lease_query!(
     "src/queries/approval_lease_insert_grant.sql",
     [
         0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64,
-        0_i64, 0_i64
+        0_i64, 0_i64, 0_i64
     ]
 );
 lease_query!(
@@ -43,9 +43,12 @@ lease_query!(
 lease_query!(
     STAGE_ACTIVATION,
     "src/queries/approval_lease_stage_activation.sql",
-    [
-        0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64
-    ]
+    [0_i64, 0_i64, 0_i64]
+);
+lease_query!(
+    RETRY_ACTIVATION,
+    "src/queries/approval_lease_retry_activation.sql",
+    [0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64]
 );
 lease_query!(
     PENDING_ACTIVATION,
@@ -75,7 +78,7 @@ lease_query!(
 lease_query!(
     RECOVER_GRANTS,
     "src/queries/approval_lease_recover_grants.sql",
-    [0_i64, 0_i64]
+    [0_i64, 0_i64, 0_i64, 0_i64]
 );
 lease_query!(
     ARM_ACTIVATION,

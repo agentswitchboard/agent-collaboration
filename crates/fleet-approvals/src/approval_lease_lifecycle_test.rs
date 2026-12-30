@@ -18,6 +18,7 @@ fn pending() -> StoredLease {
             organization: FloorRevision::try_from(1).unwrap(),
             person: FloorRevision::try_from(2).unwrap(),
             membership: MembershipGeneration::FIRST,
+            workspace_auth_epoch: std::num::NonZeroU64::MIN,
         },
         view: ApprovalLeaseView {
             approval_grant_lease_id: "019ac19f-aa00-7000-8000-000000000002".parse().unwrap(),

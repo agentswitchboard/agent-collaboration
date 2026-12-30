@@ -4,16 +4,16 @@ use super::{
     CentralCallSubmission, IncomingMacCall, LinkCallRefusal, MacCall, MacCallReply, MacWorkRpc,
     resolve_known_connection,
 };
-use central_link_protocol::{
-    MacWorkCall,
-    approval_rpc::{
-        ActivateApprovalLeaseAckRequest, ActivateApprovalLeaseAckRpc, ActivateApprovalLeaseReply,
-        ClearApprovalLeaseReply, ExpireApprovalLeaseRequest, ExpireApprovalLeaseRpc,
-    },
+use central_link_protocol::approval_rpc::{
+    ActivateApprovalLeaseAckRequest, ActivateApprovalLeaseAckRpc, ActivateApprovalLeaseReply,
+    ClearApprovalLeaseReply, ExpireApprovalLeaseRequest, ExpireApprovalLeaseRpc,
 };
 use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use router_clock::ClockInstant;
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use switchboard_approval_custody::approval_lease_countdown::ApprovalLeaseCountdowns;
 use workspace_ids::{ApprovalGrantLeaseId, RouterRunId};
 
@@ -24,6 +24,7 @@ pub(super) struct LeaseLink {
     pub(super) countdowns: ApprovalLeaseCountdowns,
     pub(super) pending: FuturesUnordered<BoxFuture<'static, Option<Expiry>>>,
     expiring: BTreeSet<Expiry>,
+    acknowledging: BTreeMap<Expiry, tokio::sync::oneshot::Sender<()>>,
 }
 
 impl LeaseLink {
@@ -52,16 +53,10 @@ impl LeaseLink {
                     run.clone(),
                     bridge.clock.monotonic_now(),
                     call.body.remaining_ms,
-                )
-                && self.submit(bridge, run, |target| {
-                    ActivateApprovalLeaseAckRpc::work_request(
-                        target,
-                        ActivateApprovalLeaseAckRequest {
-                            approval_grant_lease_id: lease.clone(),
-                            router_run: run.clone(),
-                        },
-                    )
-                });
+                );
+            if accepted {
+                self.acknowledge(bridge, (lease.clone(), run.clone()));
+            }
             let reply = if accepted {
                 ActivateApprovalLeaseReply::Accepted {}
             } else {
@@ -72,6 +67,8 @@ impl LeaseLink {
                 .answer(MacCallReply::activate_lease(call.target.clone(), reply));
         } else if let MacCall::ClearApprovalLease(call) = incoming.request.as_ref() {
             let reply = if valid(&call.target, &call.body.router_run) {
+                self.acknowledging
+                    .remove(&(call.body.approval_grant_lease_id.clone(), run.clone()));
                 self.countdowns
                     .clear(call.body.approval_grant_lease_id.clone(), run.clone());
                 ClearApprovalLeaseReply::Cleared {}
@@ -88,6 +85,7 @@ impl LeaseLink {
 
     pub(super) fn expire_due(&mut self, bridge: &ApprovalLinkBridge) {
         for key in self.countdowns.take_due(bridge.clock.monotonic_now()) {
+            self.acknowledging.remove(&key);
             if self.expiring.insert(key.clone()) {
                 self.pending
                     .push(Box::pin(report_expiry(bridge.clone(), key)));
@@ -101,65 +99,74 @@ impl LeaseLink {
         }
     }
 
-    fn submit(
-        &self,
-        bridge: &ApprovalLinkBridge,
-        run: &RouterRunId,
-        request: impl FnOnce(ApprovalServiceTarget) -> MacWorkCall,
-    ) -> bool {
-        let submission = {
-            let state = bridge.lock();
-            let Some(live) = state
-                .current
-                .as_ref()
-                .filter(|live| &live.router_run == run)
-            else {
-                return false;
-            };
-            let target = ApprovalServiceTarget {
-                organization_id: live.work_link.enrollment().organization_id.clone(),
-            };
-            live.central_calls.submit_on(
-                &live.work_link,
-                request(target),
-                bridge.clock.monotonic_now().after(APPROVAL_CALL_BUDGET),
-            )
-        };
-        let CentralCallSubmission::Accepted(call) = submission else {
-            return false;
-        };
+    pub(super) fn retain_run(&mut self, run: &RouterRunId) {
+        self.countdowns.retain_run(run);
+        self.acknowledging.retain(|(_, current), _| current == run);
+    }
+
+    fn acknowledge(&mut self, bridge: &ApprovalLinkBridge, key: Expiry) {
+        if self
+            .acknowledging
+            .get(&key)
+            .is_some_and(|cancel| !cancel.is_closed())
+        {
+            return;
+        }
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.acknowledging.insert(key.clone(), cancel);
+        let bridge = bridge.clone();
         self.pending.push(Box::pin(async move {
-            if !matches!(call.resolve().await, CallSettlement::Answered(_)) {
-                tracing::warn!("approval lease call finished without a Central answer");
+            tokio::select! {
+                biased;
+                _ = cancelled => {},
+                () = report_countdown(bridge, &key, CountdownReport::Armed) => {},
             }
             None
         }));
-        true
     }
 }
 
-// The countdown has already elapsed. Only retry the fenced expiry, never the activation.
+#[derive(Clone, Copy, Debug)]
+enum CountdownReport {
+    Armed,
+    Expired,
+}
+
 async fn report_expiry(bridge: ApprovalLinkBridge, key: Expiry) -> Option<Expiry> {
-    let (lease, run) = &key;
+    report_countdown(bridge, &key, CountdownReport::Expired).await;
+    Some(key)
+}
+
+async fn report_countdown(bridge: ApprovalLinkBridge, key: &Expiry, report: CountdownReport) {
+    let (lease, run) = key;
     let mut failures = 0_u64;
     let mut backoff = Duration::from_secs(5);
     loop {
         let submission = {
             let state = bridge.lock();
             match state.current.as_ref() {
-                Some(live) if live.router_run != *run => return Some(key),
+                Some(live) if live.router_run != *run => return,
                 None => None,
                 Some(live) => {
                     let target = ApprovalServiceTarget {
                         organization_id: live.work_link.enrollment().organization_id.clone(),
                     };
-                    let call = ExpireApprovalLeaseRpc::work_request(
-                        target,
-                        ExpireApprovalLeaseRequest {
-                            approval_grant_lease_id: lease.clone(),
-                            router_run: run.clone(),
-                        },
-                    );
+                    let call = match report {
+                        CountdownReport::Armed => ActivateApprovalLeaseAckRpc::work_request(
+                            target,
+                            ActivateApprovalLeaseAckRequest {
+                                approval_grant_lease_id: lease.clone(),
+                                router_run: run.clone(),
+                            },
+                        ),
+                        CountdownReport::Expired => ExpireApprovalLeaseRpc::work_request(
+                            target,
+                            ExpireApprovalLeaseRequest {
+                                approval_grant_lease_id: lease.clone(),
+                                router_run: run.clone(),
+                            },
+                        ),
+                    };
                     Some(live.central_calls.submit_on(
                         &live.work_link,
                         call,
@@ -171,11 +178,11 @@ async fn report_expiry(bridge: ApprovalLinkBridge, key: Expiry) -> Option<Expiry
         if let Some(CentralCallSubmission::Accepted(call)) = submission
             && matches!(call.resolve().await, CallSettlement::Answered(_))
         {
-            return Some(key);
+            return;
         }
         failures = failures.saturating_add(1);
         if failures == 3 || (failures > 3 && failures.is_power_of_two()) {
-            tracing::error!(%lease, %run, failures, ?backoff, "approval lease expiry stalled, retrying");
+            tracing::error!(%lease, %run, failures, ?backoff, ?report, "approval lease countdown report stalled, retrying");
         }
         bridge.clock.sleep_for(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(60));

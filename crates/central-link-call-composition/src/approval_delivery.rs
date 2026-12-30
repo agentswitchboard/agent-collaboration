@@ -97,6 +97,12 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
     fn send_lease(&self, _call: central_link_protocol::MacCall) -> LinkCallCompletion {
         Box::pin(async {})
     }
+    fn schedule_lease(&self, _address: &MacCallAddress, _task: LinkCallCompletion) {
+        tracing::error!("approval transport cannot schedule a lease");
+    }
+    fn wait_for_activation_retry(&self, _delay: std::time::Duration) -> LinkCallCompletion {
+        Box::pin(std::future::pending())
+    }
     fn rounds_for(
         &self,
         address: &MacCallAddress,
@@ -293,6 +299,11 @@ where
                     return Err(corrupt("typed_approval_call.direction"));
                 }
             };
+            let acknowledgement = if let HolderCommand::Ack(id) = &command {
+                Some((id.clone(), run.clone()))
+            } else {
+                None
+            };
             let applied = self
                 .application
                 .apply_holder_on(
@@ -308,6 +319,12 @@ where
                     offers,
                     publication_failure,
                 }) => {
+                    if let Some(key)=acknowledgement
+                        && matches!(&reply, HolderReply::Ack(approval_request_protocol::ActivateApprovalLeaseAckReply::Armed {} | approval_request_protocol::ActivateApprovalLeaseAckReply::AlreadyEnded {}))
+                        && let Some(socket)=self.transport.rounds_for_machine(machine)
+                    {
+                        socket.settle_activation(key);
+                    }
                     let reply = wrap(target, reply).ok_or(StoreFailure::AnswerLost)?;
                     let registration = if *recover_endings {
                         recover_after_registration(&reply, machine, run)

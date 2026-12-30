@@ -431,6 +431,15 @@ pub(super) async fn control(
                 });
             Response::from_json(&result)
         }
+        "/test/lease-cost" => {
+            let arm = request.json::<bool>().await?;
+            let mut cost = object
+                .controls
+                .lease_cost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Response::from_json(&std::mem::replace(&mut *cost, arm.then_some([0, 0])))
+        }
         "/test/workspace-page-read-observations" => {
             let arm = request.json::<bool>().await?;
             let mut observations = object

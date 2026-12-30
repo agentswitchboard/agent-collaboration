@@ -23,7 +23,7 @@ use workspace_rules::workspace_membership_machine::{MemberChangeRecord, Membersh
 macro_rules! select_members {
     ($filter:literal) => {
         concat!(
-            "SELECT m.membership_id,m.workspace_id,m.person_id,m.role,m.state,m.membership_generation,m.added_via,m.added_by_person_id,m.removed_at,m.removed_by_person_id,m.created_at,m.updated_at,f.state AS floor_state FROM workspace_members m LEFT JOIN signin_person_authorization_floors f ON f.organization_id=? AND f.person_id=m.person_id",
+            "SELECT m.membership_id,m.workspace_id,m.person_id,m.role,m.state,m.membership_generation,m.workspace_auth_epoch,m.added_via,m.added_by_person_id,m.removed_at,m.removed_by_person_id,m.created_at,m.updated_at,f.state AS floor_state FROM workspace_members m LEFT JOIN signin_person_authorization_floors f ON f.organization_id=? AND f.person_id=m.person_id",
             $filter
         )
     };

@@ -28,80 +28,95 @@ impl<T: ApprovalStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
         let Some(caps) = self.capabilities else {
             return Ok(());
         };
-        for scope in caps.eligible_runs() {
-            if &scope.organization_id == self.transaction.organization_id()
-                && caps.supports_lease(&scope)
-            {
-                self.stage_countdown(lease, &scope, now).await?;
+        let targets = caps
+            .eligible_runs()
+            .into_iter()
+            .filter(|scope| &scope.organization_id == self.transaction.organization_id())
+            .map(|scope| (scope, lease.clone()))
+            .collect::<Vec<_>>();
+        self.stage_countdowns(&targets, now).await
+    }
+
+    // Bound the JSON parameter, not the number of leases. Each batch uses the same
+    // applying loan for the eligibility checks, inserts and pending projection.
+    async fn stage_countdowns(
+        &mut self,
+        targets: &[(ApprovalHolderScope, ApprovalLeaseView)],
+        now: CentralTime,
+    ) -> Result<(), ApprovalApplyFailure> {
+        let org = text(self.transaction.organization_id().as_str());
+        for batch in targets.chunks(128) {
+            let inputs = batch
+                .iter()
+                .map(|(scope, lease)| {
+                    (
+                        self.row_ids.next_id().to_string(),
+                        lease.approval_grant_lease_id.as_str(),
+                        scope.run.router_run.as_str(),
+                        scope.run.enrollment.machine_id.as_str(),
+                        scope.run.enrollment.enrollment_id.as_str(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let payload = text(
+                serde_json::to_string(&inputs).map_err(|_| corrupt("lease activation batch"))?,
+            );
+            self.execute_guarded_write(any(
+                super::lease_queries::STAGE_ACTIVATION,
+                vec![payload.clone(), org.clone(), text(format_utc_millis(now))],
+            ))
+            .await?;
+            let pending = self
+                .lease_read(
+                    super::lease_queries::PENDING_ACTIVATION,
+                    vec![payload, org.clone()],
+                )
+                .await?;
+            for cells in &pending.rows {
+                let index = usize::try_from(LeaseRow(&pending, cells).number("batch_index!: i64")?)
+                    .map_err(|_| corrupt("batch_index"))?;
+                let (scope, lease) = batch.get(index).ok_or_else(|| corrupt("batch_index"))?;
+                let remaining_ms = u64::try_from(
+                    lease.hard_expires_at.timestamp_millis() - now.timestamp_millis(),
+                )
+                .map_err(|_| corrupt("remaining_ms"))?;
+                self.lease_deliveries.push(ApprovalLeaseDelivery::Activate(
+                    scope.clone(),
+                    ActivateApprovalLeaseRequest {
+                        approval_grant_lease_id: lease.approval_grant_lease_id.clone(),
+                        router_run: scope.run.router_run.clone(),
+                        remaining_ms,
+                        hard_expires_at: lease.hard_expires_at,
+                    },
+                ));
             }
         }
         Ok(())
     }
 
-    async fn stage_countdown(
-        &mut self,
-        lease: &ApprovalLeaseView,
+    pub async fn pending_activation_deadline(
+        transaction: &mut T,
         scope: &ApprovalHolderScope,
+        id: &ApprovalGrantLeaseId,
         now: CentralTime,
-    ) -> Result<(), ApprovalApplyFailure> {
-        if lease.ended_at.is_some() || now >= lease.hard_expires_at || now < lease.granted_at {
-            return Ok(());
-        }
-        let id = &lease.approval_grant_lease_id;
-        let run = &scope.run.router_run;
-        let enrollment = &scope.run.enrollment;
-        let target = match &lease.target {
-            Target::TopSession { session_id, .. } => text(session_id),
-            Target::WorkspaceRoot { .. } => central_storage::SqlValue::Null,
-        };
-        let activation: ApprovalGrantLeaseActivationId = self
-            .row_ids
-            .next_id()
-            .to_string()
-            .parse()
-            .map_err(|_| corrupt("activation_id"))?;
-        let args = vec![
-            text(&activation),
-            text(id),
-            text(scope.organization_id.as_str()),
-            text(&enrollment.machine_id),
-            text(enrollment.enrollment_id.as_str()),
-            text(run),
-            text(format_utc_millis(now)),
-            text(&lease.workspace_id),
-            target,
-        ];
-        let inserted = self
-            .transaction
-            .execute_approval_statement(central_storage::Statement {
-                sql: super::lease_queries::STAGE_ACTIVATION,
-                args,
+    ) -> Result<Option<CentralTime>, ApprovalApplyFailure> {
+        let rows = transaction
+            .read_approval_statement(central_storage::Statement {
+                sql: super::lease_queries::RETRY_ACTIVATION,
+                args: vec![
+                    text(id),
+                    text(&scope.run.router_run),
+                    text(scope.organization_id.as_str()),
+                    text(&scope.run.enrollment.machine_id),
+                    text(scope.run.enrollment.enrollment_id.as_str()),
+                    millis(now.timestamp_millis())?,
+                ],
             })
             .await?;
-        if inserted == 0 {
-            let pending = self
-                .lease_read(
-                    super::lease_queries::PENDING_ACTIVATION,
-                    vec![text(id), text(run)],
-                )
-                .await?;
-            if pending.rows.is_empty() {
-                return Ok(());
-            }
+        match rows.rows.first() {
+            Some(cells) => Ok(LeaseRow(&rows, cells).time("hard_expires_at_ms")?),
+            None => Ok(None),
         }
-        let remaining_ms =
-            u64::try_from(lease.hard_expires_at.timestamp_millis() - now.timestamp_millis())
-                .map_err(|_| corrupt("remaining_ms"))?;
-        self.lease_deliveries.push(ApprovalLeaseDelivery::Activate(
-            scope.clone(),
-            ActivateApprovalLeaseRequest {
-                approval_grant_lease_id: id.clone(),
-                router_run: run.clone(),
-                remaining_ms,
-                hard_expires_at: lease.hard_expires_at,
-            },
-        ));
-        Ok(())
     }
 
     pub(super) async fn end_session_leases(
@@ -219,19 +234,28 @@ impl<T: ApprovalStoreTransaction, S: ApprovalSessionFacts<T>> ApprovalApplyingSt
                 vec![
                     text(scope.organization_id.as_str()),
                     millis(now.timestamp_millis())?,
+                    text(&scope.run.enrollment.machine_id),
+                    text(scope.run.enrollment.enrollment_id.as_str()),
                 ],
             )
             .await?;
+        let mut targets = Vec::new();
         for cells in &rows.rows {
-            let mut lease = LeaseRow(&rows, cells).decode(self.transaction.organization_id())?;
-            if let Some(reason) =
-                lease.invalidation(now, LeaseRow(&rows, cells).current_standing()?)
-            {
+            let row = LeaseRow(&rows, cells);
+            let (Ok(mut lease), Ok(standing)) = (
+                row.decode(self.transaction.organization_id()),
+                row.current_standing(),
+            ) else {
+                tracing::error!("skipped unreadable approval lease during run recovery");
+                continue;
+            };
+            if let Some(reason) = lease.invalidation(now, standing) {
                 self.end_lease(&mut lease, reason, now).await?;
+            } else if now >= lease.view.granted_at {
+                targets.push((scope.clone(), lease.view));
             }
-            self.stage_countdown(&lease.view, scope, now).await?;
         }
-        Ok(())
+        self.stage_countdowns(&targets, now).await
     }
 
     pub async fn acknowledge_lease(

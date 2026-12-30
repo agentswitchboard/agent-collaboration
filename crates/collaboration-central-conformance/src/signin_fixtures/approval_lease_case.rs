@@ -68,6 +68,7 @@ where
     web.join_as_owner(org, SESSION_WORKSPACE).await?;
     let mut grant = json!({"operationId":fresh_request_id(link.now_seconds())?,
         "durationPreset":"1h","target":{"kind":"workspaceRoot","workspaceId":SESSION_WORKSPACE}});
+    fixture.lease_cost(None).await?;
     let receipt: Value = serde_json::from_slice(
         &web.call("grantApprovalLease", org, &grant)
             .await?
@@ -83,6 +84,7 @@ where
             .ok_or("missing receipt field")?,
         "pendingActivation"
     );
+    fixture.lease_cost(Some("GrantApprovalLease")).await?;
     let id = receipt
         .pointer("/lease/approvalGrantLeaseId")
         .ok_or("missing receipt field")?
@@ -102,6 +104,32 @@ where
     assert_eq!(activation.body.approval_grant_lease_id.as_str(), id);
     assert_eq!(activation.body.router_run, target.router_run);
     assert_eq!(activation.body.remaining_ms, 3_600_000);
+    // Lose the entire first call without disconnecting. The retry must use the
+    // same run and lease, a fresh correlation, and only the remaining lifetime.
+    link.advance(5).await?;
+    let LinkFrame::Data(DataFrame::CallMac {
+        correlation_id: retry,
+        request,
+    }) = receive_frame(&mut socket).await?
+    else {
+        return Err("missing activation retry".into());
+    };
+    let MacCall::ActivateApprovalLease(retried) = *request else {
+        return Err("expected activation on the same socket".into());
+    };
+    assert_ne!(retry, correlation_id);
+    assert_eq!(retried.target, target);
+    assert_eq!(
+        retried.body.approval_grant_lease_id,
+        activation.body.approval_grant_lease_id
+    );
+    assert_eq!(retried.body.router_run, activation.body.router_run);
+    assert_eq!(retried.body.remaining_ms, 3_595_000);
+    assert_eq!(
+        retried.body.hard_expires_at,
+        activation.body.hard_expires_at
+    );
+    let correlation_id = retry;
     let result = TypedCallResult::Answered {
         reply: MacCallReply::activate_lease(
             target.clone(),
@@ -118,6 +146,7 @@ where
     .await?;
     let before = provider_ask(&target.router_run, &provider, 41)?;
     require_receipt(raise(&mut socket, organization, before.clone()).await?)?;
+    fixture.lease_cost(None).await?;
     assert_eq!(
         central_call::<ActivateApprovalLeaseAckRpc>(
             &mut socket,
@@ -132,6 +161,7 @@ where
             reply: ActivateApprovalLeaseAckReply::Armed {}
         }
     );
+    fixture.lease_cost(Some("ActivateApprovalLeaseAck")).await?;
     let wrong = ExpireApprovalLeaseRequest {
         approval_grant_lease_id: id.parse()?,
         router_run: "019f0000-0000-7000-8000-000000005491".parse()?,
@@ -171,7 +201,9 @@ where
         ]
     );
     let after = provider_ask(&target.router_run, &provider, 42)?;
+    fixture.lease_cost(None).await?;
     require_receipt(raise(&mut socket, organization, after.clone()).await?)?;
+    fixture.lease_cost(Some("Raise")).await?;
     receive_decision(
         link,
         &mut socket,
@@ -236,6 +268,7 @@ where
     )
     .await?;
     check_human_only_tool(fixture, org).await?;
+    fixture.lease_cost(None).await?;
     let page: Value = serde_json::from_slice(
         &web.call(
             "listApprovalLeases",
@@ -247,6 +280,7 @@ where
         .await?
         .answer()?,
     )?;
+    fixture.lease_cost(Some("ListApprovalLeases")).await?;
     assert_eq!(
         page.pointer("/items/0/approvalGrantLeaseId")
             .ok_or("missing page field")?,
@@ -336,11 +370,13 @@ where
     heartbeat(&mut socket).await?;
     let revoke =
         json!({"operationId":fresh_request_id(link.now_seconds())?,"approvalGrantLeaseId":id});
+    fixture.lease_cost(None).await?;
     let revoked: Value = serde_json::from_slice(
         &web.call("revokeApprovalLease", org, &revoke)
             .await?
             .answer()?,
     )?;
+    fixture.lease_cost(Some("RevokeApprovalLease")).await?;
     assert_eq!(
         revoked
             .pointer("/lease/state")

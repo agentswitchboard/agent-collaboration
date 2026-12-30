@@ -163,6 +163,19 @@ impl<T: fleet_approvals::ApprovalStoreTransaction> fleet_approvals::ApprovalGran
         ) else {
             return Ok(None);
         };
+        let Some(cells) = rows.rows.first() else {
+            return Ok(None);
+        };
+        let field = "workspace_auth_epoch";
+        let central_storage::SqlValue::Integer(value) =
+            fleet_runtime_ports::stored_values::column(&rows, cells, field)?
+        else {
+            return Err(fleet_runtime_ports::workspace_decode_error::corrupt(field));
+        };
+        let workspace_auth_epoch = u64::try_from(value.get())
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+            .ok_or_else(|| fleet_runtime_ports::workspace_decode_error::corrupt(field))?;
         let org_rows = loan
             .read_approval_statement(floors::organization_floor_statement(org.as_str()))
             .await?;
@@ -181,6 +194,7 @@ impl<T: fleet_approvals::ApprovalStoreTransaction> fleet_approvals::ApprovalGran
                     organization: org.revision,
                     person: individual.revision,
                     membership,
+                    workspace_auth_epoch,
                 })
         }))
     }

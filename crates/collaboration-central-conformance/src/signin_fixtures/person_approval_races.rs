@@ -67,6 +67,11 @@ pub enum RacePauseStep {
 pub trait PersonApprovalRaceFixture {
     type Link: ApprovalLinkFixture;
 
+    /// Only the Worker host exposes Durable Object cursor counts.
+    fn lease_cost(&self, _completed: Option<&'static str>) -> impl Future<Output = Result<()>> {
+        async { Ok(()) }
+    }
+
     fn link(&self) -> &Self::Link;
 
     fn connect_person(&self, person: &Person)

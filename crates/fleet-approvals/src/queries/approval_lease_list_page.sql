@@ -16,7 +16,7 @@ WITH visible_ids AS (
     ORDER BY entry.value LIMIT ?7
 )
 SELECT l.*, (SELECT count(*) FROM approval_grant_lease_activations a
-    WHERE a.approval_grant_lease_id=l.approval_grant_lease_id AND a.activation_state='armed') AS armed_run_count, m.role AS current_role, m.state AS membership_state, m.membership_generation, m.added_via,
+    WHERE a.approval_grant_lease_id=l.approval_grant_lease_id AND a.activation_state='armed') AS armed_run_count, m.role AS current_role, m.state AS membership_state, m.membership_generation, m.workspace_auth_epoch, m.added_via,
        m.removed_at, m.removed_by_person_id, o.minimum_revision AS org_revision, o.state AS org_state,
        p.minimum_revision AS person_revision, p.state AS person_state
 FROM visible_ids v CROSS JOIN approval_grant_leases l ON l.approval_grant_lease_id=v.lease_id

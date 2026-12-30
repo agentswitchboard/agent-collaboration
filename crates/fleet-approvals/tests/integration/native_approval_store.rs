@@ -185,16 +185,19 @@ impl ApprovalStoreTransaction for NativeApprovalTransaction {
         else {
             return Ok(None);
         };
-        let generation:Option<i64>=sqlx::query_scalar("SELECT membership_generation FROM workspace_members WHERE workspace_id=? AND person_id=? AND state='active' AND role IN ('workspace_manager','workspace_operator')")
+        let generation:Option<(i64,i64)>=sqlx::query_as("SELECT membership_generation,workspace_auth_epoch FROM workspace_members WHERE workspace_id=? AND person_id=? AND state='active' AND role IN ('workspace_manager','workspace_operator')")
             .bind(workspace.as_str()).bind(person.as_str()).fetch_optional(&mut *self.transaction).await.map_err(sql_failure)?;
-        Ok(generation.map(|stored| fleet_approvals::LeaseStanding {
-            organization: organization.revision,
-            person: individual.revision,
-            membership: workspace_model::workspace_membership::MembershipGeneration::from_stored(
-                stored,
-            )
-            .unwrap(),
-        }))
+        Ok(
+            generation.map(|(stored, epoch)| fleet_approvals::LeaseStanding {
+                workspace_auth_epoch: std::num::NonZeroU64::new(u64::try_from(epoch).unwrap())
+                    .unwrap(),
+                organization: organization.revision,
+                person: individual.revision,
+                membership:
+                    workspace_model::workspace_membership::MembershipGeneration::from_stored(stored)
+                        .unwrap(),
+            }),
+        )
     }
 
     async fn approval_decision_caller(

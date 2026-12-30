@@ -14,6 +14,7 @@ pub struct LeaseStanding {
     pub organization: FloorRevision,
     pub person: FloorRevision,
     pub membership: MembershipGeneration,
+    pub workspace_auth_epoch: std::num::NonZeroU64,
 }
 
 pub trait ApprovalGrantorStanding<Transaction: ApprovalStoreTransaction> {

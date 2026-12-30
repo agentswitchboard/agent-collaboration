@@ -143,11 +143,21 @@ impl<T: ApprovalPersonStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
                         ],
                     )
                     .await?;
-                if let Some(cells) = live.rows.first() {
+                let duplicate = if let Some(cells) = live.rows.first() {
                     let existing_lease_id = LeaseRow(&live, cells)
                         .text("approval_grant_lease_id")?
                         .parse()
                         .map_err(|_| corrupt("approval_grant_lease_id"))?;
+                    let mut prior = self
+                        .lease_by_id(&existing_lease_id)
+                        .await?
+                        .ok_or_else(|| corrupt("approval_grant_lease_id"))?;
+                    self.refresh_lease(&mut prior, now).await?;
+                    prior.view.ended_at.is_none().then_some(existing_lease_id)
+                } else {
+                    None
+                };
+                if let Some(existing_lease_id) = duplicate {
                     LeaseAnswer::Grant(Grant::ActiveLeaseExists { existing_lease_id })
                 } else {
                     let id: ApprovalGrantLeaseId = self
@@ -181,6 +191,10 @@ impl<T: ApprovalPersonStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
                             millis(issuer.organization.get())?,
                             millis(issuer.person.get())?,
                             millis(issuer.membership.to_stored())?,
+                            millis(
+                                i64::try_from(issuer.workspace_auth_epoch.get())
+                                    .map_err(|_| corrupt("workspace_auth_epoch"))?,
+                            )?,
                             text(kind),
                             session,
                             text(preset),

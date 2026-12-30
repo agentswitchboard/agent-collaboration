@@ -9,6 +9,7 @@ CREATE TABLE approval_grant_leases (
     issuer_org_revision INTEGER NOT NULL,
     issuer_person_revision INTEGER NOT NULL,
     issuer_membership_generation INTEGER NOT NULL,
+    issuer_workspace_auth_epoch INTEGER NOT NULL,
     target_kind TEXT NOT NULL,           -- Rust: 'top_session' | 'workspace_root'
     target_session_id TEXT,              -- Rust: non-NULL iff 'top_session'
     duration_preset TEXT NOT NULL,       -- Rust: '1h' | '8h' | '24h'
@@ -30,6 +31,10 @@ CREATE UNIQUE INDEX approval_grant_leases_one_live_top_session
 CREATE UNIQUE INDEX approval_grant_leases_one_live_workspace_root
     ON approval_grant_leases (organization_id, workspace_id)
     WHERE target_kind = 'workspace_root' AND state IN ('pending_activation', 'active');
+
+CREATE INDEX approval_grant_leases_by_session
+    ON approval_grant_leases (organization_id, target_session_id, approval_grant_lease_id)
+    WHERE target_kind = 'top_session' AND state IN ('pending_activation', 'active');
 
 CREATE INDEX approval_grant_leases_by_workspace
     ON approval_grant_leases (organization_id, workspace_id, state, approval_grant_lease_id);

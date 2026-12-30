@@ -126,3 +126,53 @@ fn a_new_run_retires_the_retry_without_sending_the_old_expiry() {
             .is_none()
     );
 }
+
+#[test]
+fn lost_ack_retries_on_the_same_link_and_stops_after_the_armed_answer() {
+    use central_link_protocol::approval_rpc::ActivateApprovalLeaseAckReply;
+    use futures_util::StreamExt;
+    let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
+    let bridge = ApprovalLinkBridge::new(clock.clone());
+    let key = pending_expiry();
+    let calls = CentralCallHandle::default();
+    register(&bridge, &calls, key.1.clone());
+    let link = calls.registered_work_link().unwrap();
+    let mut leases = super::LeaseLink::default();
+    leases.acknowledge(&bridge, key.clone());
+    for delay in [5, 10, 20, 40, 60, 60] {
+        assert!(leases.pending.next().now_or_never().is_none());
+        let sent = calls.leave_unanswered_for_test(link.connection(), clock.clone(), || {
+            clock.advance(super::APPROVAL_CALL_BUDGET).unwrap();
+        });
+        assert!(
+            matches!(sent, Some(CentralCall::ActivateApprovalLeaseAck(envelope))
+            if envelope.body.approval_grant_lease_id == key.0 && envelope.body.router_run == key.1)
+        );
+        assert!(leases.pending.next().now_or_never().is_none());
+        leases.acknowledge(&bridge, key.clone());
+        clock.advance(Duration::from_secs(delay - 1)).unwrap();
+        assert!(leases.pending.next().now_or_never().is_none());
+        assert!(
+            calls
+                .refuse_central_fault_for_test(link.connection(), clock.clone())
+                .is_none()
+        );
+        clock.advance(Duration::from_secs(1)).unwrap();
+    }
+    assert!(leases.pending.next().now_or_never().is_none());
+    calls
+        .take_and_answer_next_for_test(link.connection(), clock, |call| {
+            let CentralCall::ActivateApprovalLeaseAck(envelope) = call else {
+                panic!("expected arm acknowledgement")
+            };
+            CentralCallReply::ActivateApprovalLeaseAck(
+                serde_json::from_value(serde_json::json!({
+                    "target":envelope.target, "body":ActivateApprovalLeaseAckReply::Armed {}
+                }))
+                .unwrap(),
+            )
+        })
+        .unwrap();
+    assert_eq!(leases.pending.next().now_or_never(), Some(Some(None)));
+    assert!(leases.pending.is_empty());
+}

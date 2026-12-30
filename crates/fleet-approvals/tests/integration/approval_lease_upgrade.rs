@@ -242,6 +242,131 @@ async fn hard_ceiling_expires_pending_and_erases_only_after_seven_days() {
 }
 
 #[tokio::test]
+async fn role_loss_and_regain_without_an_intervening_read_allows_immediate_replacement() {
+    let (fixture, scope, _) = super::approval_store_cases::fixture_with_owner().await;
+    let run = LiveRun(scope);
+    let web = person_attachment(&fixture, &run.0).await;
+    allow_run(&fixture).await;
+    let grant = |operation| {
+        Op::Grant(GrantApprovalLeaseRequest {
+            target: ApprovalLeaseTarget::WorkspaceRoot {
+                workspace_id: FIXTURE_WORKSPACE.parse().unwrap(),
+            },
+            duration_preset: Preset::OneHour,
+            operation_id: operation_id(operation),
+        })
+    };
+    let LeaseAnswer::Grant(GrantApprovalLeaseReply::Granted { lease: first }) =
+        person_command(&fixture, &run, &web, grant(901)).await
+    else {
+        panic!("first grant")
+    };
+    fixture.alter_fixture("UPDATE workspace_members SET role='workspace_member',workspace_auth_epoch=workspace_auth_epoch+1 WHERE role='workspace_manager';
+        UPDATE workspace_members SET role='workspace_manager',workspace_auth_epoch=workspace_auth_epoch+1 WHERE role='workspace_member';").await;
+    let LeaseAnswer::Grant(GrantApprovalLeaseReply::Granted { lease: second }) =
+        person_command(&fixture, &run, &web, grant(902)).await
+    else {
+        panic!("dead grant blocked replacement")
+    };
+    assert_ne!(
+        first.approval_grant_lease_id,
+        second.approval_grant_lease_id
+    );
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE state='revoked' AND ended_reason='authority_standing_changed' AND issuer_workspace_auth_epoch=1").await,[first.approval_grant_lease_id.as_str()]);
+    assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE state='pending_activation' AND issuer_workspace_auth_epoch=3").await,[second.approval_grant_lease_id.as_str()]);
+    assert!(
+        matches!(person_command(&fixture,&run,&web,grant(903)).await,
+        LeaseAnswer::Grant(GrantApprovalLeaseReply::ActiveLeaseExists{existing_lease_id}) if existing_lease_id==second.approval_grant_lease_id)
+    );
+}
+
+#[tokio::test]
+async fn unreadable_pass_leaves_new_asks_waiting_and_does_not_hide_an_owed_ending() {
+    let (fixture, scope, requester) = super::approval_store_cases::fixture_with_owner().await;
+    let run = LiveRun(scope);
+    let holder = ApprovalHolderAdmission::for_fixture_scope(&run.0);
+    let web = person_attachment(&fixture, &run.0).await;
+    allow_run(&fixture).await;
+    let grant = Op::Grant(GrantApprovalLeaseRequest {
+        target: ApprovalLeaseTarget::WorkspaceRoot {
+            workspace_id: FIXTURE_WORKSPACE.parse().unwrap(),
+        },
+        duration_preset: Preset::OneHour,
+        operation_id: operation_id(911),
+    });
+    let LeaseAnswer::Grant(GrantApprovalLeaseReply::Granted { lease }) =
+        person_command(&fixture, &run, &web, grant).await
+    else {
+        panic!("missing lease")
+    };
+    let (ack, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store
+                .acknowledge_lease(&holder, lease.approval_grant_lease_id.clone())
+                .await
+        })
+        .await;
+    let (proof, reply) = ack.unwrap();
+    assert_eq!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        ActivateApprovalLeaseAckReply::Armed {}
+    );
+    let raise = async |number| {
+        let (result, _) = fixture
+            .apply_on_loan(None, async |loan, commit, ids| {
+                let mut store = ApprovalApplyingStore::new(
+                    &commit,
+                    loan,
+                    &StoredSessionFacts,
+                    &fixture.clock,
+                    ids,
+                )
+                .with_lease_capabilities(&run);
+                let ask = provider(&key(&run.0.run, number), &requester, "Provider approval");
+                store.raise_from_holder(&holder, Box::new(ask)).await?;
+                Ok(store.finish_effects())
+            })
+            .await;
+        let (proof, effects) = result.unwrap();
+        effects.release(&proof).unwrap()
+    };
+    assert_eq!(raise(912).await.endings.len(), 1);
+    fixture
+        .alter_fixture("UPDATE approval_grant_leases SET duration_preset='invalid'")
+        .await;
+    assert!(raise(913).await.endings.is_empty());
+    assert_eq!(
+        fixture
+            .inspect_rows(
+                "SELECT request_id FROM approval_lifecycle_requests WHERE record_state='waiting'"
+            )
+            .await,
+        [key(&run.0.run, 913).request_id.as_str()]
+    );
+    let (result, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store.offer_run_leases(&holder).await?;
+            store.recover_owed_approval_endings(&holder, None).await?;
+            Ok(store.finish_effects())
+        })
+        .await;
+    let (proof, pending) = result.unwrap();
+    let effects = pending.release(&proof).unwrap();
+    assert!(effects.leases.is_empty());
+    assert_eq!(effects.endings.len(), 1);
+    assert_eq!(
+        effects.endings.first().unwrap().request_id(),
+        &key(&run.0.run, 912).request_id
+    );
+}
+
+#[tokio::test]
 async fn missing_capability_and_changed_membership_never_authorize_a_new_ask() {
     let (fixture, scope, requester) = super::approval_store_cases::fixture_with_owner().await;
     let run = LiveRun(scope);
