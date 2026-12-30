@@ -98,8 +98,10 @@ async fn workerd_confirms_session_proof_only_at_admission() -> Result<()> {
 }
 
 #[tokio::test]
-async fn workerd_contains_missing_creator_on_one_machine_link() -> Result<()> {
-    let fixture = Fixture::with_production_dispatcher().await?;
+async fn workerd_contains_missing_creator_on_one_machine_link() {
+    let fixture = Fixture::with_production_dispatcher()
+        .await
+        .expect("start Worker fixture");
     let observed: Result<()> = async {
         let mut link = ConnectedLink::open(&fixture).await?;
         let store = fixture.runtime();
@@ -154,8 +156,8 @@ async fn workerd_contains_missing_creator_on_one_machine_link() -> Result<()> {
         Ok(())
     }
     .await;
-    fixture.close().await?;
-    observed
+    fixture.close().await.expect("close Worker fixture");
+    observed.expect("Worker scenario");
 }
 
 #[tokio::test]

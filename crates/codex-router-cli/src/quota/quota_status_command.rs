@@ -10,7 +10,7 @@ use super::{
     write_quota_json, write_quota_plain, write_quota_table_with_style,
 };
 #[cfg(test)]
-use crate::quota::{AccountRecord, SystemTime, UNIX_EPOCH};
+use crate::quota::AccountRecord;
 #[cfg(feature = "quota-reset-test-harness")]
 use codex_router_quota_service::quota::quota_status_metrics::record_storyboard_quota_error;
 

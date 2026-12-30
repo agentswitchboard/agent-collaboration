@@ -56,6 +56,8 @@ pub enum ProviderOperationAdmissionResult {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredUncertainOperation {
+    /// Corrupt metadata leaves only a session blocker, never a recoverable restore.
+    pub unreadable: bool,
     pub antigravity_account_id: Option<uuid::Uuid>,
     pub operation: OperationId,
     pub kind: ProviderOperationKind,

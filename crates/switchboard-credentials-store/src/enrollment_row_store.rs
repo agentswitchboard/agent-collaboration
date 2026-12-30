@@ -47,7 +47,7 @@ impl CredentialsStore {
         &mut self,
         machine_id: &MachineId,
     ) -> Result<StoredEnrollmentRow, EnrollmentRowStoreError> {
-        fetch_enrollment_row(&mut self.connection, machine_id).await
+        fetch_enrollment_row(self.connection_mut().await?, machine_id).await
     }
 
     /// Reads the enrollment metadata without projecting the sealed column.
@@ -55,7 +55,7 @@ impl CredentialsStore {
         &mut self,
         machine_id: &MachineId,
     ) -> Result<StoredEnrollmentRowMetadata, EnrollmentRowStoreError> {
-        fetch_existing_enrollment_metadata(&mut self.connection, machine_id).await
+        fetch_existing_enrollment_metadata(self.connection_mut().await?, machine_id).await
     }
 
     /// Settles an uncertain ending against metadata under the writer reservation.
@@ -137,7 +137,11 @@ impl CredentialsStore {
         &mut self,
     ) -> Result<Option<(MachineId, StoredEnrollmentRowMetadata)>, crate::EnrollmentMetadataQueryError>
     {
-        super::enrollment_metadata_read::fetch_enrollment_metadata(&mut self.connection, None).await
+        super::enrollment_metadata_read::fetch_enrollment_metadata(
+            self.connection_mut().await?,
+            None,
+        )
+        .await
     }
 }
 

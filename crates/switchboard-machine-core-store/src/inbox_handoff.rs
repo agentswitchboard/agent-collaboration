@@ -309,7 +309,7 @@ impl InboxStore {
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
         let ids = serde_json::to_string(message_ids)?;
         let rows = indexed_inbox_rows!(receipt_answer, ids)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
@@ -323,7 +323,7 @@ impl InboxStore {
     /// Checks the owed-receipts index for any outstanding handoff receipt. Only tests call this today.
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
         let owed = indexed_inbox_rows!(any_owed_handoff_receipts)
-            .fetch_one(&mut self.store.connection)
+            .fetch_one(self.store.connection_mut().await?)
             .await?;
         Ok(owed)
     }
@@ -346,7 +346,7 @@ impl InboxStore {
         target: &SessionRef,
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(waiting_direct_by_recipient, target)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
@@ -362,7 +362,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(waiting_direct_notices)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
@@ -383,7 +383,7 @@ impl InboxStore {
                     ELSE 1 END
                  ORDER BY created_at, message_id"#,
         )
-        .fetch_all(&mut self.store.connection)
+        .fetch_all(self.store.connection_mut().await?)
         .await?;
         Ok(rows.into_iter().map(InboxRow::decode).collect())
     }

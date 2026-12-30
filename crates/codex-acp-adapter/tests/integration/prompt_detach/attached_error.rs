@@ -180,7 +180,9 @@ async fn prompt_after_error(
     fault: Value,
     confirm_interrupt: bool,
 ) -> io::Result<(PromptReplies, NativeTrace)> {
-    let directory = tempfile::tempdir_in("/tmp")?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket = directory.path().join("native.sock");
     let listener = UnixListener::bind(&socket)?;
     let (client, server) = UnixStream::pair()?;

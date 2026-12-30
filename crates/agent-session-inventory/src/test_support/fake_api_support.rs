@@ -43,7 +43,9 @@ pub struct FakeCollaborationApi {
 
 impl FakeCollaborationApi {
     pub fn new(service_id: &str, service_epoch: &str) -> FakeResult<Self> {
-        let directory = tempfile::tempdir_in("/tmp")?;
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
         let listener = UnixListener::bind(directory.path().join("control.sock"))?;
         let manifest = serde_json::from_value(manifest_json(service_id, service_epoch))?;

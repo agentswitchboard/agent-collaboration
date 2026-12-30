@@ -212,6 +212,7 @@ fn resume_parameters(
 ) -> Value {
     let mut parameters = serde_json::Map::from_iter([("threadId".to_owned(), json!(session_id))]);
     if let Some(profile) = profile {
+        codex_native_integration::set_router_approvals_reviewer(&mut parameters);
         parameters.insert("permissions".to_owned(), json!(profile.name()));
         config.extend(profile.native_config());
     }

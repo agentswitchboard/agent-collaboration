@@ -35,7 +35,7 @@ async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
         .bind(i64::from(terminal_count))
         .bind(terminal)
         .bind(canonical_time(now))
-        .execute(&mut store.0.connection)
+        .execute(store.0.connection_mut().await.unwrap())
         .await
         .unwrap();
         assert_eq!(seeded.rows_affected(), u64::from(terminal_count));
@@ -62,7 +62,7 @@ async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
 
         let explain = format!("EXPLAIN QUERY PLAN {ACCEPTED_WITHOUT_TERMINAL}");
         let plan = sqlx::query(sqlx::AssertSqlSafe(explain))
-            .fetch_all(&mut store.0.connection)
+            .fetch_all(store.0.connection_mut().await.unwrap())
             .await
             .unwrap();
         let details: Vec<_> = plan
@@ -85,7 +85,7 @@ async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
 
         let (rows, steps) = crate::sqlite_steps::count_sqlite_steps(
             &mut store,
-            |store| &mut store.0.connection,
+            async |store| store.0.connection_mut().await,
             ScheduleAttemptStore::accepted_without_terminal,
         )
         .await
@@ -109,7 +109,7 @@ async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
         let remaining: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM schedule_run_attempts WHERE recovery_pending = 1",
         )
-        .fetch_one(&mut store.0.connection)
+        .fetch_one(store.0.connection_mut().await.unwrap())
         .await
         .unwrap();
         assert_eq!(remaining, 0);
@@ -271,7 +271,7 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
            (X'deadbeef', 0, '[]', 0, 1, '2030-01-01T12:00:01.000000000Z', '2030-01-01T12:00:01.000000000Z'),
            (CAST(X'ff' AS TEXT), 0, '[]', 0, 1, '2030-01-01T12:00:01.000000000Z', '2030-01-01T12:00:01.000000000Z')",
     )
-    .execute(&mut store.0.connection)
+    .execute(store.0.connection_mut().await.unwrap())
     .await
     .unwrap();
     let mut ids = Vec::new();
@@ -334,7 +334,7 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
          WHERE pending_delivery = 1 AND rowid > 10
          ORDER BY rowid ASC LIMIT 1",
     )
-    .fetch_all(&mut store.0.connection)
+    .fetch_all(store.0.connection_mut().await.unwrap())
     .await
     .unwrap()
     .into_iter()
@@ -346,5 +346,37 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
             .any(|detail| detail.contains("schedule_run_attempts_pending")
                 && detail.contains("rowid>?")),
         "expected partial index + rowid range seek, got {details:?}"
+    );
+}
+
+#[tokio::test]
+async fn full_disk_does_not_consume_a_schedule_claim() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ScheduleAttemptStore::open(&root.path().join(crate::MACHINE_LOCAL_DATABASE))
+        .await
+        .unwrap();
+    let now = "2030-01-01T12:00:00Z".parse().unwrap();
+    let id = run();
+    store
+        .0
+        .force_full_on("INSERT ON schedule_run_attempts")
+        .await;
+    assert!(
+        matches!(store.admit_and_claim(&id,StartAttempt::AT_MARK,now).await, Err(super::ScheduleAttemptStoreError::Storage(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.0.release_full_disk().await;
+    assert_eq!(
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, now)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
+    );
+    assert_ne!(
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, now)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
     );
 }

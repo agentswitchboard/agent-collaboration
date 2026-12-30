@@ -6,13 +6,13 @@ use collaboration_contracts::{HubEvent, SessionEventAttachment, SessionEventHub}
 use session_event_model::{InputId, SessionEvent, SessionState, TurnOutcome};
 use std::collections::VecDeque;
 
-const MAX_EPOCH_REATTACHES: u32 = 8;
+const MAX_REATTACHES_WITHOUT_PROGRESS: u32 = 8;
 
 pub struct TurnObservation<'hub> {
     hub: &'hub dyn SessionEventHub,
     session: message_board::SessionRef,
     epoch: u64,
-    epoch_reattaches: u32,
+    reattaches_without_progress: u32,
     after: u64,
     replay: VecDeque<HubEvent>,
     receiver: tokio::sync::broadcast::Receiver<HubEvent>,
@@ -28,7 +28,7 @@ impl<'hub> TurnObservation<'hub> {
             hub,
             session,
             epoch: events.epoch,
-            epoch_reattaches: 0,
+            reattaches_without_progress: 0,
             after: events.latest_issued_sequence,
             replay: VecDeque::new(),
             receiver: events.receiver,
@@ -52,12 +52,12 @@ impl<'hub> TurnObservation<'hub> {
     }
 
     async fn reattach(&mut self) -> Option<()> {
+        self.reattaches_without_progress += 1;
+        if self.reattaches_without_progress > MAX_REATTACHES_WITHOUT_PROGRESS {
+            return None;
+        }
         let attached = self.hub.attach(self.session.clone()).await.ok()?;
         if attached.epoch != self.epoch {
-            self.epoch_reattaches += 1;
-            if self.epoch_reattaches > MAX_EPOCH_REATTACHES {
-                return None;
-            }
             self.epoch = attached.epoch;
             self.after = 0;
         }
@@ -85,7 +85,6 @@ impl<'hub> TurnObservation<'hub> {
 
     async fn next<T>(&mut self, inspect: impl Fn(&SessionEvent) -> Option<T>) -> Option<T> {
         use tokio::sync::broadcast::error::RecvError;
-        let mut resyncs_without_progress = 0;
         loop {
             let event = match self.replay.pop_front() {
                 Some(event) => event,
@@ -98,17 +97,13 @@ impl<'hub> TurnObservation<'hub> {
                 },
             };
             if matches!(event.event, SessionEvent::ResyncRequired { .. }) {
-                resyncs_without_progress += 1;
-                if resyncs_without_progress > MAX_EPOCH_REATTACHES {
-                    return None;
-                }
                 self.reattach().await?;
                 continue;
             }
             if event.sequence <= self.after {
                 continue;
             }
-            resyncs_without_progress = 0;
+            self.reattaches_without_progress = 0;
             self.after = event.sequence;
             if let Some(found) = inspect(&event.event) {
                 return Some(found);

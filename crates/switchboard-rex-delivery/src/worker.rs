@@ -26,6 +26,7 @@ mod safety_gate;
 const RETRY: Duration = Duration::from_secs(60);
 /// As long as an approval waits for its answer. A chat can work for most of that time.
 const TTL: Duration = Duration::from_secs(3600);
+const NUDGED_HISTORY: usize = 256;
 const CAPACITY: usize = 256;
 enum Hint {
     Waiting(WaitingFallbackPayload),
@@ -39,21 +40,21 @@ struct Command {
 }
 
 pub struct RexFallbackNudgeHandle {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::UnboundedSender<Command>,
     clock: Arc<dyn router_clock::RuntimeClock>,
 }
 impl RexFallbackNudgeHandle {
     fn submit(&self, session: SessionRef, hint: Hint) {
         if self
             .sender
-            .try_send(Command {
+            .send(Command {
                 session,
                 hint,
                 arrival: self.clock.monotonic_now(),
             })
             .is_err()
         {
-            tracing::debug!(outcome=?Outcome::Unavailable(Failure::QueueFull),"Rex hint dropped");
+            tracing::warn!("Rex fallback worker closed");
         }
     }
 }
@@ -70,7 +71,7 @@ impl FallbackNudgePort for RexFallbackNudgeHandle {
 }
 fn remember<T: Eq>(set: &mut VecDeque<T>, item: T) {
     if !set.contains(&item) {
-        if set.len() == CAPACITY {
+        if set.len() == NUDGED_HISTORY {
             set.pop_front();
         }
         set.push_back(item);
@@ -115,8 +116,8 @@ impl RexSessionNudgeState {
                     WaitingFallbackPayload::Direct { message_ids }
                     | WaitingFallbackPayload::Wake { message_ids } => {
                         for id in message_ids {
-                            if !self.nudged_inbox_items.contains(&id) {
-                                remember(&mut self.inbox, id);
+                            if !self.nudged_inbox_items.contains(&id) && !self.inbox.contains(&id) {
+                                self.inbox.push_back(id);
                             }
                         }
                     }
@@ -126,9 +127,6 @@ impl RexSessionNudgeState {
                                 || self.pending_approvals.iter().any(|(prev, _)| prev == &id)
                             {
                                 continue;
-                            }
-                            if self.pending_approvals.len() == 64 {
-                                self.pending_approvals.pop_front();
                             }
                             self.pending_approvals.push_back((id, arrival + TTL));
                         }
@@ -179,7 +177,7 @@ impl RexSessionNudgeState {
 pub struct RexFallbackNudgeWorker {
     services: RexServices,
     config: RexFallbackConfig,
-    receiver: mpsc::Receiver<Command>,
+    receiver: mpsc::UnboundedReceiver<Command>,
     sessions: BTreeMap<SessionRef, RexSessionNudgeState>,
 }
 impl RexFallbackNudgeWorker {
@@ -187,7 +185,7 @@ impl RexFallbackNudgeWorker {
         services: RexServices,
         config: RexFallbackConfig,
     ) -> (Arc<RexFallbackNudgeHandle>, Self) {
-        let (sender, receiver) = mpsc::channel(CAPACITY);
+        let (sender, receiver) = mpsc::unbounded_channel();
         (
             Arc::new(RexFallbackNudgeHandle {
                 sender,

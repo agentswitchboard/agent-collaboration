@@ -10,6 +10,16 @@ on:
         description: Existing semantic-version tag to publish
         required: false
         type: string
+      release_kind:
+        description: Release path
+        required: true
+        type: choice
+        options: ['normal', 'hotfix']
+        default: 'normal'
+      base_tag:
+        description: Existing release tag on main used as the hotfix base
+        required: false
+        type: string
       dry_run:
         description: Build, sign and verify this ref without publishing or updating the tap
         required: true
@@ -25,7 +35,10 @@ concurrency:
 
 env:
   RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+  RELEASE_INPUT_TAG: ${{ inputs.tag }}
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_KIND: ${{ inputs.release_kind }}
+  RELEASE_BASE_TAG: ${{ inputs.base_tag }}
   RUST_TOOLCHAIN: 1.98.1
   RELEASE_RUST_CACHE_PREFIX: v1-rust
   # Keychain approvals belong to a code identity; a fixed identifier and team keep
@@ -51,12 +64,19 @@ jobs:
           fetch-depth: 0
           path: release-source
           persist-credentials: false
-          ref: ${{ inputs.dry_run && github.sha || env.RELEASE_TAG }}
+          ref: ${{ inputs.tag != '' && inputs.tag || github.sha }}
+
+      - name: Checkout release automation
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: automation
+          persist-credentials: false
 
       - name: Install Node for release formula checks
         uses: actions/setup-node@v4
         with:
-          node-version-file: release-source/verification/package.json
+          node-version-file: automation/verification/package.json
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
@@ -69,44 +89,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "${RELEASE_DRY_RUN}" != "true" && ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "release tag must use v<major>.<minor>.<patch> syntax" >&2
-            exit 1
-          fi
-
-          release_version="${RELEASE_TAG#v}"
           runner_architecture="$(uname -m)"
           if [[ "${runner_architecture}" != "arm64" ]]; then
             echo "release requires an arm64 runner; received ${runner_architecture}" >&2
             exit 1
           fi
 
-          source_commit="$(git rev-parse HEAD)"
-          if [[ "${RELEASE_DRY_RUN}" != "true" ]]; then
-            if [[ "${GITHUB_REF}" != refs/heads/main ]]; then
-              echo "publish releases from main: gh workflow run release.yml --ref main -f tag=${RELEASE_TAG} -f dry_run=false" >&2
-              exit 1
-            fi
-            if ! git merge-base --is-ancestor "${source_commit}" origin/main; then
-              echo "release tag ${RELEASE_TAG} is not on main" >&2
-              exit 1
-            fi
-            tag_commit="$(git rev-list -n 1 "${RELEASE_TAG}")"
-            if [[ "${source_commit}" != "${tag_commit}" ]]; then
-              echo "checked-out source does not match the release tag" >&2
-              exit 1
-            fi
-            if [[ "$(git tag --points-at HEAD --list "${RELEASE_TAG}")" != "${RELEASE_TAG}" ]]; then
-              echo "release tag is not exact for the checked-out source" >&2
-              exit 1
-            fi
+          args=(--repo . --release-kind "${RELEASE_KIND}" --base-tag "${RELEASE_BASE_TAG}"
+                --github-ref "${GITHUB_REF}" --require-head-match)
+          tag="${RELEASE_TAG}"
+          if [[ "${RELEASE_DRY_RUN}" == "true" ]]; then
+            tag="${RELEASE_INPUT_TAG}"
+            args+=(--dry-run)
           fi
+          metadata="$(node ../automation/verification/tooling/validate-release-ref.ts "${args[@]}" --tag "${tag}")"
+          source_commit="$(jq -er '.sourceCommit' <<< "$metadata")"
+          release_version="$(jq -er '.version' <<< "$metadata")"
 
           cargo_version="$(
             cargo metadata --locked --no-deps --format-version 1 |
               jq -r '.packages[] | select(.name == "codex-router-cli") | .version'
           )"
-          if [[ "${RELEASE_DRY_RUN}" == "true" ]]; then
+          if [[ "${RELEASE_DRY_RUN}" == "true" && -z "${RELEASE_INPUT_TAG}" ]]; then
             release_version="${cargo_version}"
           fi
           if [[ "${cargo_version}" != "${release_version}" ]]; then
@@ -121,7 +125,7 @@ jobs:
 
       - name: Report cache save policy
         env:
-          CACHE_SAVE_ALLOWED: ${{ github.ref == 'refs/heads/main' }}
+          CACHE_SAVE_ALLOWED: ${{ github.ref == 'refs/heads/main' && inputs.release_kind == 'normal' }}
         run: |
           printf 'Cache save allowed: %s\n' "$CACHE_SAVE_ALLOWED"
 
@@ -156,9 +160,8 @@ jobs:
           cmd-format: ${{ steps.cache_command.outputs.cmd_format }}
           workspaces: release-source -> target
           shared-key: release-arm64-macos15
-          # Runs on main (real releases and dry runs) save it for the next
-          # release; runs on other branches only restore.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only normal releases and normal dry runs on main may advance this cache.
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.release_kind == 'normal' }}
 
       # Prepare small consumers serially: concurrent Cargo compiles would wait
       # on the shared target lock rather than run independently.
@@ -537,18 +540,6 @@ jobs:
           if [[ -n "${existing_asset_id}" ]]; then
             gh api -X DELETE "${release_api}/assets/${existing_asset_id}"
           fi
-      - name: Checkout release automation
-        if: ${{ !inputs.dry_run }}
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          path: automation
-          persist-credentials: false
-
-      - name: Install Node for formula automation
-        if: ${{ !inputs.dry_run }}
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: automation/verification/package.json
 
       - name: Checkout Homebrew tap
         if: ${{ !inputs.dry_run }}
@@ -685,7 +676,7 @@ jobs:
   prune-release-caches:
     name: Prune superseded release caches
     needs: release
-    if: always() && github.ref == 'refs/heads/main' && needs.release.result == 'success'
+    if: always() && github.ref == 'refs/heads/main' && inputs.release_kind == 'normal' && needs.release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

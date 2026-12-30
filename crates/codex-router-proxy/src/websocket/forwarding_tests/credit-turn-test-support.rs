@@ -28,44 +28,26 @@ use codex_router_state::quota_snapshot::SelectorQuotaWindowStatus;
 use codex_router_state::repositories::AccountStateRepository;
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 use codex_router_state::sqlite::SqliteStateStore;
-use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 pub(super) const CREDIT_TURN_FIXTURE_TIME: u64 = 10_000;
 
-static CREDIT_TURN_TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 pub(super) struct CreditTurnTestDirectory {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl CreditTurnTestDirectory {
     pub(super) fn new() -> Self {
-        let sequence = CREDIT_TURN_TEST_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-credit-turn-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap_or_else(|error| {
-            panic!("credit-turn test directory should be created: {error}")
-        });
-        Self { path }
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 
     pub(super) fn database_path(&self) -> PathBuf {
         self.path.join("state.sqlite")
-    }
-}
-
-impl Drop for CreditTurnTestDirectory {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            fs::remove_dir_all(&self.path).unwrap_or_else(|error| {
-                panic!("credit-turn test directory should be removed: {error}")
-            });
-        }
     }
 }
 

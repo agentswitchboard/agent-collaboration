@@ -16,20 +16,16 @@ pub(super) fn migrate_test_state_database(state_database_path: &Path) {
 
 pub(super) struct TestRoot {
     pub(super) path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestRoot {
-    pub(super) fn new(name: &str) -> Self {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-cli-token-{name}-{}-{counter}",
-            std::process::id()
-        ));
-        if path.exists() {
-            remove_dir_all(&path);
+    pub(super) fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().join("root"),
+            _directory: directory,
         }
-
-        Self { path }
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -50,14 +46,6 @@ pub(super) fn default_router_root_for_test() -> PathBuf {
 
 pub(super) fn default_router_secret_root_for_test() -> PathBuf {
     default_router_root_for_test().join("secrets")
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            remove_dir_all(&self.path);
-        }
-    }
 }
 
 pub(super) fn assert_router_profile_contract(output: &str, port: u16) {
@@ -113,15 +101,6 @@ pub(super) fn must_err<T, E: std::fmt::Display>(result: Result<T, E>) -> E {
     match result {
         Ok(_) => panic!("expected error, got Ok"),
         Err(error) => error,
-    }
-}
-
-pub(super) fn remove_dir_all(path: &Path) {
-    if let Err(error) = fs::remove_dir_all(path) {
-        panic!(
-            "failed to remove test directory {}: {error}",
-            path.display()
-        );
     }
 }
 

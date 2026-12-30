@@ -4,9 +4,9 @@ use rmcp::model::{Tool, ToolAnnotations};
 // Name, read-only, destructive, open world. Each column describes the strongest effect available.
 const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("approval_decide", false, true, true),
-    ("approval_list", false, true, false),
+    ("approval_list", true, false, false),
     ("approval_pass_on", false, true, false),
-    ("approval_read", false, true, false),
+    ("approval_read", true, false, false),
     ("area_archive", false, true, false),
     ("area_create", false, false, false),
     ("area_list", true, false, false),
@@ -47,7 +47,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("message_address", true, false, false),
     ("message_inbox", true, false, false),
     ("message_send", false, true, true),
-    ("message_status", false, true, false),
+    ("message_status", true, false, false),
     ("notice_cadence_set", false, true, false),
     ("post_list", true, false, false),
     ("post_search", true, false, false),

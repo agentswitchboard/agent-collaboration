@@ -92,7 +92,7 @@ async fn filled_inbox_keeps_legacy_messages_and_isolates_unreadable_sender_metad
     let mut reopened = MachineLocalStore::open(&path).await.unwrap();
     sqlx::query("UPDATE inbox_messages SET resolved_sender_json='{' WHERE message_id=?")
         .bind(bad.message_id.as_str())
-        .execute(&mut reopened.connection)
+        .execute(reopened.connection_mut().await.unwrap())
         .await
         .unwrap();
     let mut inbox = InboxStore::new(reopened);

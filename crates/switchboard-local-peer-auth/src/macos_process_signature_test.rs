@@ -20,8 +20,8 @@ fn running_signature_survives_unlink_and_reports_enabled_rights() {
             ],
         ),
     ] {
-        let bin = dir.0.join(name);
-        let plist = dir.0.join("rights.plist");
+        let bin = dir.path.join(name);
+        let plist = dir.path.join("rights.plist");
         let rights: String = keys
             .iter()
             .rev()
@@ -32,9 +32,9 @@ fn running_signature_survives_unlink_and_reports_enabled_rights() {
             format!(r#"<?xml version="1.0"?><plist version="1.0"><dict>{rights}</dict></plist>"#),
         )
         .unwrap();
-        compile_binary(&dir.0, "peer.c", &bin);
+        compile_binary(&dir.path, "peer.c", &bin);
         sign_developer_id(&bin, id, true, Some(&plist));
-        let peer = RunningPeer::spawn(&bin, &dir.0.join("s"));
+        let peer = RunningPeer::spawn(&bin, &dir.path.join("s"));
         let pid = i32::try_from(peer.child.id()).unwrap();
         let run = process_run(pid).unwrap().unwrap();
         let before = process_signature(run).unwrap();

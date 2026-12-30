@@ -3,7 +3,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[tokio::test]
 async fn cwd_comparison_resolves_existing_directory_symlinks() {
-    let root = std::env::temp_dir().join(format!("acp-cwd-alias-{}", std::process::id()));
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let real = root.join("real");
     let alias = root.join("alias");
     std::fs::create_dir_all(&real).unwrap();
@@ -14,7 +15,6 @@ async fn cwd_comparison_resolves_existing_directory_symlinks() {
     );
     std::fs::remove_file(alias).unwrap();
     std::fs::remove_dir(real).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }
 
 #[cfg(target_os = "macos")]
@@ -29,7 +29,8 @@ async fn cwd_comparison_resolves_the_system_tmp_symlink() {
 #[test]
 fn scratch_metadata_is_required_private_and_scope_bound() {
     let scope = "session-00000000-0000-4000-8000-000000000099";
-    let path = std::env::temp_dir().join("scratch").join(scope);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("scratch").join(scope);
     std::fs::create_dir_all(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(validate_scratch(path.to_str().unwrap(), scope, None).is_ok());

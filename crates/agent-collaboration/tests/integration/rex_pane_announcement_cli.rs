@@ -25,7 +25,10 @@ fn every_command_group_names_the_pane_of_the_chat() {
     for known in ["message", "skill", "whoami", "thread", "wake", "approval"] {
         assert!(groups.contains(known), "{known} is missing in {groups:?}");
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let router = UnixListener::bind(root.path().join("host.sock")).unwrap();
     let mut silent = Vec::new();
     for group in &groups {

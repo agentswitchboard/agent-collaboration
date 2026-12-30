@@ -6,3 +6,6 @@ SQLX_OFFLINE = "true"
 # approvals survive rebuilds (see scripts/cargo_debug_signing_runner.sh).
 [target.aarch64-apple-darwin]
 runner = "scripts/cargo_debug_signing_runner.sh"
+
+[target.x86_64-unknown-linux-gnu]
+runner = "scripts/cargo_linux_test_runner.sh"

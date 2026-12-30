@@ -228,3 +228,30 @@ fn recorded_placements_are_awaited_again_once() {
     assert_eq!(at_seven, ["steered"]);
     assert_eq!(other_turn, ["in-memory"], "awaited once, not twice");
 }
+
+#[test]
+fn answers_are_correlated_beyond_both_previous_windows() {
+    let correlation = AgentOutputCorrelation::default();
+    let key = session();
+    for n in 0..300 {
+        let id = turn(&format!("0190f5d6-0000-7000-8000-{n:012}"));
+        assert!(!correlation.placed(
+            &key,
+            &n.to_string(),
+            &id,
+            &item(ITEM_X),
+            AnsweringOutput::AnyOnTurn
+        ));
+    }
+    for n in 0..300 {
+        let id = turn(&format!("0190f5d6-0000-7000-8000-{n:012}"));
+        assert_eq!(correlation.agent_output(&key, &id, 1), [n.to_string()]);
+    }
+    assert!(correlation.placed(
+        &key,
+        "late",
+        &turn("0190f5d6-0000-7000-8000-000000000000"),
+        &item(ITEM_Y),
+        AnsweringOutput::AnyOnTurn
+    ));
+}

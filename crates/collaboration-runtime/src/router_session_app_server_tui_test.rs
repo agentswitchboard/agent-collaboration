@@ -23,7 +23,9 @@ async fn pinned_codex_tui_renders_a_provider_reply_and_completed_turn()
         time::{Duration, Instant, sleep, timeout},
     };
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let project = directory.path().join("project");
@@ -176,7 +178,9 @@ async fn pinned_codex_tui_boots_and_starts_a_provider_thread()
         "codex-cli 0.157.1"
     );
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let project_directory = directory.path().join("project");
@@ -258,7 +262,9 @@ async fn pinned_codex_tui_shows_untrusted_project_and_refuses_persistence()
         time::{Duration, sleep, timeout},
     };
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let project = directory.path().join("project");

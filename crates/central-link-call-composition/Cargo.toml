@@ -37,6 +37,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 fleet-storage-schema.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 sqlx = { workspace = true, features = ["sqlite", "migrate"] }

@@ -160,11 +160,8 @@ fn symlinked_tool_locations_are_not_granted() {
 #[tokio::test]
 async fn symlinked_components_below_home_are_detected() {
     // Arrange
-    let home = std::env::temp_dir().join(format!(
-        "router-symlink-home-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let home = temp_root.path().to_owned();
     let elsewhere = home.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, home.join(".cache")).unwrap();
@@ -173,7 +170,6 @@ async fn symlinked_components_below_home_are_detected() {
     assert!(has_symlinked_component(&home, ".cache/uv").await);
     assert!(!has_symlinked_component(&home, "elsewhere").await);
     assert!(!has_symlinked_component(&home, ".missing/child").await);
-    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

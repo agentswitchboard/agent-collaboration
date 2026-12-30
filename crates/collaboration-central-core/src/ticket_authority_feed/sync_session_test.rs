@@ -336,3 +336,23 @@ fn hegel_rehydrated_ticket_authority_matches_uninterrupted_delivery() {
     eprintln!("{reach:?}");
     reach.assert_all_reached();
 }
+
+#[tokio::test]
+async fn regressed_durable_cut_rejects_live_and_opening_feeds() {
+    let store = History::new().await;
+    let mut session = Subscriber::empty(TicketAuthorityScope::Machine {
+        machine: key(1).parse().unwrap(),
+    })
+    .session;
+    assert!(session.advance(&store, "org").await.unwrap().is_empty());
+    session.cursor = 1;
+    let expected = fleet_runtime_ports::workspace_decode_error::corrupt("ticket_feed_cursor");
+    assert!(matches!(session.advance(&store, "org").await, Err(error) if error == expected));
+    let opening = OpeningTicketAuthoritySession {
+        session,
+        snapshot: Vec::new(),
+    };
+    assert!(
+        matches!(opening.catch_up(&store, "org").await, Err(SessionOpenFailure::Store(error)) if error == expected)
+    );
+}

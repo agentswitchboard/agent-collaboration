@@ -75,26 +75,16 @@ macro_rules! ensure_eq {
 
 struct TestDatabase {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestDatabase {
     fn new(label: &str) -> TestResult<Self> {
-        let mut random = [0_u8; 8];
-        getrandom::fill(&mut random)?;
+        let directory = tempfile::tempdir()?;
         Ok(Self {
-            path: std::env::temp_dir().join(format!(
-                "provider-operation-{label}-{}.sqlite",
-                u64::from_le_bytes(random)
-            )),
+            path: directory.path().join(format!("{label}.sqlite")),
+            _directory: directory,
         })
-    }
-}
-
-impl Drop for TestDatabase {
-    fn drop(&mut self) {
-        for suffix in ["", "-shm", "-wal"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
-        }
     }
 }
 

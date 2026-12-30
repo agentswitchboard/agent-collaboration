@@ -164,28 +164,10 @@ async fn a_late_write_that_fails_takes_the_earlier_wake_change_back_with_the_tra
 
 /// A directory this test alone created, removed with everything in it when the test ends,
 /// whether it passes or unwinds.
-struct FixtureDirectory(std::path::PathBuf);
-
+struct FixtureDirectory(tempfile::TempDir);
 impl FixtureDirectory {
-    /// Claims the first free name: `create_dir` fails on a name that exists, so no other run
-    /// (concurrent or left over) can share it.
     fn claim(prefix: &str) -> Self {
-        let base = std::env::temp_dir();
-        let mut attempt = 0_u64;
-        loop {
-            let path = base.join(format!("{prefix}-{}-{attempt}", std::process::id()));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
-                Err(error) => panic!("cannot create the fixture directory: {error}"),
-            }
-        }
-    }
-}
-
-impl Drop for FixtureDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Self(tempfile::Builder::new().prefix(prefix).tempdir().unwrap())
     }
 }
 
@@ -194,7 +176,7 @@ async fn two_connections_cannot_both_take_a_slot_or_both_move_one_wake() {
     // Arrange: two connections to one database file in a directory of this test's own.
     let directory = FixtureDirectory::claim("s4a-wake-contention");
     let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(directory.0.join("central.sqlite"))
+        .filename(directory.0.path().join("central.sqlite"))
         .create_if_missing(true);
     let mut first = sqlx::SqliteConnection::connect_with(&options)
         .await

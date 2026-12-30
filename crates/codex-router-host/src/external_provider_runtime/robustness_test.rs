@@ -145,7 +145,10 @@ async fn load_replay_accepts_the_old_exact_update_boundary_without_history_leak(
 #[cfg(unix)]
 #[tokio::test]
 async fn output_limit_cancels_and_settles_before_late_updates_can_reach_next_prompt() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let control_path = root.path().join("late-output.sock");
     let control_listener = tokio::net::UnixListener::bind(&control_path).expect("control socket");
     let runtime = ExternalProviderRuntime::initialize(
@@ -278,7 +281,10 @@ async fn unknown_sessionless_requests_receive_method_not_found() {
 async fn request_naming_unknown_session_receives_method_not_found() {
     // ACP v1 JSON-RPC requests require a response. Specification R3 requires
     // -32601 for a request Router does not implement, even for an unknown ID.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let marker = root.path().join("unknown-session-answered");
     let fixture = acp_scripted_fixture::AcpFixtureScript::new()
         .expect_request("initialize", "initialize", serde_json::json!({"protocolVersion": 1}))
@@ -460,7 +466,10 @@ async fn malformed_known_update_and_future_tool_status_do_not_end_turn() {
 async fn permission_request_naming_unknown_session_receives_method_not_found() {
     // Specification R3: unknown session IDs receive -32601 even when the
     // method is implemented for loaded or currently loading Sessions.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let marker = root.path().join("unknown-permission-answered");
     let fixture = acp_scripted_fixture::AcpFixtureScript::new()
         .expect_request("initialize", "initialize", serde_json::json!({"protocolVersion": 1}))
@@ -557,7 +566,10 @@ async fn large_permission_request_frame_is_accepted_and_answered() {
 #[tokio::test]
 async fn frame_limit_breach_returns_a_safe_typed_failure() {
     use std::io::Write as _;
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let control_path = root.path().join("frame.sock");
     let control =
         std::os::unix::net::UnixListener::bind(&control_path).expect("frame control socket");

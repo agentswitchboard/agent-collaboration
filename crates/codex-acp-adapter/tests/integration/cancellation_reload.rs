@@ -55,19 +55,15 @@ impl AcpStoredSessions for EmptyCatalog {
     }
 }
 
-const TEST_SCRATCH: &str =
-    "/tmp/router-acp-tests/scratch/session-00000000-0000-4000-8000-000000000099";
-fn ensure_test_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(std::fs::create_dir_all(TEST_SCRATCH).is_ok());
-    assert!(std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).is_ok());
-}
-
 #[tokio::test]
 async fn rejected_interrupt_stays_blocked_through_active_reload_and_clears_after_idle_reload() {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     // Arrange: one native turn rejects interruption; reload first sees it active, then idle.
-    let socket = format!("/tmp/acp-cancel-reload-{}.sock", std::process::id());
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let backend = tokio::spawn(async move {
         for phase in 0..3 {
@@ -142,7 +138,7 @@ async fn rejected_interrupt_stays_blocked_through_active_reload_and_clears_after
             scratch_scopes: std::sync::Arc::new(
                 crate::recording_scratch_scopes::RecordingScratchScopes::default(),
             ),
-            backend_path: socket.clone().into(),
+            backend_path: socket.clone(),
             generation: serde_json::from_value(
                 json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
             )
@@ -162,7 +158,7 @@ async fn rejected_interrupt_stays_blocked_through_active_reload_and_clears_after
             (
                 2,
                 "session/new",
-                json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
+                json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
             ),
         ] {
             write

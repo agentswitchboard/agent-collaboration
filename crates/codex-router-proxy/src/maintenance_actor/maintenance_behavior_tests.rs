@@ -1,8 +1,7 @@
-use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use codex_router_core::ids::AccountId;
@@ -24,8 +23,6 @@ use super::active_session_rollup_retention_cutoff;
 use super::session_account_affinity_retention_cutoff;
 use crate::test_log_capture::capture_log_output;
 use crate::test_log_capture::capture_log_output_async;
-
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
 fn state_history_retention_cutoffs_use_injected_clock_and_exact_week_windows() {
@@ -171,7 +168,7 @@ async fn session_affinity_cleanup_hints_coalesce_without_cutoff_timestamp() {
 
 #[tokio::test]
 async fn session_affinity_cleanup_hint_deletes_old_sqlite_rows() {
-    let database_path = test_database_path("session_affinity_cleanup_hint");
+    let (_directory, database_path) = test_database_path("session_affinity_cleanup_hint");
     let store = AsyncSqliteStateStore::open(&database_path)
         .await
         .unwrap_or_else(|error| panic!("test state store should open: {error}"));
@@ -248,7 +245,7 @@ async fn session_affinity_cleanup_hint_deletes_old_sqlite_rows() {
 
 #[tokio::test]
 async fn active_session_history_compaction_hint_deletes_completed_old_sqlite_events() {
-    let database_path = test_database_path("active_session_history_compaction_hint");
+    let (_directory, database_path) = test_database_path("active_session_history_compaction_hint");
     let store = AsyncSqliteStateStore::open(&database_path)
         .await
         .unwrap_or_else(|error| panic!("test state store should open: {error}"));
@@ -333,7 +330,8 @@ async fn coalesced_maintenance_remains_silent_after_waiting() {
 
 #[tokio::test]
 async fn maintenance_actor_shutdown_releases_sqlite_handle_without_socket_wait() {
-    let database_path = test_database_path("maintenance_actor_shutdown_releases_sqlite");
+    let (_directory, database_path) =
+        test_database_path("maintenance_actor_shutdown_releases_sqlite");
     let store = AsyncSqliteStateStore::open(&database_path)
         .await
         .unwrap_or_else(|error| panic!("test state store should open: {error}"));
@@ -567,10 +565,8 @@ fn compaction_hint() -> MaintenanceHint {
     }
 }
 
-fn test_database_path(name: &str) -> PathBuf {
-    let process_id = std::process::id();
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    env::temp_dir().join(format!(
-        "codex-router-proxy-{name}-{process_id}-{counter}.sqlite",
-    ))
+fn test_database_path(_name: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    (directory, database)
 }

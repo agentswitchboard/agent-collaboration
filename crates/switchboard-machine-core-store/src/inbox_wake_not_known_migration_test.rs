@@ -174,7 +174,7 @@ async fn filled_store_upgrade_sets_owed_receipt_only_on_legacy_wake_not_known_ro
     let after: Vec<SnapshotRow> = sqlx::query_as(
         "SELECT message_id, message_json, delivery_state_json, created_at, updated_at, expires_at FROM inbox_messages ORDER BY message_id",
     )
-    .fetch_all(&mut upgraded.connection)
+    .fetch_all(upgraded.connection_mut().await.unwrap())
     .await
     .unwrap();
     assert_eq!(before.len(), after.len());

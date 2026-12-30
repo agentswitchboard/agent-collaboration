@@ -1,10 +1,7 @@
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
@@ -20,8 +17,6 @@ use crate::openai_oauth::OpenAiOAuthDeviceLoginError;
 
 #[path = "openai_oauth_device_login_storage_tests.rs"]
 mod storage_tests;
-
-static TEMP_DIRECTORY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[tokio::test]
 async fn device_login_matches_upstream_requests_and_exchanges_pkce_verifier() {
@@ -692,32 +687,19 @@ async fn read_http_request(stream: tokio::net::TcpStream) -> (tokio::net::TcpStr
 
 struct TestDirectory {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    fn new(name: &str) -> Self {
-        let unique = TEMP_DIRECTORY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let time_nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock should be after Unix epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-openai-device-{name}-{}-{time_nonce}-{unique}",
-            std::process::id(),
-        ));
-        fs::create_dir(&path).expect("test directory should be created");
-        Self { path }
+    fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 
     fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            fs::remove_dir_all(&self.path).expect("test directory should be removed");
-        }
     }
 }

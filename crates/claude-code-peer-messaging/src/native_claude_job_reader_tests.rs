@@ -74,7 +74,10 @@ fn claude_2_1_312_all_catalogue_accepts_missing_names_and_terminal_states() {
 }
 
 fn executable_fixture(configuration: Value) -> (tempfile::TempDir, NativeClaudeJobReader) {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let executable = root.path().join("claude");
     node_fixture::write_node_fixture(&executable, "native-cli-catalogue-agent.ts", &configuration)
         .unwrap();
@@ -225,7 +228,10 @@ async fn native_read_failure_and_bounded_output_do_not_expose_private_diagnostic
             Err(NativeClaudeJobReadError::InvalidOutput)
         );
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let reader =
         NativeClaudeJobReader::for_executable(root.path().join("missing-native-executable"));
     assert_eq!(
@@ -270,7 +276,10 @@ fn identical_jobs_and_malformed_peer_only_background_rows_are_invalid() {
 async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     for cancel in [true, false] {
-        let socket_root = tempfile::tempdir().unwrap();
+        let socket_root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let socket_path = socket_root.path().join("ready.sock");
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
         let diagnostic = socket_root.path().join("fixture-error.txt");

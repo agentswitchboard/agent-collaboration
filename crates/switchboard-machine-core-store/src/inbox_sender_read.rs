@@ -26,7 +26,7 @@ impl InboxStore {
                  AND resolved_sender_json IS NOT NULL"#,
             keys,
         )
-        .fetch_all(&mut self.store.connection)
+        .fetch_all(self.store.connection_mut().await?)
         .await?;
         for row in rows {
             let reason = if !row.is_text {

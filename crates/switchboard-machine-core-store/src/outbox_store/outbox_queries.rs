@@ -23,7 +23,7 @@ impl MacOutbox<'_> {
         key: &OutboxRequestKey,
     ) -> Result<OutboxRequestStatus, OutboxStoreError> {
         let Some(stored) =
-            read_owned_outbox(&mut self.store.connection, caller, &key.request_id).await?
+            read_owned_outbox(self.store.connection_mut().await?, caller, &key.request_id).await?
         else {
             return Ok(OutboxRequestStatus::NotFound);
         };
@@ -36,7 +36,7 @@ impl MacOutbox<'_> {
 
     /// The earliest expiry among waiting writes, even without a connection.
     pub async fn earliest_deadline(&mut self) -> Result<StoreScan<Option<i64>>, OutboxStoreError> {
-        Ok(waiting_rows(&mut self.store.connection)
+        Ok(waiting_rows(self.store.connection_mut().await?)
             .await?
             .map_healthy(|rows| rows.into_iter().map(|row| row.deadline_ms).min()))
     }
@@ -56,7 +56,7 @@ impl MacOutbox<'_> {
             caller_json,
             refused
         )
-        .fetch_all(&mut self.store.connection)
+        .fetch_all(self.store.connection_mut().await?)
         .await?;
         let mut pending = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -132,7 +132,7 @@ impl MacOutbox<'_> {
             unconfirmed,
             limit
         )
-        .fetch_all(&mut self.store.connection)
+        .fetch_all(self.store.connection_mut().await?)
         .await?;
         let mut outgoing = Vec::with_capacity(rows.len());
         for row in rows {
@@ -174,7 +174,7 @@ impl MacOutbox<'_> {
     pub(crate) async fn waiting(
         &mut self,
     ) -> Result<StoreScan<Vec<(i64, RequestId)>>, OutboxStoreError> {
-        Ok(waiting_rows(&mut self.store.connection)
+        Ok(waiting_rows(self.store.connection_mut().await?)
             .await?
             .map_healthy(|rows| {
                 let mut results: Vec<_> = rows
@@ -193,7 +193,7 @@ impl MacOutbox<'_> {
         let StoreScan {
             healthy,
             mut corrupt_rows,
-        } = in_flight_rows(&mut self.store.connection).await?;
+        } = in_flight_rows(self.store.connection_mut().await?).await?;
         let mut claims = Vec::with_capacity(healthy.len());
         for row in healthy {
             let Some(write) = row.phase.into_queued() else {
@@ -232,7 +232,7 @@ impl MacOutbox<'_> {
     }
 
     pub async fn earliest_waiting(&mut self) -> Result<StoreScan<Option<i64>>, OutboxStoreError> {
-        Ok(waiting_rows(&mut self.store.connection)
+        Ok(waiting_rows(self.store.connection_mut().await?)
             .await?
             .map_healthy(|rows| rows.into_iter().map(|row| row.flush_at_ms).min()))
     }
@@ -243,7 +243,7 @@ impl MacOutbox<'_> {
         caller: &Caller,
         request: &RequestId,
     ) -> Result<Option<StoredSenderOutcome>, OutboxStoreError> {
-        let row = read_owned_outbox(&mut self.store.connection, caller, request).await?;
+        let row = read_owned_outbox(self.store.connection_mut().await?, caller, request).await?;
         Ok(row.and_then(|row| row.phase.profile()?.delivery_outcome.clone()))
     }
 }

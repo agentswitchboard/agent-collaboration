@@ -37,7 +37,7 @@ async fn first_start_mints_and_restart_reuses_the_id_without_touching_old_files(
         .await
         .unwrap();
     let stamps: (i64, i64) = sqlx::query_as("SELECT created_at, updated_at FROM machine_identity")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(stamps, (FIRST_START, FIRST_START));
@@ -59,7 +59,7 @@ async fn concurrent_first_starts_share_one_machine_id() {
         .await
         .unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_identity")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(rows, 1);
@@ -75,7 +75,7 @@ async fn a_corrupt_machine_id_fails_reopen_without_reminting() {
     let corrupt = "80000000-0000-4000-8000-000000000014";
     sqlx::query("UPDATE machine_identity SET machine_id = ?")
         .bind(corrupt)
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     store.close().await.unwrap();
@@ -87,7 +87,7 @@ async fn a_corrupt_machine_id_fails_reopen_without_reminting() {
     ));
     let mut store = CredentialsStore::open(&path).await.unwrap();
     let ids: Vec<String> = sqlx::query_scalar("SELECT machine_id FROM machine_identity")
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(ids, [corrupt]);
@@ -102,7 +102,7 @@ async fn extra_machine_identity_row_fails_reopen_without_selecting_one() {
         .unwrap();
     let mut store = CredentialsStore::open(&path).await.unwrap();
     sqlx::query("DROP INDEX machine_identity_singleton")
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     sqlx::query(
@@ -111,7 +111,7 @@ async fn extra_machine_identity_row_fails_reopen_without_selecting_one() {
     .bind(OLD_SERVICE_ID)
     .bind(FIRST_START + 1)
     .bind(FIRST_START + 1)
-    .execute(&mut store.connection)
+    .execute(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     store.close().await.unwrap();
@@ -122,7 +122,7 @@ async fn extra_machine_identity_row_fails_reopen_without_selecting_one() {
     let mut store = CredentialsStore::open(&path).await.unwrap();
     let ids: Vec<String> =
         sqlx::query_scalar("SELECT machine_id FROM machine_identity ORDER BY created_at")
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(ids, [first.as_str(), OLD_SERVICE_ID]);

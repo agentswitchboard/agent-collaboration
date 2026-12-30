@@ -4,32 +4,19 @@ use collaboration_client::session_catalog::{
     SessionHistorySource, read_session_conversation_history,
 };
 use std::{
-    os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process::{Command, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-struct HistoryFixture(PathBuf);
-
-impl Drop for HistoryFixture {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[tokio::test]
 async fn history_rejects_fifo_without_waiting_for_a_writer() -> TestResult {
-    let suffix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-history-fifo-{}-{suffix}",
-        std::process::id()
-    ));
-    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
-    let fixture = HistoryFixture(root);
-    let sessions = fixture.0.join("codex-home/sessions");
+    let fixture = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()?;
+    let sessions = fixture.path().join("codex-home/sessions");
     std::fs::create_dir_all(&sessions)?;
     if !Command::new("mkfifo")
         .arg(sessions.join("rollout.jsonl"))
@@ -40,14 +27,14 @@ async fn history_rejects_fifo_without_waiting_for_a_writer() -> TestResult {
     }
 
     // A missing regular-file guard must fail the test, not hang the test runner.
-    let child_stdout_path = fixture.0.join("history-child.stdout");
+    let child_stdout_path = fixture.path().join("history-child.stdout");
     let child_namespace = module_path!()
         .split_once("::")
         .map_or(module_path!(), |(_, namespace)| namespace);
     let child_selector = format!("{child_namespace}::fifo_history_child");
     let mut child = tokio::process::Command::new(std::env::current_exe()?)
         .args(["--ignored", "--exact", &child_selector])
-        .env("COLLABORATION_HISTORY_FIXTURE_ROOT", &fixture.0)
+        .env("COLLABORATION_HISTORY_FIXTURE_ROOT", fixture.path())
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&child_stdout_path)?)
         .stderr(Stdio::inherit())

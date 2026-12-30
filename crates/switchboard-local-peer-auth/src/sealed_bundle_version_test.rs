@@ -5,7 +5,6 @@ use crate::PeerAuthError;
 use std::{
     os::unix::{
         ffi::OsStrExt,
-        fs::DirBuilderExt,
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -32,21 +31,22 @@ int main(int argc, char **argv) {
 }
 "#;
 
-struct FixtureDir(PathBuf);
-impl Drop for FixtureDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+struct FixtureDir {
+    path: PathBuf,
+    _directory: tempfile::TempDir,
 }
-fn fixture_dir(tag: &str) -> FixtureDir {
-    let root = std::env::temp_dir().join(format!("peer-ver-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
+fn fixture_dir(_tag: &str) -> FixtureDir {
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
         .unwrap();
+    let root = directory.path().to_owned();
     std::fs::write(root.join("peer.c"), PEER_SOURCE).unwrap();
-    FixtureDir(root)
+    FixtureDir {
+        path: root,
+        _directory: directory,
+    }
 }
 
 fn developer_id() -> String {
@@ -119,10 +119,10 @@ fn on_disk(binary: &Path, min: Option<ReleaseVersion>) -> Check<Hash> {
 #[test]
 fn sealed_version_meets_floor_on_disk_and_missing_or_malformed_fails_closed() {
     let dir = fixture_dir("disk");
-    let versioned = signed_peer(&dir.0, "versioned", Some("<string>0.1.0</string>"));
-    let bare = signed_peer(&dir.0, "bare", None);
-    let suffixed = signed_peer(&dir.0, "suffixed", Some("<string>0.1.0-alpha</string>"));
-    let numeric = signed_peer(&dir.0, "numeric", Some("<integer>1</integer>"));
+    let versioned = signed_peer(&dir.path, "versioned", Some("<string>0.1.0</string>"));
+    let bare = signed_peer(&dir.path, "bare", None);
+    let suffixed = signed_peer(&dir.path, "suffixed", Some("<string>0.1.0-alpha</string>"));
+    let numeric = signed_peer(&dir.path, "numeric", Some("<integer>1</integer>"));
 
     let hash = on_disk(&versioned, None).unwrap();
     assert_eq!(on_disk(&versioned, v(0, 1, 0)).unwrap(), hash);
@@ -140,9 +140,9 @@ fn sealed_version_meets_floor_on_disk_and_missing_or_malformed_fails_closed() {
 #[test]
 fn live_peer_version_floor_uses_the_sealed_plist() {
     let dir = fixture_dir("live");
-    let versioned = signed_peer(&dir.0, "versioned", Some("<string>0.1.0</string>"));
-    let bare = signed_peer(&dir.0, "bare", None);
-    let socket = dir.0.join("s");
+    let versioned = signed_peer(&dir.path, "versioned", Some("<string>0.1.0</string>"));
+    let bare = signed_peer(&dir.path, "bare", None);
+    let socket = dir.path.join("s");
     let listener = UnixListener::bind(&socket).unwrap();
     let check = |binary: &Path, rules: &[(Option<ReleaseVersion>, bool)]| {
         let mut child = Command::new(binary)

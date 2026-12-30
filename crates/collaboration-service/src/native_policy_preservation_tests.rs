@@ -16,7 +16,9 @@ async fn queue_capability_probe(
     queue_supported: bool,
     reply: QueueFallbackReply,
 ) -> Result<NativeMessageOutcome, TestError> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let (backend, generation, endpoint) =
         backend_with_queue_support(directory.path(), queue_supported);
     let listener = tokio::net::UnixListener::bind(directory.path().join("native.sock"))?;

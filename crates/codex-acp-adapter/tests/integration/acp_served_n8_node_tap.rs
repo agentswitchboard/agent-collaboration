@@ -217,8 +217,11 @@ fn n10_call(
 #[tokio::test]
 async fn node_tap_acp_prompt_on_the_public_connection_becomes_codex_calls_update_and_response() {
     // Arrange: a fake Codex behind the adapter's backend socket, and the public ACP connection.
-    let socket = std::env::temp_dir().join(format!("acp-served-n8-{}.sock", std::process::id()));
-    let _stale = std::fs::remove_file(&socket);
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)
         .unwrap_or_else(|error| panic!("backend bind: {error}"));
     let transcript = CodexTranscript::default();

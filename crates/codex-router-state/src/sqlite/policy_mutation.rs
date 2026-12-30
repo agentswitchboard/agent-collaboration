@@ -45,6 +45,13 @@ impl AsyncWeeklyQuotaFloorMutationStore {
                 .busy_timeout(Duration::from_millis(0)),
         )?;
         let pool = SqlitePoolOptions::new()
+            .after_release(|connection, _| {
+                Box::pin(
+                    sqlite_storage_maintenance::is_pool_connection_healthy_after_release(
+                        connection,
+                    ),
+                )
+            })
             .max_connections(1)
             .connect_with(options)
             .await
@@ -207,9 +214,19 @@ impl AsyncWeeklyQuotaFloorMutationStore {
                 Err(AccountMutationAttemptError::AccountLabelAmbiguous) => {
                     return Err(StateStoreError::AccountStatusAccountLabelAmbiguous);
                 }
-                Err(AccountMutationAttemptError::InvalidAccountMetadata)
-                | Err(AccountMutationAttemptError::Sqlite(_)) => {
+                Err(AccountMutationAttemptError::InvalidAccountMetadata) => {
                     return Err(StateStoreError::AccountStatusSchemaUpgradeRequired);
+                }
+                Err(AccountMutationAttemptError::Sqlite(error)) => {
+                    if error.as_database_error().is_some_and(|db| {
+                        let message = db.message();
+                        message.starts_with("no such column:")
+                            || message.starts_with("no such table:")
+                            || message.contains(" has no column named ")
+                    }) {
+                        return Err(StateStoreError::AccountStatusSchemaUpgradeRequired);
+                    }
+                    return Err(super::sqlx_error(error));
                 }
             }
         }
