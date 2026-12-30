@@ -850,7 +850,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
   );
   for (const [name, generation, access, commands] of [
     ["checks-clippy-ts", "v2-static", "writer", { clippy: 5 }],
-    ["checks-sqlx", "v2-static", "read", {}],
+    ["checks-sqlx", "v2-static", "read", { "nextest run": 2 }],
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
     ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],
@@ -880,11 +880,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     const modes = body.match(/^ +cache-mode:.*$/gmu) ?? [];
     assert.deepEqual(modes, access === "read" ? ["    cache-mode: read"] : [], name);
     if (access === "read") assert.doesNotMatch(body, /actions\/cache\/save/u);
-    const direct =
-      body.match(/^ +(?:run: )?cargo (?:build|clippy|check|nextest|test) .*$/gmu) ?? [];
-    const schemaRuns = /^ +cargo nextest run --locked .*$/gmu;
-    const allowed = name === "checks-sqlx" ? step(body, schemaStep).match(schemaRuns) : [];
-    assert.deepEqual(direct, allowed, name);
+    assert.doesNotMatch(body, /^ +(?:run: )?cargo (?:build|clippy|check|nextest|test) /mu);
     const counts: Record<string, number> = {};
     for (const [, command] of body.matchAll(/^ +mbx (nextest \w+|\w+) /gmu)) {
       assert.ok(command);

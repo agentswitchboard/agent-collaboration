@@ -110,8 +110,9 @@ interface SchemaPlan {
 // Clear PATH before evaluating the step so the fixture cannot invoke real tools.
 export function runSchemaControls(body: string, plan: SchemaPlan): SpawnSyncReturns<string> {
   const script = `PATH=""
-    node() { :; }
-    cargo() {
+    node() { checked_command="$*"; }
+    mbx() {
+      [[ "$checked_command" == "verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo $*" ]] || exit 2
       echo "$*" >&2
       if [[ $2 == list ]]; then echo "$LISTING"; fi
     }

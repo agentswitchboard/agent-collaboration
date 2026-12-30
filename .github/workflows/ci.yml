@@ -562,16 +562,16 @@ jobs:
           for pkg in "${packages[@]}"; do
             if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
               node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest list --locked --profile ci -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
-              listed="$(cargo nextest list --locked --profile ci -p "$pkg" --test integration -E 'test(/^schema_controls::/)')"
+              listed="$(mbx nextest list --locked --profile ci -p "$pkg" --test integration -E 'test(/^schema_controls::/)')"
               if [[ "$listed" != *"schema_controls::"* ]]; then
                 echo "::error::$pkg integration matched no schema_controls:: tests before quarantine" >&2
                 exit 1
               fi
               node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --profile ci --no-tests=pass --status-level all --final-status-level all -p "$pkg" --test integration -E "(test(/^schema_controls::/)) & ($QUARANTINE_EXCLUDE_FILTER)"
-              cargo nextest run --locked --profile ci --no-tests=pass --status-level all --final-status-level all -p "$pkg" --test integration -E "(test(/^schema_controls::/)) & ($QUARANTINE_EXCLUDE_FILTER)"
+              mbx nextest run --locked --profile ci --no-tests=pass --status-level all --final-status-level all -p "$pkg" --test integration -E "(test(/^schema_controls::/)) & ($QUARANTINE_EXCLUDE_FILTER)"
             else
               node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --profile ci --no-tests=fail --status-level all --final-status-level all -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
-              cargo nextest run --locked --profile ci --no-tests=fail --status-level all --final-status-level all -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
+              mbx nextest run --locked --profile ci --no-tests=fail --status-level all --final-status-level all -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
             fi
           done
 
