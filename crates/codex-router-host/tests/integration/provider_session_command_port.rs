@@ -42,7 +42,7 @@ async fn protocol_door_create_succeeds_in_auto() {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch({
+        vec![ExternalProviderStartup::Launch(Box::new({
             let mut binding =
                 crate::provider_fixture_launch::recording_sdk(&root.path().join("sdk.json"));
             codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
@@ -51,7 +51,7 @@ async fn protocol_door_create_succeeds_in_auto() {
             )
             .expect("declare test-owned global Claude executable");
             binding
-        })],
+        }))],
     )
     .await
     .expect("Host starts provider face");

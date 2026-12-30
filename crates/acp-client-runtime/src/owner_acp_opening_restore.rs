@@ -149,19 +149,20 @@ impl OwnerOpenings {
                 } else {
                     None
                 };
-                crate::provider_setting_application::reapply_saved_model_and_effort(
-                    crate::provider_setting_application::InitialSettingTarget {
-                        connection: &session.connection,
-                        session_id: &session.provider_id,
-                    },
-                    &mut session.catalog,
-                    session.behavior.as_ref(),
-                    requested_model.as_ref(),
-                    requested_effort.as_ref(),
-                    restored.clock.as_ref(),
-                )
-                .await
-                .map_err(RestoreWorkerFailure::Provider)?;
+                session.restore_notices =
+                    crate::provider_setting_application::reapply_saved_model_and_effort(
+                        crate::provider_setting_application::InitialSettingTarget {
+                            connection: &session.connection,
+                            session_id: &session.provider_id,
+                        },
+                        &mut session.catalog,
+                        session.behavior.as_ref(),
+                        requested_model.as_ref(),
+                        requested_effort.as_ref(),
+                        restored.clock.as_ref(),
+                    )
+                    .await
+                    .map_err(RestoreWorkerFailure::Provider)?;
                 let RestoreSettingPlan {
                     mode,
                     accepted_mode_fallback,

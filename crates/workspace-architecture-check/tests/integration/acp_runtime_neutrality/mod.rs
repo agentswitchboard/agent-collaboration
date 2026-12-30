@@ -3,6 +3,12 @@ use std::{fs, path::Path};
 
 fn names_agent(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
+    if lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|token| token == "agy")
+    {
+        return true;
+    }
     if [
         "claude",
         "antigravity",
@@ -75,6 +81,9 @@ fn detector_distinguishes_agents_from_pagination_and_buffers() {
         "cursor/ask_question",
         "ClaudeSettingsRule",
         "Antigravity",
+        "agy",
+        "AGY_PROFILE",
+        "run agy acp",
         "cursor/create_plan",
         "next_cursor // CursorAcpBehavior",
         "UPDATE_TODOS",
@@ -84,6 +93,8 @@ fn detector_distinguishes_agents_from_pagination_and_buffers() {
     }
     for allowed in [
         "next_cursor",
+        "strategy",
+        "legacy",
         "io::Cursor::new",
         "turn.cursor",
         "seen_cursors",

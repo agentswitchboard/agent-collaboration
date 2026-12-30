@@ -363,7 +363,8 @@ pub(crate) async fn reapply_saved_model_and_effort(
     requested_model: Option<&String>,
     requested_effort: Option<&String>,
     clock: &dyn router_clock::RuntimeClock,
-) -> Result<(), provider_session_machines::harness_lifecycle::OpeningFailure> {
+) -> Result<Vec<String>, provider_session_machines::harness_lifecycle::OpeningFailure> {
+    let mut notices = Vec::new();
     for (kind, requested) in [
         (ProviderSettingKind::Model, requested_model),
         (ProviderSettingKind::Effort, requested_effort),
@@ -394,14 +395,45 @@ pub(crate) async fn reapply_saved_model_and_effort(
         }
         if let Err(failure) = result {
             let cause = match failure {
-                SettingSetupFailure::Invalid { .. } => "not offered",
-                SettingSetupFailure::Agent { .. } => "rejected",
-                SettingSetupFailure::Uncertain { .. } => "not confirmed",
+                SettingSetupFailure::Invalid { .. } => "is no longer offered by the agent",
+                SettingSetupFailure::Agent { .. } => "was rejected by the agent",
+                SettingSetupFailure::Uncertain { .. } => "was not confirmed by the agent",
             };
             tracing::warn!(?kind, cause, "saved ACP setting was not restored");
+            let active = catalog.effective_settings();
+            let actual = if kind == ProviderSettingKind::Model {
+                active.model.as_deref()
+            } else {
+                active.effort.as_deref()
+            };
+            notices.push(restore_notice(kind, value, cause, actual));
+            if kind == ProviderSettingKind::Model
+                && let Some(effort) = requested_effort
+            {
+                notices.push(restore_notice(
+                    ProviderSettingKind::Effort,
+                    effort,
+                    &format!("was not applied because model {value:?} could not be restored"),
+                    active.effort.as_deref(),
+                ));
+            }
         }
     }
-    Ok(())
+    Ok(notices)
+}
+
+fn restore_notice(
+    kind: ProviderSettingKind,
+    requested: &str,
+    reason: &str,
+    actual: Option<&str>,
+) -> String {
+    let name = kind.as_str();
+    let continuing = match actual {
+        Some(value) => format!("{name} {value:?}"),
+        None => format!("the agent's current {name}"),
+    };
+    format!("Saved {name} {requested:?} {reason}. Continuing with {continuing}.")
 }
 
 async fn apply_one_setting(

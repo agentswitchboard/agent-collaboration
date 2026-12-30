@@ -245,7 +245,7 @@ impl CacheWarmHost {
                             .expect("owner human id"),
                     ),
                 },
-                vec![ExternalProviderStartup::Launch(binding)],
+                vec![ExternalProviderStartup::Launch(Box::new(binding))],
                 clock.clone(),
             ),
         )

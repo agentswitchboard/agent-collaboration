@@ -9,6 +9,7 @@ use collaboration_protocol::{
     ProviderSessionInspectRequest, ProviderWorkingDirectory, RouterAccess,
 };
 use serde_json::{Value, json};
+use session_event_model::{SessionEvent, SessionItemKind};
 use std::sync::Arc;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{ProviderSessionRecord, ProviderSessionResumeInputs};
@@ -28,9 +29,11 @@ fn catalog(model: &str, effort: &str) -> Value {
 )]
 async fn check_restore(
     saved: &str,
+    saved_effort: &str,
     changes: &[(&str, &str, Value)],
     expected_model: &str,
     expected_effort: &str,
+    expected_notices: &[&str],
 ) {
     let root = tempfile::tempdir().expect("restore root");
     let clock = crate::provider_test_clock();
@@ -58,7 +61,7 @@ async fn check_restore(
             updated_at_ms: 1,
             resume: ProviderSessionResumeInputs {
                 requested_model: Some(saved.into()),
-                requested_effort: Some("low".into()),
+                requested_effort: Some(saved_effort.into()),
                 ..Default::default()
             },
         })
@@ -87,7 +90,7 @@ async fn check_restore(
     let script = script
         .expect_request("prompt", "session/prompt", session)
         .respond("prompt", json!({"stopReason":"end_turn"}));
-    let (host, _hub) = bind_scripted_provider(
+    let (host, hub) = bind_scripted_provider(
         binding.clone(),
         script.launch(),
         Arc::new(tokio::sync::Mutex::new(store)),
@@ -147,6 +150,9 @@ async fn check_restore(
             }
         );
     }
+    let board =
+        collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("hub target");
+    let mut live = hub.attach_loaded_live(&board).await.expect("live session");
     let prompt = OperationId::generate();
     host.prompt(ConversationPromptRequest {
         delivery: MessageDelivery::Auto,
@@ -172,6 +178,27 @@ async fn check_restore(
         ),
         "{result:?}"
     );
+    // The completed prompt fences the reader's earlier activation messages.
+    let mut notices = Vec::new();
+    let mut history = live.snapshot.into_iter();
+    loop {
+        let fact = match history.next() {
+            Some(event) => event,
+            None => live
+                .receiver
+                .recv()
+                .await
+                .expect("prompt end on live stream"),
+        };
+        match fact.event {
+            SessionEvent::ItemStarted { item } if item.kind == SessionItemKind::Notice => {
+                notices.push(item.text.expect("visible notice"));
+            }
+            SessionEvent::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(notices, expected_notices);
     host.shutdown().await.expect("shutdown");
 }
 
@@ -179,33 +206,53 @@ async fn check_restore(
 async fn load_restores_model_then_effort_from_the_new_catalog() {
     check_restore(
         "saved",
+        "low",
         &[
             ("model", "saved", catalog("saved", "high")),
             ("saved-effort", "low", catalog("saved", "low")),
         ],
         "saved",
         "low",
+        &[],
     )
     .await;
 }
 
 #[tokio::test]
 async fn missing_model_skips_effort_and_leaves_the_session_usable() {
-    check_restore("removed", &[], "default", "high").await;
+    check_restore("removed", "low", &[], "default", "high", &[
+        r#"Saved model "removed" is no longer offered by the agent. Continuing with model "default"."#,
+        r#"Saved effort "low" was not applied because model "removed" could not be restored. Continuing with effort "high"."#,
+    ]).await;
 }
 
 #[tokio::test]
 async fn different_model_readback_replaces_the_catalog_and_skips_effort() {
     check_restore(
         "saved",
+        "low",
         &[("model", "saved", catalog("other", "high"))],
         "other",
         "high",
+        &[
+            r#"Saved model "saved" was rejected by the agent. Continuing with model "other"."#,
+            r#"Saved effort "low" was not applied because model "saved" could not be restored. Continuing with effort "high"."#,
+        ],
     )
     .await;
 }
 
 #[tokio::test]
 async fn unreadable_model_reply_keeps_last_observation_and_skips_effort() {
-    check_restore("saved", &[("model", "saved", json!({}))], "default", "high").await;
+    check_restore("saved", "low", &[("model", "saved", json!({}))], "default", "high", &[
+        r#"Saved model "saved" was not confirmed by the agent. Continuing with model "default"."#,
+        r#"Saved effort "low" was not applied because model "saved" could not be restored. Continuing with effort "high"."#,
+    ]).await;
+}
+
+#[tokio::test]
+async fn missing_effort_emits_notice_and_leaves_session_usable() {
+    check_restore("saved", "removed-effort", &[("model","saved",catalog("saved","high"))], "saved","high",&[
+        r#"Saved effort "removed-effort" is no longer offered by the agent. Continuing with effort "high"."#,
+    ]).await;
 }

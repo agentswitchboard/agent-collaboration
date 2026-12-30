@@ -44,7 +44,7 @@ async fn launch_provider(
         if let Some(proxy) = &options.proxy {
             child = Some(launch_proxy(options, proxy, &mut binding)?);
         }
-        providers.push(ExternalProviderStartup::Launch(binding));
+        providers.push(ExternalProviderStartup::Launch(Box::new(binding)));
     }
     if let Some(command) = &options.antigravity {
         let mut binding = ExternalProviderLaunchBinding::antigravity(
@@ -65,15 +65,15 @@ async fn launch_provider(
                 binding.fixture_principal = Some("fixture".into());
             }
         }
-        providers.push(ExternalProviderStartup::Launch(binding));
+        providers.push(ExternalProviderStartup::Launch(Box::new(binding)));
     }
     if let Some(command) = &options.cursor {
-        providers.push(ExternalProviderStartup::Launch(
+        providers.push(ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 command.executable.clone(),
                 command.arguments.clone(),
             )?,
-        ));
+        )));
     }
     Ok((providers, child))
 }

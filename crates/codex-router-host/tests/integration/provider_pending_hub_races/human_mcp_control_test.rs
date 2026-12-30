@@ -351,7 +351,7 @@ async fn dropped_human_mcp_waiter_does_not_cancel_or_redispatch_the_released_tur
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 node_test_fixture::node_executable()?,
                 vec![
@@ -366,7 +366,7 @@ async fn dropped_human_mcp_waiter_does_not_cancel_or_redispatch_the_released_tur
                     release.display().to_string(),
                 ],
             )?,
-        )],
+        ))],
     )
     .await?;
     with_owned_host(runtime, async |runtime| {
