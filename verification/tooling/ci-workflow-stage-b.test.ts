@@ -211,6 +211,116 @@ function step(body: string, marker: string): string {
   return `${selected.trimEnd()}\n`;
 }
 
+test("worker-shards hash partitions the workerd storage cases three ways", (): void => {
+  const shards = job("worker-shards");
+  const storage = step(shards, "name: Run storage boundary cases in workerd");
+  assert.ok(storage.includes('--partition "hash:${{ matrix.partition }}/3"'));
+  assert.doesNotMatch(shards, /count:/u);
+});
+
+const guardWorkflow = readFileSync(
+  new URL("../../.github/workflows/runner-cap-guard.yml", import.meta.url),
+  "utf8",
+);
+
+test("the runner guard defaults to a 360-second soft deadline", (): void => {
+  const check = step(guardWorkflow, "name: Check Ubicloud spend and queued jobs");
+  assert.ok(
+    check.includes(
+      "UBICLOUD_SOFT_DEADLINE_SECONDS: ${{ vars.UBICLOUD_SOFT_DEADLINE_SECONDS || '360' }}",
+    ),
+  );
+});
+
+test("the guard finds the newest eligible unexpired ledger and surfaces API errors", (context): void => {
+  const lookup = step(guardWorkflow, "name: Find previous guard ledger");
+  const script = lookup.split("\n        run: |\n")[1];
+  assert.ok(script);
+  const bash = script.replace(/^ {10}/gmu, "");
+  const root = mkdtempSync(join(tmpdir(), "guard-lookup-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const output = join(root, "output");
+  writeFileSync(
+    join(root, "gh"),
+    `#!/bin/bash
+set -eu
+[[ "$1" == api ]]
+case "$2" in
+  repos/example/repo/actions/workflows/runner-cap-guard.yml/runs\\?status=completed*)
+    case "$2" in
+      *"&page=2") echo "$NEXT_PAGE" ;;
+      *) echo "$RUNS" ;;
+    esac ;;
+  repos/example/repo/actions/runs/*/artifacts\\?name=ubicloud-guard-ledger\\&per_page=100)
+    case "$2" in
+      */runs/12/*|*/runs/1??/*) [[ "$NEWEST" != error ]] || exit 23; echo "$NEWEST" ;;
+      */runs/11/*|*/runs/10/*) echo '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":false}]}' ;;
+      *) exit 24 ;;
+    esac ;;
+  *) exit 25 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const eligible = {
+    id: 12,
+    conclusion: "failure",
+    event: "schedule",
+    head_branch: "main",
+    head_repository: { full_name: "example/repo" },
+  };
+  const runs = [
+    { ...eligible, id: 16, head_repository: { full_name: "fork/repo" } },
+    { ...eligible, id: 15, head_branch: "other" },
+    { ...eligible, id: 14, event: "pull_request" },
+    { ...eligible, id: 13, conclusion: "cancelled" },
+    eligible,
+    { ...eligible, id: 11, conclusion: "success", event: "workflow_dispatch" },
+    { ...eligible, id: 10 },
+  ];
+  function findLedger(workflow_runs: typeof runs, newest: string, status = 0): string {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", bash], {
+      env: {
+        PATH: `${root}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: "example/repo",
+        GITHUB_OUTPUT: output,
+        RUNS: JSON.stringify({
+          workflow_runs: workflow_runs.slice(0, 20),
+          total_count: workflow_runs.length,
+        }),
+        NEXT_PAGE: JSON.stringify({
+          workflow_runs: workflow_runs.slice(20),
+          total_count: workflow_runs.length,
+        }),
+        NEWEST: newest,
+      },
+      encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    return readFileSync(output, "utf8");
+  }
+  const missing = '{"artifacts":[]}';
+  const expired = '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":true}]}';
+  assert.equal(findLedger(runs, missing), "run_id=11\n");
+  assert.equal(findLedger(runs, expired), "run_id=11\n");
+  assert.equal(findLedger([eligible], expired), "run_id=\n");
+  assert.equal(
+    findLedger([eligible], '{"artifacts":[{"name":"other","expired":false}]}'),
+    "run_id=\n",
+  );
+  assert.equal(findLedger([], missing), "run_id=\n");
+  assert.equal(findLedger(runs, "error", 23), "");
+  const firstPage = [
+    { ...eligible, id: 120, conclusion: "cancelled" },
+    ...Array.from({ length: 19 }, (_, index) => ({ ...eligible, id: 119 - index })),
+  ];
+  const available = { ...eligible, id: 11 };
+  assert.equal(findLedger([...firstPage, available], missing), "run_id=11\n");
+  assert.equal(findLedger([...firstPage, eligible, available], missing), "run_id=\n");
+});
+
 test("plan and gate read the same runner and cache warming selects every wire package", () => {
   const runner = "TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}";
   assert.ok(step(job("plan"), "name: Compute Cargo graph CI plan").includes(runner));

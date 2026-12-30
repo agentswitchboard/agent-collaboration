@@ -34,7 +34,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
-| Central Worker workerd (n/3) | Worker test builder succeeds | Three nextest partitions verify archive digests and run local storage conformance. A leak or surviving workerd fails the partition. |
+| Central Worker workerd (n/3) | Worker test builder succeeds | Each job verifies archive digests and runs one of three hash-partitioned nextest slices for local storage conformance. A leak or surviving workerd fails the partition. |
 | Test TypeScript workerd targets | Both Worker builds succeed | Verify the bundle digest and run `test:workerd` alongside the three partitions. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
@@ -120,9 +120,11 @@ would understate spend. Historical jobs still count, including `-arm` jobs
 at their Standard size and bare `ubicloud` at $0.00125/min. Unknown Ubicloud
 labels trigger a warning and a conservative $0.010/min estimate.
 
-Each check searches the 20 most recent completed guard runs for the latest
-scheduled or manual run on upstream `main` with a `success` or `failure`
-conclusion. It loads that run's `ubicloud-guard-ledger` artifact. The guard
+Each check searches the 20 most recent eligible completed guard runs, newest
+first, for a non-expired `ubicloud-guard-ledger` artifact. Only scheduled or
+manually dispatched runs on upstream `main` with a `success` or `failure`
+conclusion qualify. The guard skips missing or expired artifacts and
+loads the first available ledger. An API error fails the lookup. The guard
 saves `ledger.json` for two days, so repeated read-only alerts or invalid
 runner settings can carry progress forward. Missing, invalid or prior-month
 ledgers start empty. The guard reuses costs for completed CI runs whose update
@@ -131,7 +133,7 @@ newest first.
 
 Historical reads stop after 200 requests, when GitHub reports fewer than
 `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200), or when
-`UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 180). The guard retries
+`UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 360). The guard retries
 GETs on HTTP 502, 503 and 504 up to three attempts total. It saves completed
 runs for the next tick by atomically replacing the ledger. A partial estimate
 can still trigger failover. Restoration waits for a complete estimate.
@@ -141,7 +143,10 @@ can still trigger failover. Restoration waits for a complete estimate.
   `queued`, `pending` or `requested` status at least **five minutes** after
   creation also triggers failover when checked. The guard excludes `waiting`
   because GitHub uses it for deployment environment approvals, which `ci.yml`
-  does not use. The guard cancels and reruns affected workflows.
+  does not use. Stuck `merge_group` runs still count toward spend and trigger
+  failover to `ubuntu-latest`. The guard lists their IDs in the summary and
+  leaves re-entry to GitHub Merge Queue because cancelling them would evict
+  them from the queue. It automatically cancels and reruns other stuck runs.
   Check the summary for any pending cancellations or reruns that need
   manual recovery.
 - Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
