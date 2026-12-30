@@ -284,6 +284,7 @@ fn refusals_have_precedence_and_disagreement_compares_the_admitted_identity() {
             [true, true, true],
         ),
         (OldCallerAnswer::UnprovenToolAllowed, [false, true, true]),
+        (OldCallerAnswer::UnprovenDecidedByTool, [true, true, true]),
         (OldCallerAnswer::UnprovenWillBeRefused, [true, false, false]),
     ] {
         assert_eq!(

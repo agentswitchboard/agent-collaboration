@@ -52,22 +52,30 @@ pub(super) fn caller_argument(endpoint: McpEndpoint, tool: &str) -> Option<Calle
     }
 }
 
-/// The local listener's existing proof requirement, for diagnostics only.
-/// Some session tools name a caller without requiring proof. Conversely, owner-only
-/// tools name none and always refuse on this listener.
-pub(super) fn refuses_unproven_caller(endpoint: McpEndpoint, tool: &str) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UnprovenToolHandling {
+    Allowed,
+    DecidedByTool,
+    Refused,
+}
+
+/// Diagnostic baseline for a call without a verified session or an admitted chat match.
+pub(super) fn unproven_tool_handling(endpoint: McpEndpoint, tool: &str) -> UnprovenToolHandling {
     match endpoint {
-        McpEndpoint::Coordination | McpEndpoint::Workspace => true,
-        McpEndpoint::Session => matches!(
-            tool,
+        McpEndpoint::Coordination if matches!(tool, "message_address" | "message_inbox") => {
+            UnprovenToolHandling::DecidedByTool
+        }
+        McpEndpoint::Coordination | McpEndpoint::Workspace => UnprovenToolHandling::Refused,
+        McpEndpoint::Session => match tool {
             "workspace_sessions_list"
-                | "conversation_create"
-                | "conversation_create_and_prompt"
-                | "conversation_close"
-                | "conversation_reopen"
-                | "conversation_settings_set"
-                | "conversation_settings_accept"
-        ),
+            | "conversation_create"
+            | "conversation_create_and_prompt"
+            | "conversation_close"
+            | "conversation_reopen"
+            | "conversation_settings_set"
+            | "conversation_settings_accept" => UnprovenToolHandling::Refused,
+            _ => UnprovenToolHandling::Allowed,
+        },
     }
 }
 

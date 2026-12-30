@@ -243,6 +243,7 @@ pub fn extract_antigravity_chat_ids(meta: &Map<String, Value>) -> AntigravityCha
 pub enum OldCallerAnswer {
     BelievedAdmittedChat { session_id: String },
     UnprovenToolAllowed,
+    UnprovenDecidedByTool,
     UnprovenWillBeRefused,
 }
 
@@ -383,6 +384,8 @@ pub fn disagrees_with_old_answer(old: &OldCallerAnswer, new: &ShadowVerdict) -> 
             !matches!(new,ShadowVerdict::WouldAllow{admitted_session_id,..} if admitted_session_id==session_id)
         }
         OldCallerAnswer::UnprovenToolAllowed => !matches!(new, ShadowVerdict::WouldAllow { .. }),
+        // The tool's decision is still pending. Keep every such comparison visible.
+        OldCallerAnswer::UnprovenDecidedByTool => true,
         OldCallerAnswer::UnprovenWillBeRefused => matches!(new, ShadowVerdict::WouldAllow { .. }),
     }
 }

@@ -5,7 +5,7 @@ mod tests;
 
 use super::{
     CollaborationMcpServer,
-    named_caller::{self, CallerArgument},
+    named_caller::{CallerArgument, UnprovenToolHandling, unproven_tool_handling},
 };
 use crate::collaboration_api_router::local_callers::{
     LONGEST_LOOK, LocalConnection, LocalListener, LookStarted,
@@ -188,15 +188,13 @@ pub(super) async fn observe_bearerless_tool_call(
         McpAuthenticatedCaller::Session(chat) => OldCallerAnswer::BelievedAdmittedChat {
             session_id: chat.session_id.clone().into(),
         },
-        McpAuthenticatedCaller::Unproven
-            if named_caller::refuses_unproven_caller(
-                server.surface.endpoint,
-                request.name.as_ref(),
-            ) =>
-        {
-            OldCallerAnswer::UnprovenWillBeRefused
+        McpAuthenticatedCaller::Unproven => {
+            match unproven_tool_handling(server.surface.endpoint, request.name.as_ref()) {
+                UnprovenToolHandling::Allowed => OldCallerAnswer::UnprovenToolAllowed,
+                UnprovenToolHandling::DecidedByTool => OldCallerAnswer::UnprovenDecidedByTool,
+                UnprovenToolHandling::Refused => OldCallerAnswer::UnprovenWillBeRefused,
+            }
         }
-        McpAuthenticatedCaller::Unproven => OldCallerAnswer::UnprovenToolAllowed,
     };
     let claimed: Option<String> = caller_arg
         .and_then(|arg| arg.claimed_session(request.arguments.as_ref()?))
@@ -235,6 +233,7 @@ pub(super) async fn observe_bearerless_tool_call(
             ("BelievedAdmittedChat", Some(session_id.as_str()))
         }
         OldCallerAnswer::UnprovenToolAllowed => ("UnprovenToolAllowed", None),
+        OldCallerAnswer::UnprovenDecidedByTool => ("UnprovenDecidedByTool", None),
         OldCallerAnswer::UnprovenWillBeRefused => ("UnprovenWillBeRefused", None),
     };
     let (shadow_verdict, shadow_refusal_reason) = match &verdict {

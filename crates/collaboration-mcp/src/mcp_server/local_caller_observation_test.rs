@@ -1,4 +1,4 @@
-//! Only the platform observer is substituted. Each request crosses the production HTTP listener.
+//! Real HTTP with a controlled platform observer, session directory and message store.
 use crate::api_test_harness::{
     ServedApi, TEST_PROTOCOL_VERSION, TEST_SERVICE_ID, api_config, test_identity,
 };
@@ -152,7 +152,11 @@ impl Rig {
         });
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let callers = LocalCallers::with_peer_observer(inspector.clone(), clock.clone());
-        let mut config = api_config(test_identity().build(), directory.path());
+        let messages = super::super::message_tools::fixture_message_operations(clock.clone());
+        let mut config = api_config(
+            test_identity().build().with_messages(messages),
+            directory.path(),
+        );
         let tokens = Arc::new(SessionMcpTokenRegistry::new());
         let session = |name: &str| SessionRef {
             endpoint: EndpointRef {
@@ -198,6 +202,53 @@ impl Rig {
         });
         self.post(client, request, bearer).await
     }
+}
+
+async fn check_message_observation(tool: &str) {
+    let rig = Rig::start(SignatureCase::Codex, false, false).await;
+    for (caller, chat, kind, verdict) in [
+        (Some("sender"), "sender", "returned", "WouldRefuse"),
+        (Some("unknown"), "unknown", "refused", "WouldRefuse"),
+        (None, "admitted", "refused", "WouldAllow"),
+    ] {
+        let arguments = caller.map_or_else(|| json!({}), |id| json!({"callerSessionId": id}));
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments, "_meta": {"threadId": chat}}
+        });
+        let (status, body) = rig.api.post_to(McpEndpoint::Coordination, &request).await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = &body["result"]["structuredContent"];
+        assert_eq!(answer["kind"], kind, "{tool}: {body}");
+        match caller {
+            Some("sender") if tool == "message_address" => {
+                assert_eq!(answer["value"]["address"]["sessionId"], "sender");
+            }
+            Some("sender") => assert_eq!(answer["value"]["messages"], json!([])),
+            Some(_) => assert_eq!(answer["value"]["reason"], "unknownSession"),
+            None => assert_eq!(answer["value"]["reason"], "callerRequired"),
+        }
+        let line = rig.last_observation();
+        assert!(
+            line.contains(&format!("tool={tool:?}"))
+                && line.contains(&format!("observed_chat_id={chat:?}"))
+                && line.contains(r#"old_answer_kind="UnprovenDecidedByTool""#)
+                && line.contains(&format!("shadow_verdict={verdict:?}"))
+                && line.contains("disagreement=true"),
+            "{line}"
+        );
+    }
+    rig.api.stop().await;
+}
+
+#[tokio::test]
+async fn message_address_observation_tracks_the_directory_decision() {
+    check_message_observation("message_address").await;
+}
+
+#[tokio::test]
+async fn message_inbox_observation_tracks_the_directory_decision() {
+    check_message_observation("message_inbox").await;
 }
 
 #[tokio::test]
@@ -411,26 +462,37 @@ async fn conversation_tools_compare_the_claim_even_when_they_do_not_require_proo
 
 #[test]
 fn observed_proof_requirements_match_the_listener_contract() {
-    use super::super::named_caller::refuses_unproven_caller;
+    use super::super::named_caller::{UnprovenToolHandling as Handling, unproven_tool_handling};
     use crate::admitted_chat_http_tests::{
         SESSION_TOOLS_WITHOUT_A_CALLER, chat, session_tools_that_name_their_caller,
     };
     for (tool, wants_proof, _) in session_tools_that_name_their_caller(&chat()) {
         assert_eq!(
-            refuses_unproven_caller(McpEndpoint::Session, tool),
-            wants_proof,
+            unproven_tool_handling(McpEndpoint::Session, tool),
+            if wants_proof {
+                Handling::Refused
+            } else {
+                Handling::Allowed
+            },
             "{tool}"
         );
     }
     for tool in SESSION_TOOLS_WITHOUT_A_CALLER {
-        assert!(
-            !refuses_unproven_caller(McpEndpoint::Session, tool),
+        assert_eq!(
+            unproven_tool_handling(McpEndpoint::Session, tool),
+            Handling::Allowed,
             "{tool}"
         );
     }
     for endpoint in [McpEndpoint::Coordination, McpEndpoint::Workspace] {
         for tool in crate::endpoint_tool_names(endpoint) {
-            assert!(refuses_unproven_caller(endpoint, &tool), "{tool}");
+            let expected = match (endpoint, tool.as_str()) {
+                (McpEndpoint::Coordination, "message_address" | "message_inbox") => {
+                    Handling::DecidedByTool
+                }
+                _ => Handling::Refused,
+            };
+            assert_eq!(unproven_tool_handling(endpoint, &tool), expected, "{tool}");
         }
     }
 }
