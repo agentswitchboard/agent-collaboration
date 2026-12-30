@@ -628,51 +628,6 @@ test("cache mode is never overridden through the runner environment", (): void =
   assert.equal(workflow.includes("ACTIONS_CACHE_MODE"), false);
 });
 
-test("only four native jobs pin mold and expose the token only to their first mbx step", (): void => {
-  const nativeJobs = [
-    ["test-builder", "Build and archive workspace test binaries"],
-    [
-      "wire-contracts-doctests",
-      "Check affected TypeScript wire contracts and command authority doctests",
-    ],
-    ["checks-local-e2e", "Prepare E2E runtime roots and build local entry points"],
-    ["variants-bins-guard", "Build codex-router variants and verify binary targets"],
-  ] as const;
-  for (const [name, firstStep] of nativeJobs) {
-    const body = job(name);
-    assert.match(body, /^    env:\n(?:      .*\n)*      MBX_LINKER: "mold@3\.1\.0"$/mu, name);
-    const firstMbx = body.split("\n      - ").find((part) => /^ +mbx /mu.test(part));
-    assert.ok(firstMbx, name);
-    assert.equal(firstMbx.trimEnd(), step(body, `name: ${firstStep}`).trimEnd(), name);
-    const env = firstMbx.match(/^        env:\n(?:          .*\n)+/mu)?.[0];
-    assert.ok(env?.includes("          GITHUB_TOKEN: ${{ github.token }}\n"), name);
-  }
-  assert.equal(workflow.match(/^ +MBX_LINKER:/gmu)?.length, nativeJobs.length);
-  assert.equal(workflow.match(/^ +GITHUB_TOKEN:/gmu)?.length, nativeJobs.length);
-  for (const name of [
-    "checks-clippy-ts",
-    "checks-sqlx",
-    "variants-cycles",
-    "deploy-wasm",
-    "wasm-test-builder",
-  ]) {
-    assert.doesNotMatch(job(name), /MBX_LINKER/u, name);
-  }
-});
-
-test("test-builder ensures clang immediately before archiving workspace tests", (): void => {
-  const builder = job("test-builder");
-  const clang = step(builder, "name: Ensure clang driver for managed linker");
-  assert.ok(builder.includes(clang + "      - name: Build and archive workspace test binaries\n"));
-  assert.match(clang, /^        shell: bash$/mu);
-  assert.match(clang, /if ! command -v clang .*; then/u);
-  assert.ok(
-    clang.includes(
-      "sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang",
-    ),
-  );
-});
-
 test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
   const action = "uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2";
   assert.equal(workflow.split(action).length - 1, 9);

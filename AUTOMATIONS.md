@@ -93,11 +93,17 @@ to reproduce failures. Local counters cannot establish hosted billing.
 Unset values, `-arm` or other non-x64 labels and unrecognized labels fall back
 to `ubuntu-latest`. Clear the variable or set it to `ubuntu-latest` to switch back.
 
-**Before enabling `TEST_BUILDER_RUNNER=ubicloud-standard-8`**, record one live
-full run where Ubicloud builds the archive and all six GitHub `ubuntu-latest`
-shards unpack it and pass. Set a **$32 console cutoff** in Ubicloud because
-spend can grow between checks. The 3.5–4.5 minute build target on 8 vCPU
-and 32 GB remains unmeasured.
+Keep `TEST_BUILDER_RUNNER` unset for **$0 recurring Ubicloud spend** until
+Ubicloud is enabled. Before enabling it, set a **$32 console cutoff** in
+Ubicloud because spend can grow between checks.
+
+In [run 52655640163, attempt 2](https://github.com/agentswitchboard/agent-collaboration/actions/runs/52655640163/attempts/2),
+`ubicloud-standard-8` built and archived all workspace tests from a cold
+cache. The full **Build workspace tests** job took **7m 16s (436s)**,
+including 4m 19s to compile and link and 6.13s to create the zstd archive.
+All six `ubuntu-latest` shards unpacked the archive and passed. The same
+job took **11m 05s (665s)** with a warm cache on `ubuntu-latest` in
+[attempt 1](https://github.com/agentswitchboard/agent-collaboration/actions/runs/52655640163/attempts/1).
 
 The [Ubicloud runner cap guard](.github/workflows/runner-cap-guard.yml) runs
 every 15 minutes or by manual dispatch, only on upstream `main`. An invalid
@@ -178,13 +184,6 @@ cache mode. The five readers set `cache-mode: read` at job level because
 the runner controls cache access for the whole job. Each generation
 isolates target files and source timestamps. CI disables incremental
 archives (`incremental: false`) and compiler warming.
-
-Four native Linux jobs set `MBX_LINKER=mold@3.1.0` at job level.
-They are `test-builder`, `wire-contracts-doctests`, `checks-local-e2e` and
-`variants-bins-guard`. Only the first `mbx` step in each job receives
-`GITHUB_TOKEN` to authenticate the download. `mbx` downloads the pinned
-`mold` release, verifies its SHA-256 checksum and links through `clang`.
-`test-builder` installs `clang` before archiving if the runner lacks it.
 
 CI disables mbx hard links with `MBX_STORE_HARDLINK=0` and
 `MBX_RESTORE_HARDLINK=0` so fresh and restored `target/` outputs stay
