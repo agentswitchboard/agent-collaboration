@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 type Check<T> = Result<T, PeerAuthError>;
 mod loopback_caller;
 #[cfg(target_os = "macos")]
+mod macos_process_signature;
+#[cfg(target_os = "macos")]
 mod macos_processes;
 #[cfg(target_os = "macos")]
 mod macos_running_peer;
 #[cfg(target_os = "macos")]
 mod macos_security;
+mod process_signature;
+pub use process_signature::{ProcessSignature, SignatureCategory, process_signature};
 mod own_programs;
 mod release_version;
 pub use loopback_caller::{
     AncestorProgram, Ancestry, CallerUnknown, LoopbackConnection, ProgramRun, ancestry,
-    program_holding,
+    process_run, program_holding, run_is_alive,
 };
 #[cfg(target_os = "macos")]
 pub use macos_security::verify_connected_peer;

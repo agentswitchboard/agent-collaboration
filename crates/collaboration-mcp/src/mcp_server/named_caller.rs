@@ -53,6 +53,23 @@ pub(super) fn caller_argument(endpoint: McpEndpoint, tool: &str) -> Option<Calle
 }
 
 impl CallerArgument {
+    /// Read only the claimed session for comparison, without granting it any rights.
+    pub(super) fn claimed_session(self, arguments: &Map<String, Value>) -> Option<SessionId> {
+        match self {
+            Self::SessionId => read_argument(arguments, &["callerSessionId"]),
+            Self::ConversationActor(path) => Some(
+                conversation_actor_session(&read_argument::<ConversationActor>(arguments, path)?)?
+                    .session_id,
+            ),
+            Self::ProviderIdentity(path) => Some(
+                read_argument::<ProviderIdentity>(arguments, path)?
+                    .session()?
+                    .session_id
+                    .clone(),
+            ),
+        }
+    }
+
     /// The admitted chat this argument names. A structured value must equal the chat's whole
     /// `SessionRef`; a person is never taken for a chat.
     fn admitted_chat(

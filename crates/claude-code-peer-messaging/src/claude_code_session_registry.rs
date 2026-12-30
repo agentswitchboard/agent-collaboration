@@ -130,6 +130,24 @@ pub enum PeerRegistryError {
     LiveUnreadable,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClaudeRunSessionObservation {
+    Matched {
+        session_id: SessionId,
+        conflicting_live_pids: Vec<u32>,
+    },
+    StaleStartTime {
+        recorded_seconds: u64,
+        expected_seconds: u64,
+    },
+    MissingProcStart {
+        session_id: Option<SessionId>,
+    },
+    PidMismatch,
+    NotFound,
+    Unreadable,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClaudeCodeSessionRegistry {
     directory: PathBuf,
@@ -359,20 +377,29 @@ fn decode_status(value: Option<&Value>) -> PeerSessionStatus {
 }
 
 pub(super) fn read_peer_envelope(path: &Path) -> Option<Value> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_REGISTRY_RECORD_BYTES {
-        return None;
+    read_registry_record(path).ok()
+}
+
+pub(super) fn read_registry_record(path: &Path) -> io::Result<Value> {
+    use rustix::fs::{Mode, OFlags, open};
+    // Check the opened file so a concurrent replacement cannot redirect a registry read.
+    let file = fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_REGISTRY_RECORD_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
+    let read = file
         .take(MAX_REGISTRY_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_REGISTRY_RECORD_BYTES {
-        return None;
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_REGISTRY_RECORD_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 pub(super) fn process_id_from_filename(filename: &std::ffi::OsStr) -> Option<u32> {

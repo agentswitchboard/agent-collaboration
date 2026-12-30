@@ -69,7 +69,7 @@ fn is_antigravity(program: &RunningProgram<'_>) -> bool {
 }
 
 /// Claude Code's own installation names its file after the version: `claude/versions/2.1.358`.
-fn is_claude(program: &RunningProgram<'_>) -> bool {
+pub(crate) fn is_claude(program: &RunningProgram<'_>) -> bool {
     let versions = program.file.and_then(Path::parent);
     program.name == "claude"
         || versions.is_some_and(|folder| folder.ends_with(Path::new("claude/versions")))

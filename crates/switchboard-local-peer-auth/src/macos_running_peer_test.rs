@@ -46,14 +46,14 @@ int main(int argc, char **argv) {
 
 const ALT_SOURCE: &str = r#"int main(void) { return 7; }"#;
 
-struct FixtureDir(PathBuf);
+pub(crate) struct FixtureDir(pub(crate) PathBuf);
 impl Drop for FixtureDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn fixture_dir(tag: &str) -> FixtureDir {
+pub(crate) fn fixture_dir(tag: &str) -> FixtureDir {
     let root = std::env::temp_dir().join(format!("kernel-peer-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::DirBuilder::new()
@@ -82,7 +82,7 @@ fn developer_id() -> String {
         .to_owned()
 }
 
-fn compile_binary(dir: &Path, src: &str, out: &Path) {
+pub(crate) fn compile_binary(dir: &Path, src: &str, out: &Path) {
     let status = Command::new("/usr/bin/clang")
         .arg(dir.join(src))
         .arg("-o")
@@ -92,7 +92,12 @@ fn compile_binary(dir: &Path, src: &str, out: &Path) {
     assert!(status.success(), "clang failed for {out:?}");
 }
 
-fn sign_developer_id(binary: &Path, identifier: &str, hardened: bool, entitlements: Option<&Path>) {
+pub(crate) fn sign_developer_id(
+    binary: &Path,
+    identifier: &str,
+    hardened: bool,
+    entitlements: Option<&Path>,
+) {
     let mut cmd = Command::new("codesign");
     cmd.args(["--force", "--timestamp=none", "--sign", &developer_id()])
         .args(["--identifier", identifier]);
@@ -126,12 +131,12 @@ impl PeerCheckOutcome {
     }
 }
 
-struct RunningPeer {
-    child: Child,
+pub(crate) struct RunningPeer {
+    pub(crate) child: Child,
 }
 
 impl RunningPeer {
-    fn spawn(binary: &Path, socket: &Path) -> Self {
+    pub(crate) fn spawn(binary: &Path, socket: &Path) -> Self {
         let mut child = Command::new(binary)
             .arg(socket)
             .stdin(Stdio::piped())
@@ -174,7 +179,7 @@ impl RunningPeer {
         }
     }
 
-    fn finish(mut self) {
+    pub(crate) fn finish(mut self) {
         let _ = self.child.stdin.as_mut().unwrap().write_all(b"q");
         let _ = self.child.stdin.as_mut().unwrap().flush();
         assert!(self.child.wait().unwrap().success());
