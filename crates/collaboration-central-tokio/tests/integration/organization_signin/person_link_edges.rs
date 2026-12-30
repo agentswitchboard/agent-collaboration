@@ -308,7 +308,7 @@ async fn native_person_list_refuses_without_view_permission() -> Result {
 }
 
 #[tokio::test]
-async fn native_person_list_refuses_corrupt_directory_row() -> Result {
+async fn native_person_list_skips_corrupt_directory_row_but_lookup_refuses_it() -> Result {
     with_host(async |host| {
         check_workspace_list_refusal(host, WorkspaceListRefusalCase::CorruptDirectoryRow).await
     })

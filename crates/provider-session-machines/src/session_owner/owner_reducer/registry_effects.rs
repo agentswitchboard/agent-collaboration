@@ -105,14 +105,14 @@ impl OwnerTransition {
                     return Err(OwnerRejection::IgnoredLate);
                 };
                 self.next.ports.unattributed_running = false;
-                self.next.ports.observed = facts.observed;
-                self.next.ports.settings_catalogue = Some(facts.catalogue);
+                self.accept_catalogue(facts.catalogue, None)?;
                 self.next.ports.router_auto_requested = facts.router_auto_requested;
                 self.next.ports.mode_reason = facts.mode_reason;
                 self.cell_move(SessionCellEvent::KeepFastOff(facts.keep_fast_off))?;
                 if let Some(failed) = facts.failed_setting {
                     use crate::session_setting_machine::SessionSettingEvent;
                     self.cell_move(SessionCellEvent::Setting {
+                        initial: None,
                         kind: failed.kind,
                         event: SessionSettingEvent::SetRequested {
                             to: failed.attempted,
@@ -147,6 +147,7 @@ impl OwnerTransition {
                         },
                     };
                     self.cell_move(SessionCellEvent::Setting {
+                        initial: None,
                         kind: failed.kind,
                         event,
                     })?;

@@ -267,12 +267,12 @@ fn hegel_person_pages_match_the_readable_subsequence() {
 mod person_session_reads_cost;
 
 #[tokio::test]
-async fn metadata_upgrade_keeps_pre_46_sessions_readable_without_fabricated_values() {
+async fn metadata_upgrade_keeps_existing_sessions_readable_without_fabricated_values() {
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
     let before = sqlx::migrate::Migrator::with_migrations(
         migrations
             .iter()
-            .take_while(|m| m.version <= 45)
+            .take_while(|m| m.version <= 20261229145800)
             .cloned()
             .collect(),
     );

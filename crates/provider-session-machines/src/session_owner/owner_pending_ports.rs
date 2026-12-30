@@ -102,6 +102,7 @@ pub(in crate::session_owner) struct PendingPorts {
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,
+    pub last_confirmed_catalogue: Option<Arc<ProviderSettingsCatalog>>,
     pub router_auto_requested: bool,
     pub mode_reason: Option<PermissionModeReason>,
     pub last_live_turn: Option<LastLiveTurn>,
@@ -113,7 +114,7 @@ pub(in crate::session_owner) struct PendingPorts {
     pub latest_setting: BTreeMap<ProviderSettingKind, OwnerSetting>,
     pub queued_settings: VecDeque<QueuedSetting>,
     // The companion fast correction follows the model's ordered save.
-    pub model_fast_readback: Option<(OwnerSetting, super::FastReadback)>,
+    pub model_fast_readback: Option<(OwnerSetting, crate::FastObserved, Option<super::FastFollowUp>)>,
     pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
@@ -150,6 +151,7 @@ impl PendingPorts {
             replay_completeness: None,
             observed: BTreeMap::new(),
             settings_catalogue: None,
+            last_confirmed_catalogue: None,
             router_auto_requested: false,
             mode_reason: None,
             last_live_turn: None,

@@ -5,9 +5,8 @@
 //! the decision can only come from the owner's own state.
 use super::*;
 use provider_session_machines::{
-    ProviderSettingKind,
-    session_owner::{ObservedSetting, OwnerInput, SettingEvidence},
-    session_setting_machine::SettingValueId,
+    ProviderConfigOption, ProviderConfigValue, ProviderSettingKind, ProviderSettingsCatalog,
+    session_owner::OwnerInput, session_setting_machine::SettingValueId,
     session_turn_machine::TurnId,
 };
 use session_event_model::InputId;
@@ -15,14 +14,17 @@ use session_event_model::InputId;
 /// A live owner that confirms `model`, committed without publishing.
 fn owner_confirming(model: &str) -> (SessionOwnerTask, SessionOwnerHandle, OwnerAddress) {
     let facts = CreatedSessionFacts {
-        observed: [(
-            ProviderSettingKind::Model,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(SettingValueId(model.to_owned())),
-                cause: None,
-            },
-        )]
-        .into(),
+        catalogue: {
+            let mut catalogue = ProviderSettingsCatalog::default();
+            catalogue.config_options.push(ProviderConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: Some(ProviderSettingKind::Model),
+                current_value: ProviderConfigValue::Select(model.into()),
+                choices: Vec::new(),
+            });
+            std::sync::Arc::new(catalogue)
+        },
         ..CreatedSessionFacts::default()
     };
     unpublished_live_owner_created_with(&facts)

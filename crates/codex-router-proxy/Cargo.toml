@@ -39,6 +39,7 @@ tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 
 [dev-dependencies]
+router-clock = { workspace = true, features = ["test-support"] }
 outbound-tls-peer-test-support.workspace = true
 switchboard-outbound-tls.workspace = true
 codex-router-auth = { path = "../codex-router-auth", version = "0.1.4", features = ["sync-rusqlite-fixtures", "test-support"] }

@@ -95,6 +95,7 @@ pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
 #[cfg(test)]
 use cli_context::default_router_root_from_environment;
 mod cli_argument_parsing;
+mod serve_shutdown;
 mod setup_command;
 pub(crate) use cli_argument_parsing::ArgumentParser;
 use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};
@@ -314,17 +315,16 @@ where
     }
 }
 
+type UpkeepStartResult = Result<
+    credential_upkeep_worker::CredentialUpkeepWorker,
+    credential_upkeep_worker::CredentialUpkeepStartError,
+>;
+
 fn run_serve_command_with_upkeep_start(
     stdout: &mut impl Write,
     command: cli_argument_parsing::ServeCommand,
     credential_store: RuntimeCredentialStore,
-    upkeep_start: impl FnOnce(
-        &Path,
-        RuntimeCredentialStore,
-    ) -> Result<
-        credential_upkeep_worker::CredentialUpkeepWorker,
-        credential_upkeep_worker::CredentialUpkeepStartError,
-    >,
+    upkeep_start: impl FnOnce(&Path, RuntimeCredentialStore) -> UpkeepStartResult,
 ) -> Result<(), CliError> {
     run_serve_command_with_upkeep_start_and_token_reload_observer(
         stdout,
@@ -339,13 +339,7 @@ fn run_serve_command_with_upkeep_start_and_token_reload_observer(
     stdout: &mut impl Write,
     command: cli_argument_parsing::ServeCommand,
     credential_store: RuntimeCredentialStore,
-    upkeep_start: impl FnOnce(
-        &Path,
-        RuntimeCredentialStore,
-    ) -> Result<
-        credential_upkeep_worker::CredentialUpkeepWorker,
-        credential_upkeep_worker::CredentialUpkeepStartError,
-    >,
+    upkeep_start: impl FnOnce(&Path, RuntimeCredentialStore) -> UpkeepStartResult,
     token_reload_observer: impl Fn(codex_router_core::ids::TokenGeneration) + Send + 'static,
 ) -> Result<(), CliError> {
     let mut runtime_config = base_serve_runtime_config(&command)?;
@@ -373,6 +367,7 @@ fn run_serve_command_with_upkeep_start_and_token_reload_observer(
             runtime_config.with_quota_clock(now_unix_seconds, command.max_snapshot_age_seconds);
     }
     let runtime = LoopbackRouterRuntime::start(runtime_config, credential_store.clone())?;
+    let signals = serve_shutdown::ServeShutdown::listen()?;
     let local_auth_reloader = runtime.local_auth_reloader();
     let _token_reload_watcher =
         LocalTokenReloadWatcher::start(local_token_store, initial_token_generation, move |auth| {
@@ -400,7 +395,8 @@ fn run_serve_command_with_upkeep_start_and_token_reload_observer(
     } else {
         None
     };
-    let handled_connections = runtime.serve_protocol_connections(command.max_connections)?;
+    let handled_connections = runtime
+        .serve_protocol_connections_until_cancelled(command.max_connections, signals.token())?;
     if let Some(report_file) = command.websocket_registry_report_file {
         write_websocket_registry_report_file(&report_file, handled_connections, &runtime)?;
     }

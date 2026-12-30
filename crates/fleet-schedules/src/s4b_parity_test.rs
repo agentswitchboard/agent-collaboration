@@ -76,10 +76,13 @@ async fn timing_edits_reanchor_without_rearming_disabled_schedules() {
 }
 
 #[tokio::test]
-async fn filled_0046_upgrades_both_schedule_kinds_and_frozen_runs() {
+async fn filled_pre_parity_store_upgrades_both_schedule_kinds_and_frozen_runs() {
     let all = sqlx::migrate!("../fleet-storage-schema/migrations/central");
     let previous = sqlx::migrate::Migrator::with_migrations(
-        all.iter().filter(|m| m.version <= 46).cloned().collect(),
+        all.iter()
+            .filter(|m| m.version <= 20261229164200)
+            .cloned()
+            .collect(),
     );
     let mut db = database(&previous).await;
     for (key, kind) in [(1, "ownThread"), (2, "existingSession")] {

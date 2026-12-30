@@ -208,6 +208,27 @@ fn history(case: &TestCase, reach: &mut ReachTracker) {
         };
         assert_eq!(report.state, expected);
     }
+
+    // The random edits can all precede installation or follow a version
+    // that dropped a.md. Exercise deletion on an actual current install too.
+    let owned: Vec<_> = (0..HOMES.len()).filter(|&at| !theirs[at]).collect();
+    if !owned.is_empty() {
+        let program = owned[case.draw(gs::integers::<usize>().max_value(owned.len() - 1))];
+        let before = [0, 1, 2, 3].map(|at| everything(&mac.place(at)));
+        let reference = if case.draw(gs::booleans()) {
+            "references/b.md"
+        } else {
+            "references/deep/c.md"
+        };
+        let removed = mac.place(program).join(reference);
+        fs::remove_file(&removed).unwrap();
+        assert_eq!(skills.status()[program].state, SkillState::Outdated);
+        assert!(!removed.exists());
+        assert_eq!(skills.setup(SetupReason::RouterStarts).unwrap(), done);
+        assert_eq!(skills.status(), done);
+        assert_eq!([0, 1, 2, 3].map(|at| everything(&mac.place(at))), before);
+        reach.mark("they took out one file");
+    }
 }
 
 #[test]

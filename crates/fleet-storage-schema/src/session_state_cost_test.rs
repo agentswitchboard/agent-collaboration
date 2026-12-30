@@ -33,7 +33,7 @@ async fn seeded_store(rows: i64, history_machine: &str) -> SqliteConnection {
     sqlx::migrate::Migrator::with_migrations(
         history
             .iter()
-            .filter(|m| m.version <= 47)
+            .filter(|m| m.version <= 20261229221600)
             .cloned()
             .collect::<Vec<_>>(),
     )

@@ -208,12 +208,21 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
             authorization: change,
             observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                 value,
-                catalogue: Arc::default(),
+                catalogue: Arc::new(crate::ProviderSettingsCatalogRecord {
+                    config_options: vec![crate::ProviderConfigOption {
+                        id: "fast".into(),
+                        name: "Fast".into(),
+                        category: Some(ProviderSettingKind::Fast),
+                        current_value: crate::ProviderConfigValue::Boolean(true),
+                        choices: vec![],
+                    }],
+                    ..Default::default()
+                }),
                 mode_reason: None,
-                fast: FastReadback::On {
+                fast: Some(FastFollowUp {
                     application: fast,
                     input: input(generation, 3).input,
-                },
+                }),
             })),
         }),
     );
@@ -230,6 +239,10 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
     assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Authorize {work:AuthorizedWork::Setting{setting,..},..} if setting.kind == ProviderSettingKind::Fast && setting.change.attempt == fast)));
     let snapshot = state.snapshot();
     assert!(snapshot.unresolved_settings.is_empty());
+    assert_eq!(
+        snapshot.last_known_settings().fast,
+        Some(crate::FastObserved::On)
+    );
     assert_eq!(
         snapshot.in_flight_settings,
         BTreeMap::from([(

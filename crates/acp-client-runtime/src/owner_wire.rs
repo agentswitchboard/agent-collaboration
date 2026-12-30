@@ -135,6 +135,8 @@ pub(crate) type AcpOwnerEvents = dyn HarnessOwnerEvents<ProviderAuthStatus>;
 
 pub struct OwnerAcpWire {
     pickups: Arc<steer_pickup::Pickups>,
+    #[cfg(feature = "test-observation")]
+    pending_settings: Weak<Mutex<crate::provider_settings_ingress::SettingsIngress>>,
     quota: std::sync::OnceLock<Arc<dyn TurnQuotaInspector>>,
     transport: AcpTransport<AcpFrame>,
     pub(crate) provisional_permissions:
@@ -180,11 +182,14 @@ impl OwnerAcpWire {
         behavior: Arc<dyn crate::ProviderBehavior>,
     ) -> (Self, OwnerAcpOutput) {
         let (transport, output) = AcpTransport::new(capacity);
+        let settings = Arc::default();
         let restore_updates = Arc::new(crate::owner_restore_updates::RestoreUpdates::default());
         (
             Self {
                 transport,
                 pickups: Arc::default(),
+                #[cfg(feature = "test-observation")]
+                pending_settings: Arc::downgrade(&settings),
                 quota: Default::default(),
                 provisional_permissions: Arc::default(),
                 route_edits: Mutex::default(),
@@ -203,11 +208,22 @@ impl OwnerAcpWire {
             },
             OwnerAcpOutput {
                 output,
+                settings,
                 restore_updates,
                 #[cfg(feature = "test-observation")]
                 drain_pause: None,
             },
         )
+    }
+
+    #[cfg(feature = "test-observation")]
+    pub fn pending_settings_for_test(&self) -> Option<usize> {
+        self.pending_settings.upgrade().map(|ledger| {
+            ledger
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_count()
+        })
     }
 
     /// Close the next created SDK reader's exact activation channel on demand.

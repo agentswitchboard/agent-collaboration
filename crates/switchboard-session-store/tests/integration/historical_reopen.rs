@@ -216,7 +216,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261228000002, true),
             (20261229000001, true),
             (20261230000001, true),
-            (20261229000002, true),
+            (20261230020001, true),
         ]
     );
     assert_eq!(
@@ -316,7 +316,7 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .last()
             .unwrap()
             .version,
-        20261229000002
+        20261230020001
     );
 }
 

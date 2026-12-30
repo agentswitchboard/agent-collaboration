@@ -20,6 +20,8 @@ fn empty_catalogue_advertises_only_the_provider_default() {
 fn model_choices_replace_provider_default_in_agent_order() {
     let catalog = ProviderSettingsCatalog::from_record(
         provider_session_machines::ProviderSettingsCatalogRecord {
+            reported_at: Default::default(),
+            companion_base: Default::default(),
             model_reasoning: provider_session_machines::ModelReasoningMetadata::default(),
             current_mode: None,
             mode_observation: provider_session_machines::ProviderModeObservation::FromCatalogue,

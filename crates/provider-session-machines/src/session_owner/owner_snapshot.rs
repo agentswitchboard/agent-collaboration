@@ -134,6 +134,44 @@ impl SessionSnapshot {
             .flatten()
     }
 
+    /// Values the owner can currently confirm to a settings or capabilities reader.
+    #[must_use]
+    pub fn effective_settings(&self) -> crate::EffectiveProviderSettings {
+        self.reported_settings(false)
+    }
+
+    /// The same run may finish closing between a successful change and its
+    /// caller waking. Its final snapshot demotes every value to LastConfirmed.
+    #[must_use]
+    pub fn last_known_settings(&self) -> crate::EffectiveProviderSettings {
+        self.reported_settings(true)
+    }
+
+    fn reported_settings(&self, include_last: bool) -> crate::EffectiveProviderSettings {
+        use crate::{ProviderSettingKind, session_owner::ObservedSetting};
+        let current = |kind| {
+            self.settings
+                .get(&kind)
+                .and_then(|evidence| match &evidence.value {
+                    ObservedSetting::Confirmed(value) => Some(value.0.clone()),
+                    ObservedSetting::LastConfirmed(value) if include_last => Some(value.0.clone()),
+                    _ => None,
+                })
+        };
+        crate::EffectiveProviderSettings {
+            mode: current(ProviderSettingKind::Mode),
+            model: current(ProviderSettingKind::Model),
+            effort: current(ProviderSettingKind::Effort),
+            fast: current(ProviderSettingKind::Fast).map(|value| {
+                if crate::provider_settings_catalog::is_fast_off_select_value(&value) {
+                    crate::FastObserved::Off
+                } else {
+                    crate::FastObserved::On
+                }
+            }),
+        }
+    }
+
     #[must_use]
     pub fn activity(&self) -> crate::ProviderSessionActivity {
         use crate::ProviderSessionActivity;

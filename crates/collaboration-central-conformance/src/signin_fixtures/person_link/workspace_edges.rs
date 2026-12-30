@@ -27,7 +27,7 @@ pub enum WorkspaceListRefusalCase {
 }
 
 /// The owner's list answers the stored workspace first; then the case's list
-/// is refused with the link's typed refusal and no page.
+/// omits damaged rows while lookup and permission checks remain strict.
 pub async fn check_workspace_list_refusal(
     host: &impl PersonLinkEdgeHost,
     case: WorkspaceListRefusalCase,
@@ -59,7 +59,7 @@ pub async fn check_workspace_list_refusal(
         organization,
         LIST_CALL,
         list_request(None, 100)?,
-        answered(organization, LIST_CALL, page),
+        answered(organization, LIST_CALL, page.clone()),
     )
     .await?;
     let refusal = match case {
@@ -77,12 +77,35 @@ pub async fn check_workspace_list_refusal(
             "wrongTarget"
         }
         WorkspaceListRefusalCase::CorruptDirectoryRow => {
+            let damaged = fresh_request_id(NOW_SECONDS)?;
+            expect_created(
+                &create(&mut socket, organization, &damaged, "Damaged", 3).await?,
+                &damaged,
+                "Damaged",
+            )?;
             host.execute(
                 "UPDATE directory_workspaces SET state='unrecognized' WHERE workspace_id=?",
-                &[&workspace],
+                &[&damaged],
             )
             .await?;
-            "centralFault"
+            expect_call(
+                &mut socket,
+                4,
+                organization,
+                LIST_CALL,
+                list_request(None, 100)?,
+                answered(organization, LIST_CALL, page),
+            )
+            .await?;
+            return expect_call(
+                &mut socket,
+                5,
+                organization,
+                "lookupOrganizationWorkspace",
+                json!({"workspaceId":damaged}),
+                json!({"kind":"refused","reason":{"kind":"centralFault"}}),
+            )
+            .await;
         }
     };
     expect_call(

@@ -49,7 +49,6 @@ impl OwnerCreatedSetup {
         CreatedSessionFacts {
             capabilities: session.capabilities().to_session_model(),
             settings: session.settings(),
-            observed: catalogue_evidence(session.catalog()),
             catalogue: Arc::new(session.catalog().clone()),
             router_auto_requested: self.created.permission_mode.requested.as_deref()
                 == Some(crate::AUTO_PERMISSION_MODE),
@@ -302,11 +301,7 @@ pub fn catalogue_evidence(
         (ProviderSettingKind::Effort, observed.effort),
         (
             ProviderSettingKind::Fast,
-            match catalog.fast_observed() {
-                provider_session_machines::FastObserved::Off => Some("off".to_owned()),
-                provider_session_machines::FastObserved::On => Some("on".to_owned()),
-                provider_session_machines::FastObserved::NoOption => None,
-            },
+            catalog.fast_setting_name().map(str::to_owned),
         ),
     ]
     .into_iter()

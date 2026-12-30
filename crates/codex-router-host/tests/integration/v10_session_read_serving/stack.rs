@@ -340,7 +340,7 @@ impl V10Stack {
                 // Keep Unix sockets short, but enroll the account outside Darwin's /tmp.
                 let profiles = tempfile::Builder::new()
                     .prefix("v10-profile-")
-                    .tempdir()
+                    .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
                     .expect("profile root");
                 binding
                     .register_fixture_profile(

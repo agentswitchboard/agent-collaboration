@@ -93,6 +93,11 @@ pub enum StreamTurn {
 /// A decoded catalogue delta. An omitted reasoning update keeps the prior reasoning metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProviderSettingsUpdate {
+    /// An agent notification numbered before its SDK reader and the reply task separate.
+    Ordered {
+        frame: u64,
+        update: Box<ProviderSettingsUpdate>,
+    },
     CurrentMode(String),
     ConfigOptions {
         options: Vec<ProviderConfigOption>,

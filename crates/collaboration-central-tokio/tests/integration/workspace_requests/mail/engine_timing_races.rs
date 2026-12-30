@@ -366,9 +366,9 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
     open_notice_window(&fixture, 32400).await;
     assert_eq!(
         window_due(&central_service).await,
-        vec![vec![stamp(at(start, 15, 0, 0))]]
+        vec![vec![stamp(at(start, 10, 0, 0))]]
     );
-    let wake = set_wake(&fixture, 32410, at(start, 15, 0, 0)).await;
+    let wake = set_wake(&fixture, 32410, at(start, 10, 0, 0)).await;
     let windows = count(
         &central_service,
         "SELECT COUNT(*) FROM mail_notification_windows",
@@ -377,7 +377,7 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
     .await;
     assert!(windows > 0);
 
-    due_batch_at(&fixture, &central_service, at(start, 14, 40, 0)).await;
+    due_batch_at(&fixture, &central_service, at(start, 9, 40, 0)).await;
 
     assert_eq!(
         wake_state(&central_service, &wake).await,
@@ -389,14 +389,14 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
         0,
         "the window is not run early"
     );
-    assert_eq!(alarm_ms(&central_service), ms(at(start, 15, 0, 0)));
-    driver_fires_at(&fixture, &central_service, at(start, 15, 0, 0)).await;
+    assert_eq!(alarm_ms(&central_service), ms(at(start, 10, 0, 0)));
+    driver_fires_at(&fixture, &central_service, at(start, 10, 0, 0)).await;
     assert_eq!(
         notices(&central_service).await,
         windows,
         "each window sent its notice"
     );
-    due_batch_at(&fixture, &central_service, at(start, 15, 41, 0)).await;
+    due_batch_at(&fixture, &central_service, at(start, 10, 41, 0)).await;
     assert_eq!(
         notices(&central_service).await,
         windows,

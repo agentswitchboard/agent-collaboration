@@ -26,7 +26,7 @@ async fn workspace_positions_backfill_empty_and_populated_all_14_tables() {
             .fetch_all(&mut empty)
             .await
             .unwrap(),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 20261229164400, 20261229164401, 20261230020000]
     );
 
     let mut db = before_positions().await;
@@ -50,7 +50,7 @@ async fn filled_workspace_preserves_deliverables_and_log_bodies_across_both_upgr
     for row in populated_workspace() {
         insert_fixture(&mut db, row).await;
     }
-    for version in [4, 5, 6] {
+    for version in [4, 20261229164400, 20261229164401, 20261230020000] {
         sqlx::migrate::Migrator::with_migrations(
             workspace_migrator()
                 .iter()
@@ -61,7 +61,7 @@ async fn filled_workspace_preserves_deliverables_and_log_bodies_across_both_upgr
         .run(&mut db)
         .await
         .unwrap();
-        if version >= 5 {
+        if version >= 20261229164400 {
             let rows = sqlx::query_as::<_,(String,String,String)>(
                 "SELECT deliverable_id,title,status FROM workspace_deliverables ORDER BY deliverable_id"
             ).fetch_all(&mut db).await.unwrap();

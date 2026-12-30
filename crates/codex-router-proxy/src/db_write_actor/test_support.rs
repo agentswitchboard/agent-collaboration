@@ -220,13 +220,18 @@ impl DbWriteRepository for RecordingDbWriteRepository {
 }
 
 pub(super) struct SlowRecordingDbWriteRepository {
+    clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     delay: std::time::Duration,
     records: Mutex<Vec<RecordedDbWrite>>,
 }
 
 impl SlowRecordingDbWriteRepository {
-    pub(super) fn new(delay: std::time::Duration) -> Self {
+    pub(super) fn new(
+        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
+        delay: std::time::Duration,
+    ) -> Self {
         Self {
+            clock,
             delay,
             records: Mutex::new(Vec::new()),
         }
@@ -249,7 +254,7 @@ impl DbWriteRepository for SlowRecordingDbWriteRepository {
         observed_unix_seconds: u64,
     ) -> BoxFuture<'a, Result<(), DbWriteRepositoryError>> {
         Box::pin(async move {
-            tokio::time::sleep(self.delay).await;
+            self.clock.sleep_for(self.delay).await;
             self.records
                 .lock()
                 .unwrap_or_else(|error| {

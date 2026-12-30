@@ -1,6 +1,6 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// Production migrations are contiguous through 0047, then UTC-stamped. Only test-support
+/// Production migrations are contiguous through 0044, then UTC-stamped. Only test-support
 /// appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -13,7 +13,14 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=47).chain([20261230013500]).collect::<Vec<_>>(),
+        (1..=44)
+            .chain([
+                20261229145800,
+                20261229164200,
+                20261229221600,
+                20261230013500
+            ])
+            .collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -138,7 +145,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 20261229164400, 20261229164401, 20261230020000]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();

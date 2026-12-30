@@ -109,6 +109,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         let invoking_directory = root_path.join("different-new-default-project");
         std::fs::create_dir(&saved_directory)?;
         std::fs::create_dir(&invoking_directory)?;
+        let profile = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
         let runtime = Box::pin(CollaborationRuntime::start_isolated_fixture_without_central_auth(
             CollaborationRuntimeInputs {
                 mcp_stdio_bridge: None,
@@ -132,7 +133,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                         provider,
                         vec![provider_log.display().to_string()],
                     )?;
-                    if let Some(id)=antigravity_account_id{binding.register_fixture_profile(&root_path,id).await?;}
+                    if let Some(id)=antigravity_account_id{binding.register_fixture_profile(profile.path(),id).await?;}
                     binding
                 }
                 collaboration_protocol::ProviderKind::ClaudeCode => {

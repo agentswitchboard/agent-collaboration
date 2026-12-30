@@ -328,61 +328,83 @@ pub(crate) async fn apply(
         }
         RemoteEffect::Applied => {}
     }
-    let snapshot = owner.snapshots().borrow().clone();
-    if let Some(expected) = snapshot.projection.settings.as_ref()
-        && let Ok(board_session) = ProviderIdentity::session_to_board(&request.target)
-    {
-        let hub = &supervisor.inner.owner_hub;
-        let clock = supervisor.clock();
-        let deadline = clock
-            .monotonic_now()
-            .after(switchboard_session_events::SETTINGS_SYNC_WAIT);
-        // A restore settles before the session log necessarily publishes its replay.
-        // Subscribe before checking activation so a concurrent replay cannot be missed.
-        let confirmed = router_clock::timeout_at(clock.as_ref(), deadline, async {
-            let mut snapshots = owner.snapshots();
+    // The Hub may have already advanced beyond the first snapshot by the
+    // time it accepts a reader. Follow changes under one original deadline.
+    let mut snapshots = owner.snapshots();
+    let board = ProviderIdentity::session_to_board(&request.target).ok();
+    let clock = supervisor.inner.clock.as_ref();
+    let deadline = clock
+        .monotonic_now()
+        .after(switchboard_session_events::SETTINGS_SYNC_WAIT);
+    let mut last = applied.settings;
+    let confirm = async {
+        loop {
+            let snapshot = snapshots.borrow_and_update().clone();
+            match snapshot.lifecycle {
+                SessionLifecycle::Live { generation: live } if live == generation => {}
+                SessionLifecycle::Closing {
+                    generation: closing,
+                    ..
+                } if closing == generation => return Some(snapshot.last_known_settings()),
+                SessionLifecycle::NotLoaded { last: ended } if ended == generation => {
+                    return Some(snapshot.last_known_settings());
+                }
+                _ => return last.take(),
+            }
+            last = Some(snapshot_settings(&snapshot));
+            let (Some(expected), Some(board)) =
+                (snapshot.projection.settings.as_ref(), board.as_ref())
+            else {
+                return last.take();
+            };
+            let changed = |s: &provider_session_machines::session_owner::SessionSnapshot| {
+                s.lifecycle != snapshot.lifecycle
+                    || s.projection.settings != snapshot.projection.settings
+            };
+            let hub = &supervisor.inner.owner_hub;
             if snapshot.last_restore.is_some() {
-                loop {
-                    if snapshots.borrow().lifecycle != (SessionLifecycle::Live { generation }) {
-                        return false;
-                    }
-                    let Ok(mut watch) = hub.attach_or_prepare_live(board_session.clone()).await
-                    else {
-                        return false;
-                    };
-                    if hub.live_state(&board_session).await
-                        != Some(session_event_model::SessionState::Unloaded)
-                    {
-                        break;
-                    }
+                let Ok(mut watch) = hub.attach_or_prepare_live(board.clone()).await else { return None; };
+                if hub.live_state(board).await == Some(session_event_model::SessionState::Unloaded) {
                     tokio::select! {
-                        changed = snapshots.changed() => if changed.is_err(){return false},
+                        update = snapshots.changed() => if update.is_err() { return last.take(); },
                         _ = watch.receiver.recv() => {}
                     }
+                    continue;
                 }
             }
-            let remaining = deadline.saturating_duration_since(clock.monotonic_now());
-            hub.wait_for_settings(&board_session, expected, remaining)
-                .await
-                && snapshots.borrow().lifecycle == SessionLifecycle::Live { generation }
-        })
-        .await
-        .unwrap_or(false);
-        if !confirmed {
-            return Err(ProviderSettingsFailure {
-                kind: ProviderSettingsFailureKind::Unavailable,
-                stage: None,
-                target: Some(request.target),
-                message: "provider applied the setting, but local session projection did not confirm it before the wait expired"
-                    .into(),
-                setting: Some(request.setting),
-                value: Some(request.value),
-                advertised: Vec::new(),
+            let confirmed = tokio::select! {
+                update = snapshots.wait_for(changed) => {
+                    if update.is_err() { return last.take(); }
+                    continue;
+                }
+                confirmed = supervisor.inner.owner_hub.wait_for_applied_settings(board, expected) => confirmed,
+            };
+            let current = snapshots.borrow();
+            if changed(&current) {
+                continue;
             }
-            .into());
+            // The Hub also finishes when it unloads or removes the history,
+            // potentially before the owner publishes the terminal snapshot.
+            if !confirmed && clock.monotonic_now() >= deadline {
+                return None;
+            }
+            return Some(snapshot_settings(&current));
         }
-    }
-    let observed = snapshot_settings(&snapshot);
+    };
+    let observed = router_clock::timeout_at(clock, deadline, confirm)
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| ProviderSettingsFailure {
+        kind: ProviderSettingsFailureKind::Unavailable,
+        stage: None,
+        target: Some(request.target.clone()),
+        message: "provider applied the setting, but local session projection did not confirm it before the wait expired"
+            .into(),
+        setting: Some(request.setting),
+        value: Some(request.value),
+        advertised: Vec::new(),
+    })?;
     Ok(result(request.target, record, observed))
 }
 #[expect(
@@ -561,81 +583,13 @@ pub fn failure(
     }
 }
 
-impl ExternalProviderSupervisor {
-    pub fn set_owner_human_id(&self, owner: message_board::HumanId) {
-        let _ = self.inner.owner_human_id.set(owner);
-    }
-
-    pub(crate) fn owner_human_id(&self) -> Option<&message_board::HumanId> {
-        self.inner.owner_human_id.get()
-    }
-
-    pub async fn apply_setting_command(
-        &self,
-        request: ProviderSettingsSetRequest,
-        intent: session_event_model::SettingApplicationIntent,
-        expected_model: Option<String>,
-    ) -> Result<(), collaboration_contracts::CommandFailure> {
-        use collaboration_contracts::CommandFailure;
-
-        apply(
-            self,
-            request,
-            SettingsTransportAuthority::OwnerSocket,
-            intent,
-            expected_model,
-        )
-        .await
-        .map(|_| ())
-        .map_err(|error| match error {
-            SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
-            SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
-            SettingControlFailure::Provider(error) => match error.kind {
-                collaboration_protocol::ProviderSettingsFailureKind::WrongActor => {
-                    CommandFailure::UnauthorizedActor
-                }
-                collaboration_protocol::ProviderSettingsFailureKind::NotFound => {
-                    CommandFailure::SessionNotFound
-                }
-                collaboration_protocol::ProviderSettingsFailureKind::Busy => CommandFailure::Busy,
-                collaboration_protocol::ProviderSettingsFailureKind::InvalidSetting => {
-                    CommandFailure::InvalidSetting {
-                        advertised: error.advertised,
-                    }
-                }
-                _ => CommandFailure::ProviderFailure,
-            },
-        })
-    }
-}
+#[path = "setting_commands.rs"]
+mod setting_commands;
 
 test_visible! {
     pub(crate) fn snapshot_settings(
         snapshot: &provider_session_machines::session_owner::SessionSnapshot,
     ) -> provider_session_machines::EffectiveProviderSettings {
-        use provider_session_machines::{ProviderSettingKind, session_owner::ObservedSetting};
-        let current = |kind| {
-            snapshot
-                .settings
-                .get(&kind)
-                .and_then(|evidence| match &evidence.value {
-                    ObservedSetting::Confirmed(value) => Some(value.0.clone()),
-                    _ => None,
-                })
-        };
-        provider_session_machines::EffectiveProviderSettings {
-            mode: current(ProviderSettingKind::Mode),
-            model: current(ProviderSettingKind::Model),
-            effort: current(ProviderSettingKind::Effort),
-            fast: current(ProviderSettingKind::Fast).map(|value| {
-                if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                    &value,
-                ) {
-                    provider_session_machines::FastObserved::Off
-                } else {
-                    provider_session_machines::FastObserved::On
-                }
-            }),
-        }
+        snapshot.effective_settings()
     }
 }

@@ -406,7 +406,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     );
     let mut expected = before;
     expected[0][0] = text("m10");
-    expected[0][3] = text("2030-01-09T11:45:00.000Z");
+    expected[0][3] = text("2030-01-09T11:40:00.000Z");
     expected[0][5] = central_storage::SqlValue::Integer(1.try_into().unwrap());
     expected[0][7] = text("2030-01-09T11:30:00.000Z");
     expected[0][9] = text("2030-01-09T11:30:00.000Z");
@@ -453,7 +453,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
             .rows,
         expected
     );
-    let due: m::Timestamp = "2030-01-09T11:45:00Z".parse().unwrap();
+    let due: m::Timestamp = "2030-01-09T11:40:00Z".parse().unwrap();
     assert!(due > rewind && due < activity);
     assert_eq!(
         r.runtime()

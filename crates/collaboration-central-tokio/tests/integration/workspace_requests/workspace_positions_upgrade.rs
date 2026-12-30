@@ -80,8 +80,9 @@ async fn populated_workspace_survives_reopen_and_continues_positions() {
             [number(2)],
             [number(3)],
             [number(4)],
-            [number(5)],
-            [number(6)]
+            [number(20261229164400)],
+            [number(20261229164401)],
+            [number(20261230020000)]
         ]
     );
     for table in TABLES {
