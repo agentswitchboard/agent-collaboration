@@ -468,7 +468,7 @@ async function seedWorkspace(store: Store, rows: number): Promise<void> {
 
 async function seedInbox(store: Store, rows: number): Promise<void> {
   await store.exec(`INSERT INTO workspace_projects VALUES ('${project}','${reader}','P','D','open','t','t',1);
- INSERT INTO workspace_deliverables VALUES ('${deliverable}','${project}','D','t','t',1);
+ INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES ('${deliverable}','${project}','D','t','t',1);
  INSERT INTO workspace_project_roles VALUES ('019a0000-0000-7000-8000-000000000003','${project}','advisor','${reader}','t',NULL,'t','t',1);
  INSERT INTO workspace_deliverable_roles VALUES ('019a0000-0000-7000-8000-000000000004','${deliverable}','reviewer','${reader}','t',NULL,'t','t',1);
  ${sequence(rows)}, targets(roles) AS (SELECT json_array(
