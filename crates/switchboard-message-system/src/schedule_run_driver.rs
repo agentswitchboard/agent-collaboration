@@ -380,6 +380,9 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
         for (key, count) in saved {
+            if let Some(owed) = &self.owed {
+                owed.clear_owed(&key);
+            }
             if !self.revised.remove(&key) {
                 self.kept.saved(&key, count);
             }
@@ -402,14 +405,15 @@ impl AttemptDriver {
         self.active_reports.remove(&done.key);
         self.kept.told(&done.key, done.told);
         let had_followup = self.pending_followup.remove(&done.key);
+        let retry_now = had_followup || (done.progressed && self.kept.untold(&done.key).is_some());
         if let Some(owed) = &self.owed {
-            if done.outstanding && !had_followup {
+            if done.outstanding && !retry_now {
                 owed.retry_after_event(done.key.clone(), self.clock.monotonic_now());
             } else {
                 owed.clear_owed(&done.key);
             }
         }
-        if had_followup || (done.progressed && self.kept.untold(&done.key).is_some()) {
+        if retry_now {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
         done.progressed
@@ -530,9 +534,6 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
         explicit_replay: Vec<ScheduleRunOutcome>,
     ) {
-        if self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key)) {
-            return;
-        }
         if self.active_reports.contains(&key) {
             self.pending_followup.insert(key);
             return;
@@ -619,7 +620,9 @@ impl AttemptDriver {
                         break;
                     }
                     let key = (item.run_id, item.attempt);
-                    if !self.active_reports.contains(&key) {
+                    if !self.active_reports.contains(&key)
+                        && !self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key))
+                    {
                         self.schedule_delivery_for(key, make_reporter, Vec::new());
                     }
                 }
@@ -649,6 +652,9 @@ impl AttemptDriver {
             self.kept_cursor = Some(last.clone());
         }
         for key in keys {
+            if self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key)) {
+                continue;
+            }
             self.schedule_delivery_for(key, make_reporter, Vec::new());
         }
     }
