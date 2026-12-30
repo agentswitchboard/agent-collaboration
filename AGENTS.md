@@ -74,6 +74,9 @@ After reducing cycles or their edges, update `architecture/module-cycle-baseline
 - Domain and runtime logic (session logic, state machines, policies, stored or
   wire types, SQL) belongs in the dedicated crate that owns that job, not in
   the Host.
+- Keep `crates/codex-router-host/src` and crate `src/lib.rs` files from growing;
+  place new logic in its owning crate and split growing folders into subfolders.
+  CI enforces size and folder limits via `node verification/tooling/check-source-sizes.ts`.
 
 ## Languages
 
