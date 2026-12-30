@@ -36,7 +36,7 @@ unsafe extern "C" {
     fn CFDataGetBytePtr(d: Ref) -> *const Hash;
     pub(crate) fn CFGetTypeID(value: Ref) -> usize;
     pub(crate) fn CFDictionaryGetTypeID() -> usize;
-    fn CFStringGetTypeID() -> usize;
+    pub(crate) fn CFStringGetTypeID() -> usize;
     fn CFStringGetCString(s: Ref, buf: *mut std::ffi::c_char, n: isize, enc: u32) -> u8;
     pub(crate) fn CFPropertyListCreateWithData(
         allocator: Ref,

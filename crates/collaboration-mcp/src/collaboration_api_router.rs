@@ -32,9 +32,12 @@ use request_admission::{
     MAX_REQUEST_BODY_BYTES, OVERLOADED_MESSAGE, json_message_response, overloaded_http_response,
     shed_past_capacity,
 };
-mod local_callers;
+pub(crate) mod local_callers;
 mod pending_bearer_settlement;
-pub use local_callers::{CallerDescent, LocalCallers, LookPlace, serve_local_collaboration_api};
+pub use local_callers::{
+    CallerDescent, LocalCallers, LocalPeerObserver, LookPlace, ObservedAncestor,
+    ObservedConnection, serve_local_collaboration_api,
+};
 
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;

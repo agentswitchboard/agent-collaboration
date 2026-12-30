@@ -13,16 +13,48 @@ pub struct LoopbackConnection {
 
 /// One run of a program. macOS gives a process number again; the start time tells the runs
 /// apart.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProgramRun {
-    #[cfg(target_os = "macos")]
     pub(crate) process: i32,
-    #[cfg(target_os = "macos")]
     pub(crate) started: StartTime,
 }
 
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+impl ProgramRun {
+    pub const fn new(process: i32, started_seconds: u64, started_microseconds: u64) -> Self {
+        Self {
+            process,
+            started: StartTime {
+                seconds: started_seconds,
+                microseconds: started_microseconds,
+            },
+        }
+    }
+    pub const fn process_id(self) -> i32 {
+        self.process
+    }
+    pub const fn started_seconds(self) -> u64 {
+        self.started.seconds
+    }
+    pub const fn started_microseconds(self) -> u64 {
+        self.started.microseconds
+    }
+}
+
+pub fn process_run(process_id: i32) -> Result<Option<ProgramRun>, CallerUnknown> {
+    #[cfg(target_os = "macos")]
+    return Ok(crate::macos_processes::run_of(process_id));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = process_id;
+        Err(CallerUnknown::UnsupportedPlatform)
+    }
+}
+
+pub fn run_is_alive(run: ProgramRun) -> Result<bool, CallerUnknown> {
+    process_run(run.process_id()).map(|current| current == Some(run))
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct StartTime {
     pub(crate) seconds: u64,
     pub(crate) microseconds: u64,
@@ -59,6 +91,8 @@ pub enum CallerUnknown {
     SeveralHolders,
     #[error("the program ended meanwhile")]
     Ended,
+    #[error("the kernel signature could not be read")]
+    SignatureUnavailable,
 }
 
 /// The one program of this user that holds the caller's end of `connection`. Looks through all
