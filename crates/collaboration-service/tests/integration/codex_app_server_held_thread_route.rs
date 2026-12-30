@@ -120,12 +120,11 @@ async fn exercise_held_empty_thread(
             Box::pin(async { Ok(json!({"sessions":[]})) })
         }
     }
-    let root_id = uuid::Uuid::now_v7().to_string();
-    let short_root_id = root_id
-        .get(24..)
-        .ok_or_else(|| std::io::Error::other("generated root id is shorter than 24 bytes"))?;
-    let root = std::env::temp_dir().join(format!("held-{short_root_id}"));
-    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = directory.path().to_owned();
     let scratch_scope = "session-00000000-0000-4000-8000-000000000099";
     let scratch_parent = root.join("scratch");
     std::fs::DirBuilder::new()

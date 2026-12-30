@@ -71,7 +71,10 @@ impl Fixture {
         NativeApprovalPeer::attach(self.runner.holder.approvals(), self.clock.clone())
     }
     pub(super) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = root.path().join("n");
         let listener = UnixListener::bind(&path).unwrap();
         let backend = test_support::backend(root.path().to_owned(), path, schemas());

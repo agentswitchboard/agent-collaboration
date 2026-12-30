@@ -1,10 +1,8 @@
 use super::*;
 #[test]
 fn repository_scope_without_git_metadata_matches_only_the_exact_cwd() {
-    let current_dir = std::env::temp_dir().join(format!(
-        "collaboration-client-non-repo-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let current_dir = temp_root.path().join("missing");
     let identity = discover_repository_identity(&current_dir);
     assert!(repository_contains_session(&identity, None, &current_dir));
     assert!(!repository_contains_session(
@@ -16,10 +14,8 @@ fn repository_scope_without_git_metadata_matches_only_the_exact_cwd() {
 
 #[test]
 fn repository_scope_with_broken_git_metadata_falls_back_to_the_exact_cwd() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-broken-repo-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let current_dir = root.join("nested");
     std::fs::create_dir_all(&current_dir).expect("create nested");
     std::fs::write(root.join(".git"), "gitdir: missing\n").expect("write broken metadata");
@@ -27,7 +23,6 @@ fn repository_scope_with_broken_git_metadata_falls_back_to_the_exact_cwd() {
     let identity = discover_repository_identity(&current_dir);
     assert!(repository_contains_session(&identity, None, &current_dir));
     assert!(!repository_contains_session(&identity, None, &root));
-    std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]

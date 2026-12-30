@@ -356,7 +356,12 @@ impl TicketAuthoritySyncSession {
         organization: &str,
         through: u64,
     ) -> Result<Vec<TicketAuthorityFeedFrame>, StoreFailure> {
-        if through <= self.cursor {
+        if through < self.cursor {
+            return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                "ticket_feed_cursor",
+            ));
+        }
+        if through == self.cursor {
             return Ok(Vec::new());
         }
         let rows = read_logged_changes(host, self.cursor, through).await?;

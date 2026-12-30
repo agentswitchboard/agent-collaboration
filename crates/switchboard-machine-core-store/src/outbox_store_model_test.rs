@@ -337,7 +337,7 @@ impl OutboxStoreModel {
                         "SELECT payload_json FROM outbox_items WHERE request_id = ?",
                     )
                     .bind(id.as_str())
-                    .fetch_one(&mut self.store.connection),
+                    .fetch_one(self.runtime.block_on(self.store.connection_mut()).unwrap()),
                 )
                 .unwrap();
             assert!(

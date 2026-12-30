@@ -36,7 +36,11 @@ pub enum MachineLocalStoreError {
 }
 
 pub struct MachineLocalStore {
-    pub(crate) connection: SqliteConnection,
+    connection: Option<SqliteConnection>,
+    reconnect_options: sqlx::sqlite::SqliteConnectOptions,
+
+    #[cfg(any(test, feature = "test-support"))]
+    page_limit: Option<u32>,
     commits: CommitSignal,
 }
 
@@ -90,7 +94,11 @@ impl MachineLocalStore {
             scrub_dropped_credential_pages(&mut connection).await?;
         }
         Ok(Self {
-            connection,
+            connection: Some(connection),
+            reconnect_options: options.create_if_missing(false),
+
+            #[cfg(any(test, feature = "test-support"))]
+            page_limit: None,
             commits: CommitSignal::new(),
         })
     }
@@ -101,8 +109,47 @@ impl MachineLocalStore {
         &mut self,
         start: TransactionStart,
     ) -> Result<SignaledTransaction<'_, sqlx::Sqlite>, sqlx::Error> {
-        let transaction = self.connection.begin_with(start.statement()).await?;
+        self.ensure_connection().await?;
+        let transaction = self
+            .connection
+            .as_mut()
+            .ok_or(sqlx::Error::PoolClosed)?
+            .begin_with(start.statement())
+            .await?;
         SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await
+    }
+
+    async fn ensure_connection(&mut self) -> Result<(), sqlx::Error> {
+        if let Some(connection) = self.connection.as_mut() {
+            if !sqlite_storage_maintenance::is_connection_stuck_in_transaction(connection).await? {
+                return Ok(());
+            }
+            if let Some(stale) = self.connection.take() {
+                stale.close().await?;
+            }
+        }
+
+        let connection = SqliteConnection::connect_with(&self.reconnect_options).await?;
+
+        #[cfg(any(test, feature = "test-support"))]
+        let connection = {
+            let mut connection = connection;
+            if let Some(limit) = self.page_limit {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA max_page_count = {limit}"
+                )))
+                .execute(&mut connection)
+                .await?;
+            }
+            connection
+        };
+        self.connection = Some(connection);
+        Ok(())
+    }
+
+    pub(crate) async fn connection_mut(&mut self) -> Result<&mut SqliteConnection, sqlx::Error> {
+        self.ensure_connection().await?;
+        self.connection.as_mut().ok_or(sqlx::Error::PoolClosed)
     }
 
     #[must_use]
@@ -111,7 +158,9 @@ impl MachineLocalStore {
     }
 
     pub async fn close(self) -> Result<(), MachineLocalStoreError> {
-        self.connection.close().await?;
+        if let Some(connection) = self.connection {
+            connection.close().await?;
+        }
         Ok(())
     }
 }

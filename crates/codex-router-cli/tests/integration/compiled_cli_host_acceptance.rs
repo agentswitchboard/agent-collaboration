@@ -8,8 +8,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::SinkExt;
@@ -28,8 +26,6 @@ use compiled_cli_host_fixture::{kill_fixture_processes, sign_debug_binary};
 mod agent_skill_journey;
 #[path = "compiled_cli_host_fixture_test.rs"]
 mod fixture_tests;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[tokio::test]
 async fn compiled_cli_child_refuses_the_production_keychain_root()
@@ -821,14 +817,18 @@ fn check(condition: bool, message: &str) -> Result<(), Box<dyn std::error::Error
 
 struct TestDirectory {
     path: PathBuf,
+    _directory: Option<tempfile::TempDir>,
 }
 
 impl TestDirectory {
     fn new() -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from("/tmp").join(format!("crh-{}-{counter}", std::process::id()));
-        std::fs::create_dir(&path)?;
-        Ok(Self { path })
+        let directory = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            _directory: Some(directory),
+        })
     }
 
     fn path(&self) -> &Path {
@@ -838,9 +838,12 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
+        let Some(directory) = self._directory.take() else {
+            return;
+        };
         match kill_fixture_processes(&self.path) {
             Ok(false) => {
-                let _cleanup = std::fs::remove_dir_all(&self.path);
+                return;
             }
             Ok(true) => eprintln!(
                 "retaining fixture directory {} until owned Child handles join emergency termination",
@@ -850,5 +853,6 @@ impl Drop for TestDirectory {
                 eprintln!("retaining fixture directory after child cleanup failed: {error}")
             }
         }
+        let _ = directory.keep();
     }
 }

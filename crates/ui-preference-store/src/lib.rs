@@ -39,6 +39,15 @@ impl UiPreferenceStore {
             .synchronous(SqliteSynchronous::Full)
             .busy_timeout(Duration::from_millis(250));
         let Ok(pool) = SqlitePoolOptions::new()
+            // UW-22: discard a stale SQLx transaction after draining queued rollbacks.
+            .after_release(|connection, _| {
+                Box::pin(async move {
+                    if connection.is_in_transaction() {
+                        connection.ping().await?;
+                    }
+                    Ok(!connection.is_in_transaction())
+                })
+            })
             .max_connections(1)
             .connect_with(options)
             .await

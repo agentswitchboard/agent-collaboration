@@ -161,7 +161,10 @@ fn an_unreadable_reply_prints_the_sent_id_and_a_no_effect_refusal_prints_none() 
             ["pass-on", REQUEST].as_slice(),
         ] {
             // Arrange: an owner-only service directory with a short socket path.
-            let directory = tempfile::Builder::new().prefix("cr").tempdir().unwrap();
+            let directory = tempfile::Builder::new()
+                .prefix("sock-")
+                .tempdir_in("/tmp")
+                .unwrap();
             let cli_done = Arc::new(AtomicBool::new(false));
             let router = serve_one_call(
                 directory.path(),

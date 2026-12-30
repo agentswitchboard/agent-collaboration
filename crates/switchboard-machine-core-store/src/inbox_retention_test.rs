@@ -45,7 +45,7 @@ async fn handoff_completion_preserves_message_text_without_leaving_a_pending_han
     let stored: Option<String> =
         sqlx::query_scalar("SELECT message_json FROM inbox_messages WHERE message_id = ?")
             .bind(delivery.message_id.as_str())
-            .fetch_one(&mut database.connection)
+            .fetch_one(database.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(

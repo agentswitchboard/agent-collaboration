@@ -28,7 +28,7 @@ async fn cutoff_row(database: &mut MachineLocalStore, write: &NewOutboxItem) -> 
          FROM outbox_items WHERE request_id = ?",
     )
     .bind(write.request.as_str())
-    .fetch_one(&mut database.connection)
+    .fetch_one(database.connection_mut().await.unwrap())
     .await
     .unwrap();
     CutoffRow {
@@ -384,7 +384,7 @@ async fn unconfirmed_row_rejects_untagged_and_incompatible_stored_outcomes() {
         sqlx::query("UPDATE outbox_items SET outcome_json = ? WHERE request_id = ?")
             .bind(invalid.to_string())
             .bind(write.request.as_str())
-            .execute(&mut database.connection)
+            .execute(database.connection_mut().await.unwrap())
             .await
             .unwrap();
         let scan = MacOutbox::new(&mut database)

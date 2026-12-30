@@ -92,7 +92,9 @@ async fn escaped_short_and_truncated_previews_deliver_through_native_route()
 async fn exercise_prepared_push_route(
     line_before_link: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = root.path().join("native.sock");
     let service_id = UuidIdentity::try_from("00000000-0000-4000-8000-000000000001".to_owned())?;
     let push_id = PushId::try_from("018f47d2-24d5-7a68-b9ec-6f759c39458f".to_owned())?;
@@ -500,7 +502,9 @@ async fn exercise_prepared_push_route(
 #[tokio::test]
 async fn retiring_during_thread_read_returns_retryable_unavailable()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = root.path().join("native.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
     let service_id = UuidIdentity::try_from("00000000-0000-4000-8000-000000000001".to_owned())?;
@@ -629,7 +633,9 @@ async fn malformed_prepared_push_suffixes_stop_before_evidence_or_native_io()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::FutureExt as _;
 
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = root.path().join("native.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
     let service_id = UuidIdentity::try_from("00000000-0000-4000-8000-000000000001".to_owned())?;

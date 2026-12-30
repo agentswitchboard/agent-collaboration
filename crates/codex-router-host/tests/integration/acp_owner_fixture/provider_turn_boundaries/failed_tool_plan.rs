@@ -36,7 +36,10 @@ async fn collect_until(
 
 #[tokio::test]
 async fn failed_tool_plan_cursors_are_not_successor_turn_items() {
-    let root = tempfile::tempdir_in("/tmp").expect("private short-path fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private short-path fixture root");
     let control_path = root.path().join("control.sock");
     let receipt_path = root.path().join("wire-prompts.json");
     let control_listener = tokio::net::UnixListener::bind(&control_path).expect("control socket");

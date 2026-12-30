@@ -25,8 +25,6 @@ use futures_util::future::BoxFuture;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use crate::account_selection::AsyncAccountDecisionSelector;
 use crate::account_selection::SelectedAccountDecision;
@@ -58,30 +56,20 @@ fn claude_messages_route_maps_to_its_audit_route_kind() {
 
 struct PassiveObservationTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl PassiveObservationTempDir {
     fn new() -> Self {
-        static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
-        let unique = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-proxy-passive-observation-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap_or_else(|error| {
-            panic!("passive observation test directory should be created: {error}")
-        });
-        Self { path }
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 
     fn database_path(&self) -> PathBuf {
         self.path.join("state.sqlite")
-    }
-}
-
-impl Drop for PassiveObservationTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

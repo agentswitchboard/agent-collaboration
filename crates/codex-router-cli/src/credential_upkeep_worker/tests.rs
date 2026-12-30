@@ -158,12 +158,9 @@ impl CredentialRefreshClient for CountingRefreshClient {
 
 #[tokio::test]
 async fn terminal_and_cooldown_states_do_not_become_local_worker_failures() {
-    let root = std::env::temp_dir().join(format!(
-        "router-upkeep-classification-{}-{}",
-        std::process::id(),
-        crate::credential_upkeep_worker::current_unix_seconds().unwrap_or(0),
-    ));
-    std::fs::create_dir(&root).expect("fixture root");
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
+
     let state =
         AsyncSqliteStateStore::open(&codex_router_state::provider_proxy_database_path(&root))
             .await
@@ -452,7 +449,6 @@ async fn terminal_and_cooldown_states_do_not_become_local_worker_failures() {
     );
     claim_state.close().await.expect("claim state close");
     drop(secrets);
-    std::fs::remove_dir_all(root).expect("fixture cleanup");
 }
 
 #[test]

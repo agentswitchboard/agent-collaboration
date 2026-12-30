@@ -125,7 +125,7 @@ impl ProviderOperationStore {
                AND desired_state='open' AND (registration_phase IS NULL OR registration_phase='registered')",
             service, endpoint, session,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         .flatten();
         if end.is_some_and(|value| value < 0) {
@@ -197,7 +197,7 @@ impl ProviderOperationStore {
             endpoint,
             session,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         .flatten();
         if let Some(value) = input_id.as_deref() {

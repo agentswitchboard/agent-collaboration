@@ -28,6 +28,13 @@ impl AsyncCreditUsagePolicyMutationStore {
                 .busy_timeout(Duration::ZERO),
         )?;
         let pool = SqlitePoolOptions::new()
+            .after_release(|connection, _| {
+                Box::pin(
+                    sqlite_storage_maintenance::is_pool_connection_healthy_after_release(
+                        connection,
+                    ),
+                )
+            })
             .max_connections(1)
             .connect_with(options)
             .await
@@ -171,3 +178,7 @@ fn policy_store_sqlx_error(error: sqlx::Error) -> StateStoreError {
         crate::sqlite::sqlx_error(error)
     }
 }
+
+#[cfg(test)]
+#[path = "policy_mutation_store_test.rs"]
+mod tests;

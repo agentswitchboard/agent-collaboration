@@ -278,24 +278,16 @@ async fn writable_projection_bulk_loads_policy_once_and_attaches_it() {
 
 struct ProjectionTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl ProjectionTempDir {
-    fn new(name: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-state-projection-{name}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).expect("projection temp dir should create");
-        Self { path }
-    }
-}
-
-impl Drop for ProjectionTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+    fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 }
 

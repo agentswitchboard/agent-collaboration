@@ -1,6 +1,4 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use codex_router_core::credit_usage::CreditAvailability;
 use codex_router_core::credit_usage::CreditBalance;
@@ -34,32 +32,22 @@ mod observation_read_rejection_tests;
 #[path = "suspect_exhausted_credit_suppression_tests.rs"]
 mod suspect_exhausted_credit_suppression_tests;
 
-static NEXT_TEMP_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
-
 struct CreditStoreTempDir {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl CreditStoreTempDir {
     fn new() -> Self {
-        let unique = NEXT_TEMP_DIRECTORY.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-credit-state-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("temporary state directory should exist: {error}"));
-        Self { path }
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        }
     }
 
     fn database_path(&self) -> PathBuf {
         self.path.join("state.sqlite")
-    }
-}
-
-impl Drop for CreditStoreTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

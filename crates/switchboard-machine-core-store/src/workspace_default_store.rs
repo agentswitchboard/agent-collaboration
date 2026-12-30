@@ -122,7 +122,7 @@ impl WorkspaceDefaultStore {
 
     pub async fn read(&mut self) -> Result<WorkspaceDefaults, WorkspaceDefaultError> {
         let rows = sqlx::query_as!(DefaultRow,"SELECT default_id, folder_path, workspace_id, created_at, updated_at FROM workspace_defaults ORDER BY folder_path")
-            .fetch_all(&mut self.0.connection).await?;
+            .fetch_all(self.0.connection_mut().await?).await?;
         decode_rows(rows)
     }
 

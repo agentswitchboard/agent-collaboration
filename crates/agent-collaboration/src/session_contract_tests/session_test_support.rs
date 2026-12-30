@@ -1,6 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn must_ok<TValue, TError: std::fmt::Display>(result: Result<TValue, TError>) -> TValue {
     match result {
@@ -25,27 +23,14 @@ pub(super) fn test_async_runtime() -> tokio::runtime::Runtime {
 }
 pub(super) struct TestRoot {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 impl TestRoot {
-    pub(super) fn new(name: &str) -> Self {
-        loop {
-            let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let reservation_path = std::env::temp_dir().join(format!(
-                "agent-collaboration-{name}-{}-{counter}",
-                std::process::id()
-            ));
-            match fs::create_dir(&reservation_path) {
-                Ok(()) => {
-                    return Self {
-                        path: reservation_path.join("root"),
-                    };
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!(
-                    "reserve isolated session-contract fixture root {}: {error}",
-                    reservation_path.display()
-                ),
-            }
+    pub(super) fn new(_name: &str) -> Self {
+        let directory = tempfile::tempdir().expect("private test directory");
+        Self {
+            path: directory.path().join("root"),
+            _directory: directory,
         }
     }
     pub(super) fn path(&self) -> &Path {

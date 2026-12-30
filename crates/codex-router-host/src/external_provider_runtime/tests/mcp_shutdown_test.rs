@@ -246,7 +246,10 @@ async fn shutdown_records_runtime_owner_join_failure() {
 #[cfg(unix)]
 #[tokio::test]
 async fn shutdown_drains_more_than_completion_channel_capacity_of_held_loads() {
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let admission_log = root.path().join("load-admissions.log");
     let process_id_path = root.path().join("provider.pid");
     let runtime = Arc::new(
@@ -289,7 +292,10 @@ async fn shutdown_drains_more_than_completion_channel_capacity_of_held_loads() {
 #[cfg(unix)]
 #[tokio::test]
 async fn prompt_cancel_remains_responsive_during_create_admission() {
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let observed = root.path().join("create-observed");
     let runtime = ExternalProviderRuntime::initialize(
         concurrent_admission_cancel_fixture("session/new", &observed),
@@ -336,7 +342,10 @@ async fn prompt_cancel_remains_responsive_during_create_admission() {
 #[cfg(unix)]
 #[tokio::test]
 async fn prompt_cancel_remains_responsive_during_load_admission() {
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let observed = root.path().join("load-observed");
     let runtime = ExternalProviderRuntime::initialize(
         concurrent_admission_cancel_fixture("session/load", &observed),
@@ -398,7 +407,10 @@ async fn wait_for_admission_witness(receipt: &std::path::Path) {
 #[cfg(unix)]
 #[tokio::test]
 async fn late_cancel_for_prior_operation_cannot_cancel_successor_prompt() {
-    let fixture = tempfile::tempdir().expect("successor fixture root");
+    let fixture = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("successor fixture root");
     let release_path = fixture.path().join("successor.sock");
     let witness = tokio::net::UnixListener::bind(&release_path).expect("successor witness");
     let runtime = ExternalProviderRuntime::initialize(

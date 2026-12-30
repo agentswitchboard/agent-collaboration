@@ -35,8 +35,6 @@ pub use native_approval_store_commit::{FixtureCommittedApply, FixtureHolderOffer
 pub(super) use session_facts::FIXTURE_WORKSPACE;
 pub use session_facts::StoredSessionFacts;
 
-static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
-
 pub struct StoreClock(AtomicI64);
 
 impl StoreClock {
@@ -280,7 +278,7 @@ pub struct NativeApprovalStoreFixture {
     clock_ids: AtomicBool,
     pub(super) vm_steps: Option<std::sync::Arc<AtomicU64>>,
     /// A crash-cut child attaches to its parent's workspace and never removes it.
-    owns_workspace: bool,
+    _directory: Option<tempfile::TempDir>,
     armed_crash_cut: std::sync::Mutex<Option<CrashCut>>,
 }
 
@@ -294,19 +292,15 @@ impl NativeApprovalStoreFixture {
     }
 
     pub(super) async fn open_through(version: i64) -> Self {
-        let workspace = std::env::temp_dir().join(format!(
-            "fleet-approvals-proof-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&workspace).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().to_owned();
         let fixture = Self {
             workspace,
             clock: StoreClock(AtomicI64::new(0)),
             ids: AtomicU64::new(1_000_000),
             clock_ids: AtomicBool::new(false),
             vm_steps: None,
-            owns_workspace: true,
+            _directory: Some(directory),
             armed_crash_cut: std::sync::Mutex::new(None),
         };
         let pool = fixture.reopen_pool().await;
@@ -601,14 +595,6 @@ impl NativeApprovalStoreFixture {
         let pool = self.reopen_pool().await;
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         pool.close().await;
-    }
-}
-
-impl Drop for NativeApprovalStoreFixture {
-    fn drop(&mut self) {
-        if self.owns_workspace {
-            let _ = std::fs::remove_dir_all(&self.workspace);
-        }
     }
 }
 

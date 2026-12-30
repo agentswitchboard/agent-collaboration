@@ -129,7 +129,10 @@ struct ConversationFixture {
 
 impl ConversationFixture {
     async fn start(channel_path: &str) -> Self {
-        let root = tempfile::tempdir().expect("temporary service directory");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temporary service directory");
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
             .expect("private directory");
         let endpoint = serde_json::from_value(json!({
@@ -166,7 +169,10 @@ struct NativeObservationFixture {
 
 impl NativeObservationFixture {
     async fn start(closure: ObservationClosure) -> Self {
-        let root = tempfile::tempdir().expect("temporary service directory");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("temporary service directory");
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
             .expect("private directory");
         let native = tokio::net::UnixListener::bind(root.path().join("native.sock"))

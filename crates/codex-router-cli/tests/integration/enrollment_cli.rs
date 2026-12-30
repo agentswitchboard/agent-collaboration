@@ -61,7 +61,10 @@ fn stdout(output: &Output) -> Cow<'_, str> {
 
 #[test]
 fn enrollment_help_and_invalid_arguments_do_not_create_state() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let help =
         compiled_cli(home.path(), &["enroll", "--help"], None).expect("run signed Router CLI");
     assert!(stdout(&help).contains("--organization <uuid> --sign-in <https-origin>"));
@@ -93,7 +96,10 @@ fn enrollment_help_and_invalid_arguments_do_not_create_state() {
 
 #[tokio::test]
 async fn fresh_enrollment_status_creates_nothing() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let router_root = default_fixture_root(home.path());
     let database = router_root.join(CREDENTIALS_DATABASE);
     let result =
@@ -149,7 +155,10 @@ async fn fresh_enrollment_status_creates_nothing() {
 #[cfg(debug_assertions)]
 #[test]
 fn debug_enrollment_refuses_a_production_root_alias() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let production = home.path().join(".codex-router");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -182,7 +191,10 @@ fn debug_enrollment_refuses_a_production_root_alias() {
 
 #[tokio::test]
 async fn compiled_status_reports_active_and_ended_rows_without_writing() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let router_root = default_fixture_root(home.path());
     fs::DirBuilder::new()
         .mode(0o700)
@@ -249,7 +261,10 @@ const BASELINE_STATUS_REPLIES: &[u8] = include_bytes!(concat!(
 async fn compiled_enrollment_status_reads_the_host_reply_and_keeps_stored_facts() {
     use MessageSystemStatus as Status;
 
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let root = default_fixture_root(home.path());
     fs::DirBuilder::new()
         .mode(0o700)
@@ -407,7 +422,10 @@ async fn compiled_status_with_host_bytes(
 
 #[tokio::test]
 async fn compiled_status_reads_current_enrollment_from_an_open_wal_without_writing() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let root = default_fixture_root(home.path());
     fs::DirBuilder::new()
         .mode(0o700)
@@ -521,7 +539,10 @@ fn files_in(root: &Path) -> io::Result<Vec<(OsString, Vec<u8>)>> {
 
 #[tokio::test]
 async fn compiled_status_refuses_unreadable_database_and_corrupt_metadata() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let root = default_fixture_root(home.path());
     fs::DirBuilder::new()
         .mode(0o700)
@@ -601,7 +622,10 @@ fn default_fixture_root(home: &Path) -> std::path::PathBuf {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn linked_database_and_sidecars_are_refused_before_sign_in_or_status() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let production = home.path().join(".codex-router");
     let debug = home.path().join(".codex-router-debug");
     for root in [&production, &debug] {
@@ -665,7 +689,10 @@ async fn linked_database_and_sidecars_are_refused_before_sign_in_or_status() {
 
 #[tokio::test]
 async fn compiled_status_reports_sqlite_busy_without_printing_enrollment_facts() {
-    let home = tempfile::tempdir().expect("fixture home");
+    let home = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture home");
     let root = default_fixture_root(home.path());
     fs::DirBuilder::new()
         .mode(0o700)

@@ -92,7 +92,10 @@ async fn idle_explicit_queue_is_accepted_and_drains_for_both_providers() {
         ("claude-local", ProviderKind::ClaudeCode),
         ("cursor-local", ProviderKind::Cursor),
     ] {
-        let root = tempfile::tempdir().expect("fixture root");
+        let root = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .expect("fixture root");
         let event_socket = root.path().join("queue-event.sock");
         let listener = tokio::net::UnixListener::bind(&event_socket).expect("event listener");
         let service_id = UuidIdentity::try_from("0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89".to_owned())

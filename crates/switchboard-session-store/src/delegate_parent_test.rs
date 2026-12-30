@@ -60,11 +60,13 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
         sqlx::query("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?)
             INSERT INTO provider_session_records(target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,registration_phase,registration_attachment_json,central_session_id)
             SELECT ?, 'codex-local','other-'||i,'/fixture',?,?,?,1,'registered',?,printf('019abcde-f002-7a23-8b45-%012x',i) FROM ids")
-            .bind(count).bind(key(1)).bind(serde_json::to_string(&record.requested_policy).unwrap()).bind(serde_json::to_string(&record.created_by).unwrap()).bind(serde_json::to_string(&record.approver).unwrap()).bind(serde_json::to_string(&attachment).unwrap()).execute(&mut store.connection).await.unwrap();
+            .bind(count).bind(key(1)).bind(serde_json::to_string(&record.requested_policy).unwrap()).bind(serde_json::to_string(&record.created_by).unwrap()).bind(serde_json::to_string(&record.approver).unwrap()).bind(serde_json::to_string(&attachment).unwrap()).execute(store.connection_mut().await.unwrap()).await.unwrap();
         let steps = Arc::new(AtomicUsize::new(0));
         let counter = steps.clone();
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -111,7 +113,9 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
             work.push(steps.swap(0, Ordering::Relaxed));
         }
         store
-            .connection
+            .connection_mut()
+            .await
+            .unwrap()
             .lock_handle()
             .await
             .unwrap()
@@ -182,7 +186,7 @@ async fn ordinary_start_by_a_session_has_no_delegate_parent_after_registration_a
         }
         let row: (Option<String>, Option<String>) = sqlx::query_as(
             "SELECT registration_launch_json, parent_central_session_id FROM provider_session_records WHERE central_session_id=?",
-        ).bind(id(7)).fetch_one(&mut store.connection).await.unwrap();
+        ).bind(id(7)).fetch_one(store.connection_mut().await.unwrap()).await.unwrap();
         assert_eq!(row, (None, None));
         assert_eq!(
             store.delegate_parent(&target).await.unwrap(),

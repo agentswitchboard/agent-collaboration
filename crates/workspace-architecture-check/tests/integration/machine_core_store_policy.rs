@@ -66,7 +66,9 @@ fn permits_direct(kind: DependencyKind, name: &str, source: DependencySource) ->
     match (kind, source) {
         (DependencyKind::Normal, DependencySource::Workspace) => STORE_CONTRACTS.contains(&name),
         (DependencyKind::Normal, DependencySource::CratesIo) => STORE_LIBRARIES.contains(&name),
-        (DependencyKind::Dev, DependencySource::Workspace) => name == "router-clock",
+        (DependencyKind::Dev, DependencySource::Workspace) => {
+            matches!(name, "router-clock" | "sqlite-storage-maintenance")
+        }
         (DependencyKind::Dev, DependencySource::CratesIo) => DEV_LIBRARIES.contains(&name),
         _ => false,
     }
@@ -104,7 +106,7 @@ pub(super) fn check_declared(metadata: &CargoMetadata) -> PolicyResult<()> {
                         .iter()
                         .all(|feature| SQLITE_FEATURES.contains(&feature.as_str()))
             }
-            (DependencyKind::Dev, "router-clock") => dependency
+            (DependencyKind::Dev, "router-clock" | "sqlite-storage-maintenance") => dependency
                 .features
                 .iter()
                 .all(|feature| feature == "test-support"),
@@ -236,8 +238,8 @@ fn check_tree(tree: &str, view: BuildView) -> PolicyResult<()> {
         for feature in features.split(',').filter(|feature| !feature.is_empty()) {
             let forbidden = match name {
                 CORE_STORE => matches!(view, BuildView::Production) || feature != "test-support",
-                "workspace-model" | "workspace-ids" | "sqlite-storage-maintenance" => true,
-                "router-clock" => match view {
+                "workspace-model" | "workspace-ids" => true,
+                "router-clock" | "sqlite-storage-maintenance" => match view {
                     BuildView::Production | BuildView::AllStoreFeatures => true,
                     BuildView::Tests => feature != "test-support",
                 },

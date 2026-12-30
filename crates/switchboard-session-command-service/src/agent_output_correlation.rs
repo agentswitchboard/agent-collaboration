@@ -20,11 +20,6 @@ use std::sync::{Mutex, PoisonError};
 use switchboard_session_log::{PromptVerb, SessionLogKey};
 use switchboard_session_payloads::{ItemId, TurnId};
 
-/// How many turns' latest agent output a session remembers for prompts placed after it.
-const REMEMBERED_OUTPUT_TURNS: usize = 64;
-/// How many placed prompts a session awaits output for; the oldest is let go first.
-const MAX_AWAITED_PROMPTS: usize = 256;
-
 /// Which of the turn's agent output answers a placed prompt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AnsweringOutput {
@@ -74,31 +69,18 @@ struct AwaitedPrompt {
 #[derive(Default)]
 struct SessionOutputs {
     awaited: VecDeque<AwaitedPrompt>,
-    /// The latest place of agent output on each recent turn, oldest turn first.
-    output_turns: VecDeque<(TurnId, u64)>,
+    /// Latest output positions in the current view, reset together on reattachment.
+    output_turns: BTreeMap<TurnId, u64>,
 }
 
 impl SessionOutputs {
     fn latest_output_on(&self, turn: &TurnId) -> Option<u64> {
-        self.output_turns
-            .iter()
-            .find(|(output_turn, _)| output_turn == turn)
-            .map(|(_, place)| *place)
+        self.output_turns.get(turn).copied()
     }
 
     fn record_output(&mut self, turn: &TurnId, place: u64) {
-        if let Some((_, latest)) = self
-            .output_turns
-            .iter_mut()
-            .find(|(output_turn, _)| output_turn == turn)
-        {
-            *latest = (*latest).max(place);
-            return;
-        }
-        if self.output_turns.len() == REMEMBERED_OUTPUT_TURNS {
-            self.output_turns.pop_front();
-        }
-        self.output_turns.push_back((turn.clone(), place));
+        let latest = self.output_turns.entry(turn.clone()).or_insert(place);
+        *latest = (*latest).max(place);
     }
 
     fn is_awaited(&self, request_id: &str) -> bool {
@@ -108,9 +90,6 @@ impl SessionOutputs {
     }
 
     fn await_prompt(&mut self, awaited: AwaitedPrompt) {
-        if self.awaited.len() == MAX_AWAITED_PROMPTS {
-            self.awaited.pop_front();
-        }
         self.awaited.push_back(awaited);
     }
 }

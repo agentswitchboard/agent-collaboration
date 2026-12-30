@@ -674,7 +674,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     /Swatinem\/rust-cache|CI_RUST_CACHE_|assert-tls-provider-graph\.ts .* -- mbx /u,
   );
   for (const [name, generation, access, commands] of [
-    ["checks-clippy-ts", "v2-static", "writer", { clippy: 4 }],
+    ["checks-clippy-ts", "v2-static", "writer", { clippy: 5 }],
     ["checks-sqlx", "v2-static", "read", {}],
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
@@ -717,6 +717,14 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     assert.match(job(name), /cargo nextest run/u);
     assert.doesNotMatch(job(name), /mr-boxington-action|mbx nextest/u);
   }
+});
+
+test("Worker integration Clippy has a native TLS graph guard and uses mbx", () => {
+  const lint = step(job("checks-clippy-ts"), "name: Lint Worker integration tests");
+  const args =
+    "clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings";
+  assert.ok(lint.includes("assert-tls-provider-graph.ts native-no-ring -- cargo " + args));
+  assert.ok(lint.includes("\n          mbx " + args));
 });
 
 const releaseWorkflow = readFileSync(

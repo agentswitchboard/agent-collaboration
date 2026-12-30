@@ -4,10 +4,8 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn cwd_query_candidates_preserve_raw_symlink_and_canonical_paths() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-cwd-candidates-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let canonical = root.join("canonical");
     let alias = root.join("alias");
     std::fs::create_dir_all(&canonical).expect("create canonical");
@@ -18,7 +16,6 @@ fn cwd_query_candidates_preserve_raw_symlink_and_canonical_paths() {
     assert!(candidates.contains(&alias));
     assert!(candidates.contains(&canonical.canonicalize().expect("canonicalize")));
     std::fs::remove_file(alias).expect("remove alias");
-    std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]

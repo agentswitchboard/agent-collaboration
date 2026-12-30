@@ -618,14 +618,16 @@ async fn live_sync_waiting_page_uses_the_partial_index_on_workerd() -> Result<()
                 .join("\n");
             println!("{ended} ended\n{details}");
             check_plan(&details);
-            assert_eq!(
-                runtime
-                    .read(Statement { sql: WAITING, args })
-                    .await?
-                    .rows
-                    .len(),
-                3
-            );
+            let count = runtime
+                .read(Statement { sql: WAITING, args })
+                .await?
+                .rows
+                .len();
+            if count != 3 {
+                return Err(
+                    format!("expected 3 waiting rows with {ended} ended, got {count}").into(),
+                );
+            }
         }
         Ok(())
     })
