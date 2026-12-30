@@ -212,19 +212,19 @@ function step(body: string, marker: string): string {
 }
 
 const clippyJob = job("checks-clippy-ts");
-const verificationNodeChecks = [
-  "Check agent skills and CLI guidance drift",
-  "Check embedded Claude SDK bridge",
-  "Check review checks package",
-];
+const guidanceCheck = "Check agent skills and CLI guidance drift";
+const bridgeCheck = "Check embedded Claude SDK bridge";
+const reviewCheck = "Check review checks package";
 const tuiCheck = "Check Quota and Sessions verification TypeScript";
 const harnessCheck = "Check and test TypeScript verification harness";
 const earlyScripts = [
-  ...verificationNodeChecks,
   tuiCheck,
-  "Test main cache pruning",
-  "Test release cache pruning",
   "Test cargo debug signing runner",
+  bridgeCheck,
+  reviewCheck,
+  "Test release cache pruning",
+  "Test main cache pruning",
+  guidanceCheck,
 ];
 const rustOnly = "if: needs.plan.outputs.run_rust == 'true'";
 
@@ -241,14 +241,48 @@ test("Clippy starts all eight script checks in the background before linting", (
   }
 });
 
+test("CI wait and wait-all steps are unconditional in every job", (): void => {
+  const steps = workflow.split(/^      - /mu).slice(1);
+  const waits = steps.filter((body) => /^(?: {8})?wait(?:-all)?:/mu.test(body));
+  assert.ok(waits.length > 0);
+  for (const body of waits) assert.doesNotMatch(body, /^(?: {8})?if:/mu);
+});
+
 test("Clippy waits for disk cleanup after pnpm restore and before launching scripts", (): void => {
   const cleanup = clippyStep("Wait for runner disk cleanup");
-  assert.ok(cleanup.includes(`\n        ${rustOnly}\n`));
+  assert.doesNotMatch(cleanup, /^        if:/mu);
   assert.match(cleanup, /^        wait-all:$/mu);
   assert.ok(clippyJob.indexOf(clippyStep("Restore pnpm store")) < clippyJob.indexOf(cleanup));
   for (const name of earlyScripts)
     assert.ok(clippyJob.indexOf(cleanup) < clippyJob.indexOf(clippyStep(name)), name);
   assert.equal(clippyJob.match(/^ +(?:- )?wait-all:/gmu)?.length, 2);
+});
+
+test("Clippy launches the longest early scripts first", (): void => {
+  const start = clippyJob.indexOf("uses: actions/setup-node@v5");
+  const end = clippyJob.indexOf("uses: dtolnay/rust-toolchain@stable");
+  const scripts = clippyJob.slice(start, end).matchAll(/^      - name: (.+)$/gmu);
+  assert.deepEqual(
+    Array.from(scripts, (match) => match[1]),
+    earlyScripts,
+  );
+});
+
+test("Clippy launches the longest Rust static checks first", (): void => {
+  const start = clippyJob.indexOf(clippyStep("Verify and install pinned Rust tools"));
+  const end = clippyJob.indexOf("      - name: Lint Rust workspace");
+  const checks = clippyJob.slice(start, end).split("\n      - ").slice(1);
+  for (const check of checks) assert.match(check, /^        background: true$/mu);
+  assert.deepEqual(
+    checks.map((check) => check.match(/^        id: (\w+)$/mu)?.[1]),
+    [
+      "format",
+      "dependency_audit",
+      "dependency_policy",
+      "rust_file_size",
+      "shipping_support_early_warning",
+    ],
+  );
 });
 
 test("Clippy preserves verification Node before switching to TUI Node", (): void => {
@@ -263,7 +297,7 @@ test("Clippy preserves verification Node before switching to TUI Node", (): void
   assert.match(tuiNode, /^          node-version: '26\.13\.0'$/mu);
   assert.ok(clippyJob.indexOf(tuiNode) < clippyJob.indexOf(clippyStep(tuiCheck)));
   const pinnedPath = 'run: |\n          export PATH="$NODE_26_11_BIN:$PATH"\n';
-  for (const name of [...verificationNodeChecks, harnessCheck])
+  for (const name of [guidanceCheck, bridgeCheck, reviewCheck, harnessCheck])
     assert.ok(clippyStep(name).includes(pinnedPath), name);
   assert.doesNotMatch(clippyStep(tuiCheck), /NODE_26_11_BIN|\bnice\b/u);
 });

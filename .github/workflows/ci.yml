@@ -157,19 +157,28 @@ jobs:
           key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       # Join only disk cleanup here. A later wait would block Clippy on the scripts.
       - name: Wait for runner disk cleanup
-        if: needs.plan.outputs.run_rust == 'true'
         wait-all:
       - if: needs.plan.outputs.run_rust == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: '26.13.0'
           package-manager-cache: false
-      - name: Check agent skills and CLI guidance drift
-        if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
+      # Start TUI on Node 26.13.0 during Rust setup so its PTY deadline
+      # has less exposure to CPU contention from Clippy.
+      - name: Check Quota and Sessions verification TypeScript
+        id: tui_verification
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: |
-          export PATH="$NODE_26_11_BIN:$PATH"
-          node verification/tooling/check-agent-skills-drift.ts
+          echo "TUI verification Node: $(node -v)"
+          pnpm --dir scripts/verification/tui install --frozen-lockfile
+          pnpm --dir scripts/verification/tui typecheck
+          pnpm --dir scripts/verification/tui lint
+          pnpm --dir scripts/verification/tui format:check
+          pnpm --dir scripts/verification/tui test
+      - name: Test cargo debug signing runner
+        background: true
+        run: bash scripts/tests/test_cargo_debug_signing_runner.sh
       - name: Check embedded Claude SDK bridge
         if: needs.plan.outputs.run_rust == 'true'
         background: true
@@ -190,28 +199,18 @@ jobs:
           pnpm --dir review run lint
           pnpm --dir review run format:check
           pnpm --dir review test
-      # Start TUI on Node 26.13.0 during Rust setup so its PTY deadline
-      # has less exposure to CPU contention from Clippy.
-      - name: Check Quota and Sessions verification TypeScript
-        id: tui_verification
-        if: needs.plan.outputs.run_rust == 'true'
-        background: true
-        run: |
-          echo "TUI verification Node: $(node -v)"
-          pnpm --dir scripts/verification/tui install --frozen-lockfile
-          pnpm --dir scripts/verification/tui typecheck
-          pnpm --dir scripts/verification/tui lint
-          pnpm --dir scripts/verification/tui format:check
-          pnpm --dir scripts/verification/tui test
-      - name: Test main cache pruning
-        background: true
-        run: bash scripts/tests/test_main_cache_pruning.sh
       - name: Test release cache pruning
         background: true
         run: bash scripts/tests/test_release_cache_pruning.sh
-      - name: Test cargo debug signing runner
+      - name: Test main cache pruning
         background: true
-        run: bash scripts/tests/test_cargo_debug_signing_runner.sh
+        run: bash scripts/tests/test_main_cache_pruning.sh
+      - name: Check agent skills and CLI guidance drift
+        if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          export PATH="$NODE_26_11_BIN:$PATH"
+          node verification/tooling/check-agent-skills-drift.ts
       - if: needs.plan.outputs.run_rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -263,22 +262,6 @@ jobs:
         if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: cargo fmt --all -- --check
-      - name: Early warning for shipping test-support closure (Linux host, Apple Silicon target)
-        id: shipping_support_early_warning
-        if: needs.plan.outputs.run_rust == 'true'
-        background: true
-        run: |
-          set -euo pipefail
-          production_graph="$(cargo tree --locked --color never --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration -e normal,build,features)"
-          if grep -Eq -- '-test-support v[0-9]|feature "test-support"' <<< "$production_graph"; then
-            echo 'production dependency graph includes a test-support crate or feature' >&2
-            exit 1
-          fi
-      - name: Enforce dependency policy
-        id: dependency_policy
-        if: needs.plan.outputs.run_rust == 'true'
-        background: true
-        run: cargo deny check
       - name: Audit dependency vulnerabilities
         id: dependency_audit
         if: needs.plan.outputs.run_rust == 'true'
@@ -303,6 +286,11 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
+      - name: Enforce dependency policy
+        id: dependency_policy
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: cargo deny check
       - name: Enforce source size limits
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
@@ -325,6 +313,17 @@ jobs:
             node verification/tooling/check-source-sizes.ts "$BASE_SHA"
           else
             node verification/tooling/check-source-sizes.ts
+          fi
+      - name: Early warning for shipping test-support closure (Linux host, Apple Silicon target)
+        id: shipping_support_early_warning
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          set -euo pipefail
+          production_graph="$(cargo tree --locked --color never --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration -e normal,build,features)"
+          if grep -Eq -- '-test-support v[0-9]|feature "test-support"' <<< "$production_graph"; then
+            echo 'production dependency graph includes a test-support crate or feature' >&2
+            exit 1
           fi
       - name: Lint Rust workspace
         id: rust_lint
