@@ -286,9 +286,16 @@ jobs:
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
         background: true
+        env:
+          FOLDER_LIMIT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
         run: |
           node verification/tooling/check-rust-file-size.ts
-          node verification/tooling/check-folder-file-count.ts
+          if [[ -n "$FOLDER_LIMIT_BASE_SHA" ]]; then
+            git cat-file -e "${FOLDER_LIMIT_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$FOLDER_LIMIT_BASE_SHA"
+            node verification/tooling/check-folder-file-count.ts --base-ref "$FOLDER_LIMIT_BASE_SHA"
+          else
+            node verification/tooling/check-folder-file-count.ts
+          fi
       - name: Lint Rust workspace
         id: rust_lint
         if: needs.plan.outputs.run_rust == 'true'
