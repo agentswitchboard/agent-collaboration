@@ -8,7 +8,6 @@ mod reloaded_thread;
 mod saved_session_fork;
 
 use std::{
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -317,20 +316,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
             .is_none()
     );
 
-    let first_token = managed
-        .read(FIRST_MANAGED_CHAT)
-        .expect("safe managed file")
-        .expect("managed bearer");
-    assert_eq!(
-        managed
-            .path_for(FIRST_MANAGED_CHAT)
-            .metadata()
-            .expect("token mode")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    let first_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", FIRST_MANAGED_CHAT).await;
     stack
         .assert_workspace_call(FIRST_MANAGED_CHAT, first_token.as_str())
         .await;
@@ -356,10 +343,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         DEPTH_TWO_MANAGED_CHAT
     );
     stack.assert_registered(&depth_two).await;
-    let depth_two_token = managed
-        .read(DEPTH_TWO_MANAGED_CHAT)
-        .expect("safe depth-two managed file")
-        .expect("depth-two managed bearer");
+    let depth_two_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", DEPTH_TWO_MANAGED_CHAT).await;
     assert!(
         depth_two_token.as_str() != first_token.as_str(),
         "the depth-two session shared its parent's Hop 1 bearer"
@@ -385,10 +370,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
 
     let parent = register_managed_parent(&runtime, &target.endpoint, &stack.workspace).await;
     load(&lead_access, parent.clone(), &lead, &stack.workspace).await;
-    let parent_token = managed
-        .read(MANAGED_LEAD)
-        .expect("ordinary bearer file")
-        .expect("ordinary bearer");
+    let parent_token = reloaded_thread::latest_bearer(&stack, "thread/resume", MANAGED_LEAD).await;
     let parent_access = CollaborationAccess::api_with_bearer_token(&stack.service, parent_token);
     let created_and_prompted = ConversationClient::create_and_prompt(
         &parent_access,
@@ -417,10 +399,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     };
     assert_eq!(String::from(second.session_id.clone()), SECOND_MANAGED_CHAT);
     stack.assert_registered(&second).await;
-    let second_token = managed
-        .read(SECOND_MANAGED_CHAT)
-        .expect("safe managed file")
-        .expect("second bearer");
+    let second_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", SECOND_MANAGED_CHAT).await;
     assert!(
         second_token.as_str() != first_token.as_str(),
         "sessions shared a Hop 1 bearer"
@@ -465,10 +445,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     );
     load(&lead_access, target, &lead, &stack.workspace).await;
     load(&lead_access, lead.clone(), &lead, &stack.workspace).await;
-    let renewed = managed
-        .read(FIRST_MANAGED_CHAT)
-        .expect("safe restored file")
-        .expect("restored managed bearer");
+    let renewed = reloaded_thread::latest_bearer(&stack, "thread/resume", FIRST_MANAGED_CHAT).await;
     assert!(
         renewed.as_str() != first_token.as_str(),
         "restored session retained its old bearer"
@@ -509,10 +486,7 @@ async fn prompt_timeout_after_managed_create_keeps_running_target() {
     let access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
     let parent = register_managed_parent(&runtime, &lead.endpoint, &stack.workspace).await;
     load(&access, parent.clone(), &lead, &stack.workspace).await;
-    let token = ManagedSessionTokenFiles::new(&stack.service)
-        .read(MANAGED_LEAD)
-        .expect("ordinary bearer file")
-        .expect("ordinary bearer");
+    let token = reloaded_thread::latest_bearer(&stack, "thread/resume", MANAGED_LEAD).await;
     let parent_access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
     let outcome = ConversationClient::create_and_prompt(
         &parent_access,

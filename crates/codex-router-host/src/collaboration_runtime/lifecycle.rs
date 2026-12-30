@@ -63,7 +63,7 @@ impl CollaborationRuntime {
         if let Some(admission) = self.interactive_admission.take() {
             admission.retire().await;
         }
-        self.mcp_tokens.revoke_all();
+        self.codex_bearers.revoke_all();
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
         }

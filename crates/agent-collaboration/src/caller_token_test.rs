@@ -185,7 +185,7 @@ fn service_directory_outside_the_router_layout_answers_no_token() {
 }
 
 #[test]
-fn a_managed_token_wins_over_a_persistent_token_and_the_environment_wins_over_both() {
+fn old_managed_files_are_ignored_for_interactive_chats() {
     let router = RouterRoot::new();
     let service = router.service_directory();
     router.write_token(SESSION, TOKEN, 0o600);
@@ -203,12 +203,12 @@ fn a_managed_token_wins_over_a_persistent_token_and_the_environment_wins_over_bo
     )
     .unwrap();
 
-    assert_eq!(managed.as_deref().map(String::as_str), Some(HARNESS_TOKEN));
+    assert_eq!(managed.as_deref().map(String::as_str), Some(TOKEN));
     assert_eq!(explicit.as_deref().map(String::as_str), Some(TOKEN));
 }
 
 #[test]
-fn a_refused_managed_file_cannot_fall_back_to_a_persistent_token() {
+fn a_malformed_legacy_file_does_not_affect_an_interactive_chat() {
     let router = RouterRoot::new();
     let service = router.service_directory();
     router.write_token(SESSION, TOKEN, 0o600);
@@ -217,32 +217,28 @@ fn a_refused_managed_file_cannot_fall_back_to_a_persistent_token() {
         .unwrap();
     std::fs::write(&managed, "malformed").unwrap();
 
-    let error = caller_bearer_token(&service, claude_caller(SESSION)).unwrap_err();
-
-    let message = error.to_string();
-    assert!(
-        message.contains(&managed.display().to_string()),
-        "{message}"
+    assert_eq!(
+        caller_bearer_token(&service, claude_caller(SESSION))
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some(TOKEN)
     );
-    assert!(message.contains("restore the managed session"), "{message}");
-    assert!(!message.contains("session admit"), "{message}");
-    assert!(!message.contains(TOKEN), "{message}");
 }
 
 #[test]
-fn managed_discovery_works_with_a_custom_service_directory() {
+fn custom_service_directory_does_not_discover_managed_tokens() {
     let service = tempfile::tempdir().unwrap();
     ManagedSessionTokenFiles::new(service.path())
         .write_atomic_replace(SESSION, TOKEN)
         .unwrap();
 
     let token = caller_bearer_token(service.path(), claude_caller(SESSION)).unwrap();
-
-    assert_eq!(token.as_deref().map(String::as_str), Some(TOKEN));
+    assert!(token.is_none());
 }
 
 #[test]
-fn codex_thread_id_selects_its_managed_session_token() {
+fn codex_thread_id_cannot_select_a_managed_session_token() {
     let router = RouterRoot::new();
     let service = router.service_directory();
     router.write_token(OTHER_SESSION, HARNESS_TOKEN, 0o600);
@@ -259,7 +255,7 @@ fn codex_thread_id_selects_its_managed_session_token() {
         managed,
         service.join("mcp-tokens/managed-199e6eaad11cf1df5f24013fd2e094543179953527a8f70b4a073b1d1748370e.token")
     );
-    assert_eq!(sidekick.as_deref().map(String::as_str), Some(TOKEN));
+    assert!(sidekick.is_none());
     assert_eq!(
         interactive.as_deref().map(String::as_str),
         Some(HARNESS_TOKEN)

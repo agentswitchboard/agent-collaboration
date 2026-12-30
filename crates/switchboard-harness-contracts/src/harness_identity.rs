@@ -2,6 +2,9 @@
 
 use uuid::Uuid;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HarnessSessionId(pub String);
+
 /// One run of a session, from the create, load or resume the connection
 /// admitted to its Closed (D1 R14). Every per-session publication carries the
 /// generation it was produced under; once its run has ended, nothing more is
