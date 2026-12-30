@@ -50,6 +50,14 @@ set `run_variants` for quota, CLI, `agent-collaboration`,
 `codex-router-debug-hosts`, native Central production inputs, CI guards,
 release targets or architecture checks. Full plans always run both Variants jobs.
 
+**Merge Queue activation checklist**
+
+1. Keep `CI_MERGE_QUEUE_ACTIVE=false` until the `main` ruleset requires
+   `CI Gate` and enables a squash-only Merge Queue.
+2. Set `CI_MERGE_QUEUE_ACTIVE=true` after the ruleset is active.
+3. Verify the first `merge_group` runs the full plan and passes `CI Gate`.
+   Verify the first `push` to `main` selects `cache_warm` and warms the caches.
+
 In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both
 Worker builds run. When `TEST_BUILDER_RUNNER` selects an allowlisted x64
 Ubicloud runner, `wire-contracts-doctests` also checks every wire package
@@ -131,7 +139,9 @@ artifact. It checks up to 20 eligible runs and reads at most five pages
 (100 completed guard runs), including ineligible runs. Only scheduled or
 manually dispatched runs on upstream `main` with a `success` or `failure`
 conclusion qualify. The guard skips missing or expired artifacts and
-loads the first available ledger. An API error fails the lookup. The guard
+loads the first available ledger. Each run-list and artifact-list `gh api` call
+gets up to three attempts, two seconds apart. A third failure fails the
+lookup. The guard
 saves `ledger.json` for two days, so repeated read-only alerts or invalid
 runner settings can carry progress forward. Missing, invalid or prior-month
 ledgers start empty. The guard reuses costs for completed CI runs whose update
@@ -151,9 +161,10 @@ can still trigger failover. Restoration waits for a complete estimate.
   creation also triggers failover when checked. The guard excludes `waiting`
   because GitHub uses it for deployment environment approvals, which `ci.yml`
   does not use. Stuck `merge_group` runs still count toward spend and trigger
-  failover to `ubuntu-latest`. The guard lists their IDs in the summary and
-  leaves re-entry to GitHub Merge Queue because cancelling them would evict
-  them from the queue. It automatically cancels and reruns other stuck runs.
+  failover to `ubuntu-latest`. The guard reports their IDs and fails the
+  check (exit 1) even after switching runners. Queued jobs keep their assigned
+  runner until GitHub Merge Queue times them out or an operator manually
+  re-queues them. The guard cancels and reruns only other stuck runs.
   Check the summary for any pending cancellations or reruns that need
   manual recovery.
 - Without the optional `CAP_GUARD_GH_TOKEN` secret, the guard reports the spend
@@ -174,8 +185,8 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 
 | Job in `release.yml` | When it runs | What to check on failure |
 | --- | --- | --- |
-| Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
-| Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
+| Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | For a Class-1 code-only hotfix, dispatch from main with `release_kind=hotfix` and `base_tag=v<base>`. Only normal runs on main save or prune release caches. Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
+| Prune superseded release caches | Successful normal main dispatch, including normal dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
 
 PRs and merge groups only restore caches. Linux CI uses
 `jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.
