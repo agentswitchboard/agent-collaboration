@@ -232,7 +232,7 @@ test("the runner guard defaults to a 360-second soft deadline", (): void => {
   );
 });
 
-test("the guard finds the newest eligible unexpired ledger and surfaces API errors", (context): void => {
+function ledgerLookup(context: TestContext) {
   const lookup = step(guardWorkflow, "name: Find previous guard ledger");
   const script = lookup.split("\n        run: |\n")[1];
   assert.ok(script);
@@ -241,11 +241,19 @@ test("the guard finds the newest eligible unexpired ledger and surfaces API erro
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "output");
   const pages = join(root, "pages");
+  const attempts = join(root, "attempts");
   writeFileSync(
     join(root, "gh"),
     `#!/bin/bash
 set -eu
 [[ "$1" == api ]]
+if [[ -n "$FAIL_ROUTE" && "$2" == *"/$FAIL_ROUTE?"* ]]; then
+  echo "$2" >> "$ATTEMPTS"
+  if (( $(wc -l < "$ATTEMPTS") <= FAIL_COUNT )); then
+    echo 'partial output'
+    exit 23
+  fi
+fi
 case "$2" in
   repos/example/repo/actions/workflows/runner-cap-guard.yml/runs\\?status=completed*)
     page="\${2##*&page=}"
@@ -278,14 +286,25 @@ esac
     { ...eligible, id: 11, conclusion: "success", event: "workflow_dispatch" },
     { ...eligible, id: 10 },
   ];
-  function findLedger(workflow_runs: typeof runs, newest: string, status = 0): string {
+  function findLedger(
+    workflow_runs: typeof runs,
+    newest: string,
+    status = 0,
+    failRoute = "",
+    failCount = 0,
+  ): string {
     writeFileSync(output, "");
     writeFileSync(pages, "");
+    writeFileSync(attempts, "");
     const result = spawnSync("bash", ["-c", bash], {
       env: {
         PATH: `${root}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "example/repo",
         GITHUB_OUTPUT: output,
+        GUARD_LOOKUP_RETRY_SLEEP_SECONDS: "0",
+        ATTEMPTS: attempts,
+        FAIL_ROUTE: failRoute,
+        FAIL_COUNT: String(failCount),
         PAGES: pages,
         RUNS: JSON.stringify({ workflow_runs, total_count: workflow_runs.length }),
         NEWEST: newest,
@@ -296,6 +315,25 @@ esac
     assert.equal(result.status, status, result.stderr);
     return readFileSync(output, "utf8");
   }
+  return { findLedger, eligible, runs, pages, attempts };
+}
+
+for (const route of ["runs", "artifacts"]) {
+  for (const failures of [1, 3]) {
+    test(`guard ledger ${route} lookup ${failures === 1 ? "recovers on attempt two" : "fails after three attempts"}`, (context): void => {
+      const { findLedger, eligible, attempts } = ledgerLookup(context);
+      const found = '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":false}]}';
+      const output = findLedger([eligible], found, failures === 1 ? 0 : 23, route, failures);
+      assert.equal(output, failures === 1 ? "run_id=12\n" : "");
+      const calls = readFileSync(attempts, "utf8").trim().split("\n");
+      assert.equal(calls.length, failures === 1 ? 2 : 3);
+      assert.equal(new Set(calls).size, 1);
+    });
+  }
+}
+
+test("the guard finds the newest eligible unexpired ledger and surfaces API errors", (context): void => {
+  const { findLedger, eligible, runs, pages } = ledgerLookup(context);
   const missing = '{"artifacts":[]}';
   const expired = '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":true}]}';
   assert.equal(findLedger(runs, missing), "run_id=11\n");
