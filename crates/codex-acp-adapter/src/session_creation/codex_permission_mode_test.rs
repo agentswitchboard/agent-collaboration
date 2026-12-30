@@ -42,24 +42,60 @@ fn mode(
 
 /// Oracle: R3 for Codex — the actual mode comes only from native's read-back:
 /// auto only when native reported the Router profile, a workspace-write
-/// sandbox, on-request approvals and the Router as reviewer with no
+/// sandbox, on-request approvals and the native auto reviewer with no
 /// difference; a missing or contradicting report claims no actual mode.
 #[test]
 fn codex_reports_only_the_mode_native_read_back() {
     use ProviderModeReason::{AutoNotApplied, AutoNotRealized};
     use RouterAccess::{WorkspaceWrite, WriteRestricted};
+    let mut missing_reviewer = workspace("workspaceWrite", Some("on-request"), "user");
+    if let SettingsObservation::Observed {
+        approvals_reviewer, ..
+    } = &mut missing_reviewer
+    {
+        **approvals_reviewer = None;
+    }
     let cases = [
         (
             "realized",
             WorkspaceWrite,
-            workspace("workspaceWrite", Some("on-request"), "user"),
+            workspace("workspaceWrite", Some("on-request"), "auto_review"),
             vec![],
             mode(WorkspaceWrite, Some("auto"), None),
         ),
         (
-            "automatic reviewer",
+            "legacy automatic reviewer",
             WorkspaceWrite,
-            workspace("workspaceWrite", Some("on-request"), "auto_review"),
+            workspace("workspaceWrite", Some("on-request"), "guardian_subagent"),
+            vec![],
+            mode(WorkspaceWrite, Some("auto"), None),
+        ),
+        (
+            "missing reviewer",
+            WorkspaceWrite,
+            missing_reviewer,
+            vec![],
+            mode(
+                WorkspaceWrite,
+                Some("workspace-write"),
+                Some(AutoNotApplied),
+            ),
+        ),
+        (
+            "unknown reviewer",
+            WorkspaceWrite,
+            workspace("workspaceWrite", Some("on-request"), "other"),
+            vec![],
+            mode(
+                WorkspaceWrite,
+                Some("workspace-write"),
+                Some(AutoNotApplied),
+            ),
+        ),
+        (
+            "human reviewer",
+            WorkspaceWrite,
+            workspace("workspaceWrite", Some("on-request"), "user"),
             vec![],
             mode(
                 WorkspaceWrite,
@@ -70,7 +106,7 @@ fn codex_reports_only_the_mode_native_read_back() {
         (
             "approval policy missing",
             WorkspaceWrite,
-            workspace("workspaceWrite", None, "user"),
+            workspace("workspaceWrite", None, "auto_review"),
             vec![],
             mode(
                 WorkspaceWrite,
@@ -81,7 +117,7 @@ fn codex_reports_only_the_mode_native_read_back() {
         (
             "approval policy different",
             WorkspaceWrite,
-            workspace("workspaceWrite", Some("never"), "user"),
+            workspace("workspaceWrite", Some("never"), "auto_review"),
             vec![],
             mode(
                 WorkspaceWrite,
@@ -92,7 +128,7 @@ fn codex_reports_only_the_mode_native_read_back() {
         (
             "a permission difference",
             WorkspaceWrite,
-            workspace("workspaceWrite", Some("on-request"), "user"),
+            workspace("workspaceWrite", Some("on-request"), "auto_review"),
             vec![PermissionDifference::Sandbox],
             mode(
                 WorkspaceWrite,
@@ -103,7 +139,7 @@ fn codex_reports_only_the_mode_native_read_back() {
         (
             "contradicting sandbox",
             WorkspaceWrite,
-            workspace("dangerFullAccess", Some("on-request"), "user"),
+            workspace("dangerFullAccess", Some("on-request"), "auto_review"),
             vec![],
             mode(WorkspaceWrite, None, Some(AutoNotApplied)),
         ),
@@ -114,7 +150,7 @@ fn codex_reports_only_the_mode_native_read_back() {
                 "router-write-restricted",
                 "workspaceWrite",
                 Some("on-request"),
-                "user",
+                "auto_review",
             ),
             vec![],
             mode(WorkspaceWrite, None, Some(AutoNotApplied)),
@@ -135,7 +171,7 @@ fn codex_reports_only_the_mode_native_read_back() {
                 "router-write-restricted",
                 "workspaceWrite",
                 Some("on-request"),
-                "user",
+                "auto_review",
             ),
             vec![],
             mode(

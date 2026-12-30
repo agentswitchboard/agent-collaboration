@@ -31,10 +31,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh_api_retry() {
+            local attempt response status
+            for attempt in 1 2 3; do
+              if response="$(gh api "$@")"; then
+                printf '%s\n' "$response"
+                return 0
+              else
+                status=$?
+              fi
+              if (( attempt == 3 )); then
+                echo "Guard ledger lookup failed after three attempts" >&2
+                return "$status"
+              fi
+              sleep "${GUARD_LOOKUP_RETRY_SLEEP_SECONDS:-2}"
+            done
+          }
           run_id=""
           checked=0
           for ((page=1; page <= 5; page++)); do
-            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20&page=${page}")"
+            runs="$(gh_api_retry "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-cap-guard.yml/runs?status=completed&per_page=20&page=${page}")"
             candidates="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
                 .workflow_runs[] | select(
                   (.conclusion == "success" or .conclusion == "failure") and
@@ -44,7 +60,7 @@ jobs:
             while IFS= read -r candidate; do
               [[ -n "$candidate" ]] || continue
               has_ledger="$(
-                gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts?name=ubicloud-guard-ledger&per_page=100" |
+                gh_api_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts?name=ubicloud-guard-ledger&per_page=100" |
                   jq 'any(.artifacts[]; .name == "ubicloud-guard-ledger" and .expired == false)'
               )"
               if [[ "$has_ledger" == true ]]; then

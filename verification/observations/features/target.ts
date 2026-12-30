@@ -11,6 +11,12 @@ const startSettingsSchema = z.strictObject({
 });
 export type StartSettings = z.infer<typeof startSettingsSchema>;
 
+const questionToolSchema = z.strictObject({
+  server: z.string().min(1),
+  tool: z.string().min(1),
+  choice: z.string().min(1),
+});
+
 const programSchema = z.strictObject({
   name: z.string().min(1),
   endpoint: z.string().min(1),
@@ -18,6 +24,8 @@ const programSchema = z.strictObject({
   auto: startSettingsSchema,
   /** Asks before it runs a command; absent when the program has no such mode. */
   asking: startSettingsSchema.optional(),
+  /** A person-required MCP question tool on this target, such as preview-person-question. */
+  questionTool: questionToolSchema.optional(),
 });
 export type AgentProgram = z.infer<typeof programSchema>;
 

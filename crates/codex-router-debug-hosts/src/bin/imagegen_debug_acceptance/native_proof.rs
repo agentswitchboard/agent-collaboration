@@ -1,5 +1,5 @@
 //! Fresh-thread native image generation followed by an edit of the generated conversation image.
-use codex_native_integration::NativeProtocolConnection;
+use codex_native_integration::{NativeProtocolConnection, ROUTER_APPROVALS_REVIEWER};
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -175,7 +175,7 @@ async fn create_owned_thread(
                 "model":PROOF_MODEL,
                 "experimentalRawEvents":false,
                 "approvalPolicy":"never",
-                "approvalsReviewer":"user",
+                "approvalsReviewer":ROUTER_APPROVALS_REVIEWER,
                 "sandbox":"read-only",
                 "config":{
                     "features.hooks":false,
@@ -194,6 +194,8 @@ async fn create_owned_thread(
         || response.get("modelProvider").and_then(Value::as_str) != Some("codex-router-debug")
         || response.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
         || response.get("approvalPolicy").and_then(Value::as_str) != Some("never")
+        || response.get("approvalsReviewer").and_then(Value::as_str)
+            != Some(ROUTER_APPROVALS_REVIEWER)
     {
         return Err(
             "Fresh proof thread did not retain its model/provider/sandbox contract.".into(),
@@ -213,6 +215,7 @@ async fn start_turn(
             json!({
                 "threadId":thread,
                 "model":PROOF_MODEL,
+                "approvalsReviewer":ROUTER_APPROVALS_REVIEWER,
                 "input":[{"type":"text","text":prompt,"textElements":[]}]
             }),
         )
