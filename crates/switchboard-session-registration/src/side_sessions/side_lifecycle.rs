@@ -320,11 +320,15 @@ impl ProviderSessionRegistration {
     }
 }
 
+#[path = "side_fork.rs"]
+mod fork;
+pub use fork::ProviderForkOutcome;
+
 #[path = "side_recovery.rs"]
 mod recovery;
 
 impl ProviderSessionRegistration {
-    pub async fn side_rejection(
+    async fn side_rejection(
         &self,
         person: &PersonId,
         request: &RequestId,

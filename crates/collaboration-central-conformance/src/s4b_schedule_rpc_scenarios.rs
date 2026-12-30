@@ -364,3 +364,82 @@ pub use run_scenarios::{
 #[path = "schedules/s4b_fresh_grant_scenarios.rs"]
 mod fresh_grants;
 pub use fresh_grants::fresh_session_grants;
+
+pub async fn damaged_reconnect_candidate(fixture: &impl ArmedAlarmFixture) -> Result<()> {
+    use central_storage::{SqlValue::Text, Statement};
+    let mut socket = fixture.connect_without_capabilities().await?;
+    let caller = Caller::register(fixture, &mut socket, "reconnect-target").await?;
+    if fixture.now_seconds().rem_euclid(300) == 0 {
+        fixture.advance(1).await?;
+    }
+    let mut schedules = Vec::new();
+    for operation in [0xb051, 0xb052] {
+        let mut request = create(
+            &caller.address,
+            json!({"kind":"interval","seconds":3600}),
+            "existingSession",
+            900,
+            operation,
+        );
+        request
+            .as_object_mut()
+            .ok_or("expected schedule creation object")?
+            .insert("catchUpOnReconnect".into(), json!(true));
+        schedules.push(require_created(
+            caller.command(&mut socket, request).await?,
+        )?);
+    }
+    socket.close(CloseCode::Normal, None).await?;
+    schedules.sort_by_key(|s| s.schedule_id().clone());
+    let [first, second] = schedules.as_slice() else {
+        return Err("expected two catch-up schedules".into());
+    };
+    let due = first.next_due_at().ok_or("missing due mark")?.timestamp();
+    for mark in [due, due + 300, due + 600, due + 900] {
+        fixture
+            .advance(u64::try_from(mark - fixture.now_seconds())?)
+            .await?;
+        fixture.observe_due_alarm().await?;
+    }
+    let damaged = Text(first.schedule_id().as_str().to_owned());
+    let healthy = Text(second.schedule_id().as_str().to_owned());
+    let both = vec![damaged.clone(), healthy.clone()];
+    let prior = fixture
+        .read(Statement {
+            sql: "SELECT schedule_id,state,json_extract(state_json,'$.reason')
+              FROM automation_schedule_runs WHERE schedule_id IN (?,?) ORDER BY schedule_id",
+            args: both.clone(),
+        })
+        .await?;
+    let missed = |id| vec![id, Text("missed".into()), Text("macOffline".into())];
+    assert_eq!(
+        prior.rows,
+        [missed(damaged.clone()), missed(healthy.clone())]
+    );
+    fixture
+        .fixture_write(Statement {
+            sql: "UPDATE automation_schedule_runs SET state_json='{}' WHERE schedule_id=?",
+            args: vec![damaged.clone()],
+        })
+        .await?;
+
+    let mut socket = fixture.connect_without_capabilities().await?;
+    heartbeat(&mut socket).await?;
+    let runs = fixture
+        .read(Statement {
+            sql: "SELECT schedule_id,state FROM automation_schedule_runs
+              WHERE schedule_id IN (?,?) ORDER BY schedule_id,state",
+            args: both,
+        })
+        .await?;
+    assert_eq!(
+        runs.rows,
+        [
+            vec![damaged, Text("missed".into())],
+            vec![healthy.clone(), Text("due".into())],
+            vec![healthy, Text("missed".into())]
+        ]
+    );
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}

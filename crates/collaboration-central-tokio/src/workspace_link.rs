@@ -111,12 +111,11 @@ async fn dispatch_machine_frames(
     }
     #[cfg(feature = "test-support")]
     link_io::hold_welcome(&runtime, fleet_runtime::PausePoint::AfterMachineLinkWelcome).await;
-    if runtime
+    if let Err(error) = runtime
         .trigger_reconnect_catch_up(connection.machine_id())
         .await
-        .is_err()
     {
-        return;
+        tracing::warn!(machine_id=connection.machine_id().as_str(),%error,"schedule catch-up failed during Welcome");
     }
     let mut offers = central_link_protocol::SocketDirectMailOffers::default();
     let mut pending = link_welcome::PendingWelcomeDrains::default();

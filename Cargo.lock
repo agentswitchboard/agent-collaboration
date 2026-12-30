@@ -3418,6 +3418,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
  "workspace-ids",
  "workspace-model",

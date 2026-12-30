@@ -25,10 +25,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> fleet_notices::NoticeMailbox
     ) -> Result<bool, StoreFailure> {
         use fleet_runtime_ports::guarded_statements::text;
         // Missing rows still follow the pre-existing checkpoint rules for other actors.
-        let hidden=self.0.statement_host().read(central_storage::Statement{
-            sql:"SELECT 1 FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=? AND is_ephemeral=1",
-            args:vec![text(&target.machine_id),text(&target.session_id)],
-        }).await?;
+        let hidden = self
+            .0
+            .statement_host()
+            .read(central_storage::Statement {
+                sql: include_str!("queries/ephemeral_notice_recipient.sql"),
+                args: vec![text(&target.machine_id), text(&target.session_id)],
+            })
+            .await?;
         if !hidden.rows.is_empty() {
             return Ok(false);
         }

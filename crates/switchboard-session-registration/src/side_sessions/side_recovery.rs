@@ -1,6 +1,6 @@
 use super::{
-    AttachmentGeneration, CancellationToken, Duration, Failure, ProviderSessionRegistration,
-    SessionRef, TaskTracker,
+    AttachmentGeneration, CancellationToken, Duration, ProviderSessionRegistration, SessionRef,
+    TaskTracker,
 };
 
 impl ProviderSessionRegistration {
@@ -9,7 +9,7 @@ impl ProviderSessionRegistration {
         stop: CancellationToken,
         tasks: &TaskTracker,
         retire: impl Fn(SessionRef) -> F + Send + Sync + 'static,
-    ) -> Result<(), Failure> {
+    ) {
         self.run_side_recovery(stop, tasks, retire, |_| {}).await
     }
 
@@ -19,18 +19,21 @@ impl ProviderSessionRegistration {
         tasks: &TaskTracker,
         retire: impl Fn(SessionRef) -> F + Send + Sync + 'static,
         observe_wait: impl Fn(Option<Duration>) + Send + Sync + 'static,
-    ) -> Result<(), Failure> {
-        let (wake, mut cleanup) = {
+    ) {
+        let (wake, mut restart_pending, mut cleanup) = {
             let mut store = self.store.lock().await;
-            store
-                .restart_side_follows(self.now_ms())
-                .await
-                .map_err(|_| Failure::Store)?;
+            let restart = store.restart_side_follows(self.now_ms()).await;
+            if let Err(error) = &restart {
+                tracing::warn!(%error,"retrying failed side restart in background");
+            }
             let due = store
                 .sweep_side_sessions(self.now_ms())
                 .await
-                .map_err(|_| Failure::Store)?;
-            (store.side_wake(), due)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error,"retrying failed side sweep in background");
+                    Vec::new()
+                });
+            (store.side_wake(), restart.is_err(), due)
         };
         let owner = self.clone();
         tasks.spawn(async move {
@@ -38,7 +41,16 @@ impl ProviderSessionRegistration {
             let run = async {
                 let mut retry_seconds = 0_u64;
                 loop {
-                    let mut retry = false;
+                    if restart_pending {
+                        restart_pending = owner
+                            .store
+                            .lock()
+                            .await
+                            .restart_side_follows(owner.now_ms())
+                            .await
+                            .is_err();
+                    }
+                    let mut retry = restart_pending;
                     match owner
                         .store
                         .lock()
@@ -104,7 +116,6 @@ impl ProviderSessionRegistration {
             };
             tokio::select! {()=stop.cancelled()=>{},()=run=>{}}
         });
-        Ok(())
     }
 }
 

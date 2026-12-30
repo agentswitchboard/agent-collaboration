@@ -76,3 +76,8 @@ async fn tokio_schedule_fresh_child_spends_only_a_live_parents_grant() -> Result
     })
     .await
 }
+
+#[tokio::test]
+async fn tokio_damaged_reconnect_keeps_link_and_healthy_catch_up() -> Result<()> {
+    super::run(async |fixture| damaged_reconnect_candidate(fixture).await).await
+}

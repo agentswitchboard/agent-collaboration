@@ -96,9 +96,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let stamp = format_utc_millis(now);
         if !deleted {
             let clear = exact(
-                "UPDATE workspace_work_log_entries SET body='',text_deleted_at=?1,
-                 text_deleted_by_person_id=?2,updated_at=?1
-                 WHERE entry_id=?3 AND text_deleted_at IS NULL AND text_deleted_by_person_id IS NULL",
+                include_str!("../../queries/clear_work_log_text.sql"),
                 vec![text(&stamp), text(connection.person()), text(entry)],
             );
             applied(
@@ -118,9 +116,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             && !stored.text_deleted
         {
             let scrub = exact(
-                "UPDATE approval_owner_decision_proposals
-                 SET draft_json=json_replace(draft_json,'$.body',''),updated_at=?1
-                 WHERE entry_id=?2 AND workspace_id=?3 AND json_type(draft_json,'$.body')='text'",
+                include_str!("../../queries/scrub_decision_proposal.sql"),
                 vec![text(stamp), text(entry), text(workspace)],
             );
             // A partial commit is never described as a rollback or a success.
@@ -147,7 +143,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         entry: &WorkLogEntryId,
     ) -> Result<Option<bool>, StoreFailure> {
         let statement = Statement {
-            sql: "SELECT body,text_deleted_at,text_deleted_by_person_id FROM workspace_work_log_entries WHERE entry_id=?1",
+            sql: include_str!("../../queries/read_work_log_text.sql"),
             args: vec![text(entry)],
         };
         let rows = self.execution.read_workspace(workspace, statement).await?;

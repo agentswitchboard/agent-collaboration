@@ -84,9 +84,9 @@ mod session_title_projection;
 mod session_title_settlement;
 #[path = "side_sessions/side_lifecycle.rs"]
 mod side_lifecycle;
+pub use side_lifecycle::ProviderForkOutcome;
 mod wake_link_refusal;
 mod wake_session_proof;
-
 pub use approval_session_record::ApprovalSessionRecord;
 pub use full_access_approval::{FullAccessApprovalRefusal, FullAccessRequest};
 pub use interactive_session_admission::{

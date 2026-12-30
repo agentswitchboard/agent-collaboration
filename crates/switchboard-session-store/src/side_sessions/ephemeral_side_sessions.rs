@@ -82,13 +82,27 @@ impl SideReceipt {
 }
 
 struct SideTargetRow {
-    service_id: String,
-    endpoint_id: String,
-    child_session_id: String,
+    service_id: Vec<u8>,
+    endpoint_id: Vec<u8>,
+    child_session_id: Vec<u8>,
 }
 impl SideTargetRow {
-    fn target(self) -> Result<SessionRef, Error> {
-        decode_provider_target(self.service_id, self.endpoint_id, self.child_session_id)
+    fn target(self) -> Option<SessionRef> {
+        let decode = |bytes| String::from_utf8(bytes).map_err(|_| Error::InvalidRecord);
+        let target = (|| {
+            decode_provider_target(
+                decode(self.service_id)?,
+                decode(self.endpoint_id)?,
+                decode(self.child_session_id)?,
+            )
+        })();
+        match target {
+            Ok(target) => Some(target),
+            Err(error) => {
+                tracing::warn!(%error,"skipping unreadable side session address");
+                None
+            }
+        }
     }
 }
 
@@ -254,11 +268,21 @@ impl ProviderOperationStore {
                 ttl_ms: TTL_MS,
             })?
             .active_times()?;
+        // A retry may run after streams have already attached in this process.
+        let live: Vec<_> = self
+            .side_follows
+            .live
+            .iter()
+            .filter(|(_, stream)| stream.strong_count() > 0)
+            .map(|(lease, _)| lease.as_str())
+            .collect();
+        let live = serde_json::to_string(&live).map_err(|_| Error::InvalidRecord)?;
         let changed = sqlx::query_file!(
             "src/queries/side_sessions/side_restart.sql",
             now_ms,
             expires,
-            at
+            at,
+            live
         )
         .execute_as_transaction(self)
         .await?;
@@ -266,47 +290,6 @@ impl ProviderOperationStore {
             self.side_wake().notify_one();
         }
         Ok(())
-    }
-
-    pub async fn next_side_expiry_ms(&mut self) -> Result<Option<i64>, Error> {
-        let row = sqlx::query_file!("src/queries/side_sessions/next_expiry.sql")
-            .fetch_optional(self.connection_mut().await?)
-            .await?;
-        Ok(row.map(|r| r.expires_at_ms))
-    }
-
-    pub async fn due_side_sessions(&mut self, now_ms: i64) -> Result<Vec<SessionRef>, Error> {
-        sqlx::query_file_as!(
-            SideTargetRow,
-            "src/queries/side_sessions/side_due.sql",
-            now_ms
-        )
-        .fetch_all(self.connection_mut().await?)
-        .await?
-        .into_iter()
-        .map(SideTargetRow::target)
-        .collect()
-    }
-
-    pub async fn active_side_children(
-        &mut self,
-        parent: &SessionRef,
-    ) -> Result<Vec<SessionRef>, Error> {
-        let service = String::from(parent.endpoint.service_id.clone());
-        let endpoint = String::from(parent.endpoint.endpoint_id.clone());
-        let agent = String::from(parent.session_id.clone());
-        sqlx::query_file_as!(
-            SideTargetRow,
-            "src/queries/side_sessions/side_children.sql",
-            service,
-            endpoint,
-            agent
-        )
-        .fetch_all(self.connection_mut().await?)
-        .await?
-        .into_iter()
-        .map(SideTargetRow::target)
-        .collect()
     }
 
     pub async fn set_side_followed(
@@ -467,7 +450,7 @@ impl ProviderOperationStore {
                 return Ok(());
             };
             let result = async {
-                if let Some(side) = self.side_session(&child).await?
+                if let Some(side) = self.recovery_side_session(&child).await?
                     && !self.side_followed(&side)
                 {
                     self.side_follows.live.remove(&side.lease);
@@ -528,15 +511,11 @@ impl ProviderOperationStore {
         now_ms: i64,
     ) -> Result<(), Error> {
         loop {
-            let children = self.active_side_children(parent).await?;
+            let children = self.active_child_rows(parent).await?;
             if children.is_empty() {
                 return Ok(());
             }
-            for child in children {
-                let side = self
-                    .side_session(&child)
-                    .await?
-                    .ok_or(Error::InvalidRecord)?;
+            for side in children {
                 self.dispose_side(&side, None, now_ms, Event::ParentArchived)
                     .await?;
             }
@@ -545,15 +524,11 @@ impl ProviderOperationStore {
     pub async fn sweep_side_sessions(&mut self, now_ms: i64) -> Result<Vec<SessionRef>, Error> {
         self.flush_side_disconnects().await?;
         loop {
-            let due = self.due_side_sessions(now_ms).await?;
+            let due = self.due_side_rows(now_ms).await?;
             if due.is_empty() {
                 return Ok(std::mem::take(&mut self.side_follows.retired));
             }
-            for child in due {
-                let side = self
-                    .side_session(&child)
-                    .await?
-                    .ok_or(Error::InvalidRecord)?;
+            for side in due {
                 self.dispose_side(&side, None, now_ms, Event::ExpireDue { now_ms })
                     .await?;
             }

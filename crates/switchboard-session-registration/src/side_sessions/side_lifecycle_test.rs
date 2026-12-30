@@ -229,8 +229,7 @@ async fn side_timer_disposes_only_after_ten_unfollowed_minutes_offline() {
             tx.send(target).unwrap();
             std::future::ready(())
         })
-        .await
-        .unwrap();
+        .await;
     let deadline = fixture.clock.monotonic_now().after(Duration::from_secs(1));
     fixture.clock.not_due_check_now(deadline).await;
     assert!(matches!(
@@ -273,8 +272,7 @@ async fn idle_recovery_never_arms_a_clock_wait_or_sweeps_again() {
             |_| async { panic!("idle retirement") },
             move |delay| tx.send(delay).unwrap(),
         )
-        .await
-        .unwrap();
+        .await;
     assert_eq!(rx.recv().await, Some(None));
     for _ in 0..6 {
         fixture.clock.advance(Duration::from_secs(600)).unwrap();
@@ -336,8 +334,7 @@ async fn disconnect_arms_one_exact_expiry_and_store_wake_interrupts_it() {
             },
             move |wait| tx.send(wait).unwrap(),
         )
-        .await
-        .unwrap();
+        .await;
     let deadline = fixture
         .clock
         .monotonic_now()
@@ -375,4 +372,29 @@ async fn disconnect_arms_one_exact_expiry_and_store_wake_interrupts_it() {
     stop.cancel();
     tasks.close();
     tasks.wait().await;
+}
+
+#[tokio::test]
+async fn refused_fork_replays_after_parent_becomes_available() {
+    use switchboard_session_store::side_session_records::ForkRejection;
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let request = opening(&fixture);
+    let attempt = async || {
+        registrar
+            .fork_side_session(
+                &parent(),
+                &request.child,
+                &request.owner,
+                &request.request,
+                |_| panic!("unavailable parent or saved refusal must precede capability lookup"),
+                |_, _| async { panic!("refusal must never call the provider") },
+            )
+            .await
+            .unwrap()
+    };
+    let first = attempt().await;
+    assert_eq!(first, Receipt::ForkRefused(ForkRejection::ChatNotLoaded));
+    fixture.record_registered_parent(&registrar).await;
+    assert_eq!(attempt().await, first);
 }

@@ -103,7 +103,35 @@ fn atomic_write(path: &Path, contents: &[u8], first: bool) -> io::Result<()> {
     Ok(())
 }
 
-type Originals = BTreeMap<PathBuf, Option<Vec<u8>>>;
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum UndoRecord {
+    Snapshot {
+        before: Option<Vec<u8>>,
+        applied: Option<Vec<u8>>,
+    },
+    Legacy(Option<Vec<u8>>),
+}
+
+type Originals = BTreeMap<PathBuf, UndoRecord>;
+
+impl Edit {
+    // Only a positive match authorizes replacing or deleting a whole file.
+    fn needs_entry_edit(&mut self, undo: Option<&Originals>) -> bool {
+        let Some(files) = undo else { return true };
+        match files.get(&self.report.path) {
+            None => false,
+            Some(UndoRecord::Snapshot {
+                before,
+                applied: Some(bytes),
+            }) if self.before.as_ref() == Some(bytes) => {
+                self.after.clone_from(before);
+                false
+            }
+            Some(UndoRecord::Snapshot { .. } | UndoRecord::Legacy(_)) => true,
+        }
+    }
+}
 
 pub fn configure_tools(
     settings: &PersonalSettings,
@@ -145,30 +173,34 @@ pub fn configure_tools(
     }) {
         return Err(io::Error::other("Undo record belongs to a different home"));
     }
-    if let (SetupAction::Undo, Some(files)) = (action, &original) {
-        for edit in &mut edits {
-            if let Some(before) = files.get(&edit.report.path) {
-                edit.after.clone_from(before);
-                edit.write()?;
-            }
-        }
-        fs::remove_file(manifest)?;
-    } else {
-        let remove = action == SetupAction::Undo;
-        let [claude, claude_rules, codex, agy, agy_rules] = edits.as_mut_slice() else {
-            return Err(io::Error::other("Incomplete harness settings set"));
-        };
-        for (servers, rules, harness) in [
-            (claude, claude_rules, JsonHarness::Claude),
-            (agy, agy_rules, JsonHarness::Antigravity),
-        ] {
-            servers.after = edit_servers(
+    let remove = action == SetupAction::Undo;
+    let undo = original.as_ref().filter(|_| remove);
+    let [claude, claude_rules, codex, agy, agy_rules] = edits.as_mut_slice() else {
+        return Err(io::Error::other("Incomplete harness settings set"));
+    };
+    for (servers, rules, harness) in [
+        (claude, claude_rules, JsonHarness::Claude),
+        (agy, agy_rules, JsonHarness::Antigravity),
+    ] {
+        let edit_rules = rules.needs_entry_edit(undo);
+        let edit_server = servers.needs_entry_edit(undo);
+        // A changed allow-list still needs the current server conflicts even
+        // when the server file itself qualifies for exact restoration.
+        if edit_server || edit_rules {
+            let cleaned = edit_servers(
                 servers.before.as_deref(),
                 &mut servers.report,
                 harness,
                 origin,
                 remove,
             )?;
+            if edit_server {
+                servers.after = cleaned;
+            } else {
+                servers.report.changes.clear();
+            }
+        }
+        if edit_rules {
             rules.after = edit_permissions(
                 rules.before.as_deref(),
                 &mut rules.report,
@@ -177,31 +209,44 @@ pub fn configure_tools(
                 remove,
             )?;
         }
+    }
+    if codex.needs_entry_edit(undo) {
         codex.after = edit_codex(codex.before.as_deref(), &mut codex.report, origin, remove)?;
-        if action == SetupAction::Apply && edits.iter().any(Edit::changed) {
-            if let Some(files) = original {
-                if edits
-                    .iter()
-                    .any(|edit| edit.changed() && !files.contains_key(&edit.report.path))
-                {
-                    return Err(io::Error::other(
-                        "Undo the existing setup before changing additional files",
-                    ));
-                }
-            } else {
-                let files: Originals = edits
-                    .iter()
-                    .filter(|edit| edit.changed())
-                    .map(|edit| (edit.report.path.clone(), edit.before.clone()))
-                    .collect();
-                atomic_write(&manifest, &serde_json::to_vec(&files)?, true)?;
+    }
+    if action == SetupAction::Apply && edits.iter().any(Edit::changed) {
+        if let Some(files) = &original {
+            if edits
+                .iter()
+                .any(|edit| edit.changed() && !files.contains_key(&edit.report.path))
+            {
+                return Err(io::Error::other(
+                    "Undo the existing setup before changing additional files",
+                ));
             }
+        } else {
+            let files: Originals = edits
+                .iter()
+                .filter(|edit| edit.changed())
+                .map(|edit| {
+                    (
+                        edit.report.path.clone(),
+                        UndoRecord::Snapshot {
+                            before: edit.before.clone(),
+                            applied: edit.after.clone(),
+                        },
+                    )
+                })
+                .collect();
+            atomic_write(&manifest, &serde_json::to_vec(&files)?, true)?;
         }
-        if action != SetupAction::Show {
-            for edit in &edits {
-                edit.write()?;
-            }
+    }
+    if action != SetupAction::Show {
+        for edit in &edits {
+            edit.write()?;
         }
+    }
+    if undo.is_some() {
+        fs::remove_file(manifest)?;
     }
     Ok(edits.into_iter().map(Edit::finish).collect())
 }

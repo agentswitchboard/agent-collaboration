@@ -60,12 +60,16 @@ impl ProviderOperationStore {
     }
 
     pub async fn pending_side_keeps(&mut self) -> Result<Vec<SessionRef>, Error> {
-        sqlx::query_file_as!(SideTargetRow, "src/queries/side_sessions/side_keeping.sql")
-            .fetch_all(self.connection_mut().await?)
+        let rows =
+            sqlx::query_file_as!(SideTargetRow, "src/queries/side_sessions/side_keeping.sql")
+                .fetch_all(self.connection_mut().await?)
+                .await?;
+        Ok(self
+            .readable_side_rows(rows)
             .await?
             .into_iter()
-            .map(SideTargetRow::target)
-            .collect()
+            .map(|side| side.child)
+            .collect())
     }
 
     pub async fn begin_side_keep(

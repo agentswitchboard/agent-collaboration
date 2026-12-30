@@ -113,3 +113,114 @@ fn cleanup_without_manifest_removes_only_router_entries() {
         json!({"mcpServers":{"agent-router-coordination":{"command":"mine"}}})
     );
 }
+
+#[test]
+fn undo_preserves_later_edits_in_all_five_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = PersonalSettings::in_home(home.into());
+    let run = |action| configure_tools(&settings, home, "http://localhost:42", action).unwrap();
+    fs::create_dir(home.join(".codex")).unwrap();
+    fs::write(home.join(".codex/config.toml"), "model='original'\n").unwrap();
+    fs::create_dir(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/settings.json"), r#"{"existing":true}"#).unwrap();
+    let files = run(SetupAction::Apply);
+    let load = |index: usize| {
+        serde_json::from_slice::<Value>(&fs::read(&files[index].path).unwrap()).unwrap()
+    };
+    for index in [0, 1, 3, 4] {
+        let mut value = load(index);
+        value["state"] = json!({"count":17});
+        if matches!(index, 0 | 3) {
+            value["mcpServers"]["personal"] = json!({"command":"custom"});
+        } else {
+            value["permissions"]["allow"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("personal"));
+        }
+        fs::write(&files[index].path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    let config = &files[2].path;
+    let saved = fs::read_to_string(config).unwrap();
+    fs::write(
+        config,
+        format!("{saved}\n[mcp_servers.personal]\ncommand='custom'\n"),
+    )
+    .unwrap();
+    run(SetupAction::Undo);
+    assert!(!home.join("setup-undo.json").exists());
+    for index in [0, 3] {
+        assert_eq!(
+            load(index),
+            json!({"mcpServers":{"personal":{"command":"custom"}},"state":{"count":17}})
+        );
+    }
+    for index in [1, 4] {
+        let value = load(index);
+        assert_eq!(value["permissions"]["allow"], json!(["personal"]));
+        assert_eq!(value["state"]["count"], 17);
+    }
+    assert_eq!(load(1)["existing"], true);
+    let saved = fs::read_to_string(config)
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(saved["model"].as_str(), Some("original"));
+    assert_eq!(saved["mcp_servers"].as_table().unwrap().len(), 1);
+    assert_eq!(
+        saved["mcp_servers"]["personal"]["command"].as_str(),
+        Some("custom")
+    );
+}
+
+#[test]
+fn legacy_undo_never_assumes_applied_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = PersonalSettings::in_home(home.into());
+    let run = |action| configure_tools(&settings, home, "http://localhost:42", action).unwrap();
+    let files = run(SetupAction::Apply);
+    let path = &files[0].path;
+    let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    value["later"] = json!(true);
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::write(
+        home.join("setup-undo.json"),
+        serde_json::to_vec(&json!({(path.to_str().unwrap()):null})).unwrap(),
+    )
+    .unwrap();
+    run(SetupAction::Undo);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+        json!({"mcpServers":{},"later":true})
+    );
+}
+
+#[test]
+fn modified_rules_respect_conflicts_while_unchanged_servers_restore_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = PersonalSettings::in_home(home.into());
+    let run = |action| configure_tools(&settings, home, "http://localhost:42", action).unwrap();
+    let servers = home.join(".claude.json");
+    let original = br#"{ "mcpServers": {"agent-router-session": {"command":"mine"}} }"#;
+    fs::write(&servers, original).unwrap();
+    let files = run(SetupAction::Apply);
+    let rules = &files[1].path;
+    let mut updated: Value = serde_json::from_slice(&fs::read(rules).unwrap()).unwrap();
+    updated["permissions"]["allow"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("mcp__agent-router-session__*"));
+    fs::write(rules, serde_json::to_vec(&updated).unwrap()).unwrap();
+    run(SetupAction::Undo);
+    assert_eq!(fs::read(servers).unwrap(), original);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(rules).unwrap()).unwrap()["permissions"]["allow"],
+        json!(["mcp__agent-router-session__*"])
+    );
+    for file in &files[2..] {
+        assert!(!file.path.exists());
+    }
+}

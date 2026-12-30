@@ -598,3 +598,6 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
 
 #[path = "upgrades/ephemeral_visibility_test.rs"]
 mod ephemeral_visibility;
+
+#[path = "sessions/parity_cost_test.rs"]
+mod parity_cost;

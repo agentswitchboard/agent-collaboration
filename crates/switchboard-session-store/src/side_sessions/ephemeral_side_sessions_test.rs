@@ -189,3 +189,50 @@ async fn lease_queries_seek_only_matching_sessions() {
         assert!(small > 0 && large > 0 && large < small * 2);
     }
 }
+
+#[tokio::test]
+async fn sweep_passes_a_full_page_of_damaged_due_side_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&dir.path().join("sessions.sqlite"))
+        .await
+        .unwrap();
+    let service = "019f0000-0000-7000-8000-000000000001";
+    sqlx::query("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<65)
+        INSERT INTO ephemeral_side_sessions
+        SELECT printf('019f0000-0000-7000-8001-%012x',n),printf('019f0000-0000-7000-8002-%012x',n),
+            printf('019f0000-0000-7000-8003-%012x',n),CASE WHEN n=65 THEN ?1 ELSE 'invalid' END,NULL,
+            CASE WHEN n=1 THEN 'invalid' ELSE ?1 END,'claude-local','parent','child-'||n,'active',
+            n,n+600000,'2026-12-01','2026-12-01',NULL FROM ids")
+        .bind(service).execute(store.connection_mut().await.unwrap()).await.unwrap();
+    let healthy =
+        decode_provider_target(service.into(), "claude-local".into(), "child-65".into()).unwrap();
+    let row = store.side_session(&healthy).await.unwrap().unwrap();
+    assert_eq!(store.next_side_expiry_ms().await.unwrap(), Some(600065));
+    let stream = store.follow_side(&row, Box::new(|| 100)).await.unwrap();
+    store.restart_side_follows(101).await.unwrap();
+    assert_eq!(
+        store
+            .side_session(&healthy)
+            .await
+            .unwrap()
+            .unwrap()
+            .lifetime,
+        LeaseLifetime::Followed
+    );
+    drop(stream);
+    assert_eq!(
+        store.sweep_side_sessions(600100).await.unwrap(),
+        std::slice::from_ref(&healthy)
+    );
+    assert_eq!(
+        store
+            .side_session(&healthy)
+            .await
+            .unwrap()
+            .unwrap()
+            .lifetime,
+        LeaseLifetime::Disposed
+    );
+    assert_eq!(store.next_side_expiry_ms().await.unwrap(), None);
+    assert!(store.sweep_side_sessions(600100).await.unwrap().is_empty());
+}

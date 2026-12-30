@@ -78,10 +78,6 @@ impl ProviderSessionRegistration {
         let forward_stop = stopped.child_token();
         let close_local = std::sync::Arc::new(close_local);
         let retire = close_local.clone();
-        self.start_side_recovery(forward_stop.child_token(), tasks, move |target| {
-            retire(target)
-        })
-        .await?;
         let close_local = move |target| close_local(target);
         // The install itself wakes readers. Capture any link change they could miss.
         let link_watcher = self.calls.subscribe_registered_link();
@@ -89,6 +85,10 @@ impl ProviderSessionRegistration {
         #[cfg(any(test, feature = "test-support"))]
         self.after_scope_install.reached().await;
         self.forward_link_changes(link_watcher, scope_notifier, forward_stop.clone(), tasks);
+        self.start_side_recovery(forward_stop.child_token(), tasks, move |target| {
+            retire(target)
+        })
+        .await;
         let forward_guard = forward_stop.drop_guard();
         let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
             Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
@@ -119,10 +119,9 @@ impl ProviderSessionRegistration {
             .filter(|(_, state)| matches!(state, ProviderRegistrationState::Registered { .. }))
             .map(|(target, _)| target.clone())
             .collect();
-        store
-            .recover_side_cleanup(&registered, self.now_ms())
-            .await
-            .map_err(|_| RegistrationFailure::Store)?;
+        if let Err(error) = store.recover_side_cleanup(&registered, self.now_ms()).await {
+            tracing::warn!(%error,"side cleanup unavailable during registration recovery");
+        }
         self.read_custody.install(&mut rows);
         self.local_records.seed_from_rows(&rows);
         Ok(rows
