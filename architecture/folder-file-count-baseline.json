@@ -1,4 +1,10 @@
 {
+  "crateCeilings": {
+    "crates/codex-router-host/src": {
+      "files": 248,
+      "lines": 54476
+    }
+  },
   "folders": {
     "crates/acp-client-runtime/src": 64,
     "crates/acp-client-runtime/src/owner_wire": 17,
@@ -147,8 +153,43 @@
     "crates/workspace-model/src": 19,
     "crates/workspace-rules/src": 25
   },
+  "libFiles": {
+    "crates/acp-client-runtime/src/lib.rs": 179,
+    "crates/agent-collaboration/src/lib.rs": 131,
+    "crates/agent-router-quota-tui/src/lib.rs": 111,
+    "crates/central-link-protocol/src/lib.rs": 115,
+    "crates/central-person-link/src/lib.rs": 501,
+    "crates/central-storage/src/lib.rs": 210,
+    "crates/codex-native-integration/src/lib.rs": 118,
+    "crates/codex-router-antigravity-pool/src/lib.rs": 569,
+    "crates/codex-router-auth/src/lib.rs": 929,
+    "crates/codex-router-cli/src/lib.rs": 642,
+    "crates/codex-router-core/src/lib.rs": 178,
+    "crates/codex-router-host/src/lib.rs": 343,
+    "crates/codex-router-quota/src/lib.rs": 130,
+    "crates/codex-router-secret-store/src/lib.rs": 552,
+    "crates/codex-router-selection/src/lib.rs": 376,
+    "crates/collaboration-central-cloudflare/src/lib.rs": 108,
+    "crates/collaboration-central-conformance/src/lib.rs": 116,
+    "crates/collaboration-central-core/src/lib.rs": 221,
+    "crates/collaboration-client/src/lib.rs": 194,
+    "crates/collaboration-protocol/src/lib.rs": 179,
+    "crates/collaboration-runtime/src/lib.rs": 107,
+    "crates/fleet-timer-policy/src/lib.rs": 120,
+    "crates/interactive-session-token-file/src/lib.rs": 438,
+    "crates/router-clock/src/lib.rs": 120,
+    "crates/sqlite-storage-maintenance/src/lib.rs": 430,
+    "crates/sqlx-durable-object/src/lib.rs": 112,
+    "crates/switchboard-link-lease/src/lib.rs": 356,
+    "crates/switchboard-machine-enrollment-store/src/lib.rs": 291,
+    "crates/switchboard-session-calls/src/lib.rs": 120,
+    "crates/switchboard-session-registration/src/lib.rs": 598,
+    "crates/ui-preference-store/src/lib.rs": 145,
+    "crates/workspace-ids/src/lib.rs": 361
+  },
   "limits": {
     "excludeUnitTestSiblings": true,
+    "maxLibRsLines": 100,
     "maxSrcRootFiles": 8,
     "maxSubfolderFiles": 16
   }

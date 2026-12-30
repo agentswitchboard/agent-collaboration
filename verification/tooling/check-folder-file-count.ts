@@ -1,13 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { findRepositoryRoot, quotedSourcePath } from "./check-rust-file-size.ts";
+import {
+  countPhysicalLines,
+  findRepositoryRoot,
+  quotedSourcePath,
+} from "./check-rust-file-size.ts";
 import { sortedAsciiJson } from "./sorted-ascii-json.ts";
 
 export interface FolderFileCountConfig {
   readonly maxSrcRootFiles: number;
   readonly maxSubfolderFiles: number;
+  readonly nonGrowthRoots: readonly string[];
+  readonly maxLibRsLines: number;
   readonly excludeUnitTestSiblings: boolean;
   readonly sourceExtensions: readonly string[];
   readonly baselineRelativePath: string;
@@ -19,6 +25,8 @@ export interface FolderFileCountConfig {
 export const folderFileCountConfig: FolderFileCountConfig = {
   maxSrcRootFiles: 8,
   maxSubfolderFiles: 16,
+  nonGrowthRoots: ["crates/codex-router-host/src"],
+  maxLibRsLines: 100,
   excludeUnitTestSiblings: true,
   sourceExtensions: [".rs"],
   baselineRelativePath: "architecture/folder-file-count-baseline.json",
@@ -97,12 +105,16 @@ function sharedPrefixes(files: readonly string[]): string {
   );
 }
 
-interface FolderEvaluation {
-  readonly foldersChecked: number;
-  readonly overLimit: Readonly<Record<string, number>>;
+interface CheckFindings {
   readonly errors: readonly string[];
   readonly shrinkErrors: readonly string[];
   readonly warnings: readonly string[];
+}
+
+interface FolderEvaluation extends CheckFindings {
+  readonly folders: ReadonlyMap<string, SourceFolder>;
+  readonly foldersChecked: number;
+  readonly overLimit: Readonly<Record<string, number>>;
 }
 
 export function evaluateFolderFileCounts(
@@ -145,7 +157,7 @@ export function evaluateFolderFileCounts(
       `Folder file count error: ${quotedSourcePath(directory)} is no longer over the limit (baseline ${baseline[directory]}, now ${current}). ${remedy}`,
     );
   }
-  return { foldersChecked: folders.size, overLimit, errors, shrinkErrors, warnings };
+  return { folders, foldersChecked: folders.size, overLimit, errors, shrinkErrors, warnings };
 }
 
 function gitOutput(root: string, ...args: string[]): string {
@@ -163,18 +175,119 @@ function gitPaths(root: string): string[] {
   return output.split("\0").filter((path) => path !== "" && !deleted.has(path));
 }
 
+const crateCeilingSchema = z.strictObject({
+  files: z.int().nonnegative(),
+  lines: z.int().nonnegative(),
+});
+const exceptionCounts = z.record(z.string().min(1), z.int().positive());
 const baselineSchema = z.strictObject({
-  folders: z.record(z.string().min(1), z.int().positive()),
+  folders: exceptionCounts,
+  crateCeilings: z.record(z.string().min(1), crateCeilingSchema).optional(),
+  libFiles: exceptionCounts.optional(),
   limits: z
     .strictObject({
       maxSrcRootFiles: z.int().positive(),
       maxSubfolderFiles: z.int().positive(),
+      maxLibRsLines: z.int().positive().optional(),
       excludeUnitTestSiblings: z.boolean(),
     })
     .optional(),
 });
 
 type Baseline = z.infer<typeof baselineSchema>;
+type CrateCeiling = z.infer<typeof crateCeilingSchema>;
+
+interface ProductionSizes {
+  readonly crateCeilings: Readonly<Record<string, CrateCeiling>>;
+  readonly libraries: ReadonlyMap<string, number>;
+}
+
+function measureProduction(
+  root: string,
+  folders: FolderEvaluation["folders"],
+  config: FolderFileCountConfig,
+): ProductionSizes {
+  const crateCeilings: Record<string, CrateCeiling> = {};
+  for (const path of config.nonGrowthRoots) crateCeilings[path] = { files: 0, lines: 0 };
+  const roots = Object.entries(crateCeilings);
+  const libraries = new Map<string, number>();
+  for (const [directory, { files }] of folders) {
+    if (directory.split("/").includes("tests")) continue;
+    const ceilings = roots
+      .filter(([path]) => directory === path || directory.startsWith(`${path}/`))
+      .map(([, ceiling]) => ceiling);
+    for (const file of files) {
+      const isLibrary = file === "lib.rs" && posix.basename(directory) === "src";
+      if (file.endsWith("_test.rs") || (!isLibrary && ceilings.length === 0)) continue;
+      const path = posix.join(directory, file);
+      const lines = countPhysicalLines(readFileSync(join(root, path)));
+      if (isLibrary) libraries.set(path, lines);
+      for (const ceiling of ceilings) {
+        ceiling.files++;
+        ceiling.lines += lines;
+      }
+    }
+  }
+  return { crateCeilings, libraries };
+}
+
+function evaluateProduction(
+  sizes: ProductionSizes,
+  baseline: Baseline | undefined,
+  config: FolderFileCountConfig,
+): CheckFindings & { readonly overLimitLibFiles: Readonly<Record<string, number>> } {
+  const errors: string[] = [];
+  const shrinkErrors: string[] = [];
+  const warnings: string[] = [];
+  const remedy = `Record the lower baseline with: ${config.blessCommand}`;
+  for (const [root, { files, lines }] of Object.entries(sizes.crateCeilings)) {
+    const previous = baseline?.crateCeilings?.[root];
+    const label = `Non-growth ceiling error: ${quotedSourcePath(root)}`;
+    if (!previous) {
+      if (baseline) errors.push(`${label} is missing its production file and line ceilings.`);
+    } else if (files > previous.files || lines > previous.lines) {
+      errors.push(
+        `${label} has ${files} production files (baseline ${previous.files}) and ${lines} physical lines (baseline ${previous.lines}). Move domain logic into its owning crate; do not raise the ceiling.`,
+      );
+    } else if (files < previous.files || lines < previous.lines) {
+      shrinkErrors.push(
+        `${label} shrank from ${previous.files} files and ${previous.lines} lines to ${files} files and ${lines} lines. ${remedy}`,
+      );
+    }
+  }
+  for (const root of Object.keys(baseline?.crateCeilings ?? {})) {
+    if (!Object.hasOwn(sizes.crateCeilings, root))
+      shrinkErrors.push(
+        `Non-growth ceiling error: ${quotedSourcePath(root)} is no longer configured. ${remedy}`,
+      );
+  }
+
+  const limit = config.maxLibRsLines;
+  const overLimitLibFiles: Record<string, number> = {};
+  for (const [path, lines] of sizes.libraries) {
+    if (lines <= limit) continue;
+    overLimitLibFiles[path] = lines;
+    const previous = baseline?.libFiles?.[path];
+    const allowance = previous === undefined ? "" : `, baseline ${previous}`;
+    const details = `${quotedSourcePath(path)} has ${lines} physical lines (limit ${limit}${allowance}).`;
+    if (previous === undefined || lines > previous) {
+      errors.push(
+        `Lib file size error: ${details} Keep src/lib.rs thin (module declarations and re-exports); split logic into submodules and do not raise the baseline.`,
+      );
+    } else if (lines < previous) {
+      shrinkErrors.push(`Lib file size error: ${details} ${remedy}`);
+    } else {
+      warnings.push(`Lib file size warning: ${details}`);
+    }
+  }
+  for (const [path, previous] of Object.entries(baseline?.libFiles ?? {})) {
+    if (!Object.hasOwn(overLimitLibFiles, path))
+      shrinkErrors.push(
+        `Lib file size error: ${quotedSourcePath(path)} is no longer over the limit (baseline ${previous}, now ${sizes.libraries.get(path) ?? 0}). ${remedy}`,
+      );
+  }
+  return { overLimitLibFiles, errors, shrinkErrors, warnings };
+}
 
 function readBaseline(path: string): Baseline | undefined {
   try {
@@ -219,32 +332,53 @@ function compareBaseline(base: Baseline, candidate: Baseline | undefined, ref: s
   if (base.limits && !candidate.limits) {
     errors.push(`${prefix} limits were removed compared to ${ref}.`);
   } else if (base.limits && candidate.limits) {
-    for (const key of ["maxSrcRootFiles", "maxSubfolderFiles"] as const) {
-      if (candidate.limits[key] > base.limits[key])
+    for (const key of ["maxSrcRootFiles", "maxSubfolderFiles", "maxLibRsLines"] as const) {
+      const previous = base.limits[key];
+      const current = candidate.limits[key];
+      if (previous === undefined) continue;
+      if (current === undefined)
+        errors.push(`${prefix} ${key} limit was removed compared to ${ref}.`);
+      else if (current > previous)
         errors.push(
-          `${prefix} ${key} raised its limit from ${base.limits[key]} to ${candidate.limits[key]} compared to ${ref}.`,
+          `${prefix} ${key} raised its limit from ${previous} to ${current} compared to ${ref}.`,
         );
     }
   }
-  for (const [directory, count] of Object.entries(candidate.folders)) {
-    const previous = base.folders[directory];
-    if (previous === undefined) {
+  for (const [root, previous] of Object.entries(base.crateCeilings ?? {})) {
+    const current = candidate.crateCeilings?.[root];
+    if (!current)
+      errors.push(`${prefix} ${quotedSourcePath(root)} lost its ceiling compared to ${ref}.`);
+    else if (current.files > previous.files || current.lines > previous.lines)
       errors.push(
-        `${prefix} ${quotedSourcePath(directory)} was added to the baseline (${count}) compared to ${ref}. Do not add new folders to the baseline.`,
+        `${prefix} ${quotedSourcePath(root)} raised its ceiling from ${previous.files} files and ${previous.lines} lines to ${current.files} files and ${current.lines} lines compared to ${ref}.`,
       );
-    } else if (count > previous) {
-      errors.push(
-        `${prefix} ${quotedSourcePath(directory)} raised its baseline from ${previous} to ${count} compared to ${ref}. Do not raise the baseline.`,
-      );
+  }
+  for (const key of ["folders", "libFiles"] as const) {
+    for (const [path, count] of Object.entries(candidate[key] ?? {})) {
+      const previous = base[key]?.[path];
+      if (previous === undefined) {
+        errors.push(
+          `${prefix} ${quotedSourcePath(path)} was added to the baseline (${count}) compared to ${ref}. Do not add new ${key === "folders" ? "folders" : "lib.rs files"} to the baseline.`,
+        );
+      } else if (count > previous) {
+        errors.push(
+          `${prefix} ${quotedSourcePath(path)} raised its baseline from ${previous} to ${count} compared to ${ref}. Do not raise the baseline.`,
+        );
+      }
     }
   }
   return errors;
 }
 
-function proposedBaseline(folders: FolderEvaluation["overLimit"]): Baseline {
-  const { maxSrcRootFiles, maxSubfolderFiles, excludeUnitTestSiblings } = folderFileCountConfig;
-  const limits = { maxSrcRootFiles, maxSubfolderFiles, excludeUnitTestSiblings };
-  return { folders, limits };
+function proposedBaseline(
+  folders: FolderEvaluation["overLimit"],
+  crateCeilings: ProductionSizes["crateCeilings"],
+  libFiles: Readonly<Record<string, number>>,
+): Baseline {
+  const { maxSrcRootFiles, maxSubfolderFiles, maxLibRsLines, excludeUnitTestSiblings } =
+    folderFileCountConfig;
+  const limits = { maxSrcRootFiles, maxSubfolderFiles, maxLibRsLines, excludeUnitTestSiblings };
+  return { folders, crateCeilings, libFiles, limits };
 }
 
 interface CheckOptions {
@@ -285,17 +419,25 @@ export function main(args: readonly string[] = process.argv.slice(2)): number {
     const base = baseRef ? readBaseBaseline(root, path, baseRef) : undefined;
     const baseline = readBaseline(path);
     const result = evaluateFolderFileCounts(gitPaths(root), baseline?.folders);
-    const proposed = proposedBaseline(result.overLimit);
+    const sizes = measureProduction(root, result.folders, folderFileCountConfig);
+    const production = evaluateProduction(sizes, baseline, folderFileCountConfig);
+    const proposed = proposedBaseline(
+      result.overLimit,
+      sizes.crateCeilings,
+      production.overLimitLibFiles,
+    );
     const errors: string[] = [];
     if (base && baseRef) {
       errors.push(...compareBaseline(base, baseline, baseRef));
       if (bless) errors.push(...compareBaseline(base, proposed, baseRef));
     }
     const initializing = bless && baseline === undefined && base === undefined;
-    if (!initializing) errors.push(...result.errors);
-    if (!bless) {
-      for (const warning of result.warnings) console.error(warning);
-      errors.push(...result.shrinkErrors);
+    for (const findings of [result, production]) {
+      if (!initializing) errors.push(...findings.errors);
+      if (!bless) {
+        for (const warning of findings.warnings) console.error(warning);
+        errors.push(...findings.shrinkErrors);
+      }
     }
     if (errors.length > 0) {
       for (const error of new Set(errors)) console.error(error);
@@ -305,10 +447,12 @@ export function main(args: readonly string[] = process.argv.slice(2)): number {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, sortedAsciiJson(proposed));
       console.log(
-        `Wrote ${Object.keys(result.overLimit).length} over-limit folders to ${quotedSourcePath(options.baselinePath)}.`,
+        `Wrote ${quotedSourcePath(options.baselinePath)} (over-limit folders: ${Object.keys(result.overLimit).length}, crate ceilings: ${Object.keys(sizes.crateCeilings).length}, lib.rs exceptions: ${Object.keys(production.overLimitLibFiles).length}).`,
       );
     }
-    console.log(`Folder file count check passed: ${result.foldersChecked} folders.`);
+    console.log(
+      `Folder file count check passed: ${result.foldersChecked} folders, ${sizes.libraries.size} lib.rs files.`,
+    );
     return 0;
   } catch (error) {
     console.error(
