@@ -6,7 +6,7 @@ use super::{
     CALL_BUDGET, CREATE_FIRST, CREATE_SECOND, CollaborationAccess, CollaborationClient,
     CollaborationRuntime, ConversationClient, ConversationCreateOutcome, FIRST_MANAGED_CHAT,
     INTERACTIVE_LEAD, InteractiveSessionTokenFiles, ManagedCodexStack, ManagedSessionTokenFiles,
-    Path, SESSION_WORKSPACE, SessionRef, admit_lead, create_input, json, load,
+    SESSION_WORKSPACE, SessionRef, admit_lead, create_input, json, load,
 };
 use collaboration_protocol::{ConversationCloseRequest, ConversationReopenRequest, OperationId};
 use serde_json::Value;
@@ -69,20 +69,16 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
             &servers[&format!("router-{tools}")],
             &first_day["mcp_servers"][&format!("router-{tools}")],
         );
-        assert_eq!(given["command"], first["command"], "{tools}");
+        assert!(given["url"].is_string() && first["url"].is_string());
+        assert!(given.get("command").is_none() && given.get("args").is_none());
     }
     // What the person set on the plain server when the thread was loaded, not when it was new.
     assert_eq!(
         servers["router-session"]["disabled_tools"],
         json!(["conversation_close"])
     );
-    let file = servers["router-session"]["args"][4]
-        .as_str()
-        .expect("the credential's file");
-    let token = std::fs::read_to_string(file).expect("the bridge can read it");
-    stack
-        .assert_workspace_call(FIRST_MANAGED_CHAT, token.trim())
-        .await;
+    let token = bearer(&servers["router-session"]);
+    stack.assert_workspace_call(FIRST_MANAGED_CHAT, token).await;
 }
 
 /// A chat that a person opened, which the Router lets create sessions, and its token.
@@ -195,89 +191,56 @@ impl Created {
     }
 }
 
-/// The bridge that Codex starts for one server of a thread, with the arguments it was given.
-pub(super) struct RunningBridge {
-    input: tokio::io::DuplexStream,
-    replies: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-    task: tokio::task::JoinHandle<
-        Result<(), collaboration_client::mcp_stdio_bridge::McpStdioBridgeError>,
-    >,
-    next_id: u64,
+pub(super) fn bearer(server: &Value) -> &str {
+    server["http_headers"]["Authorization"]
+        .as_str()
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .expect("HTTP authorization")
 }
-
-impl RunningBridge {
-    pub(super) async fn start(stack: &ManagedCodexStack, server: &Value) -> Self {
-        use collaboration_client::mcp_stdio_bridge::{
-            RouterMcpEndpointUrl, ToolSchemaPatterns, load_bearer_token_file,
-            run_mcp_stdio_bridge_with_bearer_token,
-        };
-        // Its HTTP client needs the TLS provider that `codex-router` installs first.
-        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
-        let argument = |place: usize| server["args"][place].as_str().expect("bridge argument");
-        let (input, bridge_input) = tokio::io::duplex(1 << 16);
-        let (bridge_output, output) = tokio::io::duplex(1 << 20);
-        let task = tokio::spawn(run_mcp_stdio_bridge_with_bearer_token(
-            RouterMcpEndpointUrl::parse(argument(2)).expect("the Host's endpoint"),
-            ToolSchemaPatterns::AsServed,
-            Some(load_bearer_token_file(Path::new(argument(4))).expect("the credential")),
-            stack.clock.clone(),
-            bridge_input,
-            bridge_output,
-        ));
-        let mut bridge = Self {
-            input,
-            replies: tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(output)),
-            task,
-            next_id: 1,
-        };
-        let initialized = bridge
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-11-25", "capabilities": {},
-                    "clientInfo": {"name": "codex", "version": "1"},
-                }),
-            )
-            .await;
-        assert!(initialized["result"].is_object(), "{initialized}");
-        bridge
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Value {
-        use tokio::io::AsyncWriteExt as _;
-        let id = self.next_id;
-        self.next_id += 1;
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.input
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .expect("the bridge reads");
-        let line = self.replies.next_line().await.expect("the bridge answers");
-        let reply: Value = serde_json::from_str(&line.expect("a reply")).expect("JSON");
-        assert_eq!(reply["id"], id);
-        reply
-    }
-
-    pub(super) async fn list_workspaces(&mut self) -> Value {
-        self.request(
-            "tools/call",
-            json!({"name": "workspace_list", "arguments": {
-                "callerSessionId": FIRST_MANAGED_CHAT,
-                "includeArchived": false,
-                "cursor": {"order": "oldestFirst", "position": null},
-                "limit": 20,
-            }}),
-        )
+pub(super) async fn latest_bearer(
+    stack: &ManagedCodexStack,
+    method: &str,
+    id: &str,
+) -> zeroize::Zeroizing<String> {
+    let config = newest_config(stack, method, id).await;
+    zeroize::Zeroizing::new(bearer(&config["mcp_servers"]["router-session"]).to_owned())
+}
+pub(super) async fn workspace_call(
+    server: &Value,
+    token: &str,
+) -> Result<Value, reqwest::StatusCode> {
+    switchboard_outbound_tls::install_post_quantum_tls_provider().expect("installed TLS provider");
+    let request = json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"workspace_list","arguments":{
+            "callerSessionId":FIRST_MANAGED_CHAT, "includeArchived":false,
+            "cursor":{"order":"oldestFirst","position":null},"limit":20
+        }}
+    });
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("loopback HTTP client")
+        .post(server["url"].as_str().expect("workspace URL"))
+        .bearer_auth(token)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-11-25")
+        .header("Content-Type", "application/json")
+        .body(request.to_string())
+        .send()
         .await
+        .expect("workspace request");
+    if !response.status().is_success() {
+        return Err(response.status());
     }
-
-    pub(super) async fn stop(self) {
-        drop(self.input);
-        self.task
-            .await
-            .expect("bridge task")
-            .expect("the bridge ends cleanly");
-    }
+    let text = response.text().await.expect("workspace reply");
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            serde_json::from_str::<Value>(line.strip_prefix("data:").unwrap_or(line)).ok()
+        })
+        .find(|reply| reply["id"] == 1)
+        .expect("MCP response"))
 }
 
 pub(super) async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
@@ -326,49 +289,60 @@ async fn a_thread_that_is_loaded_again_has_the_routers_tools_once_and_calls_as_i
     stop(stack, runtime).await;
 }
 
-/// Codex keeps a loaded thread and its bridges through a close, and ignores the servers of a
-/// later resume. So a close revokes nothing: the bridges of the first day call as before once the
-/// session is open again. Until then the session is refused, not the credential.
-///
-/// A credential ends with its Host. No bridge outlives that: the Host ends its Codex server with
-/// itself, and does not start next to one that still runs (`process_lifecycle`).
 #[tokio::test]
-async fn a_bridge_that_already_runs_calls_again_after_its_session_was_closed_and_reopened() {
+async fn loaded_thread_keeps_its_bearer_until_host_restart() {
     let stack = ManagedCodexStack::start().await;
     let runtime = stack.start_host().await;
     let session = Created::by_a_lead(&stack, &runtime).await;
-    let workspace_server = &session.first_day["mcp_servers"]["router-workspace"];
-    let mut bridge = RunningBridge::start(&stack, workspace_server).await;
-    let first_day = session.credential(&stack).expect("the credential");
-    let own_file = workspace_server["args"][4].as_str().expect("its file");
-    let of_the_bridge = std::fs::read_to_string(own_file).expect("the bridge's file");
-    assert_eq!(of_the_bridge.trim(), first_day, "two files, one credential");
-    let first = bridge.list_workspaces().await;
-    assert!(first.to_string().contains(SESSION_WORKSPACE), "{first}");
-
-    session.close(&stack).await;
-    assert_eq!(session.credential(&stack).as_ref(), Some(&first_day));
-    assert!(Path::new(own_file).exists());
-    let closed = bridge.list_workspaces().await;
-    assert_eq!(
-        closed["result"]["structuredContent"]["result"]["code"]["reason"], "sessionClosed",
-        "{closed}"
+    let server = &session.first_day["mcp_servers"]["router-workspace"];
+    let initial = bearer(server);
+    assert!(session.credential(&stack).is_none());
+    assert!(
+        workspace_call(server, initial)
+            .await
+            .unwrap()
+            .to_string()
+            .contains(SESSION_WORKSPACE)
     );
-
+    session.close(&stack).await;
+    let closed = workspace_call(server, initial).await.unwrap();
+    assert_eq!(
+        closed["result"]["structuredContent"]["result"]["code"]["reason"],
+        "sessionClosed"
+    );
     session.reopen(&stack).await;
     session.load(&stack, &session.target).await;
-
-    let again = bridge.list_workspaces().await;
-    assert!(again.to_string().contains(SESSION_WORKSPACE), "{again}");
-    assert_eq!(session.credential(&stack).as_ref(), Some(&first_day));
-    bridge.stop().await;
-
-    runtime.shutdown().await.expect("first Host shutdown");
-    assert_eq!(session.credential(&stack), None);
-    assert!(!Path::new(own_file).exists());
+    assert!(
+        workspace_call(server, initial)
+            .await
+            .unwrap()
+            .to_string()
+            .contains(SESSION_WORKSPACE)
+    );
+    assert!(
+        latest_bearer(&stack, "thread/resume", FIRST_MANAGED_CHAT)
+            .await
+            .as_str()
+            == initial
+    );
+    runtime.shutdown().await.unwrap();
     let runtime = stack.start_host().await;
     session.load(&stack, &session.target).await;
-    assert_ne!(session.credential(&stack), Some(first_day));
+    let config = newest_config(&stack, "thread/resume", FIRST_MANAGED_CHAT).await;
+    let fresh = &config["mcp_servers"]["router-workspace"];
+    assert!(bearer(fresh) != initial);
+    assert_eq!(
+        workspace_call(fresh, initial).await.unwrap_err(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        workspace_call(fresh, bearer(fresh))
+            .await
+            .unwrap()
+            .to_string()
+            .contains(SESSION_WORKSPACE)
+    );
+    assert!(session.credential(&stack).is_none());
     stop(stack, runtime).await;
 }
 
@@ -392,21 +366,17 @@ async fn two_sessions_that_are_loaded_again_each_call_as_themselves() {
     runtime.shutdown().await.expect("first Host shutdown");
     let runtime = stack.start_host().await;
 
-    let mut files = std::collections::BTreeSet::new();
+    let mut tokens = std::collections::BTreeSet::new();
     for session in [&first, &second] {
         let id = String::from(session.target.session_id.clone());
         first.load(&stack, &session.target).await;
         let config = newest_config(&stack, "thread/resume", &id).await;
-        let file = config["mcp_servers"]["router-session"]["args"][4]
-            .as_str()
-            .expect("the credential's file")
-            .to_owned();
-        let token = std::fs::read_to_string(&file).expect("the bridge can read it");
-        stack.assert_workspace_call(&id, token.trim()).await;
-        files.insert(file);
+        let token = bearer(&config["mcp_servers"]["router-session"]);
+        stack.assert_workspace_call(&id, token).await;
+        tokens.insert(token.to_owned());
     }
 
-    assert_eq!(files.len(), 2);
+    assert_eq!(tokens.len(), 2);
     stop(stack, runtime).await;
 }
 

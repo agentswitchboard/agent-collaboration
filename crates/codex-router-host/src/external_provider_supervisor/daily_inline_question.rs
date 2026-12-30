@@ -11,7 +11,9 @@ use switchboard_session_payloads::side_question::{
 
 #[tokio::test]
 async fn inline_question_leaves_no_child_session_or_history() {
-    Box::pin(run(Scenario::SideQuestion)).await;
+    for transcript in [None, Some("post-clear")] {
+        Box::pin(run(Scenario::SideQuestion { transcript })).await;
+    }
 }
 
 pub(super) async fn check(case: &Case<'_>) -> Result<(), Box<dyn std::error::Error>> {

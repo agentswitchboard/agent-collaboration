@@ -36,6 +36,10 @@ pub struct OwnerMailboxEvent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnerEvent {
+    ConversationReset {
+        run: SessionGeneration,
+        new_provider_session_id: switchboard_harness_contracts::HarnessSessionId,
+    },
     Command(SessionOwnerCommand),
     DeliveryEvidence {
         placement: DeliveryPlacement,
@@ -630,6 +634,10 @@ pub enum RouteRetirement {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnerEffect {
+    RecordProviderSessionReset {
+        run: SessionGeneration,
+        new_provider_session_id: switchboard_harness_contracts::HarnessSessionId,
+    },
     RecordDeliveryEvidence(DeliveryPlacement),
     Arm {
         deadline: OwnerDeadline,

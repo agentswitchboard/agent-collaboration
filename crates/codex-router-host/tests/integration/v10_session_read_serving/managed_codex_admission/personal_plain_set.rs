@@ -91,7 +91,11 @@ async fn a_thread_on_the_shared_server_has_one_set_whatever_the_persons_settings
                 "{method}"
             );
             let own = &servers[&format!("router-{tools}")];
-            assert!(own["command"].is_string(), "{method}");
+            assert!(
+                own["url"].is_string() && own["http_headers"]["Authorization"].is_string(),
+                "{method}"
+            );
+            assert!(own.get("command").is_none());
         }
         let session = &servers["router-session"];
         assert_eq!(session["disabled_tools"], json!(["conversation_close"]));

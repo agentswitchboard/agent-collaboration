@@ -45,6 +45,10 @@ pub(super) struct HostContext {
     organization_id: String,
     claude_provider: Option<ProviderCommand>,
     cursor_provider: Option<ProviderCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    antigravity_provider: Option<ProviderCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_executable: Option<PathBuf>,
 }
 impl HostContext {
     pub fn from_enrollment(options: &LaunchOptions, enrollment: &Enrollment) -> Self {
@@ -65,8 +69,10 @@ impl HostContext {
             workspace_id: SESSION_WORKSPACE.into(),
             machine_id: enrollment.machine_id.clone(),
             organization_id: signin_fixtures::ORGANIZATION.into(),
-            claude_provider: options.proxy.as_ref().map(|_| options.provider.clone()),
-            cursor_provider: options.proxy.is_none().then(|| options.provider.clone()),
+            claude_provider: options.claude.clone(),
+            cursor_provider: options.cursor.clone(),
+            antigravity_provider: options.antigravity.clone(),
+            codex_executable: options.codex_executable.clone(),
         }
     }
     pub fn publish(&self) -> HostResult<()> {
@@ -131,6 +137,22 @@ pub(super) fn prepare_directory(options: &LaunchOptions) -> HostResult<()> {
             fs::DirBuilder::new().mode(0o700).create(&path)?;
         }
         private_directory(&path)?;
+    }
+    if options.codex_executable.is_some() {
+        for name in ["codex-home", "codex-schema"] {
+            let path = options.run.join(name);
+            if options.mode == LaunchMode::Fresh {
+                fs::DirBuilder::new().mode(0o700).create(&path)?;
+            }
+            private_directory(&path)?;
+        }
+    }
+    if options.antigravity.is_some() {
+        let root = options.run.join("antigravity-root");
+        if options.mode == LaunchMode::Fresh {
+            fs::DirBuilder::new().mode(0o700).create(&root)?;
+        }
+        private_directory(&root)?;
     }
     if let Some(admit_directory) = &options.admit_directory {
         let relative = admit_directory

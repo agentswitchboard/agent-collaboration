@@ -20,14 +20,13 @@ impl OwnerOpenings {
         let identity = OpenAttempt::Restore(attempt.restore);
         let slot = OpeningSlot::for_attempt(identity);
         let session = self
-            .session
-            .get()
+            .current_session()
             .ok_or(Harness(LifecycleRefusal::RouteUnavailable))?;
         let (instance, planned) = {
             let mut attempts = lock(&self.attempts);
             let Some(row) = attempts.targeted(identity) else {
                 return Err(Harness(
-                    attempts.refusal_for(identity, self.session.get().is_some()),
+                    attempts.refusal_for(identity, self.current_session().is_some()),
                 ));
             };
             let instance = row.instance().clone();
@@ -36,7 +35,7 @@ impl OwnerOpenings {
                 &instance,
                 Command::PutSettingBack {
                     attempt: Box::new(attempt),
-                    session: session.clone(),
+                    session,
                 },
             );
             (instance, planned)
@@ -95,7 +94,7 @@ impl OwnerOpenings {
         if written == Err(crate::acp_transport::TransportRefusal::AuthorizationMismatch) {
             let attempts = lock(&self.attempts);
             return Err(Harness(
-                attempts.refusal_for(identity, self.session.get().is_some()),
+                attempts.refusal_for(identity, self.current_session().is_some()),
             ));
         }
         written.map_err(|reason| Harness(lifecycle_transport_refusal(reason)))

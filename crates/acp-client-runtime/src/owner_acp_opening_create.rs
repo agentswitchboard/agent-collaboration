@@ -27,7 +27,7 @@ impl OwnerOpenings {
         let reply = self.observe_reply(crate::owner_wire::OpeningDisposalKind::OpeningReply, reply);
         let slot = OpeningSlot::Create(attempt);
         let opening = lock(&self.attempts).begin_create(
-            self.session.get().is_some(),
+            self.current_session().is_some(),
             attempt,
             OpenCreateRequest {
                 setup,
@@ -107,7 +107,9 @@ impl OwnerOpenings {
                         let result =
                             attempts.apply(slot, &instance, Command::Created(Box::new(session)));
                         if result.as_ref().is_ok_and(|effect| !effect.faulted()) {
-                            session_id.get_or_init(|| provider_id.clone());
+                            super::super::super::session_slot(&session_id)
+                                .current
+                                .get_or_insert_with(|| provider_id.clone());
                         }
                         result
                     };
@@ -182,8 +184,10 @@ impl OwnerOpenings {
         let (instance, admitted) = {
             let mut attempts = lock(&self.attempts);
             let Some(row) = attempts.get(slot) else {
-                return Err(attempts
-                    .refusal_for(OpenAttempt::Create(attempt), self.session.get().is_some()));
+                return Err(attempts.refusal_for(
+                    OpenAttempt::Create(attempt),
+                    self.current_session().is_some(),
+                ));
             };
             let instance = row.instance().clone();
             let admitted = attempts.apply(slot, &instance, Command::Configure(stopped.clone()));
@@ -229,7 +233,7 @@ impl OwnerOpenings {
         let accepted = {
             let mut attempts = lock(&self.attempts);
             let Some(row) = attempts.targeted(attempt) else {
-                return Err(attempts.refusal_for(attempt, self.session.get().is_some()));
+                return Err(attempts.refusal_for(attempt, self.current_session().is_some()));
             };
             let instance = row.instance().clone();
             attempts.apply(
