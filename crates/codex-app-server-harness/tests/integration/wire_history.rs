@@ -517,7 +517,8 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     rig.clock
         .advance(Duration::from_millis(4999 - u64::from(salt)))
         .unwrap();
-    rig.observe_turn();
+    let turn = rig.requested_turn().await;
+    rig.observe_as(turn);
     let fresh = rig.admitted.recv().await.unwrap().waiting_request().clone();
     assert_ne!(old, fresh);
     reach.requests += 1;

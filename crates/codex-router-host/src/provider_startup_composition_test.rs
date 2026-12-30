@@ -38,6 +38,7 @@ fn account_harness_endpoints_match_every_acp_provider() {
     use switchboard_account_contracts::AccountHarnessKind;
     for provider in ProviderKind::ALL {
         let harness = match provider {
+            ProviderKind::Codex => AccountHarnessKind::Codex,
             ProviderKind::ClaudeCode => AccountHarnessKind::Claude,
             ProviderKind::Antigravity => AccountHarnessKind::Antigravity,
             ProviderKind::Cursor => AccountHarnessKind::Cursor,
@@ -137,6 +138,7 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
     .await
     .unwrap();
     let startup = compose_provider_startup(
+        None,
         providers,
         Some(accounts),
         Some(owner),
@@ -209,6 +211,7 @@ async fn unavailable_provider_start_uses_host_timestamp() {
     .await
     .expect("session log");
     let startup = compose_provider_startup(
+        None,
         vec![disabled],
         None,
         None,
@@ -293,6 +296,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     .await
     .expect("session log");
     let startup = compose_provider_startup(
+        None,
         vec![ExternalProviderStartup::Launch(binding)],
         None,
         None,

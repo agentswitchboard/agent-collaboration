@@ -59,6 +59,156 @@ fn prompt(input: &OwnerInput, admission: PromptAdmission) -> SessionOwnerCommand
     }
 }
 
+#[test]
+fn ordinary_turn_mark_carries_the_budget_of_its_exact_owner_arm() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    let input = input(run.generation, 2);
+    let effects = enqueue_prompt(&mut state, &input);
+    let mark_budgets: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            OwnerEffect::Store(SessionStoreRequest::MarkDispatch(mark)) if mark.input == input => {
+                Some(mark.budget)
+            }
+            _ => None,
+        })
+        .collect();
+    let arm_budgets: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            OwnerEffect::Arm {
+                deadline: OwnerDeadline::DispatchMark { input: armed },
+                budget,
+            } if armed == &input => Some(*budget),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mark_budgets, [std::time::Duration::from_secs(10)]);
+    assert_eq!(mark_budgets, arm_budgets);
+}
+
+#[test]
+fn auto_queued_during_restore_steers_when_the_first_prompt_takes_wire() {
+    let mut state = fresh();
+    let restoring = open_wire(&mut state, 1);
+    let first = input(restoring.generation, 2);
+    let second = input(restoring.generation, 3);
+    for pending in [&first, &second] {
+        assert!(
+            enqueue_prompt(&mut state, pending)
+                .contains(&OwnerEffect::InputQueued(pending.clone()))
+        );
+    }
+    apply(&mut state, restore_reply(restoring));
+    let restored = finish_preparation(&mut state, restoring);
+    assert!(restored.contains(&OwnerEffect::Store(
+        SessionStoreRequest::MarkQueuedDispatch(first.clone())
+    )));
+    let first_mark = apply(&mut state, mark_prompt(&first));
+    let first_authorization = authorization(&first_mark);
+    assert!(first_mark.contains(&OwnerEffect::Authorize {
+        authorization: first_authorization.clone(),
+        work: AuthorizedWork::Prompt(first.clone()),
+    }));
+
+    let taken = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(first_authorization)),
+    );
+    let exact_steer = OwnerInput {
+        turn: first.turn,
+        ..second
+    };
+
+    assert!(
+        taken.contains(&OwnerEffect::Store(SessionStoreRequest::MarkSteerDispatch(
+            exact_steer.clone()
+        ))),
+        "the second Auto input must mark a steer on the turn that took the wire: {taken:?}"
+    );
+    let steer_mark = apply(
+        &mut state,
+        OwnerEvent::Store(SessionStoreResult::SteerDispatch {
+            input: exact_steer.clone(),
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+    let exact_authorization = authorization(&steer_mark);
+    assert!(steer_mark.iter().any(|effect| matches!(effect,
+        OwnerEffect::Authorize { authorization, work: AuthorizedWork::Steer { input, .. } }
+            if *authorization == exact_authorization && *input == exact_steer
+    )));
+}
+
+#[test]
+fn delivery_cannot_enqueue_when_the_live_capability_disallows_it() {
+    for admission in [
+        PromptAdmission::Queue,
+        PromptAdmission::DeliveryAuto {
+            steering_supported: false,
+        },
+    ] {
+        let (mut owner, run) = session_in(State::WorksByItself);
+        let input = input(run, 90);
+        let command = prompt(&input, admission);
+        let accepted = decide(&owner, OwnerEvent::Command(command.clone())).unwrap();
+        assert!(
+            accepted
+                .effects
+                .effects
+                .contains(&OwnerEffect::InputQueued(input))
+        );
+        apply(
+            &mut owner,
+            OwnerEvent::Stream {
+                run,
+                expected_turn: None,
+                event: session_event_model::SessionEvent::CapabilitiesChanged {
+                    capabilities: session_event_model::CapabilityReport::default(),
+                },
+            },
+        );
+        assert!(matches!(
+            decide(&owner, OwnerEvent::Command(command)),
+            Err(SessionOwnerRejection::Refused(
+                SessionOwnerRefusal::QueueUnsupported
+            ))
+        ));
+        assert!(owner.prompts.is_empty());
+    }
+}
+
+#[test]
+fn observed_turn_lease_uses_the_readers_turn_and_releases_on_idle_or_loss() {
+    for loss in [false, true] {
+        let (mut owner, run) = session_in(State::WorksByItself);
+        let turn = input(run, 9).turn;
+        let effects = apply(
+            &mut owner,
+            OwnerEvent::ObservedTurnLeaseRequested { run, turn },
+        );
+        assert!(
+            effects.contains(&OwnerEffect::InstallObservedTurnApprovalLease {
+                generation: run,
+                turn
+            })
+        );
+        let end = if loss {
+            OwnerEvent::RunLost(run)
+        } else {
+            OwnerEvent::ObservedActivity {
+                run,
+                activity: switchboard_harness_contracts::ObservedRunActivity::Idle,
+            }
+        };
+        let effects = apply(&mut owner, end);
+        assert!(
+            matches!(effects.first(), Some(OwnerEffect::ReleaseObservedTurnApprovalLease { generation }) if *generation == run)
+        );
+    }
+}
+
 fn session_in(state: State) -> (SessionOwnerState, SessionGeneration) {
     let mut owner = fresh();
     if state == State::Loading {

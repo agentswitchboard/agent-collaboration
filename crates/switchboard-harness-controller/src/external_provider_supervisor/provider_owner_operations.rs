@@ -270,6 +270,10 @@ pub fn owner_failure(
             SessionOwnerRefusal::EffectInProgress(_)
             | SessionOwnerRefusal::SettingEffectInProgress(_),
         ) => Some((ConversationOperationFailureKind::Busy, None)),
+        Some(SessionOwnerRefusal::QueueUnsupported) => Some((
+            ConversationOperationFailureKind::UnsupportedCapability,
+            Some("This agent cannot queue messages."),
+        )),
         Some(SessionOwnerRefusal::QueueFull) => Some((
             ConversationOperationFailureKind::Overloaded,
             Some("queue full"),

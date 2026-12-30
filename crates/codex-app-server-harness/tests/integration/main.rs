@@ -2,6 +2,7 @@
 //! Transport and lifecycle observations exercise the public provider.
 mod fixture;
 mod installed;
+mod observed_turns;
 mod scripted;
 mod simulated;
 mod wire_fixture;

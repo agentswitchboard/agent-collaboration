@@ -9,8 +9,8 @@ use workspace_ids::{PersonId, WorkspaceId};
 pub enum CodexServerRequest {
     Existing(HarnessSessionId),
     New {
-        workspace: WorkspaceId,
-        person: PersonId,
+        workspace: Option<WorkspaceId>,
+        person: Option<PersonId>,
     },
     Fork {
         source: HarnessSessionId,
@@ -60,22 +60,23 @@ impl SocketConnector for UnixConnector {
         })
     }
 }
-/// Codex uses only the endpoint name and URL for per-session HTTP MCP.
-/// The executable and arguments are never sent to the app-server.
-pub struct StdioBridge {
+#[derive(Clone)]
+pub struct SessionMcpServer {
     pub name: String,
     pub url: String,
-    pub executable: PathBuf,
-    pub arguments: Vec<String>,
 }
+pub type LegacyTurnOwner = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+#[derive(Clone)]
 pub struct ConnectionInputs {
-    pub bridge: Option<StdioBridge>,
+    pub legacy_turn_owned: Option<LegacyTurnOwner>,
+    pub mcp_servers: Vec<SessionMcpServer>,
     pub lookup: Arc<dyn CodexServerLookup>,
     pub connector: Arc<dyn SocketConnector>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
     pub next_id: Arc<dyn Fn() -> Uuid + Send + Sync>,
-    pub workspace: WorkspaceId,
-    pub person: PersonId,
+    pub workspace: Option<WorkspaceId>,
+    pub person: Option<PersonId>,
 }
 impl ConnectionInputs {
     pub(crate) fn new_request(&self) -> CodexServerRequest {

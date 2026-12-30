@@ -99,7 +99,11 @@ impl ExternalProviderSupervisor {
         self.inner
             .endpoints
             .iter()
-            .filter(|(_, entry)| entry.is_active())
+            .filter(|(_, entry)| {
+                entry.is_active()
+                    && entry.identity.runtime.provider
+                        != collaboration_protocol::ProviderKind::Codex
+            })
             .map(move |(endpoint, _)| SessionRef {
                 endpoint: endpoint.clone(),
                 session_id: id.clone(),

@@ -244,9 +244,16 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 self.materialized = true;
                 if self.turn.advance(TurnEvent::Other) {
                     self.native = Some(id.into());
-                    // A delayed owner may have installed the previous turn's lease after Idle.
-                    self.observed_lease.clear();
+                    let turn = TurnId((self.held.connection.inputs.next_id)());
+                    self.observed_lease.begin_turn(turn);
                     self.activity(ObservedRunActivity::Running).await?;
+                    self.events
+                        .send(LifecycleFact::ObservedTurnLeaseRequested {
+                            run: self.run.generation,
+                            turn,
+                        })
+                        .await
+                        .map_err(|_| Failure::Lost)?;
                     self.running_reported_at =
                         Some(self.held.connection.inputs.clock.monotonic_now());
                 }
@@ -265,7 +272,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     let usage = self.items.finish_turn(id);
                     self.flush(Some(id), usage).await?;
                     self.running_reported_at = None;
-                    self.observed_lease.clear();
+                    self.observed_lease.end_turn();
                     self.finished.clear();
                     self.finished.insert(id.into());
                     self.native = None;

@@ -1638,6 +1638,7 @@ dependencies = [
  "claude-sdk-harness",
  "codex-account-adapter",
  "codex-acp-adapter",
+ "codex-app-server-harness",
  "codex-native-integration",
  "codex-router-antigravity-pool",
  "codex-router-core",

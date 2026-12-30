@@ -12,19 +12,27 @@ use std::{borrow::Cow, collections::BTreeSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
+    Codex,
     ClaudeCode,
     Cursor,
     Antigravity,
 }
 
 impl ProviderKind {
-    /// Every built-in agent a Host can start, in publication order.
-    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Cursor, Self::Antigravity];
+    pub const ALL: [Self; 4] = [
+        Self::ClaudeCode,
+        Self::Cursor,
+        Self::Antigravity,
+        Self::Codex,
+    ];
+    /// The native Codex child has a separate publication and lifecycle.
+    pub const EXTERNAL_LAUNCHES: [Self; 3] = [Self::ClaudeCode, Self::Cursor, Self::Antigravity];
 
     /// The endpoint a Host publishes this agent's managed sessions under.
     #[must_use]
     pub const fn canonical_endpoint_id(self) -> &'static str {
         match self {
+            Self::Codex => "codex-local",
             Self::ClaudeCode => "claude-local",
             Self::Cursor => "cursor-local",
             Self::Antigravity => "antigravity-local",

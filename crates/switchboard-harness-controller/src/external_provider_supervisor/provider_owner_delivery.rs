@@ -325,6 +325,31 @@ impl ExternalProviderSupervisor {
         {
             return Err(ObservedRunSubmissionError::RunNotIdle);
         }
+        if admission.needs_queue(&snapshot) {
+            let report = match snapshot.projection.capabilities.clone() {
+                Some(report) => report,
+                None => {
+                    self.within_admission(
+                        deadline,
+                        &operation,
+                        Some(&target),
+                        runtime.connection.capabilities(None),
+                    )
+                    .await?
+                }
+            };
+            if report.queue.is_none() {
+                return Err(failure(
+                    ConversationOperationFailureKind::UnsupportedCapability,
+                    ConversationOperationFailureStage::Admission,
+                    ProviderOperationEffect::None,
+                    "This agent cannot queue messages.",
+                    operation,
+                    Some(target),
+                )
+                .into());
+            }
+        }
         let preview = match &request.input {
             session_event_model::ProviderTurnInput::Prompt(prompt) => {
                 crate::provider_queue_operation_registry::queued_content_preview(&prompt.content)

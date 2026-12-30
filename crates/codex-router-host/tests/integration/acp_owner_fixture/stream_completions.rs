@@ -66,6 +66,9 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
                 SessionLifecycleFact::SkillView { run, view } => {
                     OwnerEvent::SkillView { run, view }
                 }
+                SessionLifecycleFact::ObservedTurnLeaseRequested { run, turn } => {
+                    OwnerEvent::ObservedTurnLeaseRequested { run, turn }
+                }
                 SessionLifecycleFact::ObservedActivity { run, activity } => {
                     OwnerEvent::ObservedActivity { run, activity }
                 }

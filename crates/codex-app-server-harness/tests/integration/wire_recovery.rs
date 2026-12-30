@@ -21,7 +21,21 @@ async fn a_live_writer_and_missing_rollout_are_different_even_with_same_error_co
             .await;
         let read = peer.read("thread/read").await;
         if live {
-            peer.send(json!({"id":read["id"],"result":{"thread":{"id":thread(),"status":{"type":"notLoaded"}}}})).await
+            peer.send(json!({"id":read["id"],"result":{"thread":{"id":thread(),"status":{"type":"notLoaded"}}}})).await;
+            peer.history(vec![json!({"id":native(),"status":"completed"})],
+                vec![json!({"turnId":native(),"item":{"id":"past","type":"agentMessage","text":"before"}})]).await;
+            let Some(LifecycleFact::Replay { history, .. }) = rig.observations.recv().await else {
+                panic!("missing read-only history")
+            };
+            assert_eq!(history.len(), 4);
+            assert!(
+                matches!(history.first(), Some(SessionObservation::Item(TypedItemFact::Drafted { correlation, .. })) if correlation.source_key == session_event_model::SourceItemKey::AgentNamed("past".into()))
+            );
+            assert!(
+                matches!(history.get(2), Some(SessionObservation::Item(TypedItemFact::Drafted {
+                body: session_event_model::DraftItemBody::Session(switchboard_session_payloads::SessionBody::Notice { text }),..
+            })) if text == "This Codex chat is currently open in another terminal; history is read-only until that terminal exits.")
+            );
         } else {
             peer.send(json!({"id":read["id"],"error":{"code":-32600,"message":"thread not found"}}))
                 .await
@@ -495,6 +509,7 @@ async fn interleaved_pages_and_live_turn_emit_one_copy() {
             ..
         })
     ));
+    rig.requested_turn().await;
     assert!(
         matches!(rig.observations.recv().await,Some(LifecycleFact::StreamFlush{turn:StreamTurn::Observed(None),observations,..}) if observations.len()==2)
     );

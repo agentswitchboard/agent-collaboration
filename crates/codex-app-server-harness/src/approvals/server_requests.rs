@@ -90,6 +90,13 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 .send(json!({"id":id,"result":refusal(method)}))
                 .await;
         }
+        if let Some(legacy_owns) = &self.held.connection.inputs.legacy_turn_owned
+            && let Some(turn) = params["turnId"].as_str()
+            && legacy_owns(&self.held.session.0, turn)
+        {
+            // A legacy reader already bound this turn. Even a decline would settle its request.
+            return Ok(());
+        }
         let request = NativeRequest {
             key: self.key(id),
             method,

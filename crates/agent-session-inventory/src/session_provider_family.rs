@@ -10,7 +10,7 @@ pub enum SessionProviderFamily {
 impl SessionProviderFamily {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Codex => "Codex",
+            Self::Codex | Self::External(ProviderKind::Codex) => "Codex",
             Self::External(ProviderKind::ClaudeCode) => "Claude Code",
             Self::External(ProviderKind::Cursor) => "Cursor",
             Self::External(ProviderKind::Antigravity) => "Antigravity",

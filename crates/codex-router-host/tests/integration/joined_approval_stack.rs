@@ -5,6 +5,7 @@
 //! + real `switchboard-approval-custody` + real `acp-client-runtime` with scripted ACP agent.
 
 mod codex_approval;
+mod codex_parent_turn;
 #[path = "joined_approval_stack/fixture.rs"]
 mod fixture;
 #[path = "joined_approval_stack/form_rules_cases.rs"]

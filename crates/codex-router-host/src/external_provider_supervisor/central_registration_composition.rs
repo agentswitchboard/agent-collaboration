@@ -80,6 +80,7 @@ impl HostSupervisor {
                     ));
                     connection.attach_approval_custody(HostApprovalAttachment {
                         acp: endpoint_attachment,
+                        codex: attachment.codex.clone(),
                         claude_sdk: attachment.claude_sdk.clone(),
                     });
                 }));

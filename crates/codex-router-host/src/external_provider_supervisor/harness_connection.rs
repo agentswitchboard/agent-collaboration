@@ -9,6 +9,7 @@ use switchboard_harness_controller::external_provider_supervisor::{
 use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub(crate) struct HostApprovalAttachment {
+    pub codex: Option<codex_app_server_harness::runtime::ApprovalAttachment>,
     pub acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
     pub claude_sdk: Option<claude_sdk_harness::ClaudeSdkApprovalAttachment>,
 }
@@ -18,6 +19,7 @@ impl From<acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment>
     fn from(acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment) -> Self {
         Self {
             acp,
+            codex: None,
             claude_sdk: None,
         }
     }
@@ -120,4 +122,75 @@ pub(crate) struct ProfileLaunch {
     pub(crate) id: Uuid,
     pub(crate) revision: i64,
     pub(crate) starter: Arc<dyn AccountDoorStarter>,
+}
+
+use core::local_protocol_connection::LocalProtocolConnection;
+impl HostConnection for LocalProtocolConnection<HostApprovalAttachment> {
+    fn attach_approval_custody(&self, attachment: HostApprovalAttachment) {
+        self.attach(attachment);
+    }
+}
+
+impl ExternalProviderBinding {
+    pub(crate) fn native_codex(
+        identity: ProviderBindingIdentity,
+        gate: collaboration_runtime::NativeGenerationGate,
+        servers: &[acp_client_runtime::McpHttpServer],
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Self {
+        use crate::host_request_policy::HostRequestPolicy;
+        use codex_app_server_harness::{
+            CodexAppServerHarnessProvider,
+            runtime::{GateLookup, NativeChild, native_inputs, prepare_prompt},
+        };
+        let legacy = gate.clone();
+        let inputs = native_inputs(
+            Arc::new(GateLookup(move || {
+                let child = gate.acquire().ok()?;
+                Some(NativeChild {
+                    epoch: child.epoch(),
+                    socket_path: child.backend_path().to_owned(),
+                    retirement: child.retirement(),
+                })
+            })),
+            Arc::new(move |thread, turn| legacy.has_live_turn(thread, turn)),
+            clock,
+            servers
+                .iter()
+                .map(|server| (server.name.clone(), server.url.clone())),
+        );
+        let ingress = Arc::new(SessionOwnerIngress::default());
+        let policy = Arc::new(HostRequestPolicy(ingress.clone()));
+        let retirement = CancellationToken::new();
+        let connection = LocalProtocolConnection::<HostApprovalAttachment>::new(
+            move |tasks, attachments| {
+                Arc::new(CodexAppServerHarnessProvider::new(
+                    inputs.clone(),
+                    policy.clone(),
+                    Arc::new(move |owner| {
+                        let attachment = attachments.get()?;
+                        let bindings = attachment.acp.clone();
+                        Some(attachment.codex.as_ref()?.scope(
+                            owner,
+                            Arc::new(move |session| bindings.local_session_binding(session)),
+                        ))
+                    }),
+                    tasks,
+                ))
+            },
+            codex_app_server_harness::capabilities,
+            |input| prepare_prompt(input).ok_or(core::PromptRefusal::Unclassified),
+            retirement.clone(),
+        );
+        Self::new(
+            identity,
+            Arc::new(connection),
+            retirement,
+            ingress,
+            #[cfg(any(test, feature = "test-support"))]
+            Default::default(),
+            #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+            acp_client_runtime::work_call_observation::host_work_observation_sink(),
+        )
+    }
 }

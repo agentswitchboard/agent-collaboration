@@ -109,16 +109,30 @@ impl<P: HarnessRequestPayloads> ApprovalLeaseBinding<P::Context> for Binding<P> 
         turn: ExactTurn,
         context: P::Context,
     ) -> Result<Box<dyn ApprovalLease>, ObservedTurnApprovalLeaseRefusal> {
+        let stale =
+            || ObservedTurnApprovalLeaseRefusal(ApprovalLeaseRefusalReason::ContextUnavailable);
+        let observed = lock(&self.route)
+            .active
+            .as_ref()
+            .filter(|active| active.run == turn.run)
+            .map(|active| active.observed_lease.clone())
+            .ok_or_else(stale)?;
+        if !observed.expects(turn.turn) {
+            return Err(stale());
+        }
         let lease = self
             .install(turn, context)
             .map_err(ObservedTurnApprovalLeaseRefusal)?;
+        // The reader may complete the turn while the approval context is being prepared.
         let state = lock(&self.route);
-        let active = state.active.as_ref().filter(|a| a.run == turn.run).ok_or(
-            ObservedTurnApprovalLeaseRefusal(ApprovalLeaseRefusalReason::ContextUnavailable),
-        )?;
-        active
-            .observed_lease
-            .install(turn, self.inputs.clock.monotonic_now());
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.run != turn.run)
+            || !observed.install(turn, self.inputs.clock.monotonic_now())
+        {
+            return Err(stale());
+        }
         Ok(lease)
     }
 }

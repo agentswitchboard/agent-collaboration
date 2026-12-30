@@ -6,6 +6,79 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::task::TaskTracker;
 
 #[tokio::test]
+async fn read_only_history_pages_without_resuming_an_external_writer() {
+    use provider_session_machines::harness_lifecycle::{
+        HarnessSessionId, ReplayCompleteness, SessionObservation,
+    };
+    use session_event_model::{SourceItemKey, TypedItemFact};
+    let (client, server) = tokio::io::duplex(65536);
+    let provider = provider(
+        Arc::new(Pipe(Mutex::new(Some(client)))),
+        Default::default(),
+        Arc::new(router_clock::ManualClock::new(
+            "2030-01-01T00:00:00Z".parse().unwrap(),
+        )),
+        TaskTracker::new(),
+    );
+    let session = HarnessSessionId(id(8).to_string());
+    let scripted = async {
+        let mut socket = tokio_tungstenite::accept_async(server).await.unwrap();
+        for method in [
+            "initialize",
+            "initialized",
+            "thread/turns/list",
+            "thread/items/list",
+            "thread/items/list",
+        ] {
+            let frame = socket.next().await.unwrap().unwrap();
+            let call: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(call["method"], method);
+            let params = &call["params"];
+            if method.starts_with("thread/") {
+                assert_eq!(params["threadId"], session.0);
+                assert_eq!(params["sortDirection"], "desc");
+            }
+            let result = match method {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/turns/list" => {
+                    json!({"data":[{"id":"a","status":"completed"}],"nextCursor":null})
+                }
+                _ if params["cursor"].is_null() => {
+                    json!({"data":[{"turnId":"a","item":{"id":"second","type":"agentMessage","text":"answer"}}],"nextCursor":"older"})
+                }
+                _ => {
+                    assert_eq!(params["cursor"], "older");
+                    json!({"data":[{"turnId":"a","item":{"id":"first","type":"userMessage","content":[{"text":"ask"}]}}],"nextCursor":null})
+                }
+            };
+            socket
+                .send(Message::Text(
+                    json!({"id":call["id"],"result":result}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+        }
+    };
+    let (result, ()) = tokio::join!(provider.read_only_history(session.clone()), scripted);
+    let (items, completeness) = result.unwrap();
+    assert_eq!(completeness, ReplayCompleteness::Complete);
+    let completed: Vec<_> = items
+        .into_iter()
+        .filter_map(|entry| match entry {
+            SessionObservation::Item(TypedItemFact::Completed { correlation }) => {
+                Some(correlation.source_key)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completed,
+        ["first", "second"].map(|id| SourceItemKey::AgentNamed(id.into()))
+    );
+}
+
+#[tokio::test]
 async fn one_take_one_turn_and_no_grant_to_an_unknown_request() {
     let (client, server) = tokio::io::duplex(65536);
     let tasks = TaskTracker::new();

@@ -16,7 +16,7 @@ use crate::{
 };
 use live_session::Reader;
 use provider_session_machines::harness_lifecycle::{
-    SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort,
+    SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort, SessionObservation,
 };
 use serde_json::{Value, json};
 use session_event_model::{CapabilityReport, HarnessRequestPayloads, SessionSettings};
@@ -28,23 +28,26 @@ use switchboard_harness_contracts::{
     OpenAttempt, OpenRequest, OpenSetup, OpeningFact, OpeningFailure, OwnerHarnessBinding,
     PermissionModeReport, ProviderWireFailure, ProviderWireFailureKind, ReplayCompleteness,
     ReplyAdmission, RestoreLoadReadback, RestoreSettingRefusal, RestoreVia, RestoredMode,
-    RestoredOpening, RunAttempt, RunRetirement, SessionGeneration, SessionObservation,
-    SettingAttempt, SettingFact, SetupReport, TransportRun, TurnMembership,
+    RestoredOpening, RunAttempt, RunRetirement, SessionGeneration, SettingAttempt, SettingFact,
+    SetupReport, TransportRun, TurnMembership,
 };
 use tokio::sync::mpsc;
 use vendor_protocol::codex::ThreadStartParams;
 
+pub fn capabilities() -> CapabilityReport {
+    CapabilityReport {
+        load: true,
+        resume: true,
+        list: true,
+        steer: true,
+        elicitation: true,
+        usage: true,
+        ..Default::default()
+    }
+}
 fn setup_report() -> SetupReport<CapabilityReport, SessionSettings> {
     SetupReport {
-        capabilities: CapabilityReport {
-            load: true,
-            resume: true,
-            list: true,
-            steer: true,
-            elicitation: true,
-            usage: true,
-            ..Default::default()
-        },
+        capabilities: capabilities(),
         settings: SessionSettings::default(),
         observed: BTreeMap::new(),
     }
@@ -55,13 +58,34 @@ async fn prepare(
     session: Option<HarnessSessionId>,
     setup: OpenSetup,
     params: Value,
+    load_events: Option<SessionLifecyclePort>,
 ) -> Result<HeldThread, Failure> {
     let request = session
         .clone()
         .map_or_else(|| inputs.new_request(), CodexServerRequest::Existing);
     let mut connection = Connection::open(inputs, request).await?;
     let (session, history) = if let Some(id) = session {
-        connection.resume(&id, params).await?;
+        if let Err(error) = connection.resume(&id, params).await {
+            if let (Failure::LiveElsewhere, OpenAttempt::Restore(run), Some(events)) =
+                (&error, attempt, load_events)
+                && let Ok(mut snapshot) = connection.history(&id.0).await
+            {
+                let (mut history, completeness) = project_history(&mut snapshot);
+                // Only a complete walk may establish the first durable history.
+                if completeness == ReplayCompleteness::Complete {
+                    history.extend(
+                        item_projection::read_only_notice()
+                            .into_iter()
+                            .map(SessionObservation::Item),
+                    );
+                    events
+                        .send(LifecycleFact::Replay { run, history })
+                        .await
+                        .map_err(|_| Failure::Lost)?;
+                }
+            }
+            return Err(error);
+        }
         let history = connection.history(&id.0).await?;
         (id, history)
     } else {
@@ -87,13 +111,13 @@ async fn prepare(
         setup,
     })
 }
-fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs) -> OpeningFact {
+fn opening_failure(error: Failure, inputs: &ConnectionInputs) -> OpeningFailure {
     let coded = |kind, code| ProviderWireFailure {
         kind,
         code,
         correlation_id: (inputs.next_id)(),
     };
-    let failure = match error {
+    match error {
         Failure::LiveElsewhere => OpeningFailure::Refused(coded(
             ProviderWireFailureKind::Recognized {
                 explanation: "live elsewhere",
@@ -107,7 +131,10 @@ fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs)
             OpeningFailure::Refused(coded(ProviderWireFailureKind::Rejected, code))
         }
         Failure::Migrated | Failure::Invalid | Failure::Lost => OpeningFailure::OutcomeUnknown,
-    };
+    }
+}
+fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs) -> OpeningFact {
+    let failure = opening_failure(error, inputs);
     match attempt {
         OpenAttempt::Create(attempt) => OpeningFact::CreateFailed {
             attempt,
@@ -121,6 +148,56 @@ fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs)
         OpenAttempt::Restore(run) => OpeningFact::RestoreFailed { run, failure },
     }
 }
+fn project_history(source: &mut History) -> (Vec<SessionObservation>, ReplayCompleteness) {
+    let mut history = Vec::new();
+    if let Some(turn) = source.truncated_active_turn.take() {
+        history.extend(
+            item_projection::truncated_turn_notice(&turn)
+                .into_iter()
+                .map(SessionObservation::Item),
+        );
+    }
+    for row in &source.items {
+        let done = source.is_complete(row);
+        let facts = item_projection::project(&row["item"], done);
+        if facts.is_empty() {
+            source.skipped += 1;
+        }
+        history.extend(facts.into_iter().map(SessionObservation::Item));
+    }
+    let completeness = NonZeroUsize::new(source.skipped)
+        .map_or(ReplayCompleteness::Complete, |skipped_updates| {
+            ReplayCompleteness::Incomplete { skipped_updates }
+        });
+    (history, completeness)
+}
+
+impl<P: HarnessRequestPayloads> crate::provider::CodexAppServerHarnessProvider<P> {
+    /// Read a thread held by another writer without taking its writer lock.
+    pub async fn read_only_history(
+        &self,
+        session: HarnessSessionId,
+    ) -> Result<(Vec<SessionObservation>, ReplayCompleteness), OpeningFailure> {
+        let inputs = &self.inputs;
+        router_clock::timeout(
+            inputs.clock.as_ref(),
+            std::time::Duration::from_secs(60),
+            async {
+                let mut link = Connection::open(
+                    inputs.clone(),
+                    CodexServerRequest::Existing(session.clone()),
+                )
+                .await?;
+                let mut history = link.history(&session.0).await?;
+                Ok(project_history(&mut history))
+            },
+        )
+        .await
+        .map_err(|_| OpeningFailure::OutcomeUnknown)?
+        .map_err(|error| opening_failure(error, inputs))
+    }
+}
+
 async fn publish_opening(
     mut held: HeldThread,
     via: RestoreVia,
@@ -134,7 +211,7 @@ async fn publish_opening(
         OpenAttempt::Restore(run) => {
             let readback = RestoreLoadReadback {
                 catalogue: Arc::default(),
-                router_auto_requested: false,
+                router_auto_requested: held.setup.work_roots.router_auto,
                 mode: RestoredMode::NotOffered { current: None },
                 fast_on: None,
             };
@@ -144,32 +221,11 @@ async fn publish_opening(
                     accepted_mode_fallback: None,
                 },
                 RestoreVia::Load => {
-                    let mut history = Vec::new();
-                    // Load publishes the gap with replay. Resume and socket repair
-                    // publish it through the live reader instead.
-                    if let Some(turn) = held.history.truncated_active_turn.take() {
-                        history.extend(
-                            item_projection::truncated_turn_notice(&turn)
-                                .into_iter()
-                                .map(SessionObservation::Item),
-                        );
-                    }
-                    for row in &held.history.items {
-                        let done = held.history.is_complete(row);
-                        let facts = item_projection::project(&row["item"], done);
-                        if facts.is_empty() {
-                            held.history.skipped += 1;
-                        }
-                        history.extend(facts.into_iter().map(SessionObservation::Item));
-                    }
+                    let (history, replay) = project_history(&mut held.history);
                     events
                         .send(LifecycleFact::Replay { run, history })
                         .await
                         .map_err(|_| Failure::Lost)?;
-                    let replay = NonZeroUsize::new(held.history.skipped)
-                        .map_or(ReplayCompleteness::Complete, |skipped_updates| {
-                            ReplayCompleteness::Incomplete { skipped_updates }
-                        });
                     RestoredOpening::Loaded {
                         readback,
                         accepted_mode_fallback: None,
@@ -202,7 +258,10 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 ..
             } => {
                 if requested.model.is_some()
-                    || requested.mode.is_some()
+                    || requested.mode.as_deref().is_some_and(|mode| {
+                        mode != switchboard_harness_contracts::AUTO_PERMISSION_MODE
+                            || !setup.work_roots.router_auto
+                    })
                     || requested.effort.is_some()
                     || matches!(requested.fast, FastRequest::Explicit(_))
                 {
@@ -225,7 +284,10 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 requested_mode,
                 ..
             } => {
-                if requested_mode.is_some() {
+                if requested_mode.as_deref().is_some_and(|mode| {
+                    mode != switchboard_harness_contracts::AUTO_PERMISSION_MODE
+                        || !setup.work_roots.router_auto
+                }) {
                     return Err(LifecycleRefusal::SettingValueNotOffered);
                 }
                 (owner, OpenAttempt::Restore(run), Some(session), via, setup)
@@ -260,7 +322,14 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 let held = router_clock::timeout(
                     inputs.clock.as_ref(),
                     std::time::Duration::from_secs(60),
-                    prepare(inputs.clone(), attempt, session, setup, params),
+                    prepare(
+                        inputs.clone(),
+                        attempt,
+                        session,
+                        setup,
+                        params,
+                        (via == RestoreVia::Load).then(|| events.clone()),
+                    ),
                 )
                 .await
                 .map_err(|_| Failure::Lost)??;

@@ -210,6 +210,7 @@ impl ExternalProviderSupervisor {
                                 },
                             },
                             configured_roots,
+                            Some(approver.clone()),
                             registration,
                             mcp_token_custody,
                             reservation.clone(),

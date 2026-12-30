@@ -113,7 +113,7 @@ impl ProviderSessionRegistration {
             Some(ProviderKind::ClaudeCode) => (HarnessKind::Claude, "Claude"),
             Some(ProviderKind::Cursor) => (HarnessKind::Cursor, "Cursor"),
             Some(ProviderKind::Antigravity) => (HarnessKind::Antigravity, "Antigravity"),
-            None if endpoint_str == "codex-local" => (HarnessKind::Codex, "Codex"),
+            Some(ProviderKind::Codex) => (HarnessKind::Codex, "Codex"),
             None => {
                 return Err(remote_failure(
                     ConversationOperationFailureKind::UnsupportedCapability,

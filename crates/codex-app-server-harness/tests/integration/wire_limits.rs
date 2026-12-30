@@ -8,19 +8,17 @@ use session_event_model::{DraftItemBody, TypedItemFact};
 use switchboard_approval_ports::MacWaitCause;
 use switchboard_harness_contracts::{
     ActivationSetup, CloseAttempt, CloseFact, DispatchResult, LifecycleFact, ObservedRunActivity,
-    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, SessionObservation, TurnId,
-    TurnMembership, WireOutcome, WorkReply,
+    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, SessionObservation, WireOutcome,
+    WorkReply,
 };
 use switchboard_session_payloads::SessionBody;
 
 #[tokio::test]
 async fn authenticated_open_and_repair_use_session_http_headers_without_a_command() {
     for restore in [false, true] {
-        let endpoint = codex_app_server_harness::StdioBridge {
+        let endpoint = codex_app_server_harness::SessionMcpServer {
             name: "router".into(),
             url: "http://127.0.0.1:8080/mcp".into(),
-            executable: "/unused".into(),
-            arguments: vec![],
         };
         let mut rig = Rig::with_endpoint(None, Some(endpoint));
         let auth = switchboard_harness_contracts::McpSessionAuth::new("fixture-only");
@@ -236,6 +234,7 @@ async fn a_loaded_turn_without_a_lease_declines_and_reports_why() {
             ..
         })
     ));
+    rig.requested_turn().await;
     assert!(
         matches!(rig.observations.recv().await,Some(LifecycleFact::StreamFlush{observations,..}) if format!("{observations:?}").contains("no approval lease"))
     );
@@ -278,6 +277,9 @@ async fn overflow_during_a_page_walk_keeps_completion_and_reports_omissions() {
         assert!(
             matches!(rig.observations.recv().await,Some(LifecycleFact::ObservedActivity{activity,..}) if activity==expected)
         );
+        if expected == ObservedRunActivity::Running {
+            rig.requested_turn().await;
+        }
     }
     peer.fence().await;
     rig.finish().await
@@ -430,7 +432,8 @@ async fn resolved_or_completed_while_held_never_asks_after_lease_installation() 
         .await;
         peer.fence().await;
         if !completed {
-            rig.observe_turn();
+            let turn = rig.requested_turn().await;
+            rig.observe_as(turn);
         }
         rig.clock
             .advance(std::time::Duration::from_secs(5))
@@ -467,57 +470,6 @@ async fn child_death_during_backoff_reaches_the_owner_and_ends_the_wait() {
 }
 
 #[tokio::test]
-async fn a_late_lease_for_a_completed_turn_cannot_admit_the_next_turns_request() {
-    let mut rig = Rig::new();
-    let mut peer = rig.create().await;
-    peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":active()}}))
-        .await;
-    peer.send(completion()).await;
-    for expected in [ObservedRunActivity::Running, ObservedRunActivity::Idle] {
-        assert!(matches!(
-            rig.observations.recv().await,
-            Some(LifecycleFact::ObservedActivity { activity, .. }) if activity == expected
-        ));
-    }
-    // The owner handles the first Running only after the reader has published Idle.
-    rig.observe_turn();
-
-    let next_native = id(11).to_string();
-    let mut next = active();
-    next["id"] = json!(next_native);
-    peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":next}}))
-        .await;
-    assert!(matches!(
-        rig.observations.recv().await,
-        Some(LifecycleFact::ObservedActivity {
-            activity: ObservedRunActivity::Running,
-            ..
-        })
-    ));
-    let mut request = command();
-    request["params"]["turnId"] = json!(next_native);
-    peer.send(request).await;
-    peer.fence().await;
-    assert!(
-        rig.admitted.try_recv().is_err(),
-        "the first lease admitted the second turn"
-    );
-
-    rig.binding.set_scope(TurnMembership::End {
-        run: generation(),
-        turn: turn(),
-    });
-    rig.observe_as(TurnId(id(10)));
-    let ask = rig.admitted.recv().await.unwrap();
-    rig.approve(ask.waiting_request().clone());
-    assert_eq!(
-        peer.receive().await,
-        json!({"id":0,"result":{"decision":"accept"}})
-    );
-    rig.finish().await;
-}
-
-#[tokio::test]
 async fn held_requests_are_bounded_and_resolutions_free_capacity() {
     let mut rig = Rig::new();
     let opening = rig.open(true);
@@ -536,6 +488,7 @@ async fn held_requests_are_bounded_and_resolutions_free_capacity() {
             ..
         })
     ));
+    let turn = rig.requested_turn().await;
     let mut request = command();
     for id in 0..=512 {
         request["id"] = json!(id);
@@ -569,7 +522,7 @@ async fn held_requests_are_bounded_and_resolutions_free_capacity() {
     request["id"] = json!(513);
     peer.send(request).await;
     peer.fence().await;
-    rig.observe_turn();
+    rig.observe_as(turn);
     let only = rig.admitted.recv().await.unwrap().waiting_request().clone();
     rig.approve(only.clone());
     assert_eq!(

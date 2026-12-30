@@ -41,7 +41,7 @@ pub(crate) fn resolve_account_cli_paths(
                 );
             }
             ProviderKind::Cursor => cli.cursor = Some(binding.launch.executable.clone()),
-            ProviderKind::Antigravity => {}
+            ProviderKind::Antigravity | ProviderKind::Codex => {}
         }
     }
     Ok(cli)
@@ -78,7 +78,11 @@ impl ExternalProviderStartup {
                         "Cursor executable '{}' was not found on PATH",
                         launch.executable.display()
                     ))?,
-                    fix: text(built_in_provider_profile(ProviderKind::Cursor).install_fix)?,
+                    fix: text(
+                        built_in_provider_profile(ProviderKind::Cursor)
+                            .map_err(io::Error::other)?
+                            .install_fix,
+                    )?,
                 };
             }
         }

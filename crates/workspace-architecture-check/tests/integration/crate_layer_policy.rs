@@ -620,6 +620,7 @@ const LAYER_POLICY: [(&str, &[&str]); 87] = [
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",
             "claude-sdk-harness",
+            "codex-app-server-harness",
             // The Host wires the Antigravity adapter over the same custody.
             "antigravity-account-adapter",
             "grok-account-adapter",

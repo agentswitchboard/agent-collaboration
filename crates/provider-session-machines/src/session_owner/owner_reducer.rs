@@ -15,6 +15,7 @@ mod dispatch_effects;
 mod input_effects;
 mod lifecycle_effects;
 mod own_turn;
+mod prompt_admission;
 pub(super) use own_turn::OwnTurn;
 mod provider_started_turn;
 mod queued_dispatch;
@@ -70,6 +71,17 @@ impl SessionOwnerState {
         } else {
             transition.apply(event.event)?;
         }
+        if self.ports.unattributed_running
+            && let SessionLifecycle::Live { generation } = self.lifecycle()
+            && (!transition.is_live(generation)
+                || !transition.next.ports.unattributed_running
+                || transition.next.turn() != crate::session_turn_machine::SessionTurn::Idle)
+        {
+            transition.effects.insert(
+                0,
+                OwnerEffect::ReleaseObservedTurnApprovalLease { generation },
+            );
+        }
         let owner = transition.next.ports.address;
         Ok(SessionOwnerCommit {
             next: transition.next,
@@ -118,6 +130,20 @@ impl OwnerTransition {
             } => self.prompt_recording_blocked(&authorization, reason),
             OwnerEvent::Create(progress) => self.create_progress(progress),
             OwnerEvent::ConnectionLost => self.connection_lost(),
+            OwnerEvent::ObservedTurnLeaseRequested { run, turn } => {
+                if !self.is_live(run)
+                    || !self.next.ports.unattributed_running
+                    || self.next.turn() != crate::session_turn_machine::SessionTurn::Idle
+                {
+                    return Err(OwnerRejection::IgnoredLate);
+                }
+                self.effects
+                    .push(OwnerEffect::InstallObservedTurnApprovalLease {
+                        generation: run,
+                        turn,
+                    });
+                Ok(())
+            }
             OwnerEvent::ObservedActivity { run, activity } => self.observe_activity(run, activity),
             OwnerEvent::SessionSettled(run) => self.session_settled(run),
             OwnerEvent::RunLost(run) => self.run_lost(run, super::RouteRetirement::RunLost),

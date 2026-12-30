@@ -193,6 +193,16 @@ fn facts(key: &str, family: ItemFamily, body: DraftItemBody, done: bool) -> Vec<
     }
     facts
 }
+pub(crate) fn read_only_notice() -> Vec<TypedItemFact> {
+    facts(
+        "codex-external-writer",
+        ItemFamily::SessionNote,
+        DraftItemBody::Session(SessionBody::Notice {
+            text: "This Codex chat is currently open in another terminal; history is read-only until that terminal exits.".into(),
+        }),
+        true,
+    )
+}
 pub(crate) fn truncated_turn_notice(turn: &str) -> Vec<TypedItemFact> {
     facts(
         &format!("{turn}/history-gap"),

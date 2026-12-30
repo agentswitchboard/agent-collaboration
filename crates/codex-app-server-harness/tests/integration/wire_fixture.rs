@@ -274,13 +274,14 @@ impl Rig {
     }
     pub fn with_endpoint(
         transport: Option<Arc<dyn SocketConnector>>,
-        bridge: Option<codex_app_server_harness::StdioBridge>,
+        bridge: Option<codex_app_server_harness::SessionMcpServer>,
     ) -> Self {
         let (tx, links) = mpsc::unbounded_channel();
         let (admit, admitted) = mpsc::unbounded_channel();
         let (end, ended) = mpsc::unbounded_channel();
         let (values, _, bindings) = approval_value_builders();
         let harness = Arc::new(CodexApprovalHarness::new(Arc::new(values)));
+        let binding = bindings.allocate_session_binding(id(7).to_string().parse().unwrap());
         let scope = CodexScope {
             owner: owner().incarnation,
             harness: harness.clone(),
@@ -289,7 +290,7 @@ impl Rig {
                 admitted: admit,
                 ended: end,
             }),
-            binding: bindings.allocate_session_binding(id(7).to_string().parse().unwrap()),
+            binding: Arc::new(move |_| Some(binding.clone())),
         };
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let tasks = TaskTracker::new();
@@ -421,9 +422,6 @@ impl Rig {
             )
             .unwrap();
     }
-    pub fn observe_turn(&mut self) {
-        self.observe_as(turn());
-    }
     pub fn observe_as(&mut self, turn: TurnId) {
         self.binding.set_scope(TurnMembership::ObservedEligible {
             run: generation(),
@@ -461,7 +459,8 @@ impl Rig {
                 ..
             })
         ));
-        self.observe_turn();
+        let observed = self.requested_turn().await;
+        self.observe_as(observed);
         peer
     }
     pub fn claim_counts(&self) -> (u64, u64) {

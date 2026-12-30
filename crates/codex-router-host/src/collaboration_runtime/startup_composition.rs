@@ -140,7 +140,19 @@ impl CollaborationRuntime {
             }
             None => None,
         };
+        let endpoint = EndpointRef {
+            service_id: service_id.clone(),
+            endpoint_id: EndpointId::try_from("codex-local".to_owned())
+                .map_err(io::Error::other)?,
+        };
+        let publication = BackendPublication::new(
+            endpoint_directory.clone(),
+            endpoint.clone(),
+            service_epoch.clone(),
+            inputs.backend_socket,
+        )?;
         let startup = crate::provider_startup_composition::compose_provider_startup(
+            Some((endpoint.clone(), publication.admission_gate())),
             provider_launches,
             startup_accounts
                 .as_ref()
@@ -176,17 +188,6 @@ impl CollaborationRuntime {
             .map(|description| description.endpoint.clone())
             .collect();
         endpoint_directory.publish_inventory(startup.endpoints)?;
-        let endpoint = EndpointRef {
-            service_id: service_id.clone(),
-            endpoint_id: EndpointId::try_from("codex-local".to_owned())
-                .map_err(io::Error::other)?,
-        };
-        let publication = BackendPublication::new(
-            endpoint_directory.clone(),
-            endpoint.clone(),
-            service_epoch.clone(),
-            inputs.backend_socket,
-        )?;
         let native_backend = collaboration_runtime::NativeControlBackend {
             codex_home: inputs.codex_home.clone(),
             endpoint,

@@ -19,14 +19,14 @@ use switchboard_harness_contracts::{
     AcceptedRunSettings, CatalogueFact, CatalogueRequest, ExactTurn, HarnessOwnerEvents,
     HarnessOwnerRecovery, HarnessProvider, HarnessSessionId, InputId, LifecycleRefusal,
     LifecycleReply, OpenAttempt, OwnerAddress, OwnerEvidence, OwnerHarnessBinding,
-    OwnerIncarnation, OwnerInputEvidence, RequestPolicy, TransportRun,
+    OwnerIncarnation, OwnerInputEvidence, RequestPolicy, TransportRun, TurnId,
 };
 use switchboard_harness_shared_mechanics::run_ledger::RunLedger;
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub struct CodexAppServerHarnessProvider<P: HarnessRequestPayloads> {
-    inputs: Arc<ConnectionInputs>,
+    pub(crate) inputs: Arc<ConnectionInputs>,
     policy: Arc<dyn RequestPolicy<P>>,
     scopes: Arc<dyn Fn(OwnerAddress) -> Option<CodexScope> + Send + Sync>,
     tasks: TaskTracker,
@@ -62,22 +62,45 @@ pub(crate) struct Route {
 }
 #[derive(Clone, Default)]
 pub(crate) struct ObservedLease {
-    installed: Arc<Mutex<Option<(ExactTurn, router_clock::ClockInstant)>>>,
+    turn: Arc<Mutex<Option<ObservedTurn>>>,
     pub(crate) changed: Arc<tokio::sync::Notify>,
 }
+
+struct ObservedTurn {
+    id: TurnId,
+    installed: Option<(ExactTurn, router_clock::ClockInstant)>,
+}
+
 impl ObservedLease {
+    pub(crate) fn begin_turn(&self, id: TurnId) {
+        *lock(&self.turn) = Some(ObservedTurn {
+            id,
+            installed: None,
+        });
+    }
+    pub(crate) fn end_turn(&self) {
+        *lock(&self.turn) = None;
+    }
     pub(crate) fn current(&self) -> Option<(ExactTurn, router_clock::ClockInstant)> {
-        *lock(&self.installed)
+        lock(&self.turn).as_ref()?.installed
     }
     pub(crate) fn matches(&self, turn: ExactTurn) -> bool {
         self.current().is_some_and(|(current, _)| current == turn)
     }
-    pub(crate) fn install(&self, turn: ExactTurn, at: router_clock::ClockInstant) {
-        *lock(&self.installed) = Some((turn, at));
-        self.changed.notify_one();
+    fn expects(&self, turn: TurnId) -> bool {
+        lock(&self.turn)
+            .as_ref()
+            .is_some_and(|current| current.id == turn)
     }
-    pub(crate) fn clear(&self) {
-        *lock(&self.installed) = None;
+    fn install(&self, turn: ExactTurn, at: router_clock::ClockInstant) -> bool {
+        let mut current = lock(&self.turn);
+        let Some(active) = current.as_mut().filter(|active| active.id == turn.turn) else {
+            return false;
+        };
+        active.installed = Some((turn, at));
+        drop(current);
+        self.changed.notify_one();
+        true
     }
 }
 pub(crate) struct Active {

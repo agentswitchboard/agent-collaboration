@@ -63,6 +63,7 @@ pub struct SessionOwnerDoor {
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
     work_observer: Option<Arc<dyn WorkObservationSink>>,
     connection: ConnectionEpoch,
+    pub(crate) binding_generation: Option<collaboration_protocol::CodexGeneration>,
     retired: CancellationToken,
     intake_ended: CancellationToken,
     session_tasks: TaskTracker,
@@ -161,6 +162,7 @@ impl SessionOwnerDoor {
                 provider,
                 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
                 work_observer: None,
+                binding_generation: None,
                 connection: ConnectionEpoch(Uuid::now_v7()),
                 retired,
                 intake_ended: CancellationToken::new(),
@@ -341,7 +343,7 @@ impl SessionOwnerDoor {
         let saves = publisher.saves.clone();
         #[cfg(any(test, feature = "test-support"))]
         let deliveries = publisher.deliveries.clone();
-        let ports = SessionOwnerExecution::new(
+        let mut ports = SessionOwnerExecution::new(
             target,
             bound.binding,
             bound.observations,
@@ -351,6 +353,10 @@ impl SessionOwnerDoor {
             work_roots,
         )
         .with_mcp_tokens(self.mcp_tokens.clone(), self.shutdown.clone());
+        ports.approval_source = self
+            .binding_generation
+            .clone()
+            .map(|generation| (generation, self.retired.clone()));
         #[cfg(any(test, feature = "test-support"))]
         let ports = ports.with_preparation_fixture(self.preparation_fixture.clone());
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]

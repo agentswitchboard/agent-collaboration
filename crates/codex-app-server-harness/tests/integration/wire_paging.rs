@@ -1,8 +1,5 @@
 //! Reconnect with a lost turn/start response at the newest edge of a bounded walk.
-use super::{
-    fixture::{id, receipt},
-    wire_fixture::*,
-};
+use super::{fixture::receipt, wire_fixture::*};
 use serde_json::{Value, json};
 use session_event_model::{DraftItemBody, TypedItemFact};
 use switchboard_harness_contracts::{
@@ -11,7 +8,7 @@ use switchboard_harness_contracts::{
 };
 use switchboard_harness_contracts::{
     AuthorizationTarget, CancelDrainStart, CancelDrainWait, LifecycleFact, ObservedRunActivity,
-    ReplyAdmission, SessionObservation, TurnId, TurnMembership,
+    ReplyAdmission, SessionObservation, TurnMembership,
 };
 
 #[derive(Clone, Copy)]
@@ -129,12 +126,16 @@ async fn missing_client_id_in_a_truncated_running_turn_reports_the_gap_and_allow
     ));
     let mut notices = Vec::new();
     let mut running = 0;
+    let mut requested = None;
     while let Ok(event) = rig.observations.try_recv() {
         match event {
             LifecycleFact::ObservedActivity {
                 activity: ObservedRunActivity::Running,
                 ..
             } => running += 1,
+            LifecycleFact::ObservedTurnLeaseRequested { turn, .. } => {
+                assert!(requested.replace(turn).is_none())
+            }
             LifecycleFact::StreamFlush { observations, .. } => {
                 for observation in observations {
                     if let SessionObservation::Item(TypedItemFact::Drafted {
@@ -159,7 +160,7 @@ async fn missing_client_id_in_a_truncated_running_turn_reports_the_gap_and_allow
         run: generation(),
         turn: turn(),
     });
-    let observed = TurnId(id(10));
+    let observed = requested.unwrap();
     rig.observe_as(observed);
     let cancel = auth(2, AuthorizationTarget::ExistingTurn { turn: observed });
     let (reply, drained) = receipt();
@@ -265,6 +266,7 @@ async fn load_reports_skipped_prompt_once_in_replay_before_the_retained_items() 
             ..
         })
     ));
+    rig.requested_turn().await;
     assert!(rig.observations.try_recv().is_err());
     rig.finish().await;
 }

@@ -86,7 +86,7 @@ impl ManagedEndpoint {
             Self::Provider(ProviderKind::ClaudeCode) => StoredHarness::Claude,
             Self::Provider(ProviderKind::Cursor) => StoredHarness::Cursor,
             Self::Provider(ProviderKind::Antigravity) => StoredHarness::Antigravity,
-            Self::CodexLocal => StoredHarness::Codex,
+            Self::CodexLocal | Self::Provider(ProviderKind::Codex) => StoredHarness::Codex,
         }
     }
 }

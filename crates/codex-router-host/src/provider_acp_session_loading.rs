@@ -377,6 +377,14 @@ fn owner_restore_outcome(
 }
 /// What a failed load means for the work that asked for it.
 pub(crate) fn coded_load_outcome(failure: ProviderWireFailure) -> ProviderSessionLoadOutcome {
+    if matches!(
+        failure.kind,
+        provider_session_machines::session_owner::ProviderWireFailureKind::Recognized {
+            explanation: "live elsewhere"
+        }
+    ) {
+        return ProviderSessionLoadOutcome::LiveElsewhere;
+    }
     let phase = RestorePhase::Attempted;
     match CodedRestoreFailure::from_wire(failure) {
         CodedRestoreFailure::Rejected {

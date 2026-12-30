@@ -14,9 +14,7 @@ use switchboard_message_custody::recipient_sessions::{
     SessionInventoryAnswer, SessionInventoryPart, SessionInventorySource,
 };
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::{
-    ManagedEndpoint, SavedSessionCommand, SessionDesiredState,
-};
+use switchboard_session_store_contracts::{SavedSessionCommand, SessionDesiredState};
 use tokio::sync::Mutex;
 
 fn delivery_from_state(state: Option<SessionDesiredState>, kind: DeliveryKind) -> SavedDelivery {
@@ -69,7 +67,7 @@ impl ManagedProviderSessionInventory {
         store: Option<Arc<Mutex<ProviderOperationStore>>>,
         supervisor: Option<Arc<ExternalProviderSupervisor>>,
     ) -> Result<Self, collaboration_protocol::IdentityError> {
-        let mut endpoints = ProviderKind::ALL
+        let endpoints = ProviderKind::ALL
             .into_iter()
             .map(|provider| {
                 let endpoint = EndpointRef {
@@ -77,6 +75,7 @@ impl ManagedProviderSessionInventory {
                     endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())?,
                 };
                 let (source, program) = match provider {
+                    ProviderKind::Codex => (SessionInventorySource::ManagedCodex, "managed_codex"),
                     ProviderKind::ClaudeCode => {
                         (SessionInventorySource::ManagedClaude, "managed_claude")
                     }
@@ -93,14 +92,6 @@ impl ManagedProviderSessionInventory {
                 ))
             })
             .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
-        endpoints.push((
-            EndpointRef {
-                service_id,
-                endpoint_id: EndpointId::try_from(ManagedEndpoint::CodexLocal.as_str().to_owned())?,
-            },
-            SessionInventorySource::ManagedCodex,
-            Arc::new(EndpointReadability::new("managed_codex")),
-        ));
         Ok(Self {
             endpoints,
             store,

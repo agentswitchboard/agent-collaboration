@@ -59,10 +59,19 @@ pub(crate) fn open_parameters(
             );
     }
     if let Some(auth) = &setup.mcp_session_auth {
-        let bridge = inputs
-            .bridge
-            .as_ref()
-            .ok_or(LifecycleRefusal::OperationNotOffered)?;
+        if inputs.mcp_servers.is_empty() {
+            return Err(LifecycleRefusal::OperationNotOffered);
+        }
+        let mut servers = serde_json::Map::new();
+        for server in &inputs.mcp_servers {
+            let config = json!({
+                "url":server.url,
+                "http_headers":{"Authorization":format!("Bearer {}",auth.bearer_token())}
+            });
+            if servers.insert(server.name.clone(), config).is_some() {
+                return Err(LifecycleRefusal::Encoding);
+            }
+        }
         params
             .as_object_mut()
             .ok_or(LifecycleRefusal::Encoding)?
@@ -70,13 +79,7 @@ pub(crate) fn open_parameters(
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or(LifecycleRefusal::Encoding)?
-            .insert(
-                "mcp_servers".into(),
-                json!({(bridge.name.clone()): {
-                    "url": bridge.url,
-                    "http_headers": {"Authorization": format!("Bearer {}", auth.bearer_token())}
-                }}),
-            );
+            .insert("mcp_servers".into(), Value::Object(servers));
     }
     Ok(params)
 }

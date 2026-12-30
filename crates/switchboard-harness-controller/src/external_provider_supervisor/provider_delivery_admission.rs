@@ -11,6 +11,35 @@ use super::{DeliveryAdmission, ExactTurnSteer};
 use crate::session_owner_notice::NoticePlacement;
 
 impl DeliveryAdmission {
+    /// Explicit queue requests and busy automatic deliveries need a queue. A steer
+    /// can still join a running turn without waiting for a new one.
+    pub(super) fn needs_queue(
+        self,
+        snapshot: &provider_session_machines::session_owner::SessionSnapshot,
+    ) -> bool {
+        use provider_session_machines::{
+            session_lifecycle_machine::SessionLifecycle, session_turn_machine::SessionTurn,
+        };
+        match self {
+            Self::Requested(MessageDelivery::Queue) | Self::QueueOnRun(_) => true,
+            Self::Requested(MessageDelivery::Auto) => {
+                if matches!(snapshot.turn, SessionTurn::Running { .. })
+                    && snapshot
+                        .projection
+                        .capabilities
+                        .as_ref()
+                        .is_some_and(|report| report.steer)
+                {
+                    return false;
+                }
+                snapshot.turn != SessionTurn::Idle
+                    || snapshot.unattributed_running
+                    || !matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
+            }
+            _ => false,
+        }
+    }
+
     /// The admission class this delivery is admitted under.
     pub(crate) const fn admission_class(self) -> AdmissionClass {
         match self {

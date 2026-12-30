@@ -157,6 +157,9 @@ impl CodexApprovalHarness {
             capacity: Arc::new(Semaphore::new(REQUEST_LIMIT)),
         }
     }
+    pub fn owns_wait(&self, wait: &WaitingRequestId) -> bool {
+        self.lock_registry().slots.contains_key(wait)
+    }
     fn lock_registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.registry
             .lock()
@@ -266,11 +269,12 @@ impl ApprovalHarnessPort for CodexApprovalHarness {
     }
 }
 
+pub type SessionBindingLookup = Arc<dyn Fn(&str) -> Option<LocalSessionBindingId> + Send + Sync>;
 #[derive(Clone)]
 pub struct CodexScope {
     pub harness: Arc<CodexApprovalHarness>,
     pub custody: Port,
-    pub binding: LocalSessionBindingId,
+    pub binding: SessionBindingLookup,
     pub owner: OwnerIncarnation,
 }
 pub(crate) struct Admission {
@@ -296,7 +300,7 @@ impl CodexScope {
             return None;
         }
         let scope = ApprovalScope::from_admitted_turn(
-            self.binding.clone(),
+            (self.binding)(request.params.get("threadId")?.as_str()?)?,
             std::num::NonZeroU64::new(ask.turn.run.generation.number())?,
             ApprovalTurnId::parse(&ask.turn.turn.0.to_string()).ok()?,
         );

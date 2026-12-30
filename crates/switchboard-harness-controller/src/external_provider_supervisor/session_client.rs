@@ -321,6 +321,18 @@ impl ExternalProviderSupervisor {
         }
     }
 
+    pub fn has_live_owner(&self, endpoint: &collaboration_protocol::EndpointRef, id: &str) -> bool {
+        let Ok(session_id) = id.to_owned().try_into() else {
+            return false;
+        };
+        let target = collaboration_protocol::SessionRef {
+            endpoint: endpoint.clone(),
+            session_id,
+        };
+        self.owner_session_snapshot(&target)
+            .is_some_and(|s| matches!(s.lifecycle, SessionLifecycle::Live { .. }))
+    }
+
     pub fn client_start_agents(&self) -> Vec<StartAgent> {
         let latest = self
             .inner
@@ -337,9 +349,6 @@ impl ExternalProviderSupervisor {
                     return None;
                 }
                 let agent_program = program(endpoint)?;
-                if agent_program == AgentProgram::Codex {
-                    return None;
-                }
                 let catalog = latest.get(endpoint);
                 let (models, modes) = catalog
                     .map(|catalog| choices(catalog, self.provider_kind_for(endpoint)))
