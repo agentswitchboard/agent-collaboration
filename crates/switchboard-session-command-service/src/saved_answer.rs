@@ -134,7 +134,7 @@ fn ended(
             change: match change {
                 QueueChangeKind::Delete => QueueChange::Deleted,
                 QueueChangeKind::PullBack => QueueChange::PulledBack {
-                    parts: pulled_back_parts.unwrap_or_default(),
+                    parts: pulled_back_parts?,
                 },
                 QueueChangeKind::SendNow => QueueChange::Released,
             },

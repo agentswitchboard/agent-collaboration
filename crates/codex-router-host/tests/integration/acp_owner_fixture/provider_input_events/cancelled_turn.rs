@@ -6,7 +6,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[tokio::test]
 async fn ready_cancelled_turn_update_is_not_a_successor_turn_item() {
-    let root = tempfile::tempdir_in("/tmp").expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let socket = root.path().join("control.sock");
     let receipt = root.path().join("wire-prompts.json");
     let listener = tokio::net::UnixListener::bind(&socket).expect("control socket");

@@ -182,13 +182,26 @@ pub enum DeliveryView {
     Accepted,
     /// It ended without reaching the session: failed, retired, or discarded before any
     /// hand-off could have reached it.
-    NotDelivered,
+    NotDelivered {
+        #[serde(default)]
+        reason: Option<workspace_model::s4a_wake_wire::WakeDeliveryFailureReason>,
+    },
     /// It was discarded after a hand-off whose result was lost: the session may already have
     /// it, so it is never reported as undelivered.
     DiscardedPossiblyDelivered,
 }
 
 impl DeliveryView {
+    #[must_use]
+    pub fn failure_reason(
+        self,
+    ) -> Option<workspace_model::s4a_wake_wire::WakeDeliveryFailureReason> {
+        if let Self::NotDelivered { reason } = self {
+            reason
+        } else {
+            None
+        }
+    }
     /// Undispatched and dispatching deliveries absorb later due ticks (R6).
     /// An uncertain delivery does not: the next due time creates a new delivery and marks the
     /// uncertain one so a known failure discards it.
@@ -198,7 +211,7 @@ impl DeliveryView {
             Self::Undispatched | Self::Dispatching => true,
             Self::Uncertain
             | Self::Accepted
-            | Self::NotDelivered
+            | Self::NotDelivered { .. }
             | Self::DiscardedPossiblyDelivered => false,
         }
     }
@@ -212,7 +225,31 @@ pub struct WakeDeliveryLink {
     pub occurrence_id: OccurrenceId,
     /// The latest due tick this delivery stands for; later ticks collapse into it.
     pub covered_through_at: EngineTime,
+    #[serde(deserialize_with = "read_delivery_view")]
     pub view: DeliveryView,
+}
+
+// The original unit variant was stored as a JSON string, without an object payload.
+fn read_delivery_view<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<DeliveryView, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StoredView {
+        Current(DeliveryView),
+        Legacy(LegacyFailure),
+    }
+    #[derive(Deserialize)]
+    enum LegacyFailure {
+        #[serde(rename = "notDelivered")]
+        NotDelivered,
+    }
+    Ok(match StoredView::deserialize(input)? {
+        StoredView::Current(view) => view,
+        StoredView::Legacy(LegacyFailure::NotDelivered) => {
+            DeliveryView::NotDelivered { reason: None }
+        }
+    })
 }
 
 /// One wake as the wake machine sees it: its fixed definition and where it is now.

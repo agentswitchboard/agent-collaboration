@@ -37,6 +37,7 @@ pub(crate) struct HostCollaborationInputs {
     pub remote_access: Option<crate::RemoteAccess>,
     pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
+    pub own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
 }
 
 mod managed_codex_composition;
@@ -60,9 +61,32 @@ fn names_launch_flag(argument: &str, flag: &str) -> bool {
 /// Why a launch that switches every permission check off is refused (D1 R19).
 pub const FULL_ACCESS_LAUNCH_REFUSAL: &str = "the launch arguments switch every permission check off; full access is refused until the Router can prove the request comes from you (session authentication, D1 R19): remove that argument";
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub(crate) struct FixtureBehavior(pub std::sync::Arc<dyn acp_client_runtime::ProviderBehavior>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq for FixtureBehavior {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Eq for FixtureBehavior {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Debug for FixtureBehavior {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FixtureBehavior")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProviderLaunchBinding {
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fixture_behavior: Option<FixtureBehavior>,
+    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pub fixture_principal: Option<String>,
     pub antigravity_root: Option<PathBuf>,
     pub endpoint_id: EndpointId,
@@ -83,6 +107,17 @@ pub struct ExternalProviderLaunchBinding {
     pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
+    /// Give a scripted ACP peer its own protocol behavior in Host tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_fixture_behavior(
+        mut self,
+        behavior: std::sync::Arc<dyn acp_client_runtime::ProviderBehavior>,
+    ) -> Self {
+        self.fixture_behavior = Some(FixtureBehavior(behavior));
+        self
+    }
+
     /// Sessions of an agent without HTTP MCP reach the Router's MCP
     /// endpoints through `bridge`.
     #[must_use]
@@ -132,6 +167,8 @@ impl ExternalProviderLaunchBinding {
         }
         Ok(Self {
             #[cfg(any(test, feature = "test-support"))]
+            fixture_behavior: None,
+            #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
             fixture_principal: None,
             antigravity_root: None,
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
@@ -164,7 +201,7 @@ impl ExternalProviderLaunchBinding {
     }
 
     #[must_use]
-    pub const fn command_flags(&self) -> (&'static str, &'static str) {
+    pub const fn command_flags(&self) -> (&'static str, Option<&'static str>) {
         crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
     }
 }
@@ -192,13 +229,17 @@ pub struct CollaborationRuntime {
     #[cfg(any(test, feature = "runtime-test-support"))]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
-    mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
+    codex_bearers: std::sync::Arc<collaboration_service::CodexSessionBearerCustody>,
     /// Admits directly opened interactive chats (`codex-router session admit`).
     interactive_admission: Option<
         std::sync::Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
     /// Keeps managed provider prompt caches warm (D99); stopped before MessageSystem and supervisor.
     provider_cache_warms: Vec<std::sync::Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
+    /// Single worker turning helper turn ends into silent outbox notices (T-0286).
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    helper_turn_notifier_task: Option<tokio::task::JoinHandle<()>>,
+    restart_recovery_task: Option<tokio::task::JoinHandle<()>>,
     provider_delivery_route: Option<std::sync::Arc<crate::ProviderAcpDeliveryRoute>>,
     /// The command owner of every provider session (`session-stream/DEL-15`), when this Mac is
     /// enrolled and managed providers run; `mac-cutover/DEL-16` mounts its MCP tools on it.
@@ -395,7 +436,7 @@ mod session_log_lifecycle;
 #[path = "collaboration_runtime/session_read_composition.rs"]
 pub(crate) mod session_read_composition;
 #[path = "collaboration_runtime/startup_composition.rs"]
-mod startup_composition;
+pub(crate) mod startup_composition;
 
 impl Drop for CollaborationRuntime {
     fn drop(&mut self) {

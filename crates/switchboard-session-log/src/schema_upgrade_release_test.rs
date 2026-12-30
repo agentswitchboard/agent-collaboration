@@ -5,7 +5,7 @@ use super::{
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
-fn id(n: u32) -> String {
+pub(super) fn id(n: u32) -> String {
     format!("019f0000-0000-7000-8000-{n:012x}")
 }
 const SENDER: &str = "019f0000-0000-7000-8000-0000000000aa";
@@ -17,7 +17,7 @@ fn queued(order: u32) -> Value {
       "authority":{"personId":SENDER,"workspaces":[]}})
 }
 
-async fn history(
+pub(super) async fn history(
     db: &mut SqliteConnection,
     base: u32,
     name: &str,
@@ -302,7 +302,14 @@ pub(super) async fn snapshot(db: &mut SqliteConnection) -> Vec<Vec<String>> {
         "session_search_entries",
         "session_search_index",
     ] {
-        let columns:String=sqlx::query_scalar("SELECT group_concat(name) FROM pragma_table_info(?) WHERE name NOT IN ('hold_reason','archive_request')").bind(table).fetch_one(&mut *db).await.expect("release columns");
+        let columns: String = sqlx::query_scalar(
+            "SELECT group_concat(name) FROM pragma_table_info(?) WHERE name NOT IN \
+             ('hold_reason','archive_request','opened_event_number','closed_event_number')",
+        )
+        .bind(table)
+        .fetch_one(&mut *db)
+        .await
+        .expect("release columns");
         let query = sqlx::AssertSqlSafe(format!(
             "SELECT json_array({columns}) FROM {table} ORDER BY rowid"
         ));

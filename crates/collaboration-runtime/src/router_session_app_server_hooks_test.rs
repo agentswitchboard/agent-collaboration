@@ -13,7 +13,9 @@ use tokio_tungstenite::client_async;
 )]
 async fn permission_discovery_refuses_without_effects_and_keeps_connection_usable()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("permissions.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -26,7 +28,7 @@ async fn permission_discovery_refuses_without_effects_and_keeps_connection_usabl
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context).await?;
+        serve_test_app_server_connection(stream, context).await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
     let stream = UnixStream::connect(&socket_path).await?;
@@ -106,7 +108,9 @@ async fn permission_discovery_refuses_without_effects_and_keeps_connection_usabl
 async fn hooks_discovery_refuses_without_effects_and_keeps_the_connection_usable()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange one real native WebSocket with the existing effect-recording backend.
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -119,7 +123,7 @@ async fn hooks_discovery_refuses_without_effects_and_keeps_the_connection_usable
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context).await?;
+        serve_test_app_server_connection(stream, context).await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
     let stream = UnixStream::connect(&socket_path).await?;

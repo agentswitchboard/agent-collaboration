@@ -18,19 +18,16 @@ use switchboard_session_log::{
     DraftRefusal, DraftRowInput, DraftSaved, DraftText, NewSessionLogEvent, SavedSessionLogEvent,
     SessionLogEventContext, SessionLogEventId, SessionLogEventPayload, SessionLogEventRefusal,
     SessionLogGroupError, SessionLogGroupMember, SessionLogHead, SessionLogHistoryId,
-    SessionLogIdMint, SessionLogKey, SessionLogMemberOutcome, SessionLogRepairReport,
-    SessionLogSessionInput, SessionLogStore, SessionLogStoreError, SessionLogTrouble,
-    SessionRegistrationBinding, StoredSessionLogEvent,
+    SessionLogIdMint, SessionLogKey, SessionLogMemberOutcome, SessionLogSessionInput,
+    SessionLogStore, SessionLogStoreError, SessionLogTrouble, SessionRegistrationBinding,
+    StoredSessionLogEvent,
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 use crate::recording_health::{
-    BUSY_RECOVERY_PROBE_INTERVAL, HealthState, NewTurnAdmission, RecordingBehindReason,
-    RecordingBudget, RecordingHealth,
+    HealthState, NewTurnAdmission, RecordingBehindReason, RecordingBudget, RecordingHealth,
 };
-use crate::session_saves::RetryDelay;
 
 /// How many requests one group may hold, so a group's work and bytes stay bounded; the rest
 /// ride the next group in arrival order.
@@ -91,118 +88,24 @@ impl From<SessionLogStoreError> for SessionLogReadError {
     }
 }
 
-/// Opens once startup repair has closed every open turn, item and wait; until then every
-/// reader is refused and every save waits (R40).
-#[derive(Clone)]
-pub struct RecoveryReadinessGate {
-    ready: watch::Receiver<bool>,
-}
-
-impl RecoveryReadinessGate {
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        *self.ready.borrow()
-    }
-
-    pub async fn wait_ready(&mut self) {
-        let _closed = self.ready.wait_for(|ready| *ready).await;
-    }
-}
-
-enum WriterRequest {
-    Events {
-        session: SessionLogKey,
-        /// Gives the session its log in the same group if it has none.
-        ensure: Option<SessionLogSessionInput>,
-        /// Central's registration, recorded on the header in the same group.
-        registration: Option<SessionRegistrationBinding>,
-        events: Vec<NewSessionLogEvent>,
-        queued_at: ClockInstant,
-        /// Additional reserved timestamps coalesced into this single save request (R48).
-        extra_queued_at: Vec<ClockInstant>,
-        /// Live text steps paired with their causal event-count boundary (`0` before `events[0]`,
-        /// `k` immediately after `events[k - 1]`), delivered inside `publish_saved` ONLY on commit.
-        live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
-        reply: oneshot::Sender<Result<SessionLogCommitted, SessionLogCommitFailure>>,
-    },
-    Draft {
-        input: DraftRowInput,
-        queued_at: ClockInstant,
-        reply: oneshot::Sender<Result<DraftSaved, DraftSaveFailure>>,
-    },
-}
-
-impl WriterRequest {
-    fn session(&self) -> &SessionLogKey {
-        match self {
-            Self::Events { session, .. } => session,
-            Self::Draft { input, .. } => &input.session_key,
-        }
-    }
-
-    fn queued_at(&self) -> ClockInstant {
-        match self {
-            Self::Events { queued_at, .. } | Self::Draft { queued_at, .. } => *queued_at,
-        }
-    }
-
-    fn extra_queued_at(&self) -> &[ClockInstant] {
-        match self {
-            Self::Events {
-                extra_queued_at, ..
-            } => extra_queued_at,
-            Self::Draft { .. } => &[],
-        }
-    }
-}
-
-type EventsReceipt = oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>;
-
-/// A request to save `events`, and the receiver of its answer.
-fn events_request(
-    session: SessionLogKey,
-    ensure: Option<SessionLogSessionInput>,
-    registration: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-    queued_at: ClockInstant,
-) -> (WriterRequest, EventsReceipt) {
-    coalesced_events_request(
-        session,
-        ensure,
-        registration,
-        events,
-        queued_at,
-        Vec::new(),
-        Vec::new(),
-    )
-}
-
-/// A coalesced request carrying `events`, every reserved timestamp, and causal live-text steps.
-fn coalesced_events_request(
-    session: SessionLogKey,
-    ensure: Option<SessionLogSessionInput>,
-    registration: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-    queued_at: ClockInstant,
-    extra_queued_at: Vec<ClockInstant>,
-    live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
-) -> (WriterRequest, EventsReceipt) {
-    let (reply, receiver) = oneshot::channel();
-    let request = WriterRequest::Events {
-        session,
-        ensure,
-        registration,
-        events,
-        queued_at,
-        extra_queued_at,
-        live_at_event_count,
-        reply,
-    };
-    (request, receiver)
-}
-
+#[path = "writer_requests.rs"]
+mod writer_requests;
+use writer_requests::{
+    EventsReceipt, WriterRequest, answer, coalesced_events_request, events_request, fail,
+};
+#[path = "startup_recovery.rs"]
+mod startup_recovery;
+pub use startup_recovery::RecoveryReadinessGate;
+#[path = "approval_wait_records.rs"]
+mod approval_wait_records;
+pub use approval_wait_records::ApprovalWaitRecord;
+#[path = "uncertain_commits.rs"]
+mod uncertain_commits;
+use uncertain_commits::{GroupFailure, find_commit, reconcile_uncertain};
 #[path = "pending_save_work.rs"]
 mod pending_save_work;
+#[path = "writer_task.rs"]
+mod writer_task;
 pub(crate) use pending_save_work::PendingSaveWork;
 #[path = "draft_journal_writer.rs"]
 pub(crate) mod draft_journal_writer;
@@ -249,6 +152,8 @@ pub struct SessionLogWriter {
     ready: watch::Sender<bool>,
     health: Mutex<HealthState>,
     progress: watch::Sender<recording_progress::RecordingProgress>,
+    /// Sent whenever a session may have caught up; time alone never lets one catch up.
+    may_be_current: watch::Sender<()>,
     budget: RecordingBudget,
     tool_waits: Mutex<BTreeMap<SessionLogKey, std::sync::Weak<dyn ToolWaitSource>>>,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
@@ -287,7 +192,7 @@ impl SessionLogWriter {
     ) -> Result<Arc<Self>, SessionLogStoreError> {
         let (writer, task) = Self::open(path, clock, RecordingBudget::default()).await?;
         writer.run_startup_recovery().await?;
-        tokio::spawn(task.run(CancellationToken::new()));
+        tokio::spawn(task.run(tokio_util::sync::CancellationToken::new()));
         Ok(writer)
     }
 
@@ -325,6 +230,7 @@ impl SessionLogWriter {
             ready: watch::channel(false).0,
             health: Mutex::default(),
             progress: watch::channel(recording_progress::RecordingProgress::default()).0,
+            may_be_current: watch::channel(()).0,
             budget,
             tool_waits: Mutex::default(),
             known_sessions: Mutex::default(),
@@ -336,27 +242,6 @@ impl SessionLogWriter {
             requests: receiver,
         };
         (writer, task)
-    }
-
-    #[must_use]
-    pub fn readiness(&self) -> RecoveryReadinessGate {
-        RecoveryReadinessGate {
-            ready: self.ready.subscribe(),
-        }
-    }
-
-    /// Closes every turn, item and approval wait left open by an earlier run, once, then opens
-    /// the readiness gate. Run before any session owner attaches or any reader opens.
-    pub async fn run_startup_recovery(
-        &self,
-    ) -> Result<SessionLogRepairReport, SessionLogStoreError> {
-        let mut store = self.store.lock().await;
-        let report = store.repair_open_work(self.now_ms()).await?;
-        self.reader
-            .get_or_try_init(|| switchboard_session_log::SessionLogReader::open(&store))
-            .await?;
-        self.ready.send_replace(true);
-        Ok(report)
     }
 
     /// Whether this session's recording is keeping up. A new turn is admitted only while it is
@@ -393,6 +278,7 @@ impl SessionLogWriter {
             for &extra in request.extra_queued_at() {
                 health.work_answered(request.session(), extra);
             }
+            self.may_be_current.send_replace(());
             SessionLogCommitFailure::WriterStopped
         })?;
         #[cfg(any(test, feature = "test-support"))]
@@ -606,83 +492,6 @@ impl SessionLogWriter {
             .await?)
     }
 
-    pub(crate) fn register_tool_waits(&self, key: &SessionLogKey, source: Arc<dyn ToolWaitSource>) {
-        self.tool_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), Arc::downgrade(&source));
-    }
-
-    fn tool_wait_source(&self, key: &SessionLogKey) -> Option<Arc<dyn ToolWaitSource>> {
-        self.tool_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-            .and_then(std::sync::Weak::upgrade)
-    }
-
-    /// Forces the log's record that an approval wait opened (R49): our private reference, its
-    /// turn and the Router run, nothing else. Answers with the saved event's id only after
-    /// the forced commit; an uncertain commit is matched by its exact event first.
-    pub async fn force_wait_open(
-        &self,
-        session: SessionLogSessionInput,
-        wait: ApprovalWaitRecord,
-        router_run: String,
-    ) -> Result<SessionLogEventId, SessionLogCommitFailure> {
-        let event = NewSessionLogEvent {
-            event_id: self.mint_event_id(),
-            request_id: String::new(),
-            payload: SessionLogEventPayload::ApprovalWaitOpened {
-                private_ref: wait.private_ref,
-                turn_id: wait.turn_id,
-                item_id: wait.item_id,
-            },
-            context: SessionLogEventContext {
-                router_run_id: Some(router_run),
-                ..SessionLogEventContext::default()
-            },
-        };
-        let event_id = event.event_id.clone();
-        match self.tool_wait_source(&session.session_key) {
-            Some(source) => source.submit_wait(self, session, event).await?,
-            None => {
-                self.commit_events(session.session_key.clone(), Some(session), vec![event])
-                    .await?;
-            }
-        }
-        Ok(event_id)
-    }
-
-    /// Records that a wait closed on this Mac, naming the same turn and item as its open; the
-    /// log refuses a close that names others. Nothing saved is rewritten (R49).
-    pub async fn record_wait_closed(
-        &self,
-        wait: ApprovalWaitRecord,
-    ) -> Result<(), SessionLogCommitFailure> {
-        self.check_ready()
-            .map_err(|_| SessionLogCommitFailure::NotSaved(RecordingBehindReason::Recovering))?;
-        let session = self
-            .store
-            .lock()
-            .await
-            .wait_session(&wait.private_ref)
-            .await
-            .map_err(|error| SessionLogCommitFailure::NotSaved(error.trouble().into()))?;
-        let Some(session) = session else {
-            return Ok(());
-        };
-        let event = self.new_event(SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref: wait.private_ref,
-            turn_id: wait.turn_id,
-            item_id: wait.item_id,
-            local_state: switchboard_session_log::WaitCloseState::Closed,
-        });
-        self.commit_events(session, None, vec![event])
-            .await
-            .map(|_| ())
-    }
-
     fn check_ready(&self) -> Result<(), SessionLogReadError> {
         if *self.ready.borrow() {
             Ok(())
@@ -718,15 +527,6 @@ impl SessionLogWriter {
     }
 }
 
-/// What an approval wait's open and close records name (R49): our private reference, its turn
-/// and its item. Never the offer, the answer, a callback, a secret or who may answer.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ApprovalWaitRecord {
-    pub private_ref: String,
-    pub turn_id: Option<switchboard_session_payloads::TurnId>,
-    pub item_id: Option<switchboard_session_payloads::ItemId>,
-}
-
 /// A session's committed durable events after a number, through its newest saved number.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionLogDurableCut {
@@ -736,159 +536,13 @@ pub struct SessionLogDurableCut {
     pub events: Vec<StoredSessionLogEvent>,
 }
 
-impl SessionLogWriterTask {
-    /// Forces one sealed group at a time until shutdown. Saves wait for startup repair.
-    pub async fn run(mut self, shutdown: CancellationToken) {
-        let mut readiness = self.writer.readiness();
-        tokio::select! {
-            biased;
-            () = shutdown.cancelled() => return,
-            () = readiness.wait_ready() => {}
-        }
-        let writer = Arc::clone(&self.writer);
-        let mut full_delay = RetryDelay::default();
-        loop {
-            let first = tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return,
-                request = self.requests.recv() => match request {
-                    Some(request) => request,
-                    None => return,
-                },
-                () = recovery_probe_due(&writer, &mut full_delay) => {
-                    probe_store(&writer).await;
-                    continue;
-                }
-            };
-            let mut group = vec![first];
-            while group.len() < MAX_GROUP_MEMBERS {
-                match self.requests.try_recv() {
-                    Ok(request) => group.push(request),
-                    Err(_) => break,
-                }
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                *writer.queue_count() -= group.len();
-            }
-            // A lasting event is saved ahead of drafts ready at the same moment.
-            group.sort_by_key(|request| matches!(request, WriterRequest::Draft { .. }));
-            self.force_group(group).await;
-            full_delay = RetryDelay::default();
-        }
-    }
-}
-
 #[path = "session_log_group.rs"]
 mod session_log_group;
 
-/// A reservation can be released without another request reaching the writer.
-/// Keep scheduling the wake while Full, but only probe the file when idle.
-async fn recovery_probe_due(writer: &SessionLogWriter, full_delay: &mut RetryDelay) {
-    let trouble = writer.health_state().store_trouble();
-    match trouble {
-        Some(RecordingBehindReason::Busy) => {
-            writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await
-        }
-        Some(RecordingBehindReason::Full) => writer.clock.sleep_for(full_delay.next_pause()).await,
-        _ => std::future::pending::<()>().await,
-    }
-}
-
-/// Taking the lock lets an idle writer admit another attempt without creating a record.
-async fn probe_store(writer: &SessionLogWriter) {
-    if !writer.health_state().can_probe() {
-        return;
-    }
-    let mut store = writer.store.lock().await;
-    if !writer.health_state().can_probe() {
-        return;
-    }
-    if store.probe_writable().await.is_ok() {
-        let mut health = writer.health_state();
-        let was_blocked = health.store_trouble().is_some();
-        health.probe_succeeded();
-        if was_blocked && health.store_trouble().is_none() {
-            writer.recording_advanced(true, &[], &[]);
-        }
-    }
-}
-
-enum GroupFailure {
-    NotSaved(SessionLogGroupError),
-    /// The commit was uncertain; each events member that is found saved by its exact ids is
-    /// answered as saved, and every other member is answered not saved.
-    Reconciled {
-        trouble: SessionLogTrouble,
-        landed: Vec<Option<SessionLogMemberOutcome>>,
-    },
-}
-
-async fn reconcile_uncertain(
-    store: &mut SessionLogStore,
-    group: &[WriterRequest],
-    error: SessionLogStoreError,
-    live: &session_log_live::SessionLogLive,
-) -> GroupFailure {
-    let trouble = error.trouble();
-    let mut landed = Vec::with_capacity(group.len());
-    for request in group {
-        let WriterRequest::Events { events, .. } = request else {
-            // A draft is never confirmed on an uncertain force; the next tick saves it again.
-            landed.push(None);
-            continue;
-        };
-        let lookup = find_commit(store, events).await;
-        landed.push(live.reconcile_events(request, lookup));
-    }
-    GroupFailure::Reconciled { trouble, landed }
-}
-
-/// A save uses a single transaction, so a receipt requires the complete, ordered sequence.
-async fn find_commit(
-    store: &mut SessionLogStore,
-    events: &[NewSessionLogEvent],
-) -> Result<Option<SessionLogCommitted>, SessionLogStoreError> {
-    let mut saved = Vec::with_capacity(events.len());
-    let mut history = None;
-    let mut previous: Option<u64> = None;
-    for event in events {
-        let Some((history_id, event_number)) = store.find_event(&event.event_id).await? else {
-            return Ok(None);
-        };
-        if history.as_ref().is_some_and(|id| id != &history_id)
-            || previous.is_some_and(|number| number.checked_add(1) != Some(event_number))
-        {
-            return Err(SessionLogStoreError::InvalidRow(
-                "inconsistent event receipt",
-            ));
-        }
-        previous = Some(event_number);
-        history = Some(history_id);
-        saved.push(SavedSessionLogEvent {
-            event_id: event.event_id.clone(),
-            event_number,
-        });
-    }
-    Ok(history.map(|history_id| SessionLogCommitted {
-        history_id,
-        events: saved,
-    }))
-}
-
-impl SessionLogWriter {
-    /// Look up a retry by its original event ids. Unknown outcomes also owe
-    /// live readers their events, in the same order as their durable numbers.
-    pub(crate) async fn lookup_commit(
-        &self,
-        session: &SessionLogKey,
-        events: &[NewSessionLogEvent],
-    ) -> Result<Option<SessionLogCommitted>, SessionLogReadError> {
-        self.check_ready()?;
-        let mut store = self.store.lock().await;
-        self.live.resolve_pending(&mut store, session).await?;
-        Ok(find_commit(&mut store, events).await?)
-    }
+/// Preserve the start of file trouble and the recovery wake across publication.
+struct CompletedForce {
+    started: ClockInstant,
+    stalled: bool,
 }
 
 impl SessionLogWriter {
@@ -896,14 +550,14 @@ impl SessionLogWriter {
     /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
     fn record_health(
         &self,
+        force: CompletedForce,
         trouble: Option<RecordingBehindReason>,
         group: &[WriterRequest],
         outcomes: &[Option<SessionLogMemberOutcome>],
     ) {
         let mut health = self.health_state();
-        let now = self.clock.monotonic_now();
-        let was_blocked = health.store_trouble().is_some() || health.force_is_stalled(now);
-        let cause = health.force_ended(trouble);
+        let was_blocked = health.store_trouble().is_some() || force.stalled;
+        let cause = health.record_force_outcome(force.started, trouble);
         for (index, request) in group.iter().enumerate() {
             let unresolved = outcomes.get(index).is_none_or(Option::is_none);
             for queued_at in std::iter::once(request.queued_at())
@@ -917,44 +571,13 @@ impl SessionLogWriter {
                 }
             }
         }
+        self.may_be_current.send_replace(());
         if trouble.is_none() {
             self.recording_advanced(
                 was_blocked && health.store_trouble().is_none(),
                 group,
                 outcomes,
             );
-        }
-    }
-}
-
-fn answer(request: WriterRequest, outcome: SessionLogMemberOutcome) {
-    match (request, outcome) {
-        (
-            WriterRequest::Events { reply, .. },
-            SessionLogMemberOutcome::EventsSaved { history_id, events },
-        ) => {
-            let _caller_gone = reply.send(Ok(SessionLogCommitted { history_id, events }));
-        }
-        (WriterRequest::Events { reply, .. }, SessionLogMemberOutcome::EventsRefused(refusal)) => {
-            let _caller_gone = reply.send(Err(SessionLogCommitFailure::Refused(refusal)));
-        }
-        (WriterRequest::Draft { reply, .. }, SessionLogMemberOutcome::DraftSaved(saved)) => {
-            let _caller_gone = reply.send(Ok(saved));
-        }
-        (WriterRequest::Draft { reply, .. }, SessionLogMemberOutcome::DraftRefused(refusal)) => {
-            let _caller_gone = reply.send(Err(DraftSaveFailure::Refused(refusal)));
-        }
-        (request, _mismatched) => fail(request, RecordingBehindReason::Unavailable),
-    }
-}
-
-fn fail(request: WriterRequest, reason: RecordingBehindReason) {
-    match request {
-        WriterRequest::Events { reply, .. } => {
-            let _caller_gone = reply.send(Err(SessionLogCommitFailure::NotSaved(reason)));
-        }
-        WriterRequest::Draft { reply, .. } => {
-            let _caller_gone = reply.send(Err(DraftSaveFailure::NotSaved(reason)));
         }
     }
 }

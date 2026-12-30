@@ -6,10 +6,13 @@ use collaboration_contracts::{HubEvent, SessionEventAttachment, SessionEventHub}
 use session_event_model::{InputId, SessionEvent, SessionState, TurnOutcome};
 use std::collections::VecDeque;
 
+const MAX_REATTACHES_WITHOUT_PROGRESS: u32 = 8;
+
 pub struct TurnObservation<'hub> {
     hub: &'hub dyn SessionEventHub,
     session: message_board::SessionRef,
     epoch: u64,
+    reattaches_without_progress: u32,
     after: u64,
     replay: VecDeque<HubEvent>,
     receiver: tokio::sync::broadcast::Receiver<HubEvent>,
@@ -25,6 +28,7 @@ impl<'hub> TurnObservation<'hub> {
             hub,
             session,
             epoch: events.epoch,
+            reattaches_without_progress: 0,
             after: events.latest_issued_sequence,
             replay: VecDeque::new(),
             receiver: events.receiver,
@@ -47,6 +51,38 @@ impl<'hub> TurnObservation<'hub> {
         self.next(|event| terminal_event(event, turn)).await
     }
 
+    async fn reattach(&mut self) -> Option<()> {
+        self.reattaches_without_progress += 1;
+        if self.reattaches_without_progress > MAX_REATTACHES_WITHOUT_PROGRESS {
+            return None;
+        }
+        let attached = self.hub.attach(self.session.clone()).await.ok()?;
+        if attached.epoch != self.epoch {
+            self.epoch = attached.epoch;
+            self.after = 0;
+        }
+        self.replay = attached
+            .snapshot
+            .into_iter()
+            .filter(|event| {
+                event.sequence > self.after
+                    && !matches!(event.event, SessionEvent::ResyncRequired { .. })
+            })
+            .collect();
+        self.receiver = attached.receiver;
+        if self.replay.is_empty()
+            && self.receiver.is_empty()
+            && (self.receiver.is_closed()
+                || matches!(
+                    self.hub.state(self.session.clone()).await.ok()?,
+                    SessionState::Closed | SessionState::Archived | SessionState::Unloaded
+                ) && self.receiver.is_empty())
+        {
+            return None;
+        }
+        Some(())
+    }
+
     async fn next<T>(&mut self, inspect: impl Fn(&SessionEvent) -> Option<T>) -> Option<T> {
         use tokio::sync::broadcast::error::RecvError;
         loop {
@@ -54,24 +90,20 @@ impl<'hub> TurnObservation<'hub> {
                 Some(event) => event,
                 None => match self.receiver.recv().await {
                     Ok(event) => event,
-                    Err(RecvError::Lagged(_)) => {
-                        let attached = self.hub.attach(self.session.clone()).await.ok()?;
-                        if attached.epoch != self.epoch {
-                            return None;
-                        }
-                        self.replay = attached.snapshot.into();
-                        self.receiver = attached.receiver;
+                    Err(RecvError::Lagged(_) | RecvError::Closed) => {
+                        self.reattach().await?;
                         continue;
                     }
-                    Err(RecvError::Closed) => return None,
                 },
             };
             if matches!(event.event, SessionEvent::ResyncRequired { .. }) {
-                return None;
+                self.reattach().await?;
+                continue;
             }
             if event.sequence <= self.after {
                 continue;
             }
+            self.reattaches_without_progress = 0;
             self.after = event.sequence;
             if let Some(found) = inspect(&event.event) {
                 return Some(found);
@@ -97,3 +129,7 @@ fn terminal_event(event: &SessionEvent, expected_turn: &str) -> Option<TurnOutco
         None
     }
 }
+
+#[cfg(test)]
+#[path = "turn_observation_test.rs"]
+mod tests;

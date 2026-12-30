@@ -242,11 +242,13 @@ pub enum SessionStoreResult {
     },
     DispatchBlockedByLive {
         input: OwnerInput,
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
     },
     QueuedDispatchBusy {
         input: OwnerInput,
         attempt: uuid::Uuid,
+        /// The session log is behind. `None`: an earlier send is in the way.
+        recording: Option<RecordingWait>,
     },
     QueuedDispatchReady {
         input: OwnerInput,
@@ -652,13 +654,27 @@ pub(in crate::session_owner) enum PendingRestore {
     },
 }
 
+/// How far the undo of a prompt that goes back to its place is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::session_owner) enum UndoProgress {
+    /// On its way.
+    Asked,
+    /// It failed, or nobody knows. It is sent again when its time is over.
+    Refused,
+    /// Its time is over and it is still on its way.
+    Overdue,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct PendingPrompt {
+    undo: UndoProgress,
     input: OwnerInput,
     wait: InputWait,
     choose_steer_if_a_turn_starts: bool,
     queued: bool,
     parked_mark: Option<uuid::Uuid>,
+    /// Why it is not sent yet, as last read. Cleared when it goes to the agent.
+    recording: Option<RecordingWait>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

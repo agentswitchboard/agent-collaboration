@@ -19,6 +19,7 @@ pub(in crate::outbox_store) fn direct_write(seed: u16) -> NewOutboxItem {
             .unwrap(),
         },
         flush_at_ms: MARK,
+        notify_sender: true,
     }
 }
 
@@ -130,7 +131,7 @@ async fn first_final_outcome_survives_contradictory_and_replayed_notices() {
     );
 
     let stamp: i64 = sqlx::query_scalar("SELECT updated_at FROM outbox_items")
-        .fetch_one(&mut database.connection)
+        .fetch_one(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(stamp, MARK);

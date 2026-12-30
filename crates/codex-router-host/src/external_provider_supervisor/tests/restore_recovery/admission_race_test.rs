@@ -227,6 +227,7 @@ pub(super) fn create_request(
     operation_id: OperationId,
 ) -> ConversationCreateRequest {
     ConversationCreateRequest {
+        session_kind: None,
         operation_id,
         endpoint: rig.target.endpoint.clone(),
         generation: Some(generation()),

@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 86] = [
+const LAYER_POLICY: [(&str, &[&str]); 87] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -468,6 +468,22 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
         ],
     ),
     (
+        "claude-sdk-harness",
+        &[
+            "approval-request-protocol",
+            "collaboration-protocol",
+            "provider-session-machines",
+            "router-clock",
+            "session-event-model",
+            "state-machine-core",
+            "switchboard-approval-ports",
+            "switchboard-harness-contracts",
+            "switchboard-harness-shared-mechanics",
+            "switchboard-session-payloads",
+            "workspace-ids",
+        ],
+    ),
+    (
         "acp-client-runtime",
         &[
             "switchboard-harness-approval-custody",
@@ -493,6 +509,7 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
             "workspace-model",
             "sqlite-storage-maintenance",
             "router-clock",
+            "switchboard-local-peer-auth",
         ],
     ),
     (
@@ -589,6 +606,8 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
         "codex-router-host",
         &[
             "switchboard-agent-skill",
+            // Which program calls the tool listener for this Mac.
+            "switchboard-local-peer-auth",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             workspace_boundaries::HARNESS_BASELINE.0,
@@ -600,6 +619,7 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
             "codex-account-adapter",
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",
+            "claude-sdk-harness",
             // The Host wires the Antigravity adapter over the same custody.
             "antigravity-account-adapter",
             "grok-account-adapter",

@@ -322,6 +322,7 @@ fn missed_text(reason: MissedReason) -> &'static str {
     match reason {
         MissedReason::MacOffline => "Mac offline",
         MissedReason::SessionBusy => "session busy",
+        MissedReason::InternalFault => "internal fault on the Mac",
         MissedReason::SessionBlocked => "session blocked",
         MissedReason::SessionClosed => "session closed",
         MissedReason::SessionGone => "session gone",

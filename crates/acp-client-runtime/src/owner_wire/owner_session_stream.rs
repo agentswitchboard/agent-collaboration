@@ -1,8 +1,8 @@
 //! Decode SDK session updates into stamped owner facts.
 
 use crate::{
-    EventSinkClosed, ExternalProviderRuntimeError, HistoryReplayFuture, ProviderBehavior,
-    ProviderCapabilityReport, SessionEventSink,
+    EventSinkClosed, ExternalProviderRuntimeError, HistoryReplayFuture, OwnTurnSignal,
+    ProviderBehavior, ProviderCapabilityReport, SessionEventSink,
 };
 use crate::{
     acp_transport::TransportRun,
@@ -34,128 +34,13 @@ use tokio_util::sync::CancellationToken;
 pub(crate) type TestToolCallRecords =
     Arc<Mutex<Vec<crate::provider_client_contract::ExternalProviderToolCall>>>;
 
-pub(crate) enum StreamFact {
-    Event(SessionEvent),
-    Item(TypedItemFact),
-    Catalogue(ProviderSettingsUpdate),
-    Skills(session_event_model::ProviderOffers),
-}
-
-/// The lifecycle facts a live reader reports for one flush of `run` in `turn`, in order.
-/// Each run of events and typed item changes goes as one stream flush, so the owner admits
-/// and publishes it as one batch; a catalogue or skills change keeps its place between them.
-pub(crate) fn live_facts(
-    facts: Vec<StreamFact>,
-    run: provider_session_machines::SessionGeneration,
-    turn: Option<TurnId>,
-) -> Vec<SessionLifecycleFact> {
-    let mut lifecycle = Vec::new();
-    let mut observations = Vec::new();
-    let flush = |observations: &mut Vec<SessionObservation>, lifecycle: &mut Vec<_>| {
-        if !observations.is_empty() {
-            lifecycle.push(SessionLifecycleFact::StreamFlush {
-                run,
-                turn: StreamTurn::Observed(turn),
-                observations: std::mem::take(observations),
-            });
-        }
-    };
-    for fact in facts {
-        match fact {
-            StreamFact::Event(event) => observations.push(SessionObservation::Event(event)),
-            StreamFact::Item(fact) => observations.push(SessionObservation::Item(fact)),
-            StreamFact::Catalogue(update) => {
-                flush(&mut observations, &mut lifecycle);
-                lifecycle.push(SessionLifecycleFact::CatalogueObserved { run, update });
-            }
-            StreamFact::Skills(view) => {
-                flush(&mut observations, &mut lifecycle);
-                lifecycle.push(SessionLifecycleFact::SkillView { run, view });
-            }
-        }
-    }
-    flush(&mut observations, &mut lifecycle);
-    lifecycle
-}
-
-#[derive(Default)]
-pub(crate) struct ProjectionBuffer(Mutex<Vec<StreamFact>>);
-
-impl ProjectionBuffer {
-    fn facts(&self) -> MutexGuard<'_, Vec<StreamFact>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn take(&self) -> Vec<StreamFact> {
-        std::mem::take(&mut self.facts())
-    }
-}
-
-impl SessionEventSink for ProjectionBuffer {
-    fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
-        self.publish_offers("", view.into())
-    }
-
-    fn publish_offers(
-        &self,
-        _: &str,
-        view: session_event_model::ProviderOffers,
-    ) -> Result<(), EventSinkClosed> {
-        self.facts().push(StreamFact::Skills(view));
-        Ok(())
-    }
-
-    fn begin_history_replay(&self, _: &str) -> HistoryReplayFuture<'_> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-
-    fn publish(&self, _: &str, event: SessionEvent) -> Result<(), EventSinkClosed> {
-        self.facts().push(StreamFact::Event(event));
-        Ok(())
-    }
-
-    fn publish_typed_item(&self, _: &str, fact: TypedItemFact) -> Result<(), EventSinkClosed> {
-        self.facts().push(StreamFact::Item(fact));
-        Ok(())
-    }
-}
-
-pub struct ReplayedSessionFacts {
-    /// The history's events and typed item changes, in the order the projection made
-    /// them: an item's turn is the turn the events around it start and end.
-    pub history: Vec<SessionObservation>,
-    pub skills: Option<session_event_model::ProviderOffers>,
-    pub completeness: switchboard_harness_contracts::ReplayCompleteness,
-}
-
-impl ReplayedSessionFacts {
-    /// A load's projected history, as the restore reports it. A catalogue change cannot be
-    /// part of a replay.
-    pub(crate) fn from_projected(
-        facts: Vec<StreamFact>,
-        completeness: switchboard_harness_contracts::ReplayCompleteness,
-    ) -> Result<Self, ExternalProviderRuntimeError> {
-        let mut result = Self {
-            history: Vec::new(),
-            skills: None,
-            completeness,
-        };
-        for fact in facts {
-            match fact {
-                StreamFact::Event(event) => result.history.push(SessionObservation::Event(event)),
-                StreamFact::Item(fact) => result.history.push(SessionObservation::Item(fact)),
-                StreamFact::Skills(view) => result.skills = Some(view),
-                StreamFact::Catalogue(_) => {
-                    return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
-                }
-            }
-        }
-        Ok(result)
-    }
-}
-
+#[path = "stream_facts.rs"]
+mod stream_facts;
+#[path = "stream_updates.rs"]
+mod stream_updates;
+pub use stream_facts::ReplayedSessionFacts;
+pub(crate) use stream_facts::{ProjectionBuffer, StreamFact, live_facts};
+use stream_updates::{own_turn_signal, project_update};
 pub struct OwnerStreamTarget {
     pub run: TransportRun,
     pub wire: Arc<OwnerAcpWire>,
@@ -164,6 +49,11 @@ pub struct OwnerStreamTarget {
     terminals: PromptTerminalReceiver,
 }
 
+impl Drop for OwnerStreamTarget {
+    fn drop(&mut self) {
+        self.wire.pickups.end(self.run, None);
+    }
+}
 impl OwnerStreamTarget {
     #[cfg(feature = "test-support")]
     pub fn for_lifecycle(
@@ -230,6 +120,11 @@ struct TurnResponse {
 #[derive(Default)]
 struct CapturedTurnResponses {
     projecting: Option<TurnId>,
+    /// The turn this reader reported because the agent works by itself.
+    own_turn: Option<TurnId>,
+    /// Named drafts still open when the agent's own turn gave way to a prompt.
+    /// Late chunks extend those drafts without entering the prompted turn's response.
+    yielding_own_turn_message_ids: std::collections::BTreeSet<String>,
     turns: std::collections::BTreeMap<TurnId, TurnResponse>,
 }
 
@@ -452,60 +347,63 @@ impl OwnerOpenedSession {
         target.wire.before_terminal_receive_for_test().await;
         loop {
             tokio::select! {
-                biased;
-                () = target.retired.cancelled() => return Ok(()),
-                result = updates.read() => {
-                    let update = result?;
-                    if !self.deliver_update(update, &target, &mut projection, &mut captured).await? {
-                        return Ok(());
-                    }
-                }
-                Some(terminal) = target.terminals.recv() => {
-                    #[cfg(feature = "test-observation")]
-                    target.wire.after_terminal_receive_for_test().await;
-                    while let Some(ready) = updates.read().now_or_never() {
-                        let update = ready?;
-                        if !self.deliver_update(update, &target, &mut projection, &mut captured).await? {
-                            return Ok(());
-                        }
-                    }
-                    let stop_reason = terminal.stop_reason();
-                    let mut compact_unconfirmed = false;
-                    let was_current = target.wire.current_turn(target.run) == Some(terminal.turn);
-                    let turn_response = captured.turns.remove(&terminal.turn).unwrap_or_default();
-                    if was_current {
-                        #[cfg(any(test, feature = "test-observation"))]
-                        {
-                            *self.observed_tool_calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                turn_response.tool_calls.values().cloned().collect();
-                        }
-                        if terminal.compact && let Some(stop) = stop_reason.as_ref()
-                            && *stop != session_event_model::StopReason::Cancelled
-                        {
-                            compact_unconfirmed = *stop != session_event_model::StopReason::EndTurn
-                                || !projection.compact_confirmed();
-                            if !compact_unconfirmed {
-                                projection.promote_compaction()
-                                    .map_err(|_| ExternalProviderRuntimeError::PromptOutputLimitExceeded)?;
+                            biased;
+                            () = target.retired.cancelled() => return Ok(()),
+                            result = updates.read() => {
+                                let update = result?;
+                                if !self.deliver_update(update, &target, &mut projection, &mut captured).await? {
+                                    return Ok(());
+                                }
+                            }
+                            Some(terminal) = target.terminals.recv() => {
+                                #[cfg(feature = "test-observation")]
+                                target.wire.after_terminal_receive_for_test().await;
+                                while let Some(ready) = updates.read().now_or_never() {
+                                    let update = ready?;
+                                    if !self.deliver_update(update, &target, &mut projection, &mut captured).await? {
+                                        return Ok(());
+                                    }
+                                }
+                                let stop_reason = terminal.stop_reason();
+                                let mut compact_unconfirmed = false;
+                                let was_current = target.wire.current_turn(target.run) == Some(terminal.turn);
+                                captured.own_turn = None;
+                                captured.yielding_own_turn_message_ids.clear();
+                                let turn_response = captured.turns.remove(&terminal.turn).unwrap_or_default();
+                                if was_current {
+                                    #[cfg(any(test, feature = "test-observation"))]
+                                    {
+                                        *self.observed_tool_calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                            turn_response.tool_calls.values().cloned().collect();
+                                    }
+                                    if terminal.compact && let Some(stop) = stop_reason.as_ref()
+                                        && *stop != session_event_model::StopReason::Cancelled
+                                    {
+                                        compact_unconfirmed = *stop != session_event_model::StopReason::EndTurn
+                                            || !projection.compact_confirmed();
+                                        if !compact_unconfirmed {
+                                            projection.promote_compaction()
+                                                .map_err(|_| ExternalProviderRuntimeError::PromptOutputLimitExceeded)?;
+                                        }
+                                    }
+                                    if stop_reason.is_some() {
+                                        let _output_limited = projection.finish();
+                                    }
+                                    if !target.flush_facts(&self.buffer, Some(terminal.turn)).await {
+                                        return Ok(());
+                                    }
+                                }
+                                let (text, cause) = turn_response.into_response();
+                                let cause = cause.or_else(|| {
+                                    compact_unconfirmed.then(|| LocalCause::Other("compactionUnconfirmed".to_owned()))
+                                });
+                                if was_current && stop_reason.is_none() {
+                                    projection.discard_turn_local_cursors();
+                                }
+            target.wire.pickups.end(target.run,Some(terminal.turn));
+                                terminal.finish(text, cause);
                             }
                         }
-                        if stop_reason.is_some() {
-                            let _output_limited = projection.finish();
-                        }
-                        if !target.flush_facts(&self.buffer, Some(terminal.turn)).await {
-                            return Ok(());
-                        }
-                    }
-                    let (text, cause) = turn_response.into_response();
-                    let cause = cause.or_else(|| {
-                        compact_unconfirmed.then(|| LocalCause::Other("compactionUnconfirmed".to_owned()))
-                    });
-                    if was_current && stop_reason.is_none() {
-                        projection.discard_turn_local_cursors();
-                    }
-                    terminal.finish(text, cause);
-                }
-            }
         }
     }
 
@@ -526,6 +424,7 @@ impl OwnerOpenedSession {
                 && state.state == ProfileState::Idle
             {
                 let _flushed = projection.finish();
+                captured.yielding_own_turn_message_ids.clear();
                 captured.turns.remove(&turn);
                 if !target.flush_facts(&self.buffer, Some(turn)).await {
                     return Ok(false);
@@ -535,7 +434,7 @@ impl OwnerOpenedSession {
                     turn,
                     outcome: session_event_model::TurnOutcome::Ended {
                         stop_reason: session_event_model::StopReason::Unknown(
-                            "provider_idle".to_owned(),
+                            session_event_model::StopReason::PROVIDER_IDLE.to_owned(),
                         ),
                         local_cause: None,
                     },
@@ -549,10 +448,63 @@ impl OwnerOpenedSession {
             && captured.projecting != Some(turn)
         {
             captured.projecting = Some(turn);
-            projection.discard_turn_local_cursors();
+            if captured.own_turn.is_some() {
+                captured.yielding_own_turn_message_ids = projection.yield_own_turn_cursors();
+            } else {
+                captured.yielding_own_turn_message_ids.clear();
+                projection.discard_turn_local_cursors();
+            }
         }
+        let signal = if turn.is_some() {
+            // The owner ended the agent's own turn when it started this one.
+            captured.own_turn = None;
+            None
+        } else {
+            own_turn_signal(&update, self.behavior.as_ref(), projection)
+        };
+        if signal == Some(OwnTurnSignal::Works) && captured.own_turn.is_none() {
+            let own_turn = TurnId(uuid::Uuid::now_v7());
+            captured.own_turn = Some(own_turn);
+            let observed = SessionLifecycleFact::OwnTurnObserved {
+                run: target.run.generation,
+                turn: own_turn,
+            };
+            if !target.report(observed).await {
+                return Ok(false);
+            }
+        }
+        let ended = captured
+            .own_turn
+            .take_if(|_| signal == Some(OwnTurnSignal::Ended));
         let mut current = turn.map(|turn| captured.turns.entry(turn).or_default());
-        let text = project_update(
+        let declined = target
+            .wire
+            .declined_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&target.run);
+        for tool in declined.into_iter().flatten() {
+            projection.record_tool_call_declined(&tool, None);
+        }
+        let echo = if let SessionMessage::SessionMessage(Dispatch::Notification(note)) = &update
+            && note.method() == "session/update"
+            && let Some(raw) = note.params().get("update")
+            && raw.get("sessionUpdate").and_then(serde_json::Value::as_str)
+                == Some("user_message_chunk")
+        {
+            serde_json::from_value::<SessionNotification>(note.params().clone())
+                .ok()
+                .and_then(|notification| match notification.update {
+                    SessionUpdate::UserMessageChunk(chunk) => match chunk.content {
+                        ContentBlock::Text(text) => Some(text.text),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        let projected = project_update(
             update,
             projection,
             self.behavior.as_ref(),
@@ -565,98 +517,46 @@ impl OwnerOpenedSession {
                 }
             },
         )?;
-        if let (Some(turn), Some(text), Some(response)) = (turn, text, current.take())
-            && response.append(&text)
-            && !target
-                .report(SessionLifecycleFact::OutputLimit {
-                    run: target.run.generation,
-                    turn,
-                })
-                .await
-        {
-            return Ok(false);
+        if let (Some(turn), Some(echo)) = (turn, echo) {
+            target.wire.pickups.echo(target.run, turn, &echo);
+        }
+        if let (Some(turn), Some(projected), Some(response)) = (turn, projected, current.take()) {
+            let from_yielding_own_turn = projected
+                .message_id
+                .as_deref()
+                .is_some_and(|id| captured.yielding_own_turn_message_ids.contains(id));
+            if !from_yielding_own_turn
+                && response.append(&projected.text)
+                && !target
+                    .report(SessionLifecycleFact::OutputLimit {
+                        run: target.run.generation,
+                        turn,
+                    })
+                    .await
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(own_turn) = ended {
+            captured.yielding_own_turn_message_ids.clear();
+            let _output_limited = projection.finish();
+            if !target.flush_facts(&self.buffer, turn).await {
+                return Ok(false);
+            }
+            let end_seen = SessionLifecycleFact::ObservedTurnEnded {
+                run: target.run.generation,
+                turn: own_turn,
+                outcome: session_event_model::TurnOutcome::Ended {
+                    stop_reason: session_event_model::StopReason::EndTurn,
+                    local_cause: None,
+                },
+            };
+            return Ok(target.report(end_seen).await);
         }
         Ok(target.flush_facts(&self.buffer, turn).await)
     }
 }
 
-fn project_update(
-    update: SessionMessage,
-    projection: &mut ProviderItemProjection,
-    behavior: &dyn ProviderBehavior,
-    buffer: &ProjectionBuffer,
-    tool_in_current_turn: impl FnOnce(&str) -> bool,
-    #[cfg(any(test, feature = "test-observation"))] observe_tool: impl FnOnce(&SessionUpdate),
-) -> Result<Option<String>, ExternalProviderRuntimeError> {
-    let SessionMessage::SessionMessage(dispatch) = update else {
-        return Ok(None);
-    };
-    let Dispatch::Notification(notification) = &dispatch else {
-        return Ok(None);
-    };
-    if notification.method() != "session/update" {
-        return Ok(None);
-    }
-    let params = notification.params();
-    let raw_update = params.get("update");
-    let kind = raw_update
-        .and_then(|raw| raw.get("sessionUpdate"))
-        .and_then(serde_json::Value::as_str);
-    if kind == Some("usage_update") {
-        if let Err(crate::provider_item_projection::ItemProjectionError::SinkClosed) =
-            projection.observe_usage(params)
-        {
-            return Err(ExternalProviderRuntimeError::SinkClosed);
-        }
-        return Ok(None);
-    }
-    if let Some(kind) = kind
-        && !is_known_update_kind(kind)
-    {
-        let content = raw_update
-            .and_then(|raw| raw.get("content"))
-            .and_then(|raw| raw.get("text"))
-            .and_then(serde_json::Value::as_str);
-        projection
-            .observe_unknown(safe_update_kind(kind).unwrap_or("unrecognized"), content)
-            .map_err(|_| ExternalProviderRuntimeError::FrameDecodeFailure)?;
-        return Ok(None);
-    }
-    let Ok(typed) = serde_json::from_value::<SessionNotification>(params.clone()) else {
-        if crate::provider_update_kind::has_unknown_informational_value(&dispatch) {
-            projection
-                .observe_unknown(
-                    kind.and_then(safe_update_kind).unwrap_or("unrecognized"),
-                    None,
-                )
-                .map_err(|_| ExternalProviderRuntimeError::FrameDecodeFailure)?;
-        }
-        return Ok(None);
-    };
-    if let SessionUpdate::ToolCallUpdate(tool) = &typed.update {
-        let id = tool.tool_call_id.0.as_ref();
-        // A continuation without an exact current-turn claim can only
-        // update an item this run's projection already retains.
-        if !projection.has_tool_item(id) && !tool_in_current_turn(id) {
-            return Ok(None);
-        }
-    }
-    #[cfg(any(test, feature = "test-observation"))]
-    observe_tool(&typed.update);
-    if let Some(update) = decode_settings_update(&typed.update, behavior) {
-        buffer.facts().push(StreamFact::Catalogue(update));
-    }
-    let text = match &typed.update {
-        SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
-            ContentBlock::Text(content) => Some(content.text.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Err(crate::provider_item_projection::ItemProjectionError::SinkClosed) =
-        projection.observe(&typed.update, raw_update)
-    {
-        return Err(ExternalProviderRuntimeError::SinkClosed);
-    }
-    Ok(text)
-}
+#[cfg(test)]
+#[path = "owner_session_stream_test.rs"]
+mod tests;

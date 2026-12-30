@@ -1,6 +1,6 @@
 #[derive(Clone, Copy)]
 pub(super) enum DriverScenario {
-    Fork,
+    Fork { transcript: Option<&'static str> },
     ForkWithoutModes { archived: bool },
     Archive,
     InterruptedArchive,
@@ -27,6 +27,7 @@ impl DriverScenario {
 /// Scenarios exercised through the shared Case fixture.
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
+    SideQuestion { transcript: Option<&'static str> },
     ForkFailure(super::fork_reasons::Failure),
     ManagedFork,
     ManagedCompact,

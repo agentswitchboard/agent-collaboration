@@ -61,6 +61,18 @@ impl ConversationOperations {
         workspace: Option<WorkspaceId>,
         timeout: std::time::Duration,
     ) -> Result<collaboration_protocol::ConversationCreateOutcome, ConversationFailure> {
+        if self.backend().is_none()
+            && let Some(control) = &self.saved_control
+        {
+            let operation = request.operation_id.clone();
+            let start = control
+                .port
+                .remote_start(request, creator, workspace, timeout)
+                .ok_or_else(|| {
+                    super::local_failure(super::LocalFailure::Unavailable, operation, None)
+                })?;
+            return start.await.map_err(ConversationFailure::Operation);
+        }
         let backend = self.read_backend(&request.operation_id)?;
         backend
             .create_remote_from_authenticated_session(request, creator, workspace, timeout)

@@ -138,6 +138,8 @@ struct MacStartOptions<'a> {
     all_providers: bool,
 }
 
+#[path = "operator_session_fixture.rs"]
+mod operator_session_fixture;
 impl MacNode {
     async fn start(
         central: &MachineLinkFixture,
@@ -225,9 +227,7 @@ impl MacNode {
                     "router-session",
                     mcp_session_url.clone(),
                 )],
-                Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                    acp_provider_adapters::ClaudeSkillSource::Annotated,
-                )),
+                Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
                 clock.clone(),
             )
             .await
@@ -484,93 +484,6 @@ impl MacNode {
         }
     }
 
-    pub(super) async fn start_operator_session(
-        &self,
-        operation_id: &str,
-        workspace_id: WorkspaceId,
-        work_dir: &Path,
-    ) -> (SessionRef, CentralSessionId, String) {
-        self.start_operator_session_on(self.endpoint.clone(), operation_id, workspace_id, work_dir)
-            .await
-    }
-
-    pub(super) async fn start_operator_session_on(
-        &self,
-        endpoint: EndpointRef,
-        operation_id: &str,
-        workspace_id: WorkspaceId,
-        work_dir: &Path,
-    ) -> (SessionRef, CentralSessionId, String) {
-        let op_id = OperationId::try_from(operation_id.to_owned()).unwrap();
-        let caller = ProviderIdentity::Session(SessionRef {
-            endpoint: endpoint.clone(),
-            session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
-        });
-        let request = ConversationCreateRequest {
-            operation_id: op_id.clone(),
-            endpoint,
-            generation: None,
-            working_directory: ProviderWorkingDirectory::try_from(
-                work_dir.to_string_lossy().into_owned(),
-            )
-            .unwrap(),
-            created_by: caller.clone(),
-            approver: caller,
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WorkspaceWrite,
-            },
-            settings: Some(ProviderRequestedSettings {
-                mode: Some("acceptEdits".to_owned()),
-                model: None,
-                effort: None,
-                fast: None,
-            }),
-            work_roots: Vec::new(),
-            target_machine_id: None,
-            full_access_approval_id: None,
-        };
-        let admitted = self
-            .supervisor
-            .admit_fixture_start_for_test(
-                request,
-                ProviderStartAuthority::Operator {
-                    workspace: OperatorWorkspaceSelection::Named(workspace_id),
-                },
-            )
-            .unwrap_or_else(|e| panic!("admit operator session: {}", e.message()));
-        self.supervisor
-            .create_admitted_for_test(admitted)
-            .await
-            .unwrap();
-        let waited = self
-            .supervisor
-            .wait(ConversationOperationWaitRequest {
-                operation_id: op_id,
-                timeout_seconds: collaboration_protocol::PositiveSeconds::try_from(15).unwrap(),
-            })
-            .await
-            .unwrap();
-        let ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Created { target, .. },
-        } = waited.output
-        else {
-            panic!("expected Created settlement");
-        };
-        let state = self
-            .store
-            .lock()
-            .await
-            .provider_registration_state(&target)
-            .await
-            .unwrap();
-        let Some(ProviderRegistrationState::Registered { binding, .. }) = state else {
-            panic!("expected registered provider session");
-        };
-        let session_str = String::from(target.session_id.clone());
-        let token = captured_token_for(&self.capture_path, &session_str);
-        (target, binding.central_session_id, token)
-    }
-
     /// Starts listening for the scripted peer's prompts: from now on each prompt waits for the
     /// case to release it.
     pub(super) fn prompt_tap(&self) -> PromptTap {
@@ -620,117 +533,10 @@ pub(super) struct TwoMacRemoteCreateStack {
     pub(super) workspace_a: WorkspaceId,
 }
 
+#[path = "two_mac_startup.rs"]
+mod two_mac_startup;
+
 impl TwoMacRemoteCreateStack {
-    pub(super) async fn start() -> Self {
-        Self::start_with_options("api", None, false, false).await
-    }
-
-    pub(super) async fn start_with_all_providers() -> Self {
-        Self::start_with_options("api", None, false, true).await
-    }
-
-    pub(super) async fn start_without_mac_vocabulary_header() -> Self {
-        Self::start_with_options("api", None, true, false).await
-    }
-
-    pub(super) async fn start_for_cli() -> Self {
-        // The compiled client discovers tokens only beside this exact directory.
-        Self::start_with_options("agent-communication", None, false, false).await
-    }
-
-    pub(super) async fn start_with_admission_push(wake: Arc<SessionAdmissionPushWake>) -> Self {
-        Self::start_with_options("api", Some(wake), false, false).await
-    }
-
-    async fn start_with_options(
-        service_folder: &str,
-        admission_push: Option<Arc<SessionAdmissionPushWake>>,
-        drop_mac_a_vocabulary_header: bool,
-        all_providers_on_mac_a: bool,
-    ) -> Self {
-        let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
-        let central = start_session_link_fixture(clock.clone()).await.unwrap();
-        let runtime = central
-            .host
-            .central(&central.organization_id)
-            .await
-            .unwrap();
-        for floor in [
-            json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
-                "state":"active", "permissionPolicyDigest":POLICY}),
-            json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
-                "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
-        ] {
-            runtime
-                .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
-                .await
-                .unwrap();
-        }
-        // The Owner creates sessions only in a workspace they joined (DEL-04).
-        runtime
-            .runtime()
-            .statement_host()
-            .run_batch(session_workspace_member_batch(OWNER))
-            .await
-            .unwrap();
-        let fixture_owner = FixturePerson {
-            organization: ORGANIZATION,
-            person: OWNER,
-            subject: OWNER_SUBJECT,
-            policy: POLICY,
-            session: SESSION,
-        };
-        let signin =
-            ApprovalSignIn::start(clock.clone(), central.origin(), fixture_owner, |now, _| {
-                // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
-                let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
-                person.second_factor_at = Some(now - 30);
-                client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
-            })
-            .await;
-        let mac_a = MacNode::start(
-            &central,
-            clock.clone(),
-            "remote-create-mac-a",
-            "019f0000-0000-7000-8000-00000000ca01",
-            "019c0000-0000-7000-8000-00000000a101",
-            "019c0000-0000-7000-8000-00000000e001",
-            MacStartOptions {
-                service_folder,
-                admission_push,
-                drop_vocabulary_header: drop_mac_a_vocabulary_header,
-                all_providers: all_providers_on_mac_a,
-            },
-        )
-        .await;
-        let mac_b = MacNode::start(
-            &central,
-            clock.clone(),
-            "remote-create-mac-b",
-            "019f0000-0000-7000-8000-00000000cb01",
-            "019c0000-0000-7000-8000-00000000b202",
-            "019c0000-0000-7000-8000-00000000e002",
-            MacStartOptions {
-                service_folder,
-                admission_push: None,
-                drop_vocabulary_header: false,
-                all_providers: false,
-            },
-        )
-        .await;
-        mac_b.supervisor.set_owner_human_id_for_test(
-            message_board::HumanId::try_from(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap(),
-        );
-        Self {
-            clock,
-            central,
-            signin,
-            mac_a,
-            mac_b,
-            workspace_a: SESSION_WORKSPACE.parse().unwrap(),
-        }
-    }
-
     pub(super) async fn owner_create(
         &self,
         request: CreateRemoteSessionRequest,

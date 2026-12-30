@@ -598,3 +598,15 @@ async fn workerd_legacy_machine_feed_closes_before_subscribe() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+async fn live_sync_restores_subscription_after_eviction() -> Result<()> {
+    with_evictable_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::restored(
+            host,
+            async || host.evict_central().await,
+        )
+        .await
+    })
+    .await
+}

@@ -5,6 +5,9 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use switchboard_session_payloads::side_question::{
+    SideQuestionAction, SideQuestionRefusalReason, SideQuestionReply,
+};
 
 use switchboard_session_events::{PlacedRouterUserMessage, RouterUserMessage};
 use switchboard_session_log::SessionLogKey;
@@ -261,6 +264,18 @@ pub enum SessionFolder {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn side_question<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _id: workspace_ids::RequestId,
+        _action: SideQuestionAction,
+    ) -> PortCall<'a, SideQuestionReply> {
+        Box::pin(async {
+            SideQuestionReply::Refused {
+                reason: SideQuestionRefusalReason::NotOfferedByAgent,
+            }
+        })
+    }
     fn attachment_limits<'a>(
         &'a self,
         key: &'a SessionLogKey,

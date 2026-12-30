@@ -77,6 +77,7 @@ fn row(item_state: OutboxItemState) -> OutboxRowState {
         flush_at_ms: MARK,
         deadline_ms: DEADLINE,
         updated_at_ms: MARK,
+        notify_sender: true,
         phase,
     }
 }
@@ -439,7 +440,7 @@ async fn stored(
     database: &mut MachineLocalStore,
     item: &NewOutboxItem,
 ) -> (OutboxRowState, String) {
-    let raw = read_row(&mut database.connection, &item.request)
+    let raw = read_row(database.connection_mut().await.unwrap(), &item.request)
         .await
         .unwrap()
         .unwrap();

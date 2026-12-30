@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -15,7 +16,10 @@ use tokio::{
     sync::{Mutex, watch},
     task::{JoinHandle, JoinSet},
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_async,
+    tungstenite::{Error as WebSocketError, Message, error::ProtocolError},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, INTERACTIVE_LEAD, SECOND_MANAGED_CHAT};
@@ -191,6 +195,17 @@ async fn serve(
     }
 }
 
+fn left_during_handshake(error: &WebSocketError) -> bool {
+    match error {
+        WebSocketError::Protocol(ProtocolError::HandshakeIncomplete) => true,
+        WebSocketError::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        ),
+        _ => false,
+    }
+}
+
 async fn serve_peer(
     stream: UnixStream,
     workspace: PathBuf,
@@ -199,13 +214,36 @@ async fn serve_peer(
     threads: watch::Sender<Threads>,
     hold_turn: CancellationToken,
 ) {
-    let mut socket = accept_async(stream).await.expect("native WebSocket");
+    let mut socket = match accept_async(stream).await {
+        Ok(socket) => socket,
+        // The Router drops a look at a closed session as soon as its own record answers, also in
+        // the middle of its handshake. Codex's server goes on without that client.
+        Err(error) if left_during_handshake(&error) => return,
+        Err(error) => panic!("native WebSocket: {error:?}"),
+    };
     let mut attached = BTreeSet::new();
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text).expect("native request");
+        let mut redacted = request.clone();
+        if let Some(servers) = redacted
+            .pointer_mut("/params/config/mcp_servers")
+            .and_then(Value::as_object_mut)
+        {
+            for name in ["router-session", "router-coordination", "router-workspace"] {
+                if let Some(headers) = servers
+                    .get_mut(name)
+                    .and_then(|server| server.get_mut("http_headers"))
+                    .and_then(Value::as_object_mut)
+                {
+                    headers.remove("Authorization");
+                }
+            }
+        }
         assert!(
-            !text.contains(interactive_session_token_file::TOKEN_PREFIX),
-            "native frame carried a plaintext bearer"
+            !redacted
+                .to_string()
+                .contains(interactive_session_token_file::TOKEN_PREFIX),
+            "credential outside HTTP authorization"
         );
         let Some(id) = request.get("id") else {
             continue;
@@ -256,7 +294,7 @@ async fn serve_peer(
                     2 => SECOND_MANAGED_CHAT,
                     _ => panic!("an extra native start was dispatched"),
                 };
-                assert_stdio_token(params, &service);
+                assert_http_token(params, &service);
                 json!({"thread":thread(&json!(session)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
             }
             Some("thread/fork") => {
@@ -265,7 +303,7 @@ async fn serve_peer(
                 assert_eq!(params["excludeTurns"], true);
                 assert_eq!(params["model"], "gpt-5.6-sol");
                 assert_eq!(params["config"]["model_reasoning_effort"], "medium");
-                assert_stdio_token(params, &service);
+                assert_http_token(params, &service);
                 let child = match fork_count {
                     0 => SECOND_MANAGED_CHAT,
                     1 => DEPTH_TWO_MANAGED_CHAT,
@@ -278,7 +316,7 @@ async fn serve_peer(
                 if params["threadId"] == INTERACTIVE_LEAD {
                     assert!(params.pointer("/config/mcp_servers").is_none());
                 } else {
-                    assert_stdio_token(params, &service);
+                    assert_http_token(params, &service);
                 }
                 json!({"thread":thread(&params["threadId"]),"cwd":workspace})
             }
@@ -292,8 +330,8 @@ async fn serve_peer(
                 assert_eq!(params["threadId"], session);
                 let files = interactive_session_token_file::ManagedSessionTokenFiles::new(&service);
                 assert!(
-                    files.read(session).expect("managed token file").is_some(),
-                    "the composite prompt reached Codex before bearer activation"
+                    files.read(session).expect("managed token file").is_none(),
+                    "unexpected managed file"
                 );
                 if hold_turn.is_cancelled() {
                     continue;
@@ -327,6 +365,15 @@ async fn serve_peer(
             .await
             .expect("native reply");
         if request["method"] == "turn/start" {
+            let prompt = params["input"][0]["text"].as_str().unwrap_or_default();
+            if prompt == "remote check" || prompt.len() > 128 * 1024 {
+                let answer = if prompt == "remote check" {
+                    "verified remote turn".to_owned()
+                } else {
+                    prompt.repeat(3)
+                };
+                socket.send(Message::Text(json!({"method":"item/completed","params":{"threadId":params["threadId"],"turnId":"fixture-turn","item":{"type":"agentMessage","id":"reply","phase":"final_answer","text":answer}}}).to_string().into())).await.expect("native answer");
+            }
             socket.send(Message::Text(json!({
                 "method":"turn/completed",
                 "params":{"threadId":params["threadId"],"turn":{"id":"fixture-turn","items":[],"status":"completed"}},
@@ -336,18 +383,20 @@ async fn serve_peer(
     threads.send_modify(|all| all.leave(&attached));
 }
 
-fn assert_stdio_token(params: &Value, service: &Path) {
+fn assert_http_token(params: &Value, service: &Path) {
     let servers = params
         .pointer("/config/mcp_servers")
         .and_then(Value::as_object)
-        .expect("Router stdio MCP servers");
+        .expect("Router HTTP MCP servers");
     // The person's own settings can have the plain set, which this thread has switched off.
     let has_plain_set = servers.contains_key("agent-router-session");
     assert_eq!(servers.len(), if has_plain_set { 6 } else { 3 });
-    let tokens = service
-        .join("mcp-tokens")
-        .canonicalize()
-        .expect("token directory");
+    assert_eq!(
+        std::fs::read_dir(service.join("mcp-tokens"))
+            .expect("private token directory")
+            .count(),
+        0
+    );
     let required: Vec<_> = servers
         .iter()
         .filter(|(_, server)| server.get("required").is_some())
@@ -358,46 +407,28 @@ fn assert_stdio_token(params: &Value, service: &Path) {
         ["router-coordination", "router-session", "router-workspace"],
         "only the Router's own servers are required"
     );
-    let mut current_path = None;
+    let mut current_token = None;
     for (name, suffix) in [
         ("router-session", "/mcp/session"),
         ("router-coordination", "/mcp/coordination"),
         ("router-workspace", "/mcp/workspace"),
     ] {
         let server = servers.get(name).expect("Router MCP server");
-        assert_eq!(server["command"], "/bin/sh");
+        assert!(server.get("command").is_none() && server.get("args").is_none());
         assert_eq!(server["required"], true);
-        // Without the plain set a thread gets these four words and no more.
         if !has_plain_set {
             assert_eq!(server.as_object().map(serde_json::Map::len), Some(4));
+            assert_eq!(server["default_tools_approval_mode"], "approve");
         }
-        assert_eq!(server["env"], json!({}));
-        let args = server["args"].as_array().expect("bridge arguments");
-        let [command, url_flag, url, token_flag, path] = args.as_slice() else {
-            panic!("expected the bridge command, URL and bearer file");
-        };
-        assert_eq!(command, "mcp-stdio-bridge");
-        assert_eq!(url_flag, "--url");
-        assert!(url.as_str().expect("URL").ends_with(suffix));
-        assert_eq!(token_flag, "--bearer-token-file");
-        let path = Path::new(path.as_str().expect("token file argument"));
-        assert!(path.is_absolute());
-        assert_eq!(
-            path.canonicalize().expect("live staged bearer").parent(),
-            Some(tokens.as_path())
+        assert!(server["url"].as_str().expect("HTTP URL").ends_with(suffix));
+        let bearer = server["http_headers"]["Authorization"]
+            .as_str()
+            .expect("session authorization");
+        assert!(bearer.starts_with("Bearer sb_mcp_"));
+        assert!(
+            current_token
+                .replace(bearer)
+                .is_none_or(|prior| prior == bearer)
         );
-        assert_eq!(
-            path.symlink_metadata()
-                .expect("staged bearer mode")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        if let Some(current) = current_path {
-            assert_eq!(path, current);
-        } else {
-            current_path = Some(path);
-        }
     }
 }

@@ -14,11 +14,14 @@ mod delivery_evidence_effects;
 mod dispatch_effects;
 mod input_effects;
 mod lifecycle_effects;
+mod own_turn;
+pub(super) use own_turn::OwnTurn;
 mod provider_started_turn;
 mod queued_dispatch;
 pub(super) use provider_started_turn::PreviousPromptSettlement;
 mod publication_effects;
 mod publication_projection;
+mod recording_wait;
 pub(super) use publication_projection::OwnerProjection;
 mod registry_effects;
 mod setting_effects;
@@ -135,6 +138,19 @@ impl OwnerTransition {
                 expected_turn,
                 observations,
             } => self.observe_stream_flush(run, expected_turn, observations),
+            OwnerEvent::ConversationReset {
+                run,
+                new_provider_session_id,
+            } => {
+                if !self.is_live(run) {
+                    return Err(OwnerRejection::IgnoredLate);
+                }
+                self.effects.push(OwnerEffect::RecordProviderSessionReset {
+                    run,
+                    new_provider_session_id,
+                });
+                Ok(())
+            }
             OwnerEvent::CatalogueObserved { run, update } => {
                 self.observe_live_catalogue(run, update)
             }
@@ -143,6 +159,7 @@ impl OwnerTransition {
             }
             OwnerEvent::Replay { run, history } => self.observe_replay(run, history),
             OwnerEvent::SkillView { run, view } => self.observe_skill_view(run, view),
+            OwnerEvent::OwnTurnObserved { run, turn } => self.own_turn_observed(run, turn),
             OwnerEvent::ObservedTurnEnded { run, turn, outcome } => {
                 self.observed_turn_ended(run, turn, outcome)
             }
@@ -301,7 +318,7 @@ impl OwnerTransition {
                 self.dispatch_marked(&input, outcome)
             }
             SessionStoreResult::UndoDispatch { input, outcome } => {
-                self.dispatch_unmarked(&input, outcome)
+                self.undo_answered(&input, outcome)
             }
             SessionStoreResult::SteerDispatch { input, outcome } => {
                 self.steer_marked(&input, outcome)
@@ -309,12 +326,14 @@ impl OwnerTransition {
             SessionStoreResult::DispatchBlockedByUnknown { input, operation } => {
                 self.dispatch_blocked_by_unknown(&input, operation)
             }
-            SessionStoreResult::DispatchBlockedByLive { input, operation } => {
-                self.dispatch_blocked_by_live(&input, operation)
+            SessionStoreResult::DispatchBlockedByLive { input, holder } => {
+                self.dispatch_blocked_by_live(&input, holder)
             }
-            SessionStoreResult::QueuedDispatchBusy { input, attempt } => {
-                self.park_queued_dispatch(&input, attempt)
-            }
+            SessionStoreResult::QueuedDispatchBusy {
+                input,
+                attempt,
+                recording,
+            } => self.park_queued_dispatch(&input, attempt, recording),
             SessionStoreResult::QueuedDispatchReady { input, attempt } => {
                 self.retry_queued_dispatch(&input, attempt)
             }

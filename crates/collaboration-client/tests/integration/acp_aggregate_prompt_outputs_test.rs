@@ -242,6 +242,7 @@ pub(super) async fn aggregate_prompt_does_not_retain_more_than_one_thousand_upda
         &CollaborationAccess::api(&root),
         ConversationCreatePromptRequest {
             create: ConversationCreateRequest {
+                session_kind: None,
                 operation_id: collaboration_protocol::OperationId::generate(),
                 endpoint: sender.endpoint.clone(),
                 cwd: root.clone(),

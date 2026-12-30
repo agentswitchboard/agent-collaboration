@@ -27,6 +27,9 @@ pub mod owner_inbox;
 #[path = "provider_session_title_observer.rs"]
 mod title_observer;
 pub use title_observer::SessionTitleObserver;
+#[path = "provider_session_turn_observer.rs"]
+mod turn_observer;
+pub use turn_observer::{ObservedTurnFact, SessionTurnFactObserver};
 #[path = "provider_session_usage_observer.rs"]
 mod usage_observer;
 pub use usage_observer::SessionUsageObserver;
@@ -49,6 +52,7 @@ pub struct ProviderSessionEventHub {
     owner_inboxes: std::sync::Mutex<BTreeMap<SessionRef, owner_inbox::HubSessionInbox>>,
     subscriber_capacity: usize,
     title_observer: std::sync::OnceLock<Arc<dyn SessionTitleObserver>>,
+    turn_fact_observer: std::sync::OnceLock<Arc<dyn SessionTurnFactObserver>>,
     usage_observer: std::sync::OnceLock<Arc<dyn SessionUsageObserver>>,
     /// The Router's one session-log writer. Startup composition always attaches it; a hub
     /// built without one serves only tests of the in-memory hub, and saves nothing.
@@ -67,6 +71,7 @@ struct SessionHistory {
     subscriber_capacity: usize,
     state: SessionState,
     settings: Option<SessionSettings>,
+    open_approval_waits: std::collections::BTreeSet<String>,
     pending: BTreeMap<String, PendingInteraction>,
     turn_running: bool,
     inventory_metadata: SessionInventoryMetadata,
@@ -109,6 +114,7 @@ impl SessionHistory {
             subscriber_capacity,
             state: SessionState::Unloaded,
             settings: None,
+            open_approval_waits: Default::default(),
             pending: BTreeMap::new(),
             turn_running: false,
             inventory_metadata: SessionInventoryMetadata::default(),
@@ -141,6 +147,7 @@ impl SessionHistory {
                 };
             }
             SessionEvent::TurnEnded { outcome, .. } => {
+                self.open_approval_waits.clear();
                 if !self.pending.is_empty() {
                     return Err(HubProjectionDiagnostic::PendingAtTurnEnd);
                 }
@@ -176,6 +183,7 @@ impl SessionHistory {
                 };
             }
             SessionEvent::StateChanged { state } => {
+                self.clear_inactive_waits(state);
                 if matches!(state, SessionState::Closed | SessionState::Archived) {
                     self.pending.clear();
                     self.settings = None;
@@ -241,6 +249,7 @@ impl SessionHistory {
         self.items.clear();
         self.typed.reset(replay_epoch, true);
         self.pending.clear();
+        self.open_approval_waits.clear();
         self.turn_running = false;
         self.state = SessionState::Unloaded;
         self.settings = None;
@@ -298,6 +307,7 @@ impl ProviderSessionEventHub {
             owner_inboxes: std::sync::Mutex::default(),
             subscriber_capacity: subscriber_capacity.max(1),
             title_observer: std::sync::OnceLock::new(),
+            turn_fact_observer: std::sync::OnceLock::new(),
             usage_observer: std::sync::OnceLock::new(),
             session_log: None,
         }
@@ -545,6 +555,7 @@ impl ProviderSessionEventHub {
         history.items.clear();
         history.typed.reset(replay_epoch, true);
         history.pending.clear();
+        history.open_approval_waits.clear();
         history.turn_running = false;
         history.state = SessionState::Unloaded;
         history.settings = None;

@@ -8,7 +8,7 @@ use super::lifecycle_host::{
     private_root, prompt_texts, recorded, release, until_recorded,
 };
 use codex_router_host::{ExternalProviderLaunchBinding, HostCoordinationPaths, HostInstance};
-use collaboration_client::{ConversationClientError, ConversationOperationResult};
+use collaboration_client::ConversationClientError;
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
     ConversationOperationWaitOutput, ConversationReopenRequest, OperationId,
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::{sync::Arc, time::Duration};
 
 /// The endpoint the send-race steering fixture serves.
-const CLAUDE_ENDPOINT: &str = "claude-local";
+const STEERING_ENDPOINT: &str = "cursor-local";
 /// The exit code a hard-stopped child returns once its prompt waits in the line.
 const HARD_STOP_EXIT: i32 = 72;
 const CHILD_ROOT: &str = "D1_R14_CHILD_ROOT";
@@ -231,45 +231,18 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
         } if reopened == target
     ));
 
-    let refused = match successor
-        .prompt(
-            &target,
-            &owner,
-            OperationId::generate(),
-            "before load",
-            prompt_wait,
-        )
-        .await
-    {
-        Err(ConversationClientError::Client(error)) => conversation_failure(&error),
-        other => panic!("the session must be loaded before prompting: {other:?}"),
-    };
-    assert_eq!(
-        String::from(refused.message),
-        "session is not loaded; load it or resume it",
-        "the hold from the previous Host epoch must be gone"
-    );
-    assert_eq!(refused.effect, ProviderOperationEffect::None);
-
-    let loaded = successor
-        .load(&target, &owner)
-        .await
-        .expect("load succeeds while the earlier outcome is unknown");
-    assert!(matches!(
-        loaded,
-        ConversationOperationResult::Completed { .. }
-    ));
+    // The prompt loads the session, with the earlier outcome still unknown.
     let after_load = OperationId::generate();
     successor
         .prompt(
             &target,
             &owner,
             after_load.clone(),
-            "after load",
+            "after reopen",
             prompt_wait,
         )
         .await
-        .expect("a new prompt is admitted after load");
+        .expect("a prompt loads the reopened session and is sent");
     let completed = successor
         .wait(&after_load)
         .await
@@ -293,7 +266,7 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
     assert_eq!(
         wire["prompts"],
         serde_json::json!([target.session_id]),
-        "the second Host sends exactly one prompt, after load"
+        "the second Host sends exactly one prompt"
     );
     let retained = successor
         .show(&foreground)
@@ -310,12 +283,12 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
     stopped.expect("second Host shutdown");
 }
 
-/// The Claude binding for the send-race steering fixture with `behaviours`.
+/// The Cursor binding for the send-race steering fixture with `behaviours`.
 #[expect(
     clippy::expect_used,
     reason = "A fixture that cannot launch must fail its test."
 )]
-fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
+fn cursor_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
     let mut arguments = vec![
         node_test_fixture::fixture_program("provider-steering-agent.ts")
             .to_string_lossy()
@@ -323,12 +296,13 @@ fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaun
         "send-race".to_owned(),
         receipt.display().to_string(),
     ];
+    arguments.push("cursor-login".into());
     arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
-    ExternalProviderLaunchBinding::claude(
+    ExternalProviderLaunchBinding::cursor(
         node_test_fixture::node_executable().expect("Node"),
         arguments,
     )
-    .expect("Claude binding")
+    .expect("Cursor binding")
 }
 
 /// Oracle: D1 spec R14 — "If ... the Router shuts down before it runs, it
@@ -450,8 +424,8 @@ async fn queued_api_prompt_after_restart_shows_admitted_never_sent() {
     .expect("stale endpoint sockets cleared");
     let host = LifecycleHost::start_on(
         HostRoot::Owned(root),
-        claude_send_race(&restarted_receipt, &[]),
-        CLAUDE_ENDPOINT,
+        cursor_send_race(&restarted_receipt, &[]),
+        STEERING_ENDPOINT,
     )
     .await;
     let shown = host.show(&queued).await;
@@ -509,8 +483,8 @@ async fn hard_stop_child_queues_one_prompt_then_exits() {
     let record = PathBuf::from(std::env::var(CHILD_RECORD).expect("child record"));
     let host = LifecycleHost::start_on(
         HostRoot::Borrowed(PathBuf::from(root)),
-        claude_send_race(&receipt, &["first-steer-before-turn-end"]),
-        CLAUDE_ENDPOINT,
+        cursor_send_race(&receipt, &["first-steer-before-turn-end"]),
+        STEERING_ENDPOINT,
     )
     .await;
     let owner = human("hard-stop-owner");

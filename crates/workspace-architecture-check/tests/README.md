@@ -37,3 +37,5 @@ test `<root>::<case>`. Library test identities do not change. Nextest preserves
 one process per case and the existing scheduling and deadline rules.
 
 The Grok and Cursor account cases check normal and build dependencies, custody features on macOS and Linux, and the boundary between Host composition and provider subprocess and profile management.
+
+The temporary_roots cases launch two test processes through the Cargo runner with identical random seeds and verify independent SQLite file ownership.

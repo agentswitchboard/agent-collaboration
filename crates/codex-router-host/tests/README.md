@@ -27,7 +27,8 @@ fixtures whose receipts record every frame the agent read:
 `provider_send_behaviour` (one send behaviour: cannot steer, an explicit queue
 or steer, and mail and the CLI for each session state),
 `provider_send_races` (forced idle-read, steer and recheck races; its
-supervisor-level rig is in `direct_supervisor`),
+supervisor-level rig is in `direct_supervisor`, and `own_turns` sends while
+Claude works by itself),
 `provider_send_approvers` (who approves a steered or queued message, and
 unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,
@@ -35,7 +36,9 @@ in `conversation_cancel_door`, by conversation cancel), provider stop,
 retention, in `permission_refusal` a queued and an unqueued permission
 refusal and its message, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
-through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
+through a relaunched child, and in `steer_started_turn` a steer the agent
+answers by starting a turn, told by the client and the MCP tool and followed on
+`events_observe`), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
 idle cache warm on the Host's injected clock), `provider_full_access_refusal`
 (full-access modes refused at start and on settings set) and
@@ -85,11 +88,10 @@ observes the Mac's wake receipt on the machine link, its saved session
 credential, and its private bearer file without advancing the fixture clock.
 The `v10_session_read_serving::managed_codex_admission` journey serves
 authenticated Codex creation on an enrolled Host with zero external providers.
-Its native WebSocket fixture observes the three stdio bridges. A machine-link
+Its native WebSocket fixture observes three authenticated HTTP MCP servers and checks that their credentials stay out of files. A machine-link
 tap holds the first registration while the local row is `Launched`.
 The case checks the registered row and Central credential, a managed caller's
-create-and-prompt, the absence of new approval cards, and fresh CLI bearer
-custody after a Host restart and ACP load.
+create-and-prompt, the absence of new approval cards, and fresh HTTP credentials after a Host restart and ACP load.
 
 The same two-Mac root holds the parent-approval cases (`approvals/DEL-15`). A
 live parent on Mac A is served by its real link, Hop 1 MCP listener, approval
@@ -277,11 +279,18 @@ the raw output. Build and sign `codex-router` first, then name it and a folder f
 CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" WHOLE_WAY_OUTPUT="$PWD/tmp" cargo nextest run --locked -p codex-router-host --test integration --run-ignored only -E 'test(/::whole_way::/)'
 ```
 
+`whole_way::tools_by_descent` (T-0324) needs the installed Antigravity too. It checks who is offered
+which set of the tools: an Antigravity session of a Router the session set alone, new, loaded again
+and in a helper that Antigravity starts; a person's Codex chat in the shared server, and chats of all
+three programs in a terminal, the plain set. Where the name of the program above counts, the test runs
+itself again through a link with the name `codex-router`. `collaboration_api_serving` in the unit tests
+checks each kind of chain with such links instead of the installed programs.
+
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
 `V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),
 `V10_LIVE_CLAUDE_PROXY_PORT`
-(free loopback port), `V10_LIVE_CLAUDE_ACP_ADAPTER` (JavaScript entry point)
+(free loopback port), `V10_LIVE_CLAUDE_SDK_PATH` (Claude Agent SDK sdk.mjs entry point)
 and `V10_LIVE_CLAUDE_EXECUTABLE` (Claude CLI). Paths must be absolute.
 `V10_LIVE_CLAUDE_MODEL` defaults to `haiku` and `V10_LIVE_CLAUDE_DEBUG_ROOT`
 defaults to the existing debug root. With that root locked, the test sends

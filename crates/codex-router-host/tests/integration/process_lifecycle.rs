@@ -1,8 +1,5 @@
 use std::path::Path;
-use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_native_integration::executable_identity;
@@ -32,8 +29,6 @@ use codex_router_test_support::signal_recording::SignalFixtureMode;
 use codex_router_test_support::signal_recording::run_signal_fixture;
 use codex_router_test_support::signal_recording::run_signal_fixture_with_ready;
 use tokio::process::Command;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn app_server_shutdown_policy_uses_fast_grace_and_reap_boundaries() {
@@ -211,13 +206,24 @@ async fn app_server_force_escalation_signals_and_reaps_once()
     wait_for_fixture_ready(&event_file).await?;
     let mut app_server = AppServerChild::new(process, identity);
 
-    let fixture_deadlines =
-        AppServerShutdownDeadlines::new(Duration::from_millis(50), Duration::from_secs(2))
-            .ok_or("fixture shutdown deadlines must be ordered")?;
+    let grace = Duration::from_millis(50);
+    let fixture_deadlines = AppServerShutdownDeadlines::new(grace, Duration::from_secs(2))
+        .ok_or("fixture shutdown deadlines must be ordered")?;
+    // The grace passes only once the fixture has written that it got the TERM.
+    tokio::time::pause();
+    let (shutdown, ()) = tokio::join!(
+        app_server.shutdown_with_deadlines(fixture_deadlines),
+        async {
+            while !std::fs::read_to_string(&event_file).is_ok_and(|log| log.ends_with("sigterm\n"))
+            {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(grace).await;
+            tokio::time::resume();
+        }
+    );
     check_equal(
-        app_server
-            .shutdown_with_deadlines(fixture_deadlines)
-            .await?,
+        shutdown?,
         ShutdownOutcome::Killed,
         "SIGTERM-ignoring app-server must use the kill backstop",
     )?;
@@ -759,25 +765,20 @@ fn check(condition: bool, message: &str) -> Result<(), Box<dyn std::error::Error
 }
 
 struct TestDirectory {
-    path: PathBuf,
+    path: tempfile::TempDir,
 }
 
 impl TestDirectory {
-    fn new(name: &str) -> std::io::Result<Self> {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crh-{name}-{}-{counter}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+    fn new(_name: &str) -> std::io::Result<Self> {
+        Ok(Self {
+            path: tempfile::Builder::new()
+                .prefix("host-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir_in("/tmp")?,
+        })
     }
 
     fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _cleanup_result = std::fs::remove_dir_all(&self.path);
+        self.path.path()
     }
 }

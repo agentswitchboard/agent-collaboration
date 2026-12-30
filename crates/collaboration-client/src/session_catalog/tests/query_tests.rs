@@ -50,10 +50,8 @@ fn session_record_candidate_pages_do_not_shrink_to_the_remaining_match_limit() {
 #[cfg(unix)]
 #[test]
 fn cwd_scope_defers_all_symlink_spellings_to_the_final_matcher() {
-    let fixture_root = std::env::temp_dir().join(format!(
-        "collaboration-client-cwd-final-matcher-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let fixture_root = temp_root.path().to_owned();
     let canonical_parent = fixture_root.join("canonical-parent");
     let canonical_checkout = canonical_parent.join("checkout");
     let first_alias = fixture_root.join("first-alias");
@@ -99,15 +97,12 @@ fn cwd_scope_defers_all_symlink_spellings_to_the_final_matcher() {
     assert!(session_record_matches_root(&record, &root_filter));
     std::fs::remove_file(first_alias).expect("remove first alias");
     std::fs::remove_file(second_alias).expect("remove second alias");
-    std::fs::remove_dir_all(fixture_root).expect("remove fixture");
 }
 
 #[test]
 fn checkout_scope_with_broken_git_metadata_uses_exact_cwd_filter() {
-    let fixture_root = std::env::temp_dir().join(format!(
-        "collaboration-client-broken-checkout-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let fixture_root = temp_root.path().to_owned();
     let current_dir = fixture_root.join("nested");
     std::fs::create_dir_all(&current_dir).expect("create nested cwd");
     std::fs::write(fixture_root.join(".git"), "gitdir: missing\n")
@@ -127,7 +122,6 @@ fn checkout_scope_with_broken_git_metadata_uses_exact_cwd_filter() {
     };
 
     assert!(matches!(RootFilter::from_query(&query), RootFilter::Cwd(_)));
-    std::fs::remove_dir_all(fixture_root).expect("remove fixture");
 }
 
 #[test]
@@ -305,10 +299,8 @@ async fn stored_picker_hides_upstream_empty_string_rows_by_default() {
 
 #[test]
 fn current_provider_prefers_router_profile_config() {
-    let root = std::env::temp_dir().join(format!(
-        "collaboration-client-provider-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     std::fs::create_dir_all(&root).expect("create Codex home");
     std::fs::write(root.join("config.toml"), "model_provider = \"fallback\"\n")
         .expect("write fallback");
@@ -319,5 +311,4 @@ fn current_provider_prefers_router_profile_config() {
     .expect("write router");
 
     assert_eq!(current_session_provider(&root).expect("provider"), "router");
-    std::fs::remove_dir_all(root).expect("remove fixture");
 }

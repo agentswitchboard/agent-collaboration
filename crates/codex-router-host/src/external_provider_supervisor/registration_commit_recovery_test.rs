@@ -156,6 +156,7 @@ async fn crash_window_with_committed_credential_and_launched_registration_rotate
                 workspace_id: SESSION_WORKSPACE.parse().unwrap(),
             },
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: StoredHarness::Claude,
                 session_kind: StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,

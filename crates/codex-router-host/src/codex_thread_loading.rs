@@ -1,5 +1,5 @@
 //! What a Codex thread of the Router is given each time Codex loads it, new or not.
-use acp_client_runtime::{McpHttpServer, McpStdioBridge};
+use acp_client_runtime::McpHttpServer;
 use codex_acp_adapter::RouterThreadServers;
 use serde_json::{Map, Value, json};
 use std::{
@@ -19,14 +19,12 @@ pub(crate) struct CodexThreadTools {
     pub(crate) servers: Vec<McpHttpServer>,
     /// Where the shared Codex server has its configuration.
     pub(crate) codex_home: PathBuf,
-    pub(crate) bridge: Option<McpStdioBridge>,
 }
 
 impl CodexThreadTools {
     /// The one place that works out a thread's servers, for a new thread and for one that is
-    /// loaded again. It reads Codex's configuration now. `None` without the bridge.
-    pub(crate) async fn servers_with(&self, token_file: &Path) -> Option<RouterThreadServers> {
-        let bridge = self.bridge.as_ref()?;
+    /// loaded again. It reads Codex's configuration now.
+    pub(crate) async fn servers_with_bearer(&self, bearer_token: &str) -> RouterThreadServers {
         let mut settings = thread_server_settings(&self.codex_home, |name| {
             self.servers.iter().any(|server| server.name == name)
         })
@@ -37,16 +35,19 @@ impl CodexThreadTools {
                 .or_insert_with(|| json!({}));
             if let Some(ours) = ours.as_object_mut() {
                 ours.insert(REQUIRED.to_owned(), json!(true));
+                ours.entry("default_tools_approval_mode".to_owned())
+                    .or_insert_with(|| json!("approve"));
             }
         }
-        Some(RouterThreadServers {
+        RouterThreadServers {
+            grant: None,
             servers: self
                 .servers
                 .iter()
-                .map(|server| server.codex_stdio(bridge, token_file))
+                .map(|server| server.codex_http(bearer_token))
                 .collect(),
             settings,
-        })
+        }
     }
 }
 

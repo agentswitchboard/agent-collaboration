@@ -559,3 +559,35 @@ async fn recovered_claims_above_capacity_remain_accessible_until_taken_back_or_d
     );
     assert_eq!(rig.agent.call_count(), 0);
 }
+
+#[tokio::test]
+async fn repeated_pull_back_refuses_an_unreadable_original_queue_event() {
+    use sqlx::Connection;
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "damaged-pull").await;
+    let target = queue_one(&rig, &session, "keep this text").await;
+    let request = rig.command(&session, &rig.new_request_id(), change(&target, 1, "pull"));
+    assert!(
+        matches!(rig.ending(&sender,request.clone()).await,CommandEnding::QueueChanged{change:QueueChange::PulledBack{parts},..} if !parts.is_empty())
+    );
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(rig.folder().path().join("session-log.sqlite"));
+    let mut db = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let changed = sqlx::query("UPDATE session_events SET body = X'FF' WHERE request_id = ?")
+        .bind(target.as_str())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    assert!(changed.rows_affected() > 0);
+    assert!(matches!(
+        rig.ending(&sender, request).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::RecordingBehind,
+            event_number: None,
+            ..
+        }
+    ));
+}

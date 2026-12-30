@@ -104,7 +104,7 @@ pub(crate) enum KeepWarmSubcommand {
     },
     /// Resolve the effective keep-warm policy for a registered session.
     Effective {
-        #[arg(long)]
+        #[arg(long, alias = "session")]
         session_id: String,
         /// Resolve as if the session runs this model.
         #[arg(long)]
@@ -235,7 +235,11 @@ impl KeepWarmSubcommand {
             Self::Effective { session_id, model } => {
                 let args = KeepWarmEffectiveArguments {
                     caller_session_id,
-                    session_id: parse_session_id(session_id)?,
+                    session_id: session_id.parse().map_err(|_| {
+                        KeepWarmToolRefusal::InvalidArguments {
+                            detail: "invalid session id".to_owned(),
+                        }
+                    })?,
                     model,
                 };
                 args.clone().into_request()?;

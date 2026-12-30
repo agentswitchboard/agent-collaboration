@@ -11,7 +11,7 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
-    ReadableProviderRegistration,
+    ReadableProviderRegistration, StoredSessionKind,
 };
 
 #[path = "archived_session.rs"]
@@ -69,7 +69,7 @@ impl ProviderOperationStore {
             "SELECT 1 FROM provider_session_records WHERE target_session_id = ? LIMIT 1",
             target_session_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         .is_some())
     }
@@ -79,7 +79,7 @@ impl ProviderOperationStore {
         &mut self,
     ) -> Result<std::collections::BTreeSet<String>, ProviderOperationStoreError> {
         let ids = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records")
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         Ok(ids.into_iter().collect())
     }
@@ -171,7 +171,7 @@ impl ProviderOperationStore {
              LIMIT 2",
             target_session_id,
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection_mut().await?)
         .await?;
         let mut rows = rows.into_iter();
         let (Some(row), None) = (rows.next(), rows.next()) else {
@@ -206,7 +206,7 @@ impl ProviderOperationStore {
              WHERE target_session_id=? AND registration_phase IS NOT NULL",
             agent_session_id,
         )
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection_mut().await?)
         .await?
         else {
             return Ok(None);
@@ -284,7 +284,7 @@ impl ProviderOperationStore {
         &mut self,
     ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, ProviderOperationStoreError> {
         let rows = sqlx::query_file!("src/queries/unsettled_provider_registrations.sql")
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let mut registrations = Vec::with_capacity(rows.len());
         let mut skipped = std::collections::BTreeSet::new();
@@ -343,25 +343,13 @@ impl ProviderOperationStore {
         let approver = encode_json(&record.approver)?;
         let resume = StoredResumeInputs::encode(&record.resume)?;
         let attachment = encode_json(attachment)?;
-        let parent = match &launch.creator {
-            switchboard_session_store_contracts::ProviderRegistrationCreator::Session {
-                central_session_id,
-            } => Some(central_session_id.as_str()),
-            switchboard_session_store_contracts::ProviderRegistrationCreator::RouterOperator => {
-                None
-            }
+        let parent = match &launch.session_kind {
+            StoredSessionKind::Delegate { parent } => Some(parent.as_str()),
+            StoredSessionKind::Ordinary {} => None,
         };
         let launch = encode_json(launch)?;
-        let inserted = sqlx::query!(
-            "INSERT INTO provider_session_records (
-                target_service_id,target_endpoint_id,target_session_id,
-                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
-                registration_phase,registration_attachment_json,registration_launch_json,parent_central_session_id
-             ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'launched',?,?,?
-             WHERE NOT EXISTS (
-                SELECT 1 FROM provider_session_records WHERE target_session_id=?
-             )",
+        let inserted = sqlx::query_file!(
+            "src/queries/record_provider_launch.sql",
             service_id,
             endpoint_id,
             agent_session_id,
@@ -371,6 +359,8 @@ impl ProviderOperationStore {
             approver,
             record.updated_at_ms,
             resume.requested_mode,
+            resume.requested_model,
+            resume.requested_effort,
             resume.work_roots_json,
             resume.scratch_folder,
             record.antigravity_account_id.map(|id| id.to_string()),
@@ -391,7 +381,7 @@ impl ProviderOperationStore {
         &mut self,
         target: &SessionRef,
     ) -> Result<Option<ProviderRegistrationState>, ProviderOperationStoreError> {
-        read_registration_state(&mut self.connection, target).await
+        read_registration_state(self.connection_mut().await?, target).await
     }
 
     /// Cached readers must apply the current enrollment gate to managed rows.

@@ -106,7 +106,11 @@ for await (const line of createInterface({input:process.stdin})) {
   if (id === undefined) continue;
   let result = {};
   if (method === 'initialize') {
-    result = {protocolVersion:1, agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}}};
+    result = {protocolVersion:1, authMethods:[{id:'cursor_login',name:'Cursor login'}], agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}}};
+  } else if (method === 'authenticate') {
+    assert.equal(params.methodId,'cursor_login');
+  } else if (method === 'cursor/list_available_models') {
+    result = {models:[]};
   } else if (method === 'session/new') {
     servers = injected(params.mcpServers);
     result = {sessionId:'inspect-probe'};
@@ -233,23 +237,21 @@ fn assert_observations(root: &Path, target: &SessionRef, generation: &CodexGener
 
 #[tokio::test]
 async fn launched_provider_inspects_native_thread_only_through_injected_session_endpoint() {
-    let private = tempfile::tempdir().expect("private test root");
+    let private = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private test root");
     let root = private.path().join("host");
     fs::create_dir(&root).expect("Host directory");
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private Host");
     let executable = root.join("inspect-probe-agent.mjs");
     fs::write(&executable, PEER).expect("ACP probe");
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable probe");
-    let mut binding = ExternalProviderLaunchBinding::claude(
+    let binding = ExternalProviderLaunchBinding::cursor(
         node_test_fixture::node_executable().expect("Node"),
         vec![executable.display().to_string()],
     )
     .expect("binding");
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        &root,
-        &mut binding.launch.environment,
-    )
-    .expect("test-owned Claude executable");
     let export = native_schema(&root).await;
     let inputs = || CollaborationRuntimeInputs {
         mcp_stdio_bridge: None,
@@ -298,7 +300,8 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     submit_provider_create(
         &client,
         ConversationCreateRequest {
-            endpoint: endpoint("claude-local"),
+            session_kind: None,
+            endpoint: endpoint("cursor-local"),
             generation: None,
             operation_id: operation_id.clone(),
             work_roots: vec![],

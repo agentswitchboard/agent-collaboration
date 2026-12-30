@@ -9,9 +9,8 @@ use std::{
 };
 
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup, HostCoordinationPaths, HostInstance, HostMessageSystemFixture,
-    MessageSystemTestStart,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
+    HostCoordinationPaths, HostInstance, HostMessageSystemFixture, MessageSystemTestStart,
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_conformance::signin_fixtures::OWNER;
@@ -43,7 +42,7 @@ use tokio::{
 use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
 
 use super::{
-    live_session::{create_on, submit_prompt},
+    live_session::{create_for_endpoint, submit_prompt},
     read_client::{DirectReader, ticket_credential},
     stack::{
         Exposure, FixtureSessionKey, StackSessions, V10Stack, central_with_ticket_key,
@@ -140,7 +139,7 @@ async fn start_child(
     inputs: &ChildInputs,
     clock: Arc<ManualClock>,
 ) -> CollaborationRuntime {
-    let mut launch = ExternalProviderLaunchBinding::claude(
+    let launch = crate::provider_fixture_launch::scripted_acp(
         "node".into(),
         vec![
             AGENT.into(),
@@ -148,12 +147,7 @@ async fn start_child(
             root.join("agent-alive.sock").display().to_string(),
         ],
     )
-    .expect("Claude launch");
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        root,
-        &mut launch.launch.environment,
-    )
-    .expect("executable");
+    .expect("Cursor launch");
     let (ready, mut observed) = watch::channel(false);
     let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
         CollaborationRuntimeInputs {
@@ -295,13 +289,14 @@ async fn v34_host_draft_kill_child() {
     let owner = ProviderIdentity::Human {
         human_id: OWNER.to_owned().try_into().expect("owner"),
     };
-    let target = create_on(
+    let target = create_for_endpoint(
         &supervisor,
         &inputs.session,
         &root,
         owner.clone(),
         "019f0000-0000-7000-8000-00000000a451",
         None,
+        "cursor-local",
     )
     .await;
     let session_id = String::from(target.session_id.clone());

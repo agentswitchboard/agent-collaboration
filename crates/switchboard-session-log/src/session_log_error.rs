@@ -16,7 +16,8 @@ pub enum SessionLogTrouble {
     Busy,
     /// The disk or the file's size cap is full.
     Full,
-    /// The file is damaged or is not a database. Nothing is deleted or replaced.
+    /// The file is damaged or is not a database, or the row in question cannot be read.
+    /// Nothing is deleted or replaced. [`SessionLogStoreError::fault`] tells the two apart.
     Damaged,
     /// Any other failure of the file or the connection.
     Io,
@@ -39,7 +40,35 @@ pub enum SessionLogStoreError {
     InvalidRow(&'static str),
 }
 
+/// How far one failure reaches (T-0076, T-0077).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionLogFault {
+    /// One stored row or one request: a value that cannot be read, a row that is missing, or a
+    /// broken constraint.
+    Row,
+    /// The file or its connection: nothing can be read or saved for anyone.
+    File,
+}
+
+impl From<sqlx::Error> for SessionLogStoreError {
+    fn from(source: sqlx::Error) -> Self {
+        Self::from_sqlx(source)
+    }
+}
+
 impl SessionLogStoreError {
+    /// Whether this belongs to one row or to the whole file.
+    #[must_use]
+    pub fn fault(&self) -> SessionLogFault {
+        match self {
+            Self::UnknownKind(_) | Self::Decode(_) | Self::InvalidRow(_) => SessionLogFault::Row,
+            Self::Store { source, .. } if row_fault_detail(source).is_some() => {
+                SessionLogFault::Row
+            }
+            Self::Store { .. } | Self::Migration(_) => SessionLogFault::File,
+        }
+    }
+
     pub(crate) fn from_sqlx(source: sqlx::Error) -> Self {
         Self::Store {
             trouble: classify(&source),
@@ -62,7 +91,7 @@ impl SessionLogStoreError {
             Self::UnknownKind(kind) => kind.column,
             Self::Decode(_) => "decode",
             Self::Migration(_) => "migration",
-            Self::Store { .. } => "store",
+            Self::Store { source, .. } => row_fault_detail(source).unwrap_or("store"),
         }
     }
 
@@ -83,18 +112,33 @@ const SQLITE_BUSY: i64 = 5;
 const SQLITE_LOCKED: i64 = 6;
 const SQLITE_CORRUPT: i64 = 11;
 const SQLITE_FULL: i64 = 13;
+const SQLITE_CONSTRAINT: i64 = 19;
 const SQLITE_NOTADB: i64 = 26;
 
+/// SQLite's primary result code. Extended codes carry it in their low byte.
+fn primary_code(error: &sqlx::Error) -> Option<i64> {
+    let code = error.as_database_error()?.code()?.parse::<i64>().ok()?;
+    Some(code & 0xff)
+}
+
+/// What was wrong with one row, or `None` when the failure is not about one row.
+fn row_fault_detail(error: &sqlx::Error) -> Option<&'static str> {
+    match error {
+        sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => Some("column type"),
+        sqlx::Error::RowNotFound => Some("missing row"),
+        error if primary_code(error) == Some(SQLITE_CONSTRAINT) => Some("constraint"),
+        _ => None,
+    }
+}
+
 fn classify(error: &sqlx::Error) -> SessionLogTrouble {
-    let Some(code) = error
-        .as_database_error()
-        .and_then(|database| database.code())
-        .and_then(|code| code.parse::<i64>().ok())
-    else {
+    if row_fault_detail(error).is_some() {
+        return SessionLogTrouble::Damaged;
+    }
+    let Some(code) = primary_code(error) else {
         return SessionLogTrouble::Io;
     };
-    // Extended result codes carry the primary code in their low byte.
-    match code & 0xff {
+    match code {
         SQLITE_BUSY | SQLITE_LOCKED => SessionLogTrouble::Busy,
         SQLITE_FULL => SessionLogTrouble::Full,
         SQLITE_CORRUPT | SQLITE_NOTADB => SessionLogTrouble::Damaged,

@@ -569,7 +569,7 @@ async fn an_unanswered_load_retires_its_queue_and_allows_a_same_session_retry() 
                 .await
                 .expect_err("A's input is known unsent")
                 .to_string()
-                .contains("the restore did not activate")
+                .contains("the session could not be loaded; send it again to try once more")
         );
 
         let later = restore_without_mode(&client, &session, method)

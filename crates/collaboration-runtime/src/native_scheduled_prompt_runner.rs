@@ -6,12 +6,14 @@ use std::{
     time::Duration,
 };
 
-use codex_acp_adapter::{HeldBindingCheckout, NativeRefusalLog, UnmaterializedBindingStore};
+use codex_acp_adapter::{
+    CodexApprovals, CodexTurn, HeldBindingCheckout, NativeReply, UnmaterializedBindingStore,
+};
 use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
     NativeProtocolConnection as Connection, required_tool_server_failure,
 };
-use futures_util::{FutureExt, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use provider_session_machines::native_scheduled_prompt::{
     HeldBindingDisposition as Held, NativeEntryMode as Entry, NativeObservationEvent as Event,
     NativeReadObservation as Read, NativeRunFailureKind as Failure,
@@ -20,12 +22,13 @@ use provider_session_machines::native_scheduled_prompt::{
 };
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use serde_json::{Value, json};
-use session_event_model::{PromptContent, managed_interaction_refusal::ManagedInteractionRefusal};
+use session_event_model::{PromptContent, StopReason, TurnLostReason};
 use tokio_util::sync::CancellationToken;
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome as Outcome, StartFailureReason};
 
 use crate::{
     NativeControlBackend, UnmaterializedThreadHolder,
+    helper_turn_notifier::{HelperTurnFact, HelperTurnNotifier, HelperTurnOutcome},
     native_thread_status::{
         NativeThreadStatus as Status, missing_not_loaded, resume_status, thread_status,
     },
@@ -36,8 +39,6 @@ use crate::{
 };
 
 const NATIVE_PRE_START_BUDGET: Duration = Duration::from_secs(30);
-const LOADED_AT_READ_APPROVAL_GRACE: Duration = Duration::from_secs(60);
-const CALLBACK_REFUSAL_BUDGET: Duration = Duration::from_secs(5);
 
 async fn require_schedulable(
     holder: &UnmaterializedThreadHolder,
@@ -53,45 +54,39 @@ async fn require_schedulable(
         Ok(Ok(())) => Ok(()),
         Ok(Err(Kind::SessionClosed | Kind::SessionArchived)) => Err(Refusal::SessionBlocked),
         Ok(Err(Kind::NotFound | Kind::ProviderSessionNotFound)) => Err(Refusal::SessionGone),
-        Ok(Err(_)) | Err(_) => Err(Refusal::SessionBusy),
+        Ok(Err(Kind::Busy)) => Err(Refusal::SessionBusy),
+        Ok(Err(_)) | Err(_) => Err(Refusal::InternalFault),
     }
 }
 
+#[derive(Clone)]
 pub struct NativeScheduledPromptRunner {
     backend: NativeControlBackend,
     holder: Arc<UnmaterializedThreadHolder>,
     clock: Arc<dyn RuntimeClock>,
-    active_threads: Mutex<BTreeSet<String>>,
+    active_threads: Arc<Mutex<BTreeSet<String>>>,
+    helper_turn_notifier: Option<HelperTurnNotifier>,
 }
 
-struct ScheduledThreadLease<'a> {
-    active: &'a Mutex<BTreeSet<String>>,
-    id: &'a str,
-}
+#[path = "scheduled_thread_lease.rs"]
+mod scheduled_thread_lease;
+use scheduled_thread_lease::ScheduledThreadLease;
 
-impl<'a> ScheduledThreadLease<'a> {
-    fn try_acquire(active: &'a Mutex<BTreeSet<String>>, id: &'a str) -> Result<Self, Refusal> {
-        if !active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.to_owned())
-        {
-            return Err(Refusal::SessionBusy);
-        }
-        Ok(Self { active, id })
-    }
-}
-
-impl Drop for ScheduledThreadLease<'_> {
-    fn drop(&mut self) {
-        self.active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(self.id);
-    }
-}
-
+#[path = "scheduled_turn_recovery.rs"]
+mod recovery;
 impl ScheduledPromptTier for NativeScheduledPromptRunner {
+    fn recover_codex<'a>(
+        &'a self,
+        session: &'a str,
+        turn: &'a str,
+        deadline: Option<i64>,
+        reporter: &'a dyn ScheduledPromptOutcomes,
+    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
+        Box::pin(async move {
+            self.recover_turn(session, turn, deadline, reporter).await;
+            ScheduledPromptTierOutcome::Handled
+        })
+    }
     fn try_execute<'a>(
         &'a self,
         session_id: &'a str,
@@ -99,9 +94,13 @@ impl ScheduledPromptTier for NativeScheduledPromptRunner {
         reporter: &'a dyn ScheduledPromptOutcomes,
     ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
         Box::pin(async move {
-            if let Err(refusal) = self.run(session_id, instruction, reporter).await {
+            if let Err(refusal) = self
+                .run(session_id, instruction, Some(reporter), None, None)
+                .await
+            {
                 let reason = match refusal {
                     Refusal::SessionBusy => StartFailureReason::SessionBusy,
+                    Refusal::InternalFault => StartFailureReason::InternalFault,
                     Refusal::SessionGone => StartFailureReason::SessionGone,
                     Refusal::SessionBlocked => StartFailureReason::SessionBlocked,
                 };
@@ -112,7 +111,47 @@ impl ScheduledPromptTier for NativeScheduledPromptRunner {
     }
 }
 
+#[derive(Debug)]
+pub enum ManagedPromptOutcome {
+    Completed(Option<collaboration_protocol::MessageText>),
+    Unavailable(collaboration_protocol::ConversationOutputUnavailableReason),
+    Failed(&'static str),
+    Unknown,
+}
+
 impl NativeScheduledPromptRunner {
+    pub async fn run_managed_prompt(
+        &self,
+        session_id: &str,
+        text: &str,
+        effort: Option<&str>,
+    ) -> ManagedPromptOutcome {
+        self.run_managed_prompt_with_turn(session_id, text, effort)
+            .await
+            .0
+    }
+    /// Preserve the exact id accepted by Codex even when other clients use the thread.
+    pub async fn run_managed_prompt_with_turn(
+        &self,
+        session_id: &str,
+        text: &str,
+        effort: Option<&str>,
+    ) -> (ManagedPromptOutcome, Option<String>) {
+        let accepted = std::sync::OnceLock::new();
+        let outcome = self
+            .run(session_id, text, None, effort, Some(&accepted))
+            .await
+            .unwrap_or_else(|reason| {
+                ManagedPromptOutcome::Failed(match reason {
+                    Refusal::SessionBusy => "Session busy",
+                    Refusal::InternalFault => "Internal fault on the Mac",
+                    Refusal::SessionGone => "Session unavailable",
+                    Refusal::SessionBlocked => "Session blocked",
+                })
+            });
+        (outcome, accepted.into_inner())
+    }
+
     pub fn new(
         backend: NativeControlBackend,
         holder: Arc<UnmaterializedThreadHolder>,
@@ -122,16 +161,25 @@ impl NativeScheduledPromptRunner {
             backend,
             holder,
             clock,
-            active_threads: Mutex::default(),
+            active_threads: Arc::default(),
+            helper_turn_notifier: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_helper_turn_notifier(mut self, notifier: HelperTurnNotifier) -> Self {
+        self.helper_turn_notifier = Some(notifier);
+        self
     }
 
     async fn run(
         &self,
         id: &str,
         instruction: &str,
-        reporter: &dyn ScheduledPromptOutcomes,
-    ) -> Result<(), Refusal> {
+        reporter: Option<&dyn ScheduledPromptOutcomes>,
+        effort: Option<&str>,
+        accepted: Option<&std::sync::OnceLock<String>>,
+    ) -> Result<ManagedPromptOutcome, Refusal> {
         let deadline = self.clock.monotonic_now().after(NATIVE_PRE_START_BUDGET);
         let thread = uuid::Uuid::parse_str(id)
             .map_err(|_| Refusal::SessionGone)?
@@ -143,28 +191,33 @@ impl NativeScheduledPromptRunner {
             .backend
             .gate
             .acquire()
-            .map_err(|_| Refusal::SessionBusy)?;
-        let schemas = admission.schemas().ok_or(Refusal::SessionBusy)?;
+            .map_err(|_| Refusal::InternalFault)?;
+        let schemas = admission.schemas().ok_or(Refusal::InternalFault)?;
         if !schemas.supports_server_messages()
             || ![Op::ReadThread, Op::ResumeThread, Op::StartTurn]
                 .into_iter()
                 .all(|op| schemas.supports_operation(op))
         {
-            return Err(Refusal::SessionBusy);
+            return Err(Refusal::InternalFault);
         }
         let attempt = Attempt {
+            accepted,
+            generation: admission.generation(),
+            approvals: self.holder.approvals(),
             thread: &thread,
             holder: &self.holder,
             schemas: &schemas,
             clock: self.clock.as_ref(),
             reporter,
+            effort,
             retired: admission.retirement(),
             deadline,
+            helper_turn_notifier: self.helper_turn_notifier.as_ref(),
         };
         let restored = attempt
             .before_start(async { Ok(self.holder.restore_managed_bearer(&thread).await) })
             .await
-            .map_err(|_| Refusal::SessionBusy)?;
+            .map_err(|_| Refusal::InternalFault)?;
         if let Err(error) = restored {
             return Err(attempt.refusal_without_tools(&error).await);
         }
@@ -173,13 +226,14 @@ impl NativeScheduledPromptRunner {
             HeldBindingCheckout::Ready(mut binding) => {
                 let mut cleanup = HeldBindingCleanup::new(&self.holder, &binding);
                 if binding.generation() != admission.generation() {
-                    return Err(Refusal::SessionBusy);
+                    return Err(Refusal::InternalFault);
                 }
                 let result = attempt
                     .submit(
                         binding.connection_mut(),
                         Machine::new(Entry::HeldUnmaterialized),
                         instruction,
+                        true,
                     )
                     .await;
                 if matches!(result, Err((_, Held::Restore))) {
@@ -194,22 +248,21 @@ impl NativeScheduledPromptRunner {
                 let mut connection = attempt
                     .before_start(Connection::connect(admission.backend_path()))
                     .await
-                    .map_err(|_| Refusal::SessionBusy)?;
+                    .map_err(|_| Refusal::InternalFault)?;
                 let mut machine = Machine::new(Entry::PersistedOrLive);
                 machine.on_read_thread(attempt.read(&mut connection).await)?;
                 require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
                 let config = attempt
                     .before_start(async { Ok(self.holder.managed_thread_config(&thread).await) })
                     .await
-                    .map_err(|_| Refusal::SessionBusy)?;
+                    .map_err(|_| Refusal::InternalFault)?;
                 let config = match config {
                     Ok(config) => config,
                     Err(error) => return Err(attempt.refusal_without_tools(&error).await),
                 };
-                let params = match config {
-                    Some(config) => json!({"threadId":thread,"config":config}),
-                    None => json!({"threadId":thread}),
-                };
+                let router_owned = config.is_some();
+                let params =
+                    crate::native_message_dispatch::observer::resume_params(&thread, config);
                 let resume = attempt
                     .request(&mut connection, Op::ResumeThread, params)
                     .await;
@@ -224,7 +277,7 @@ impl NativeScheduledPromptRunner {
                 }
                 machine.on_resume_thread(resume_status(resume, &thread))?;
                 attempt
-                    .submit(&mut connection, machine, instruction)
+                    .submit(&mut connection, machine, instruction, router_owned)
                     .await
                     .map_err(|(reason, _)| reason)
             }
@@ -233,107 +286,68 @@ impl NativeScheduledPromptRunner {
 }
 
 struct Attempt<'a> {
+    accepted: Option<&'a std::sync::OnceLock<String>>,
+    generation: &'a collaboration_protocol::CodexGeneration,
+    approvals: &'a CodexApprovals,
     thread: &'a str,
     holder: &'a UnmaterializedThreadHolder,
     schemas: &'a NativePayloadSchemas,
     clock: &'a dyn RuntimeClock,
-    reporter: &'a dyn ScheduledPromptOutcomes,
+    reporter: Option<&'a dyn ScheduledPromptOutcomes>,
+    effort: Option<&'a str>,
     retired: CancellationToken,
     deadline: ClockInstant,
+    helper_turn_notifier: Option<&'a HelperTurnNotifier>,
 }
 
+#[path = "scheduled_turn_guard.rs"]
+mod turn_guard;
+use turn_guard::{ScheduledTurnGuard, helper_turn_outcome};
+#[path = "scheduled_prompt_admission.rs"]
+mod scheduled_prompt_admission;
+
 impl Attempt<'_> {
-    async fn before_start<T>(
-        &self,
-        operation: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, Error> {
-        if self.clock.monotonic_now() >= self.deadline {
-            return Err(Error::OutcomeUnknown);
-        }
-        tokio::select! {
-            biased;
-            () = self.retired.cancelled() => Err(Error::OutcomeUnknown),
-            result = timeout_at(self.clock, self.deadline, operation) => result.unwrap_or(Err(Error::OutcomeUnknown)),
-        }
-    }
-
-    /// Why a thread that cannot have its tools now is not started: it has been closed meanwhile,
-    /// or this Host can give no thread tools, or a later try can succeed.
-    async fn refusal_without_tools(&self, error: &std::io::Error) -> Refusal {
-        tracing::warn!(thread = self.thread, %error, "a scheduled thread cannot have its tools");
-        if let Err(refusal) =
-            require_schedulable(self.holder, self.thread, self.clock, self.deadline).await
-        {
-            return refusal;
-        }
-        if error.kind() == std::io::ErrorKind::Unsupported {
-            Refusal::SessionBlocked
-        } else {
-            Refusal::SessionBusy
-        }
-    }
-
-    async fn request(
-        &self,
-        connection: &mut Connection,
-        op: Op,
-        params: Value,
-    ) -> Result<Value, Error> {
-        self.before_start(connection.request_validated(self.schemas, op, params))
-            .await
-    }
-
-    async fn read(&self, connection: &mut Connection) -> Read {
-        let params = json!({"threadId":self.thread,"includeTurns":false});
-        match self.request(connection, Op::ReadThread, params).await {
-            Ok(response) => match thread_status(&response, self.thread) {
-                Some(Status::Idle) => Read::Idle,
-                Some(Status::Active) => Read::Active,
-                Some(Status::NotLoaded) => Read::NotLoaded,
-                Some(Status::Other) => Read::Other,
-                None => Read::InvalidResponse,
-            },
-            Err(Error::Rejected { code }) => {
-                if missing_not_loaded(code, connection.take_last_rejection().as_ref(), self.thread)
-                {
-                    Read::MissingNotLoaded
-                } else {
-                    Read::Rejected
-                }
-            }
-            Err(_) => Read::TransportUnavailable,
-        }
-    }
-
     async fn submit(
         &self,
         connection: &mut Connection,
         mut machine: Machine,
         instruction: &str,
-    ) -> Result<(), (Refusal, Held)> {
+        router_owned: bool,
+    ) -> Result<ManagedPromptOutcome, (Refusal, Held)> {
         require_schedulable(self.holder, self.thread, self.clock, self.deadline)
             .await
             .map_err(|reason| match reason {
                 Refusal::SessionBlocked | Refusal::SessionGone => (reason, Held::Finish),
-                Refusal::SessionBusy => (reason, Held::Restore),
+                Refusal::SessionBusy | Refusal::InternalFault => (reason, Held::Restore),
             })?;
         let now = self.clock.utc_now();
         let seconds =
-            u64::try_from(now.timestamp()).map_err(|_| (Refusal::SessionBusy, Held::Restore))?;
+            u64::try_from(now.timestamp()).map_err(|_| (Refusal::InternalFault, Held::Restore))?;
         let message_id = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
             uuid::NoContext,
             seconds,
             now.timestamp_subsec_nanos(),
         ));
-        let params = json!({"threadId":self.thread,"input":[{"type":"text","text":instruction}],"clientUserMessageId":message_id.to_string()});
+        let mut params = json!({"threadId":self.thread,"input":[{"type":"text","text":instruction}],"clientUserMessageId":message_id.to_string()});
+        let fields = params
+            .as_object_mut()
+            .ok_or((Refusal::SessionBlocked, Held::Restore))?;
+        if router_owned {
+            codex_native_integration::set_router_approvals_reviewer(fields);
+        }
+        if let Some(effort) = self.effort {
+            fields.insert("effort".into(), json!(effort));
+        }
         if self.retired.is_cancelled()
             || self.clock.monotonic_now() >= self.deadline
             || !machine.on_begin_submission()
         {
-            return Err((Refusal::SessionBusy, Held::Restore));
+            return Err((Refusal::InternalFault, Held::Restore));
         }
         // A TUI or wake can still race the idle check. Observe the ID Codex actually returns.
-        self.reporter.mark_submission_started();
+        if let Some(reporter) = self.reporter {
+            reporter.mark_submission_started();
+        }
         let result = self.request(connection, Op::StartTurn, params).await;
         let turn = result
             .as_ref()
@@ -357,25 +371,57 @@ impl Attempt<'_> {
             Some(StartTurnDecision::DefinitivelyUnsent { reason, held }) => {
                 return Err((reason, held));
             }
-            Some(StartTurnDecision::AmbiguousAfterDispatch) | None => return Ok(()),
+            Some(StartTurnDecision::AmbiguousAfterDispatch) | None => {
+                return Ok(ManagedPromptOutcome::Unknown);
+            }
             Some(StartTurnDecision::TurnAccepted) => {}
         }
-        if let Some(turn) = turn {
-            self.reporter
+        let Some(turn) = turn else {
+            return Ok(ManagedPromptOutcome::Unknown);
+        };
+        if let Some(accepted) = self.accepted {
+            let _ = accepted.set(turn.to_owned());
+        }
+        let reader = self
+            .approvals
+            .accept_turn(self.generation, self.thread, turn);
+        let mut turn_guard = self
+            .helper_turn_notifier
+            .map(|notifier| ScheduledTurnGuard::start(notifier, self.clock, self.thread, turn));
+        if let Some(reporter) = self.reporter {
+            reporter.observe_target("codex-local".to_owned(), Some(turn.to_owned()));
+            reporter
                 .report(Outcome::TurnAccepted {
                     accepted_at: self.clock.utc_now(),
                 })
                 .await;
-            match self.observe(connection, &mut machine, turn).await {
-                Ok(()) => self.reporter.report(Outcome::TurnFinished {}).await,
-                Err(kind) => {
-                    if let Ok(summary) = native_failure_summary(kind).to_owned().try_into() {
-                        self.reporter.report(Outcome::TurnFailed { summary }).await;
-                    }
+        }
+        let mut answer = codex_acp_adapter::FinalReplySelection::default();
+        let observed = self
+            .observe(connection, &mut machine, turn, &mut answer, reader)
+            .await;
+        if let Some(guard) = turn_guard.as_mut() {
+            guard.finish(helper_turn_outcome(observed));
+        }
+        match observed {
+            Ok(()) => {
+                if let Some(reporter) = self.reporter {
+                    reporter.report(Outcome::TurnFinished {}).await;
                 }
+                Ok(match answer.into_text() {
+                    Ok(text) => ManagedPromptOutcome::Completed(text),
+                    Err(reason) => ManagedPromptOutcome::Unavailable(reason),
+                })
+            }
+            Err(kind) => {
+                if let Some(reporter) = self.reporter
+                    && let Ok(summary) = native_failure_summary(kind).to_owned().try_into()
+                {
+                    reporter.report(Outcome::TurnFailed { summary }).await;
+                }
+                Ok(ManagedPromptOutcome::Failed(native_failure_summary(kind)))
             }
         }
-        Ok(())
     }
 
     async fn observe(
@@ -383,173 +429,104 @@ impl Attempt<'_> {
         connection: &mut Connection,
         machine: &mut Machine,
         turn: &str,
+        answer: &mut codex_acp_adapter::FinalReplySelection,
+        mut reader: Option<CodexTurn>,
     ) -> Result<(), Failure> {
-        let mut pending: Vec<PendingApproval> = Vec::new();
         loop {
-            let next = pending.iter().min_by_key(|item| item.deadline);
-            let mut callback = None;
-            let event = tokio::select! {
+            let mut msg = tokio::select! {
                 biased;
-                () = self.retired.cancelled() => Event::ConnectionLostOrRetired,
-                () = self.wait_for_grace(next) => {
-                    // Drain buffered and immediately readable socket frames before expiry.
-                    // A resolution still in flight at this poll can race the interrupt.
-                    if let Some(result) = connection.next_message().now_or_never() {
-                        match result {
-                            Ok(msg) => self.parse_message(msg, turn, &mut callback),
-                            Err(_) => Event::ConnectionLostOrRetired,
-                        }
-                    } else if let Some(due) = next {
-                        Event::ApprovalGraceElapsed(due.key.clone())
-                    } else {
-                        continue;
+                ()=self.retired.cancelled()=>return Err(Failure::SessionEnded),
+                Some(reply)=async{match &mut reader{Some(owner)=>owner.next_reply().await,None=>std::future::pending().await}}=>{
+                    write_reply(connection, &mut reader,reply).await?;
+                    continue;
+                }
+                message=connection.next_message()=>match message{
+                    Ok(msg)=>msg,
+                    Err(_)=>{
+                        if let Some(owner)=&mut reader{owner.connection_lost();}
+                        return Err(Failure::SessionEnded);
                     }
                 }
-                message = connection.next_message() => match message {
-                    Ok(msg) => self.parse_message(msg, turn, &mut callback),
-                    Err(_) => Event::ConnectionLostOrRetired,
+            };
+            if msg.get("id").is_some_and(Value::is_null)
+                && let Some(object) = msg.as_object_mut()
+            {
+                object.remove("id");
+            }
+            let event = if !self.schemas.validates_server_message(&msg) {
+                Event::InvalidServerMessage
+            } else if msg.pointer("/params/threadId").and_then(Value::as_str) != Some(self.thread) {
+                // Also a sign-in refresh, which goes to every client: the first answer, also an
+                // error, ends it, so the person's own Codex answers.
+                Event::Unrelated
+            } else if msg.get("id").is_some() {
+                Event::ServerCallback
+            } else {
+                if self.reporter.is_none() {
+                    answer.observe_completed_item(self.thread, turn, &msg);
+                }
+                if let Some(owner) = &mut reader {
+                    owner.observe_file_change(&msg);
+                }
+                match msg.get("method").and_then(Value::as_str) {
+                    Some("serverRequest/resolved") => Event::ServerRequestResolved,
+                    Some("turn/completed")
+                        if msg.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn) =>
+                    {
+                        Event::TurnCompleted(crate::native_thread_status::turn_status(&msg))
+                    }
+                    _ => Event::Unrelated,
                 }
             };
             match machine.observe(event) {
                 Decision::Ignore => {}
-                Decision::StartApprovalGrace(_) => {
-                    pending.push(callback.ok_or(Failure::ProtocolViolation)?);
+                Decision::HandleCallback | Decision::WithdrawRequest => {
+                    let reply = if let Some(owner) = &mut reader {
+                        owner.handle_callback(&msg)
+                    } else if let codex_acp_adapter::CodexAdmission::Denied(reason) =
+                        self.approvals.replay(self.generation, &msg)
+                    {
+                        msg.get("id").map(|id| NativeReply {
+                            id: id.clone(),
+                            result: Err(reason),
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(reply) = reply {
+                        write_reply(connection, &mut reader, reply).await?;
+                    }
                 }
-                Decision::ClearApprovalGrace(key) => pending.retain(|item| item.key != key),
-                Decision::RefuseCallbackAndFail {
-                    request_key,
-                    interrupt_turn,
-                    kind,
-                } => {
-                    let request = callback
-                        .or_else(|| pending.into_iter().find(|item| item.key == request_key))
-                        .ok_or(Failure::ProtocolViolation)?;
-                    request.log.warn_before_reply(
-                        &request.id,
-                        native_failure_summary(kind),
-                        interrupt_turn,
-                    );
-                    self.refuse(connection, turn, request, interrupt_turn).await;
-                    return Err(kind);
+                terminal @ (Decision::Finish | Decision::Fail(_)) => {
+                    if let Some(owner) = &mut reader {
+                        owner.completed();
+                        if owner.flush_replies(connection).await.is_err() {
+                            tracing::warn!("Could not flush Codex replies after turn completion");
+                        }
+                    }
+                    return if let Decision::Fail(kind) = terminal {
+                        Err(kind)
+                    } else {
+                        Ok(())
+                    };
                 }
-                Decision::Finish => return Ok(()),
-                Decision::Fail(kind) => return Err(kind),
             }
-        }
-    }
-
-    async fn wait_for_grace(&self, next: Option<&PendingApproval>) {
-        match next {
-            Some(item) => self.clock.sleep_until(item.deadline).await,
-            None => std::future::pending::<()>().await,
-        }
-    }
-
-    fn parse_message(
-        &self,
-        mut msg: Value,
-        turn: &str,
-        callback: &mut Option<PendingApproval>,
-    ) -> Event {
-        // The schema selector uses key presence. A null ID denotes a notification.
-        if msg.get("id").is_some_and(Value::is_null)
-            && let Some(object) = msg.as_object_mut()
-        {
-            object.remove("id");
-        }
-        if !self.schemas.validates_server_message(&msg) {
-            return Event::InvalidServerMessage;
-        }
-        let method = msg.get("method").and_then(Value::as_str);
-        let Some(params) = msg.get("params") else {
-            return Event::Unrelated;
-        };
-        if params.get("threadId").and_then(Value::as_str) != Some(self.thread) {
-            return Event::Unrelated;
-        }
-        if msg.get("id").is_some_and(|id| !id.is_null()) && msg.get("method").is_some() {
-            let Some(method) = method else {
-                return Event::InvalidServerMessage;
-            };
-            let source = params.get("turnId").and_then(Value::as_str);
-            let matched_turn = source == Some(turn);
-            let standalone = method == "mcpServer/elicitation/request" && source.is_none();
-            if !(matched_turn || standalone) {
-                return Event::Unrelated;
-            }
-            let Some(response) =
-                ManagedInteractionRefusal::ApprovalsUnavailableOnBuild.codex_response(method)
-            else {
-                return Event::Unrelated;
-            };
-            let Some(id) = msg.get("id") else {
-                return Event::InvalidServerMessage;
-            };
-            let key = id.to_string();
-            *callback = Some(PendingApproval {
-                log: NativeRefusalLog::from_callback(method, params),
-                key: key.clone(),
-                id: id.clone(),
-                response,
-                deadline: self
-                    .clock
-                    .monotonic_now()
-                    .after(LOADED_AT_READ_APPROVAL_GRACE),
-            });
-            return Event::ServerCallback {
-                request_key: key,
-                matched_turn,
-            };
-        }
-        match method {
-            Some("serverRequest/resolved") => msg
-                .pointer("/params/requestId")
-                .map_or(Event::InvalidServerMessage, |id| {
-                    Event::ServerRequestResolved(id.to_string())
-                }),
-            Some("turn/completed")
-                if msg.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn) =>
-            {
-                Event::TurnCompleted(crate::native_thread_status::turn_status(&msg))
-            }
-            _ => Event::Unrelated,
-        }
-    }
-
-    async fn refuse(
-        &self,
-        connection: &mut Connection,
-        turn: &str,
-        request: PendingApproval,
-        interrupt: bool,
-    ) {
-        let refusal = async {
-            let _ = connection
-                .submit_callback_response(request.id, request.response)
-                .await;
-            if interrupt && self.schemas.supports_operation(Op::InterruptTurn) {
-                let _ = connection
-                    .request_validated(
-                        self.schemas,
-                        Op::InterruptTurn,
-                        json!({"threadId":self.thread,"turnId":turn}),
-                    )
-                    .await;
-            }
-        };
-        tokio::select! {
-            () = self.retired.cancelled() => {}
-            _ = router_clock::timeout(self.clock, CALLBACK_REFUSAL_BUDGET, refusal) => {}
         }
     }
 }
 
-struct PendingApproval {
-    log: NativeRefusalLog,
-    key: String,
-    id: Value,
-    response: Value,
-    deadline: ClockInstant,
+async fn write_reply(
+    connection: &mut Connection,
+    reader: &mut Option<CodexTurn>,
+    reply: NativeReply,
+) -> Result<(), Failure> {
+    if reply.write(connection).await.is_err() {
+        if let Some(owner) = reader {
+            owner.connection_lost();
+        }
+        return Err(Failure::SessionEnded);
+    }
+    Ok(())
 }
 
 fn native_failure_summary(kind: Failure) -> &'static str {
@@ -558,12 +535,6 @@ fn native_failure_summary(kind: Failure) -> &'static str {
         Failure::SessionEnded => {
             "The native Codex session ended before the scheduled turn completed."
         }
-        Failure::ApprovalUnavailable => {
-            "The scheduled turn needed an approval that this build cannot answer without an attached Codex client."
-        }
-        Failure::ApprovalUnanswered => {
-            "The scheduled turn needed an approval that went unanswered."
-        }
         Failure::ProtocolViolation => {
             "The native Codex session sent an unexpected message before the scheduled turn completed."
         }
@@ -571,74 +542,16 @@ fn native_failure_summary(kind: Failure) -> &'static str {
 }
 
 #[cfg(test)]
-mod test_support {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    pub(super) fn backend(
-        codex_home: std::path::PathBuf,
-        socket: std::path::PathBuf,
-        schemas: Arc<NativePayloadSchemas>,
-    ) -> NativeControlBackend {
-        let service = "01960000-0000-7000-8000-000000000003";
-        let endpoint = json!({"serviceId":service,"endpointId":"codex-local"});
-        let generation = json!({"serviceEpoch":service,"generation":1});
-        let backend = NativeControlBackend {
-            endpoint: serde_json::from_value(endpoint).unwrap(),
-            gate: Default::default(),
-            codex_home,
-        };
-        backend
-            .gate
-            .activate(
-                serde_json::from_value(generation).unwrap(),
-                socket,
-                Some(schemas),
-            )
-            .unwrap();
-        backend
-    }
-
-    pub(super) const BUSY: Outcome = Outcome::StartFailed {
-        reason: StartFailureReason::SessionBusy,
-    };
-
-    #[derive(Default)]
-    pub(super) struct Reports {
-        pub(super) accepted: tokio::sync::Notify,
-        marks: AtomicUsize,
-        outcomes: Mutex<Vec<Outcome>>,
-    }
-
-    impl ScheduledPromptOutcomes for Reports {
-        fn mark_submission_started(&self) {
-            self.marks.fetch_add(1, Ordering::SeqCst);
-        }
-        fn report(&self, outcome: Outcome) -> BoxFuture<'_, ()> {
-            if matches!(outcome, Outcome::TurnAccepted { .. }) {
-                self.accepted.notify_one();
-            }
-            self.outcomes.lock().unwrap().push(outcome);
-            Box::pin(std::future::ready(()))
-        }
-    }
-
-    impl Reports {
-        pub(super) fn check(&self, marks: usize, expected: &[Outcome]) {
-            assert_eq!(self.marks.load(Ordering::SeqCst), marks);
-            assert_eq!(*self.outcomes.lock().unwrap(), expected);
-        }
-    }
-
-    pub(super) fn failed(message: &str) -> Outcome {
-        Outcome::TurnFailed {
-            summary: message.to_owned().try_into().unwrap(),
-        }
-    }
-}
+#[path = "native_scheduled_prompt_fixture.rs"]
+mod test_support;
 
 #[cfg(test)]
 #[path = "native_scheduled_prompt_runner_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "native_scheduled_prompt_notifier_test.rs"]
+mod notifier_tests;
 
 #[cfg(test)]
 #[path = "native_scheduled_prompt_runner_codex_app_server_test.rs"]

@@ -6,6 +6,8 @@ mod permission_answer_without_person;
 use crate::approval_turn_cancellation::AcpApprovalConnection;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
+mod ephemeral_side_question;
+pub use ephemeral_side_question::EphemeralForkCustody;
 mod provider_auth_status_update;
 mod provider_client_initialization;
 mod provider_client_operations;
@@ -61,11 +63,13 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) use switchboard_session_payloads::session_client::MAX_ACP_FRAME_BYTES;
 
 enum ProviderCommand {
+    SideQuestion(Box<ephemeral_side_question::SideQuestion>),
     Fork(
         Box<switchboard_harness_contracts::ForkOpening>,
         tokio::sync::oneshot::Sender<switchboard_harness_contracts::ForkReply>,
     ),
     Discard(String, tokio::sync::oneshot::Sender<()>),
+    DeleteSession(String, tokio::sync::oneshot::Sender<bool>),
     List {
         cwd: Option<PathBuf>,
         reply: tokio::sync::oneshot::Sender<
@@ -113,6 +117,35 @@ pub struct AgentSessionClient<P: AcpRequestPayloads> {
 }
 
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Passes the ACP connection inputs to the transport initializer."
+    )]
+    async fn initialize_with_timeout_and_mcp_servers(
+        launch: ExternalProviderLaunch,
+        model_picker: crate::ProviderModelPicker,
+        initialize_timeout: Duration,
+        configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
+        request_policy: Arc<AcpRequestPolicy<P>>,
+        event_sink: Arc<dyn SessionEventSink>,
+        behavior: Arc<dyn crate::ProviderBehavior>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Result<Self, ExternalProviderRuntimeError> {
+        let transport = provider_transport::ProviderTransport::spawn(&launch)?;
+        Self::initialize_over_transport(
+            transport,
+            launch.persistence_target,
+            model_picker,
+            initialize_timeout,
+            configured_mcp_servers,
+            request_policy,
+            event_sink,
+            behavior,
+            clock,
+        )
+        .await
+    }
+
     #[cfg(feature = "test-support")]
     pub fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
         self.approval_bindings.policy_operation_id(context)

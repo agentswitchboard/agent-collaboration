@@ -40,6 +40,9 @@ pub(super) fn adapt_data_frame_below_2(frame: &DataFrame) -> Option<DataFrame> {
         | DataFrame::CallCentral { .. }
         | DataFrame::MacCallReply { .. }
         | DataFrame::RenewMachineToken { .. }
+        | DataFrame::SubscribeChanges { .. }
+        | DataFrame::ChangesSubscribed { .. }
+        | DataFrame::CentralChanged { .. }
         | DataFrame::SubscribeTicketAuthority(_) => None,
     }
 }
@@ -82,6 +85,13 @@ fn downgrade_central_call_result_below_2(
             | CentralCallReply::EndFleetSession(_)
             | CentralCallReply::EndedSessionsSince(_)
             | CentralCallReply::UpdateSessionTitle(_)
+            | CentralCallReply::ListWorkspaceSessions(_)
+            | CentralCallReply::ControlRemoteSession(_)
+            | CentralCallReply::ReadMachineSessionControlState(_)
+            | CentralCallReply::StageRemotePromptPart(_)
+            | CentralCallReply::PromptRemoteSession(_)
+            | CentralCallReply::ReadRemotePromptPart(_)
+            | CentralCallReply::ReportRemotePromptOutcome(_)
             | CentralCallReply::CreateSession(_)
             | CentralCallReply::ReattachSession(_)
             | CentralCallReply::ReportMessageWaits(_)

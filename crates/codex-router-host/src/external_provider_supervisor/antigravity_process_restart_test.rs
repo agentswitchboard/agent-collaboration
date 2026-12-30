@@ -34,7 +34,7 @@ mod reservation_tests;
 
 fn prepare_root() -> tempfile::TempDir {
     let root = tempfile::tempdir_in("/private/tmp")
-        .or_else(|_| tempfile::tempdir())
+        .or_else(|_| tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp"))
         .unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     node_test_fixture::write_node_fixture(
@@ -118,6 +118,7 @@ impl SupervisorRig {
     fn request(&self, id: OperationId, root: &Path) -> ConversationCreateRequest {
         let caller = crate::external_provider_supervisor::tests::requester();
         ConversationCreateRequest {
+            session_kind: None,
             operation_id: id,
             endpoint: self.binding.endpoint.clone(),
             generation: None,
@@ -480,7 +481,10 @@ async fn managed_antigravity_startup_prunes_stale_router_mcp_cache() {
 
     const ROUTER_ROOT: &str = "ROUTER_AGY_MCP_CACHE_FIXTURE";
     let Some(root) = std::env::var_os(ROUTER_ROOT) else {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("sock-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let home = scratch.path().join("home");
         let home_cache = home.join(".gemini/antigravity-cli/mcp/router-session_01234567");
         fs::create_dir_all(&home_cache).unwrap();

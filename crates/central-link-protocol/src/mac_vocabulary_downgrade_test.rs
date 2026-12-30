@@ -13,7 +13,7 @@ mod schema_diff;
 use std::collections::BTreeMap;
 
 use fleet_rpc::Envelope;
-use hegel::{Hegel, Settings, TestCase, generators as gs};
+use hegel::{Hegel, Settings};
 use serde_json::{Value, json};
 use workspace_model::{
     WorkspaceAnswer, WorkspaceResult,
@@ -42,9 +42,15 @@ use crate::{
     decode_text, encode_central_egress, encode_text,
 };
 
-const TOTAL_VARIANTS: usize = 59;
+#[path = "mac_vocabulary_v3_downgrade_test.rs"]
+mod v3_samples;
+use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
+const FIRST_V3_VARIANT: usize = 59;
+const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
+const TOTAL_VARIANTS: usize = 87;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
+const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
 
 /// Call replies introduced in a newer vocabulary are never replaced with a
 /// refusal: an answer goes only to the Mac that made the call (for instance
@@ -60,6 +66,48 @@ struct CallReplySchemaException {
 }
 
 const CALL_REPLY_SCHEMA_EXCEPTIONS: &[CallReplySchemaException] = &[
+    CallReplySchemaException {
+        sample_label: "reply:listWorkspaceSessions",
+        call_name: "listWorkspaceSessions",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:controlRemoteSession",
+        call_name: "controlRemoteSession",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:readMachineSessionControlState",
+        call_name: "readMachineSessionControlState",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:stageRemotePromptPart",
+        call_name: "stageRemotePromptPart",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:promptRemoteSession",
+        call_name: "promptRemoteSession",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:readRemotePromptPart",
+        call_name: "readRemotePromptPart",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:reportRemotePromptOutcome",
+        call_name: "reportRemotePromptOutcome",
+        introduced_in: 3,
+        reason: "pre-V3 Macs cannot issue this call",
+    },
     CallReplySchemaException {
         sample_label: "reply:closeSession",
         call_name: "closeSession",
@@ -87,16 +135,13 @@ fn call_reply_exception(label: &str, number: u16) -> Option<&'static CallReplySc
 }
 
 fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
-    if variant < FIRST_DOWNGRADE_VARIANT {
+    if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
+        v3_samples::sample(ids, variant)
+    } else if variant < FIRST_DOWNGRADE_VARIANT {
         baseline_sample(ids, variant)
     } else {
         downgrade_sample(ids, variant)
     }
-}
-
-fn sample_frame(case: &TestCase, variant: usize) -> (&'static str, LinkFrame) {
-    let ids = SampleIds::draw(case);
-    sample_frame_with_ids(&ids, variant)
 }
 
 fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
@@ -219,6 +264,21 @@ fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
                     )
             ));
         }
+        "downgrade:v4_still_waiting_undelivered" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, .. })
+                if matches!(message.as_ref(), DeliveryMessage::System(record) if matches!(record.body, MessageBody::DeliveryOutcome { outcome: MessageOutcome::DeliveryNotConfirmed, .. }))
+        )),
+        "downgrade:v4_still_waiting_delivered" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, .. })
+                if matches!(message.as_ref(), DeliveryMessage::System(record) if matches!(record.body, MessageBody::DeliveryOutcome { outcome: MessageOutcome::DeliveredSeenNotConfirmed { .. }, .. }))
+        )),
+        "downgrade:v4_seven_days_left" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. })
+                if matches!(message.as_ref(), DeliveryMessage::Direct(_)) && u32::from(*time_left) == 900_000
+        )),
         _ => {}
     }
 }
@@ -231,13 +291,10 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
     let counts = std::cell::RefCell::new(BTreeMap::<&'static str, usize>::new());
 
     Hegel::new(|case| {
-        let chosen = case.draw(
-            gs::integers::<usize>()
-                .min_value(0)
-                .max_value(TOTAL_VARIANTS - 1),
-        );
-        let (label, frame) = sample_frame(&case, chosen);
-        *counts.borrow_mut().entry(label).or_insert(0) += 1;
+        let ids = SampleIds::draw(&case);
+        for variant in 0..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+
 
         let raw_original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
         let (person_text, person_oversized) = encode_central_egress(&frame, EgressReader::Person)
@@ -251,7 +308,16 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
 
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
-            let (text, oversized) = encode_central_egress(&frame, reader).unwrap().into_parts();
+            let encoded = encode_central_egress(&frame, reader);
+            if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
+            let (text, oversized) = encoded.unwrap().into_parts();
+            if *number < 3 && label == "downgrade:update" {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["result"]["reply"]["envelope"]["body"]["reason"],json!({"kind":"executionFailed","message":"update the Router on target"}));
+            }
             assert_eq!(oversized, None, "unexpected oversized fallback for {label}");
             if let Some(exception) = call_reply_exception(label, *number) {
                 assert!(!exception.reason.is_empty());
@@ -288,6 +354,8 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
                 );
             }
         }
+        *counts.borrow_mut().entry(label).or_insert(0) += 1;
+        }
     })
     .settings(Settings::new().test_cases(800).seed(Some(225)))
     .run();
@@ -299,6 +367,7 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         "every frame, reply, call, and downgrade location must be reached"
     );
     for (label, count) in &counts {
+        eprintln!("{label}: {count} generated");
         assert!(*count > 0, "zero coverage for {label}");
     }
 }
@@ -330,7 +399,7 @@ fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_o
 #[test]
 fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V2_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_V2_DOWNGRADE_VARIANT..FIRST_V3_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(
             adapt_link_frame_for_number(&frame, 2),
@@ -338,6 +407,24 @@ fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one
             "explicit vocabulary 2 must keep `{label}` untouched"
         );
         for older in [0u16, 1u16] {
+            let downgraded = adapt_link_frame_for_number(&frame, older)
+                .unwrap_or_else(|| panic!("vocabulary {older} must downgrade `{label}`"));
+            assert_expected_v0_translation(label, &downgraded);
+        }
+    }
+}
+
+#[test]
+fn every_mac_below_the_still_waiting_vocabulary_gets_fifteen_minutes_and_an_older_word() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_V4_DOWNGRADE_VARIANT..FIRST_V5_DOWNGRADE_VARIANT {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(
+            adapt_link_frame_for_number(&frame, 4),
+            None,
+            "explicit vocabulary 4 must keep `{label}` untouched"
+        );
+        for older in 0..4 {
             let downgraded = adapt_link_frame_for_number(&frame, older)
                 .unwrap_or_else(|| panic!("vocabulary {older} must downgrade `{label}`"));
             assert_expected_v0_translation(label, &downgraded);
@@ -492,5 +579,20 @@ fn stored_schema_diffs_are_covered_by_samples() {
             missing.is_empty(),
             "schema {number} added entries with no covering sample in mac_vocabulary_downgrade_samples_test.rs: {missing:?}"
         );
+    }
+}
+
+#[test]
+fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_V5_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(adapt_link_frame_for_number(&frame, 5), None, "{label}");
+        let older = adapt_link_frame_for_number(&frame, 4).unwrap();
+        let wire = encode_text(&older, FrameDirection::ToRouter).unwrap();
+        assert!(!wire.contains("failureReason") && !wire.contains("internalFault"));
+        if variant < 79 {
+            assert!(wire.contains("sessionBusy"));
+        }
     }
 }

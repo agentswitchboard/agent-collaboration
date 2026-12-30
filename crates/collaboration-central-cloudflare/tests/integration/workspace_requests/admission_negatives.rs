@@ -215,15 +215,16 @@ async fn fresh_organization_and_workspace_store_use_the_approved_table_names() {
     let mail_columns = runtime
         .statement_host()
         .read(Statement {
-            sql: schema::MAIL_MESSAGE_COLUMN_NAMES,
+            sql: collaboration_central_conformance::mail_message_columns::MAIL_MESSAGE_COLUMN_NAMES,
             args: vec![],
         })
         .await
         .unwrap();
-    let expected_mail_columns: Vec<_> = schema::MAIL_MESSAGE_COLUMNS
-        .iter()
-        .map(|name| vec![text(name)])
-        .collect();
+    let expected_mail_columns: Vec<_> =
+        collaboration_central_conformance::mail_message_columns::MAIL_MESSAGE_COLUMNS
+            .iter()
+            .map(|name| vec![text(name)])
+            .collect();
     assert_eq!(mail_columns.rows, expected_mail_columns);
     f.host.close().await;
 }

@@ -11,11 +11,8 @@ use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+use std::time::Duration;
 
 #[path = "server_pipeline_r12_tests/attempt_capture.rs"]
 mod attempt_capture;
@@ -26,12 +23,10 @@ mod listener_path;
 #[path = "server_pipeline_r12_tests/selection_responses.rs"]
 mod selection_responses;
 
-pub(super) fn test_database_path(test_name: &str) -> PathBuf {
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "codex-router-claude-r12-{test_name}-{}-{counter}.sqlite",
-        std::process::id()
-    ))
+pub(super) fn test_database_path(_name: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    (directory, database)
 }
 
 pub(super) fn account_id(label: &str) -> AccountId {

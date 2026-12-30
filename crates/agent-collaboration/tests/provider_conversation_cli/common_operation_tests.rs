@@ -128,6 +128,66 @@ async fn common_new_prompt_composes_provider_create_then_prompt() {
 }
 
 #[tokio::test]
+async fn common_new_prompt_gives_its_effort_to_the_provider_create_only() {
+    // Arrange
+    let fixture = ProviderFixture::start(
+        "common-new-prompt-effort",
+        [
+            create_steps(|request| assert_eq!(request["settings"]["effort"], "low")),
+            prompt_steps(|request| {
+                assert_eq!(request["target"], target());
+                assert!(request.get("effort").is_none(), "{request}");
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    );
+    let root = fixture.root().to_owned();
+
+    // Act
+    let output = run_cli(
+        &root,
+        [
+            "conversation",
+            "prompt",
+            "--new",
+            "--endpoint",
+            &endpoint().to_string(),
+            "--operation-id",
+            CREATE_OPERATION,
+            "--prompt-operation-id",
+            PROMPT_OPERATION,
+            "--from",
+            &actor(),
+            "--cwd",
+            "/tmp/project",
+            "--access",
+            "workspace-write",
+            "--effort",
+            "low",
+            "--text",
+            "hello",
+            "--json",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    )
+    .await;
+
+    // Assert: the prompt went out and was answered.
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(common_result(&output.stdout)["prompt"]["kind"], "completed");
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn common_load_settles_and_cancel_names_exact_operation() {
     let mut steps = load_steps(|request| {
         assert_eq!(request["operationId"], LOAD_OPERATION);

@@ -29,7 +29,10 @@ fn two_block_fixture() -> ExternalProviderLaunch {
 #[tokio::test]
 async fn non_creator_content_prompt_is_accepted_after_capability_validation() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let target = target();
     let binding = provider_binding(&target);
     let runtime = ExternalProviderRuntime::initialize(
@@ -164,7 +167,10 @@ fn cancellable_prompt_fixture(
 #[tokio::test]
 async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_agent_stop() {
     let fixture_clock = crate::provider_test_clock();
-    let root = tempfile::tempdir().expect("provider root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("provider root");
     let dispatch_log = root.path().join("cancel.log");
     let signal_path = root.path().join("cancel-events.sock");
     let dispatch_events = tokio::net::UnixListener::bind(&signal_path).expect("dispatch events");

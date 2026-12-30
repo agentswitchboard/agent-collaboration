@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT last_real_turn_ended_at_ms FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?\n               AND desired_state='open' AND (registration_phase IS NULL OR registration_phase='registered')",
+  "describe": {
+    "columns": [
+      {
+        "name": "last_real_turn_ended_at_ms",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "last_real_turn_ended_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6a66bf30cab6571b90b25dd36110e7f118d3526846bd9a7f92ce736582885f91"
+}

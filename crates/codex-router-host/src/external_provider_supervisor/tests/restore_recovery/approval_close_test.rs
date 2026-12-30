@@ -195,9 +195,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     let host_root = tempfile::tempdir().expect("host root");
     let provider = ExternalProviderRuntime::initialize(
         close_approval_script(host_root.path()),
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await
@@ -283,6 +281,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     let create_op = OperationId::try_from("019f0000-0000-7000-8000-00000000ef10".to_owned())
         .expect("create op");
     let create_req = ConversationCreateRequest {
+        session_kind: None,
         operation_id: create_op.clone(),
         endpoint: binding.endpoint.clone(),
         generation: None,

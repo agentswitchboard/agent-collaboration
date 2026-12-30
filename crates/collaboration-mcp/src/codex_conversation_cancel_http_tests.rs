@@ -7,7 +7,10 @@ use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 async fn codex_conversation_cancel_names_turn_interrupt_without_sending_acp_cancel() {
-    let root = tempfile::tempdir().expect("temporary service directory");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private service directory");
     let service_id = "00000000-0000-4000-8000-000000000001";

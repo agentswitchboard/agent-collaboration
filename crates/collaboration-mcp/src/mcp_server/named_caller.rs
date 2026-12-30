@@ -32,6 +32,7 @@ pub(super) fn caller_argument(endpoint: McpEndpoint, tool: &str) -> Option<Calle
             (!is_owner_socket_keep_warm_tool(tool)).then_some(CallerArgument::SessionId)
         }
         McpEndpoint::Session => match tool {
+            "workspace_sessions_list" => Some(CallerArgument::SessionId),
             "conversation_create" => Some(CallerArgument::ConversationActor(&["createdBy"])),
             "conversation_create_and_prompt" => {
                 Some(CallerArgument::ConversationActor(&["create", "createdBy"]))
@@ -51,7 +52,51 @@ pub(super) fn caller_argument(endpoint: McpEndpoint, tool: &str) -> Option<Calle
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UnprovenToolHandling {
+    Allowed,
+    DecidedByTool,
+    Refused,
+}
+
+/// Diagnostic baseline for a call without a verified session or an admitted chat match.
+pub(super) fn unproven_tool_handling(endpoint: McpEndpoint, tool: &str) -> UnprovenToolHandling {
+    match endpoint {
+        McpEndpoint::Coordination if matches!(tool, "message_address" | "message_inbox") => {
+            UnprovenToolHandling::DecidedByTool
+        }
+        McpEndpoint::Coordination | McpEndpoint::Workspace => UnprovenToolHandling::Refused,
+        McpEndpoint::Session => match tool {
+            "workspace_sessions_list"
+            | "conversation_create"
+            | "conversation_create_and_prompt"
+            | "conversation_close"
+            | "conversation_reopen"
+            | "conversation_settings_set"
+            | "conversation_settings_accept" => UnprovenToolHandling::Refused,
+            _ => UnprovenToolHandling::Allowed,
+        },
+    }
+}
+
 impl CallerArgument {
+    /// Read only the claimed session for comparison, without granting it any rights.
+    pub(super) fn claimed_session(self, arguments: &Map<String, Value>) -> Option<SessionId> {
+        match self {
+            Self::SessionId => read_argument(arguments, &["callerSessionId"]),
+            Self::ConversationActor(path) => Some(
+                conversation_actor_session(&read_argument::<ConversationActor>(arguments, path)?)?
+                    .session_id,
+            ),
+            Self::ProviderIdentity(path) => Some(
+                read_argument::<ProviderIdentity>(arguments, path)?
+                    .session()?
+                    .session_id
+                    .clone(),
+            ),
+        }
+    }
+
     /// The admitted chat this argument names. A structured value must equal the chat's whole
     /// `SessionRef`; a person is never taken for a chat.
     fn admitted_chat(

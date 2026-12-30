@@ -302,6 +302,13 @@ impl AsyncSqliteStateStore {
                 .journal_mode(SqliteJournalMode::Wal),
         )?;
         let pool = SqlitePoolOptions::new()
+            .after_release(|connection, _| {
+                Box::pin(
+                    sqlite_storage_maintenance::is_pool_connection_healthy_after_release(
+                        connection,
+                    ),
+                )
+            })
             .max_connections(1)
             .connect_with(options)
             .await
@@ -332,16 +339,13 @@ impl AsyncSqliteStateStore {
     ///
     /// This intentionally does not apply migrations or create missing tables. The serve process is
     /// the database writer; read-only CLI status commands must not request write locks.
+    ///
+    /// It waits for a lock as the other opens do. A writer locks out no reader, but a checkpoint
+    /// and the last close of the file do, for a moment.
     pub async fn open_read_only(database_path: &Path) -> Result<Self, StateStoreError> {
-        let options = SqliteConnectOptions::new()
-            .filename(database_path)
-            .read_only(true)
-            .create_if_missing(false)
-            .busy_timeout(Duration::from_millis(0))
-            .pragma("query_only", "ON");
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(options)
+            .connect_with(read_only_options(database_path))
             .await
             .map_err(sqlx_error)?;
         let store = Self {
@@ -382,6 +386,26 @@ impl AsyncSqliteStateStore {
         }
     }
 
+    /// Opens the store from which a running proxy chooses the account for a model request. The
+    /// open waits for a lock; a read after it does not, because a client waits for its answer.
+    pub async fn open_read_only_for_model_requests(
+        database_path: &Path,
+    ) -> Result<Self, StateStoreError> {
+        let store = Self::open_read_only(database_path).await?;
+        // For the connections that the pool opens later, and for the one that it has.
+        store
+            .pool
+            .set_connect_options(read_only_options(database_path).busy_timeout(Duration::ZERO));
+        if let Err(error) = sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&store.pool)
+            .await
+        {
+            store.pool.close().await;
+            return Err(sqlx_error(error));
+        }
+        Ok(store)
+    }
+
     /// Returns the database path used by this async store.
     #[must_use]
     pub fn database_path(&self) -> &Path {
@@ -390,14 +414,17 @@ impl AsyncSqliteStateStore {
 
     /// Closes the underlying SQLx pool and waits for checked-in connections to close.
     pub async fn close(&self) -> Result<(), StateStoreError> {
-        if !self.read_only {
+        let checkpoint = if self.read_only {
+            Ok(())
+        } else {
             sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
                 .execute(&self.pool)
                 .await
-                .map_err(sqlx_error)?;
-        }
+                .map(|_| ())
+                .map_err(sqlx_error)
+        };
         self.pool.close().await;
-        Ok(())
+        checkpoint
     }
 
     /// Returns the active schema version.
@@ -424,6 +451,14 @@ impl AsyncSqliteStateStore {
     ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, StateStoreError> {
         self.pool.acquire().await.map_err(sqlx_error)
     }
+}
+
+fn read_only_options(database_path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(database_path)
+        .read_only(true)
+        .create_if_missing(false)
+        .pragma("query_only", "ON")
 }
 
 pub(crate) fn configure_writable_sqlite_options(

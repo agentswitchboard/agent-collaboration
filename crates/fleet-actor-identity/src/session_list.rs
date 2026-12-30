@@ -63,7 +63,13 @@ impl<'de> Deserialize<'de> for SessionListPageSize {
 )]
 pub enum SessionListScope {
     Organization {},
-    Machine { machine_id: MachineId },
+    Workspace {
+        workspace_id: workspace_ids::WorkspaceId,
+        machine_id: Option<MachineId>,
+    },
+    Machine {
+        machine_id: MachineId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

@@ -20,6 +20,9 @@ pub trait CodexAdmissionSource: Send + Sync {
     fn managed_access(&self) -> Option<&dyn CodexSessionAccess> {
         None
     }
+    fn turn_observer(&self) -> Option<Arc<dyn crate::CodexPromptTurnObserver>> {
+        None
+    }
 }
 
 /// The private ACP socket has no proof of the creating session. Authenticated starts
@@ -233,12 +236,18 @@ async fn serve_lazy_codex_sessions(
                             let local_service = service_id.clone();
                             let peer_disconnected = frontend_close.peer_disconnected.clone();
                             let host_tasks = inputs.holder.host_tasks();
+                            let turn_observer = admission.turn_observer();
                             #[cfg(feature = "test-support")]
                             let disposal = crate::test_support::binding_preservation::ObserveGenerationDisposal(crate::test_support::binding_preservation::current());
                             let generation_task = async move {
                                 #[cfg(feature = "test-support")]
                                 let _disposal = disposal;
-                                let run = route_codex_sessions(inner, inputs, Some(local_service));
+                                let run = route_codex_sessions(
+                                    inner,
+                                    inputs,
+                                    Some(local_service),
+                                    turn_observer,
+                                );
                                 let forward = async {
                                     while let Some(frame) = output_receiver.recv().await {
                                         if sender.send(GenerationEvent::Frame { epoch, frame: (*frame).clone() }).await.is_err() { break; }

@@ -115,7 +115,7 @@ struct HeldThread {
     session: HarnessSessionId,
     connection: Connection,
     history: History,
-    params: Value,
+    setup: switchboard_harness_contracts::OpenSetup,
 }
 struct Binding<P: HarnessRequestPayloads> {
     owner: OwnerAddress,

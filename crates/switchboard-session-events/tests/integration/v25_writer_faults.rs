@@ -2,125 +2,25 @@
 //! database. Recording falls behind and says why; nothing is confirmed or numbered early, no
 //! earlier event is lost, and nothing is deleted or replaced (R48, A19).
 
-use std::{path::Path, sync::Arc, time::Duration};
-
 use router_clock::{ManualClock, RuntimeClock};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use std::{sync::Arc, time::Duration};
 use switchboard_session_events::{
-    RecordingBehindReason, RecordingBudget, RecordingHealth, SessionLogCommitFailure,
-    SessionLogReadError, SessionLogWriter,
+    FORCE_STALL_ALLOWANCE, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
+    RecordingHealth, SessionLogCommitFailure, SessionLogReadError, SessionLogWriter,
 };
 use switchboard_session_log::{
     NewSessionLogEvent, SESSION_LOG_FILE_NAME, SessionLogEventContext, SessionLogEventId,
-    SessionLogEventPayload, SessionLogGroupMember, SessionLogKey, SessionLogSessionInput,
+    SessionLogEventPayload, SessionLogFaultPoint, SessionLogGroupMember, SessionLogKey,
     SessionLogStore, SessionLogTrouble,
-};
-use switchboard_session_payloads::{
-    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
 };
 use tokio_util::sync::CancellationToken;
 
-fn session_input() -> SessionLogSessionInput {
-    SessionLogSessionInput {
-        session_key: SessionLogKey::new("faults"),
-        agent_kind: None,
-        agent_session_id: None,
-    }
-}
-
-fn clock() -> Arc<dyn RuntimeClock> {
-    Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))
-}
-
-async fn running_writer(store: SessionLogStore) -> (Arc<SessionLogWriter>, CancellationToken) {
-    let (writer, task) = SessionLogWriter::with_store(store, clock(), RecordingBudget::default());
-    writer.run_startup_recovery().await.expect("repair");
-    let stop = CancellationToken::new();
-    tokio::spawn(task.run(stop.clone()));
-    (writer, stop)
-}
-
-/// A running writer and the one injected clock it reads.
-async fn running_writer_on_clock(
-    store: SessionLogStore,
-) -> (Arc<SessionLogWriter>, CancellationToken, Arc<ManualClock>) {
-    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (writer, task) = SessionLogWriter::with_store(
-        store,
-        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
-        RecordingBudget::default(),
-    );
-    writer.run_startup_recovery().await.expect("repair");
-    let stop = CancellationToken::new();
-    tokio::spawn(task.run(stop.clone()));
-    (writer, stop, clock)
-}
-
-async fn start_turn(
-    writer: &SessionLogWriter,
-    turn: &str,
-) -> Result<Vec<u64>, SessionLogCommitFailure> {
-    let session = session_input();
-    writer
-        .commit_events(
-            session.session_key.clone(),
-            Some(session),
-            vec![writer.new_event(SessionLogEventPayload::TurnStarted {
-                turn_id: turn.parse().expect("turn id"),
-            })],
-        )
-        .await
-        .map(|committed| {
-            committed
-                .events
-                .iter()
-                .map(|event| event.event_number)
-                .collect()
-        })
-}
-
-async fn saved_kinds(writer: &SessionLogWriter) -> Vec<(u64, String)> {
-    let head = writer
-        .head(&session_input().session_key)
-        .await
-        .expect("head is readable")
-        .expect("session log");
-    writer
-        .events_after(&head.history_id, 0, 100)
-        .await
-        .expect("events are readable")
-        .into_iter()
-        .map(|event| (event.event_number, event.record.payload.kind().to_owned()))
-        .collect()
-}
-
-async fn other_connection(path: &Path) -> SqliteConnection {
-    SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(path)
-            .busy_timeout(Duration::ZERO),
-    )
-    .await
-    .expect("second connection")
-}
-
-fn long_reply(text: &str) -> Item {
-    Item {
-        id: "long-reply".parse().expect("item id"),
-        turn: Some("turn-1".parse().expect("turn id")),
-        order: ItemOrder::from(1),
-        first_seen_at_ms: FirstSeenAtMs::try_from(1_000).expect("first seen"),
-        body: ItemBody::Assistant {
-            group: GroupPlace {
-                id: "group-1".parse().expect("group id"),
-                order: ItemOrder::from(1),
-            },
-            body: AssistantBody::Message {
-                text: BoundedText::whole(text),
-            },
-        },
-    }
-}
+#[path = "v25_writer_fixture.rs"]
+mod writer_fixture;
+use writer_fixture::{
+    StoreGate, clock, long_reply, other_connection, running_writer, running_writer_on_clock,
+    saved_kinds, session_input, start_turn,
+};
 
 #[tokio::test]
 async fn a_lock_held_by_another_connection_delays_recording_and_numbers_nothing_until_it_clears() {
@@ -389,38 +289,35 @@ async fn a_late_final_save_that_commits_leaves_the_idle_session_admitting_its_ne
 async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_is_stalled() {
     let folder = tempfile::tempdir().expect("temp folder");
     let path = folder.path().join(SESSION_LOG_FILE_NAME);
-    type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
-    let armed: Arc<std::sync::Mutex<Option<Gate>>> = Arc::default();
-    let probe_gate = Arc::clone(&armed);
-    let store = SessionLogStore::open(&path)
-        .await
-        .expect("open")
-        .with_probe(Box::new(move |point| {
-            if point == switchboard_session_log::SessionLogFaultPoint::BeforeCommit
-                && let Some((entered, release)) = probe_gate.lock().expect("gate").take()
-            {
-                let _sent = entered.send(());
-                let _released = release.recv();
-            }
-        }));
+    let gate = StoreGate::default();
+    let store = gate.open(&path, SessionLogFaultPoint::BeforeCommit).await;
     let (writer, stop, clock) = running_writer_on_clock(store).await;
     start_turn(&writer, "turn-1").await.expect("first save");
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *armed.lock().expect("gate") = Some((entered_tx, release_rx));
-
+    let (entered_rx, release_tx) = gate.arm();
     let stalled_save = tokio::spawn({
         let writer = Arc::clone(&writer);
         async move { start_turn(&writer, "turn-2").await }
     });
-    tokio::task::spawn_blocking(move || entered_rx.recv())
-        .await
-        .expect("join")
-        .expect("the save reached its commit");
+    entered_rx.await.expect("the save reached its commit");
     let when_held = writer.recording_health(&session_input().session_key);
+    let session = session_input().session_key;
+    let other = SessionLogKey::new("other");
+    let healthy_save = Duration::from_secs(1);
+    clock.advance(healthy_save).expect("one second");
+    assert_eq!(writer.recording_health(&session), RecordingHealth::Current);
+    assert_eq!(writer.admit_new_turn(&session), NewTurnAdmission::Admitted);
     clock
-        .advance(std::time::Duration::from_millis(300))
-        .expect("advance");
+        .advance(FORCE_STALL_ALLOWANCE - healthy_save)
+        .expect("allowance");
+    assert_eq!(writer.recording_health(&other), RecordingHealth::Current);
+    clock
+        .advance(Duration::from_millis(100))
+        .expect("past allowance");
+    assert_eq!(
+        writer.admit_new_turn(&other),
+        NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Stalled)
+    );
+    writer.wait_for_recording(&other);
     let while_stalled = writer.recording_health(&session_input().session_key);
     release_tx.send(()).expect("release the commit");
     let saved = stalled_save.await.expect("join");
@@ -430,7 +327,11 @@ async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_i
     assert_eq!(
         while_stalled,
         RecordingHealth::Behind(RecordingBehindReason::Stalled),
-        "a force in flight past 250 ms shows as behind before it ends"
+        "a force in flight past the allowance shows as behind before it ends"
+    );
+    assert!(
+        writer.take_recording_wake(&other),
+        "the stall cleared for other sessions too"
     );
     assert_eq!(saved, Ok(vec![2]));
     assert_eq!(after, RecordingHealth::Current);
@@ -444,25 +345,16 @@ async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_i
 async fn a_save_that_waited_in_the_queue_is_not_stalled_once_its_own_force_begins() {
     let folder = tempfile::tempdir().expect("temp folder");
     let path = folder.path().join(SESSION_LOG_FILE_NAME);
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let gate = std::sync::Mutex::new(Some((entered_tx, release_rx)));
-    let store = SessionLogStore::open(&path)
-        .await
-        .expect("open")
-        .with_probe(Box::new(move |point| {
-            if point == switchboard_session_log::SessionLogFaultPoint::BeforeCommit
-                && let Some((entered, release)) = gate.lock().expect("gate").take()
-            {
-                let _sent = entered.send(());
-                let _released = release.recv();
-            }
-        }));
+    let gate = StoreGate::default();
+    let store = gate.open(&path, SessionLogFaultPoint::BeforeCommit).await;
+    let (entered_rx, release_tx) = gate.arm();
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let (writer, task) = SessionLogWriter::with_store(
         store,
         Arc::clone(&clock) as Arc<dyn RuntimeClock>,
-        RecordingBudget::default(),
+        RecordingBudget {
+            behind_after: FORCE_STALL_ALLOWANCE + Duration::from_secs(1),
+        },
     );
     writer.run_startup_recovery().await.expect("repair");
 
@@ -479,13 +371,12 @@ async fn a_save_that_waited_in_the_queue_is_not_stalled_once_its_own_force_begin
         )
         .expect("queued");
     clock
-        .advance(std::time::Duration::from_millis(300))
+        .advance(FORCE_STALL_ALLOWANCE + Duration::from_millis(100))
         .expect("advance");
     let stop = CancellationToken::new();
     tokio::spawn(task.run(stop.clone()));
-    tokio::task::spawn_blocking(move || entered_rx.recv())
+    entered_rx
         .await
-        .expect("join")
         .expect("the queued save reached its own commit");
     let when_its_force_began = writer.recording_health(&session_input().session_key);
     release_tx.send(()).expect("release the commit");
@@ -501,6 +392,55 @@ async fn a_save_that_waited_in_the_queue_is_not_stalled_once_its_own_force_begin
     );
     assert_eq!(saved, Ok(Some(1)));
     stop.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_the_store_does_not_stall_other_sessions() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let gate = StoreGate::default();
+    let store = gate.open(&path, SessionLogFaultPoint::RepairBegun).await;
+    let (held, release) = gate.arm();
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) =
+        SessionLogWriter::with_store(store, clock.clone(), RecordingBudget::default());
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    let mut run = std::pin::pin!(tokio::task::unconstrained(task.run(stop.clone())));
+    tokio::select! {
+        saved = start_turn(&writer, "turn-1") => assert_eq!(saved, Ok(vec![1])),
+        () = &mut run => panic!("writer stopped"),
+    }
+
+    // Reuse the repair probe to hold the private store lock with readiness already open.
+    let repair = tokio::spawn({
+        let writer = writer.clone();
+        async move { writer.run_startup_recovery().await }
+    });
+    held.await.expect("repair holds store");
+    let mut save = std::pin::pin!(start_turn(&writer, "turn-2"));
+    assert!(futures_util::poll!(&mut save).is_pending());
+    assert!(futures_util::poll!(&mut run).is_pending());
+    clock
+        .advance(FORCE_STALL_ALLOWANCE + Duration::from_millis(100))
+        .expect("advance");
+    assert_eq!(
+        writer.recording_health(&session_input().session_key),
+        RecordingHealth::Behind(RecordingBehindReason::Overdue)
+    );
+    assert_eq!(
+        writer.admit_new_turn(&SessionLogKey::new("other")),
+        NewTurnAdmission::Admitted
+    );
+
+    release.send(()).expect("release repair");
+    repair.await.expect("join").expect("repaired");
+    tokio::select! {
+        saved = &mut save => assert_eq!(saved, Ok(vec![3])),
+        () = &mut run => panic!("writer stopped"),
+    }
+    stop.cancel();
+    run.await;
 }
 
 /// The wrong build: a reader that answers an empty log when the log cannot be read.

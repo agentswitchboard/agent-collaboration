@@ -1,6 +1,9 @@
 use super::taken_notice_outcome;
 use crate::{session_owner_calls::InputAcceptance, session_owner_notice::NoticePlacement};
-use provider_session_machines::{session_owner::RevokeReason, session_turn_machine::TurnId};
+use provider_session_machines::{
+    session_owner::{PromptRecordingHold, RecordingWait, RevokeReason},
+    session_turn_machine::TurnId,
+};
 use switchboard_message_custody::handover::{NoticeUncertainty, NoticeWriteOutcome};
 
 fn steer() -> NoticePlacement {
@@ -33,6 +36,11 @@ fn a_steer_not_taken_for_now_stays_retryable_and_an_unknown_answer_uncertain() {
     for reason in [
         RevokeReason::ProviderSteerNeedsPrompt,
         RevokeReason::ProviderWaitsForAnswer,
+        RevokeReason::RecordingBehind(RecordingWait {
+            hold: PromptRecordingHold::FileBusy,
+            since_ms: None,
+            behind_for: None,
+        }),
     ] {
         assert_eq!(
             steer_outcome(Ok(InputAcceptance::Unsent {

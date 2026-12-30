@@ -1,7 +1,8 @@
 //! SQLite persistence for provider operations and saved provider sessions.
 
 mod account_profile_pin;
-pub use provider_session_record::StoredDelegateParent;
+mod ephemeral_side_forks;
+pub use provider_session_record::{PendingRestartTurn, StoredDelegateParent};
 mod provider_operation_store;
 mod provider_session_record;
 mod provider_session_registration;

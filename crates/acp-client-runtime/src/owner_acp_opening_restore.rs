@@ -30,14 +30,17 @@ impl OwnerOpenings {
         let slot = OpeningSlot::Run(opening.run.generation);
         let admitted = {
             let mut attempts = lock(&self.attempts);
+            let mut session = super::super::super::session_slot(&self.session);
             let admitted = attempts.begin_restore(
-                self.session.get().map(String::as_str),
+                session.current.as_deref(),
                 self.owner,
                 opening,
                 self.stopped.child_token(),
             );
             if let Ok((_, Effect::OfferRestore(start))) = &admitted {
-                self.session.get_or_init(|| start.request.session.0.clone());
+                session
+                    .current
+                    .get_or_insert_with(|| start.request.session.0.clone());
             }
             admitted
         };

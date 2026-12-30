@@ -6,6 +6,7 @@ use session_event_model::{
     CapabilityReport, ExternalProviderApprovalRefusalReason, PreparedPrompt, ProviderTurnInput,
 };
 use std::sync::Arc;
+use switchboard_session_payloads::side_question::{SideQuestionRefusalReason, SideQuestionReply};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
@@ -14,8 +15,39 @@ use crate::{
 };
 
 pub use switchboard_harness_contracts::{ForkOpening, ForkReply};
+pub type ForkCustodyHook = Box<dyn FnOnce(String) -> RequestFuture<'static, bool> + Send>;
+
+/// The exact operation whose full-access authority the controller just checked.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ApprovedAccess {
+    Create(uuid::Uuid),
+    Elevate(session_event_model::InputId),
+}
+
 /// One harness connection, as the supervisor uses it.
 pub trait HarnessConnection: Send + Sync {
+    /// Retain the one-use authorization only while its caller is settling.
+    fn approved_access(&self, _operation: ApprovedAccess) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+    fn run_ephemeral_side_question(
+        &self,
+        _opening: ForkOpening,
+        _question: String,
+        _timeout: std::time::Duration,
+        _cancel: tokio_util::sync::CancellationToken,
+        _on_forked: ForkCustodyHook,
+        _on_deleted: ForkCustodyHook,
+    ) -> RequestFuture<'_, SideQuestionReply> {
+        Box::pin(async {
+            SideQuestionReply::Refused {
+                reason: SideQuestionRefusalReason::NotOfferedByAgent,
+            }
+        })
+    }
+    fn delete_ephemeral_fork(&self, _id: String) -> RequestFuture<'_, bool> {
+        Box::pin(async { false })
+    }
     fn fork_session(&self, _opening: ForkOpening) -> RequestFuture<'_, ForkReply> {
         Box::pin(async { ForkReply::Unsupported })
     }

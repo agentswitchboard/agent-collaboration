@@ -16,7 +16,9 @@ async fn lag_replays_missed_item_and_turn_completion() -> Result<(), Box<dyn std
     use session_event_model::{InputId, SessionItem, SessionItemKind, StopReason, TurnOutcome};
     use tokio::time::{Duration, timeout};
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let listener = UnixListener::bind(directory.path().join("claude.sock"))?;
     let backend = ScriptedSessionBackend::new()?;
@@ -57,7 +59,7 @@ async fn lag_replays_missed_item_and_turn_completion() -> Result<(), Box<dyn std
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -209,7 +211,9 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
         time::{Duration, timeout},
     };
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
@@ -284,7 +288,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -365,7 +369,9 @@ async fn resume_running_turn_uses_one_snapshot_and_receives_later_deltas()
     use std::sync::atomic::Ordering;
     use tokio::time::{Duration, timeout};
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
@@ -409,7 +415,7 @@ async fn resume_running_turn_uses_one_snapshot_and_receives_later_deltas()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -527,7 +533,9 @@ async fn turn_events_keep_flowing_while_prompt_submission_is_in_flight()
         time::{Duration, timeout},
     };
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
@@ -543,7 +551,7 @@ async fn turn_events_keep_flowing_while_prompt_submission_is_in_flight()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });

@@ -9,7 +9,7 @@ use std::{path::Path, time::Duration};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-const EXPECTED_COLUMNS: [&str; 15] = [
+const EXPECTED_COLUMNS: [&str; 18] = [
     "operation_id",
     "operation_kind",
     "binding_json",
@@ -25,11 +25,14 @@ const EXPECTED_COLUMNS: [&str; 15] = [
     "updated_at_ms",
     "terminal_stop_reason",
     "antigravity_account_id",
+    "caller_central_session_id",
+    "turn_id",
+    "history_id",
 ];
 
 pub(super) async fn open_migrated_connection(
     path: &Path,
-) -> Result<SqliteConnection, ProviderOperationStoreError> {
+) -> Result<(SqliteConnection, SqliteConnectOptions), ProviderOperationStoreError> {
     let options = configure_new_database_options(
         SqliteConnectOptions::new()
             .filename(path)
@@ -71,7 +74,7 @@ pub(super) async fn open_migrated_connection(
         scrub_dropped_credential_pages(&mut connection).await?;
     }
     validate_schema(&mut connection).await?;
-    Ok(connection)
+    Ok((connection, options))
 }
 
 async fn scrub_dropped_credential_pages(

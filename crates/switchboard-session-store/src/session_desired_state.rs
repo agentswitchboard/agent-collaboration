@@ -60,7 +60,7 @@ impl ProviderOperationStore {
     ) -> Result<Option<(SessionDesiredState, u64)>, Error> {
         let id = session_id.as_str();
         let rows = sqlx::query_file!("src/queries/session_desired_state_by_id.sql", id)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         match rows.as_slice() {
             [] => Ok(None),
@@ -150,7 +150,7 @@ impl ProviderOperationStore {
         enrollment_id: &str,
     ) -> Result<Vec<ReadableProviderRegistration>, Error> {
         let rows = sqlx::query_file!("src/queries/closed_provider_sessions.sql", enrollment_id)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection_mut().await?)
             .await?;
         rows.into_iter()
             .map(|row| {

@@ -52,7 +52,7 @@ async fn store_call(
     )
     .await
     .map_err(|failure| match failure {
-        CallFailure::NeverReached => StoreFailure::Unavailable,
+        CallFailure::NeverReached | CallFailure::VocabularyTooOld => StoreFailure::Unavailable,
         CallFailure::AnswerLost => StoreFailure::AnswerLost,
     })?
 }

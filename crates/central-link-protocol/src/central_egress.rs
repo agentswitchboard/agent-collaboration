@@ -31,7 +31,7 @@ pub fn encode_central_egress(
     frame: &LinkFrame,
     reader: EgressReader,
 ) -> Result<CentralEgress, ProtocolError> {
-    let adapted = crate::mac_vocabulary::adapt_for_reader(frame, reader);
+    let adapted = crate::mac_vocabulary::adapt_for_reader(frame, reader)?;
     let text = encode_text(adapted.as_ref(), FrameDirection::ToRouter)?;
     let bytes = text.len();
     if bytes <= LINK_MAX_EGRESS_TEXT_BYTES {
@@ -78,6 +78,9 @@ pub fn encode_central_egress(
             | DataFrame::MacCallReply { .. }
             | DataFrame::RenewMachineToken { .. }
             | DataFrame::MachineTokenRenewal { .. }
+            | DataFrame::SubscribeChanges { .. }
+            | DataFrame::ChangesSubscribed { .. }
+            | DataFrame::CentralChanged { .. }
             | DataFrame::SubscribeTicketAuthority(_)
             | DataFrame::TicketAuthorityRefused(_)
             | DataFrame::RevocationSyncChunk(_)

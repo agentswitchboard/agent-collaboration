@@ -128,9 +128,6 @@
                 },
                 "thread": {}
               },
-              "additionalProperties": {
-                "not": {}
-              },
               "required": [
                 "target",
                 "generation",
@@ -149,9 +146,6 @@
                   "$ref": "#/$defs/SessionId"
                 }
               },
-              "additionalProperties": {
-                "not": {}
-              },
               "required": [
                 "endpoint",
                 "sessionId"
@@ -167,9 +161,6 @@
                 "endpointId": {
                   "$ref": "#/$defs/EndpointId"
                 }
-              },
-              "additionalProperties": {
-                "not": {}
               },
               "required": [
                 "serviceId",
@@ -201,9 +192,6 @@
                 "generation": {
                   "$ref": "#/$defs/GenerationNumber"
                 }
-              },
-              "additionalProperties": {
-                "not": {}
               },
               "required": [
                 "serviceEpoch",
@@ -252,9 +240,6 @@
                       "const": "observed"
                     }
                   },
-                  "additionalProperties": {
-                    "not": {}
-                  },
                   "required": [
                     "kind",
                     "source",
@@ -271,9 +256,6 @@
                       "type": "string",
                       "const": "unavailable"
                     }
-                  },
-                  "additionalProperties": {
-                    "not": {}
                   },
                   "required": [
                     "kind",

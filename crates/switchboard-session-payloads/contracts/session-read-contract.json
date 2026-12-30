@@ -38,7 +38,10 @@
           "SettingsChangeRequest",
           "BeginStageRequest",
           "StageResponse",
-          "FilesFindRequest"
+          "FilesFindRequest",
+          "SideQuestionRequest",
+          "SideQuestionCancelRequest",
+          "SideQuestionStatusRequest"
         ],
         "rustReader": "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
         "schema": "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096."
@@ -78,7 +81,10 @@
           "SettingsChangeRequest",
           "BeginStageRequest",
           "StageResponse",
-          "FilesFindRequest"
+          "FilesFindRequest",
+          "SideQuestionRequest",
+          "SideQuestionCancelRequest",
+          "SideQuestionStatusRequest"
         ],
         "rustReader": "Requires the same UUID representation.",
         "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
@@ -120,7 +126,10 @@
           "SettingsChangeRequest",
           "BeginStageRequest",
           "StageResponse",
-          "FilesFindRequest"
+          "FilesFindRequest",
+          "SideQuestionRequest",
+          "SideQuestionCancelRequest",
+          "SideQuestionStatusRequest"
         ],
         "rustReader": "Requires an integer token from 1 to 2^53-1.",
         "schema": "Integer from 1 to 9007199254740991."
@@ -148,7 +157,10 @@
           "SettingsChangeRequest",
           "BeginStageRequest",
           "StageResponse",
-          "FilesFindRequest"
+          "FilesFindRequest",
+          "SideQuestionRequest",
+          "SideQuestionCancelRequest",
+          "SideQuestionStatusRequest"
         ],
         "rustReader": "Requires the named triple and applies the inherited readers; the two-part pair is refused.",
         "schema": "Closed object requiring machineId, sessionId and attachmentGeneration with their inherited schema rules."
@@ -276,7 +288,11 @@
       "BeginStageRequest",
       "StageResponse",
       "FilesFindRequest",
-      "FilesFindResponse"
+      "FilesFindResponse",
+      "SideQuestionRequest",
+      "SideQuestionCancelRequest",
+      "SideQuestionStatusRequest",
+      "SideQuestionResponse"
     ],
     "switchboard-session-payloads": [
       "Item",
@@ -313,7 +329,11 @@
     "BeginStageRequest",
     "StageResponse",
     "FilesFindRequest",
-    "FilesFindResponse"
+    "FilesFindResponse",
+    "SideQuestionRequest",
+    "SideQuestionCancelRequest",
+    "SideQuestionStatusRequest",
+    "SideQuestionResponse"
   ],
   "version": 1
 }

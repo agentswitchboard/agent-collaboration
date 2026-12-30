@@ -22,8 +22,7 @@
 // of a session starts a tool call that runs until <receipt>.release exists;
 // the turn's last prompt RPC then ends `max_tokens`, so a test can tell the
 // turn's own end from the early `end_turn`. A prompt at idle ends at once.
-import { writeFileSync } from "node:fs";
-import { requestParameters, requireArgument, wireJson } from "./acp-stdio.ts";
+import { requestParameters, requireArgument, writeReceipt } from "./acp-stdio.ts";
 import { AcpExchange } from "./acp-exchange.ts";
 import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
@@ -99,6 +98,7 @@ class AntigravityAgent {
     await this.agent.initialize("Antigravity ACP Server", {
       agentInfo: { name: "Antigravity ACP Server", version: "1.5.20" },
       agentCapabilities: {
+        ...(process.argv.includes("http-mcp") ? { mcpCapabilities: { http: true } } : {}),
         loadSession: true,
         promptCapabilities: { image: true, audio: false, embeddedContext: true },
         sessionCapabilities: {
@@ -319,7 +319,7 @@ async function serveReactive(receiptPath: string): Promise<void> {
   const frames: Record<string, unknown>[] = [];
   const exchange = new AcpExchange((frame): void => {
     frames.push(frame);
-    writeFileSync(receiptPath, wireJson(frames));
+    writeReceipt(receiptPath, frames);
   });
   const agent = new AntigravityAgent(exchange, receiptPath);
   await agent.initialize();

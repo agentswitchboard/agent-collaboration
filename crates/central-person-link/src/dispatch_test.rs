@@ -581,3 +581,45 @@ fn read_mcp_tool_arguments_respects_organization_gateway_and_approval_client_gat
         PersonFrame::McpPerson { .. }
     ));
 }
+
+#[test]
+fn live_subscriptions_are_web_only_and_filtered_before_acknowledgement() {
+    use central_link_protocol::LiveTopic::{Approvals, Machines};
+    let subscribe = r#"{"kind":"subscribeChanges","topics":["machines","approvals","machines"]}"#;
+    let web = attachment(PersonClientType::Web);
+    let PersonFrame::SubscribeChanges { topics } = dispatch(&web, subscribe) else {
+        panic!("subscription refused")
+    };
+    assert_eq!(
+        super::granted_live_topics(&web, topics.clone()).topics(),
+        [Approvals, Machines]
+    );
+    let mut value = serde_json::to_value(&web).unwrap();
+    value["permissions"] = json!([]);
+    let restricted = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        super::granted_live_topics(&restricted, topics).topics(),
+        [Approvals]
+    );
+    assert!(super::granted_live_topics(&web, vec![]).is_empty());
+    for client in [PersonClientType::Cli, PersonClientType::TuiGateway] {
+        assert!(matches!(
+            dispatch(&attachment(client), subscribe),
+            PersonFrame::ProtocolViolation {
+                reason: super::UNSUPPORTED_PERSON_FRAME
+            }
+        ));
+    }
+    for invalid in [
+        r#"{"kind":"subscribeChanges","topics":["unknown"]}"#,
+        r#"{"kind":"centralChanged","topics":[]}"#,
+        r#"{"kind":"changesSubscribed","topics":[]}"#,
+    ] {
+        assert!(matches!(
+            dispatch(&web, invalid),
+            PersonFrame::ProtocolViolation {
+                reason: super::UNSUPPORTED_PERSON_FRAME
+            }
+        ));
+    }
+}

@@ -148,13 +148,21 @@ async fn a_stop_that_could_not_be_recorded_supersedes_a_release_unless_it_was_re
             .expect("the log can save again");
         rig.end_turn(&session).await;
 
-        assert!(matches!(
-            result,
-            CommandEnding::StopRequestedRecordingUnavailable { .. }
-        ));
         if refused {
+            assert!(matches!(
+                result,
+                CommandEnding::Refused {
+                    reason: Code::TurnAlreadyEnded,
+                    event_number: None,
+                    ..
+                }
+            ));
             assert_eq!(rig.agent.prompt_calls_for(ids.first().expect("first")), 1);
         } else {
+            assert!(matches!(
+                result,
+                CommandEnding::StopRequestedRecordingUnavailable { .. }
+            ));
             check_pastes(&rig, &session, &ids, None).await;
         }
     }

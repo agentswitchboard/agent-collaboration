@@ -12,6 +12,7 @@ mod base_decision_replay;
 mod bounded_pages;
 mod expanded_coverage;
 mod holder_delivery;
+mod live_notices;
 mod membership_cases;
 mod request;
 mod retained_cases;
@@ -32,6 +33,9 @@ const REVISIONS: &str = "/internal/organization-authorization-revisions";
 const SEEDED_SESSION: &str = FixtureWorkspace::Approver.holder();
 
 pub enum Case {
+    LiveAlarm,
+    LiveAfterReply,
+    LiveRead,
     ListPage,
     BoundedPages,
     ByteBudget,
@@ -77,6 +81,9 @@ pub async fn check(host: &impl PersonApprovalHarness, case: Case) -> Conformance
     let operation = id(100);
     let answer = AnswerClass::Once.answer();
     match case {
+        Case::LiveAlarm => live_notices::alarm(host, &owner).await?,
+        Case::LiveAfterReply => live_notices::after_reply(host, &owner).await?,
+        Case::LiveRead => live_notices::read_and_decide(host, &owner).await?,
         Case::BoundedPages => bounded_pages::limits(host, &owner).await?,
         Case::ByteBudget => bounded_pages::byte_budget(host, &owner).await?,
         Case::ListPage => {

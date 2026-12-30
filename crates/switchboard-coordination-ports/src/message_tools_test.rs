@@ -117,6 +117,19 @@ fn accepted_write_words_report_what_central_has_confirmed() {
             "Delivered to the recipient's Mac.",
         ),
         (
+            MessageDeliveryObservation::Checked(MessageStatus::Sent {
+                deadline_passed: true,
+            }),
+            "Central has no delivery confirmation from the recipient's Mac. The delivery window ended without confirmation.",
+        ),
+        (
+            MessageDeliveryObservation::Checked(MessageStatus::Delivered {
+                arrived_at: at,
+                deadline_passed: true,
+            }),
+            "Delivered to the recipient's Mac. The delivery window ended without confirmation; the message stays readable in the inbox.",
+        ),
+        (
             MessageDeliveryObservation::Checked(MessageStatus::Seen { completed_at: at }),
             "Seen: the recipient session was told or has read it.",
         ),
@@ -144,22 +157,22 @@ fn status_words_distinguish_a_wait_from_the_end_of_notice_attempts() {
         (
             false,
             MessageWaitReason::NotOpen,
-            "Not shown yet: the session is not open. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+            "Not shown yet: the session is not open. Still trying until 2026-12-25 14:32 UTC; the message stays readable in the inbox.",
         ),
         (
             false,
             MessageWaitReason::NoWayIn,
-            "Not shown yet: the Router can't reach this chat from outside; it sees the message when it reads its inbox. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+            "Not shown yet: the Router can't reach this chat from outside; it sees the message when it reads its inbox. Still trying until 2026-12-25 14:32 UTC; the message stays readable in the inbox.",
         ),
         (
             false,
             MessageWaitReason::WaitingForApproval,
-            "Not shown yet: the session waits for an approval or a sign-in. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+            "Not shown yet: the session waits for an approval or a sign-in. Still trying until 2026-12-25 14:32 UTC; the message stays readable in the inbox.",
         ),
         (
             true,
             MessageWaitReason::NotOpen,
-            "Not shown within 15 minutes: the session is not open.",
+            "Not shown by 2026-12-25 14:32 UTC: the session is not open. The message stays readable in the inbox.",
         ),
     ] {
         let detail = MessageStatusDetail {
@@ -181,6 +194,59 @@ fn status_words_distinguish_a_wait_from_the_end_of_notice_attempts() {
             message_status_text(&answer)
                 .ends_with(&format!("Delivered to the recipient's Mac. {words}"))
         );
+    }
+}
+
+#[test]
+fn status_words_take_every_time_from_the_stored_cutoff() {
+    use workspace_model::message_wait::MessageStatusDetail;
+    let arrived_at = "2026-12-25T14:17:00Z".parse().unwrap();
+    // One message accepted with fifteen minutes, one with seven days.
+    for (cutoff, shown) in [
+        ("2026-12-25T14:32:00Z", "2026-12-25 14:32 UTC"),
+        ("2027-01-01T14:17:00Z", "2027-01-01 14:17 UTC"),
+    ] {
+        for (status, words) in [
+            (
+                MessageStatus::Sent {
+                    deadline_passed: false,
+                },
+                format!("Still trying until {shown}."),
+            ),
+            (
+                MessageStatus::Sent {
+                    deadline_passed: true,
+                },
+                format!("Not delivered by {shown}."),
+            ),
+            (
+                MessageStatus::Delivered {
+                    arrived_at,
+                    deadline_passed: false,
+                },
+                format!(
+                    "Not shown yet. Still trying until {shown}; the message stays readable in the inbox."
+                ),
+            ),
+            (
+                MessageStatus::Delivered {
+                    arrived_at,
+                    deadline_passed: true,
+                },
+                format!("Not shown by {shown}. The message stays readable in the inbox."),
+            ),
+        ] {
+            let answer = MessageToolResult::Returned(MessageWriteStatus::Answered {
+                message_id: "019a0000-0000-7000-8000-000000000003".parse().unwrap(),
+                delivery: MessageDeliveryObservation::Detailed(MessageStatusDetail {
+                    status,
+                    wait: None,
+                    cutoff: cutoff.parse().unwrap(),
+                }),
+            });
+            let text = message_status_text(&answer);
+            assert!(text.ends_with(&words), "{text}");
+        }
     }
 }
 
@@ -236,6 +302,7 @@ fn direct_message(message_id: &str, body: &str) -> MessageRecord {
 #[test]
 fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_whitespace() {
     let page = MessageInboxPage {
+        resolved_senders: Default::default(),
         messages: vec![
             direct_message("019f0000-0000-7000-8000-000000000041", "first  "),
             direct_message("019f0000-0000-7000-8000-000000000042", "last line\t\n"),
@@ -251,6 +318,7 @@ fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_w
     );
     assert_eq!(
         message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+            resolved_senders: Default::default(),
             messages: vec![]
         })),
         "No current messages."
@@ -268,6 +336,7 @@ fn plain_inbox_text_prints_a_wake_id_and_full_body() {
         generation_guard: None,
     };
     let text = message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+        resolved_senders: Default::default(),
         messages: vec![wake],
     }));
     assert_eq!(

@@ -282,8 +282,8 @@ async fn unavailable_service_retains_remembered_rows_without_stale_active_claims
         remembered: vec![row],
     };
     // Act
-    let missing =
-        std::env::temp_dir().join(format!("missing-picker-service-{}", std::process::id()));
+    let temp_root = tempfile::tempdir().unwrap();
+    let missing = temp_root.path().join("missing");
     let snapshot = inventory
         .refresh(Some(&missing), vec![], false)
         .await
@@ -365,8 +365,8 @@ async fn unavailable_service_clears_remembered_provider_state() {
     let mut inventory = PickerRuntimeInventory {
         remembered: vec![row],
     };
-    let missing =
-        std::env::temp_dir().join(format!("missing-provider-picker-{}", std::process::id()));
+    let temp_root = tempfile::tempdir().unwrap();
+    let missing = temp_root.path().join("missing");
     let snapshot = inventory
         .refresh(Some(&missing), vec![], false)
         .await

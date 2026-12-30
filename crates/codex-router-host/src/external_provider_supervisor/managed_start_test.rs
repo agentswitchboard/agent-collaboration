@@ -84,7 +84,10 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
             None,
         )
         .await;
-    let host_root = tempfile::tempdir().unwrap();
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let release_permission =
         tokio::net::UnixListener::bind(host_root.path().join("ask.sock")).unwrap();
     let host = HostConversationFixture::start_with_launch(
@@ -110,6 +113,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
     };
     let working_directory = host_root.path().display().to_string().try_into().unwrap();
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: host.binding.endpoint.clone(),
         generation: None,

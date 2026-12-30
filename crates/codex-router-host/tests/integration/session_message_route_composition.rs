@@ -23,7 +23,10 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 #[tokio::test]
 async fn host_router_selects_peer_and_provider_without_cross_loading() {
-    let root = tempfile::tempdir().expect("Host root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private Host root");
     let registry = root.path().join("peer-registry");
@@ -32,7 +35,6 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     provider_fixture(&executable);
     let claude_loads = root.path().join("claude-loads.log");
     let cursor_loads = root.path().join("cursor-loads.log");
-    let claude_prompts = root.path().join("claude-prompts.log");
     let cursor_prompts = root.path().join("cursor-prompts.log");
     let (export, native) = native_delivery_fixture(root.path()).await;
     let mut runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
@@ -48,23 +50,10 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
             owner_human_id: None,
         },
         vec![
-            ExternalProviderStartup::Launch({
-                let mut binding = ExternalProviderLaunchBinding::claude(
-                    executable.clone(),
-                    vec![
-                        "claude-held".to_owned(),
-                        claude_loads.display().to_string(),
-                        claude_prompts.display().to_string(),
-                    ],
-                )
-                .expect("Claude binding");
-                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                    root.path(),
-                    &mut binding.launch.environment,
-                )
-                .expect("declare test-owned global Claude executable");
-                binding
-            }),
+            ExternalProviderStartup::Launch(crate::provider_fixture_launch::host_sdk(
+                &claude_loads,
+                "routing",
+            )),
             ExternalProviderStartup::Launch(
                 ExternalProviderLaunchBinding::cursor(
                     executable,

@@ -3,7 +3,7 @@ use codex_acp_adapter::NativeStoredSessions;
 use collaboration_runtime::AcpChannelListener;
 use collaboration_runtime::NativeGenerationGate;
 use collaboration_runtime::UnmaterializedThreadHolder;
-use std::{os::unix::fs::DirBuilderExt, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -13,11 +13,12 @@ async fn acp_listener_cleans_its_owned_socket_after_shutdown() {
     use std::collections::BTreeMap;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     // Arrange: schema-admitted fixture generation; initialize does not start native work.
-    let root = std::path::PathBuf::from(format!("/tmp/acp-ready-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let mut defs = serde_json::Map::new();
     for name in [
         "ThreadRead",
@@ -54,7 +55,22 @@ async fn acp_listener_cleans_its_owned_socket_after_shutdown() {
         Arc::new(collaboration_runtime::UnavailableConversationOperationRecorder),
         Arc::new(codex_acp_adapter::test_support::recording_scratch_scopes::RecordingScratchScopes::default()),
     )
-    .unwrap();
+    .unwrap()
+    .with_own_program_policy({
+        #[cfg(target_os = "macos")]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                    switchboard_local_peer_auth::OwnProgram::Router,
+                )
+                .unwrap(),
+            ])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    });
     let stop = CancellationToken::new();
     let task = tokio::spawn(listener.run(stop.clone()));
     let client = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -74,5 +90,4 @@ async fn acp_listener_cleans_its_owned_socket_after_shutdown() {
     // Assert: only owned listener removed, no backend process/socket created.
     assert!(!path.exists());
     assert!(!root.join("backend.sock").exists());
-    std::fs::remove_dir(root).unwrap();
 }

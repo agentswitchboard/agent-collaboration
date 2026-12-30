@@ -122,6 +122,11 @@ impl SessionOwnerExecution {
         let completion = completions
             .reserve(owner)?
             .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
+        let restore_session = saved
+            .resume
+            .provider_resume_session_id
+            .map(String::from)
+            .unwrap_or_else(|| self.session_id());
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -134,10 +139,12 @@ impl SessionOwnerExecution {
                 OpenRequest::Restore {
                     owner,
                     run,
-                    session: HarnessSessionId(self.session_id()),
+                    session: HarnessSessionId(restore_session),
                     via,
                     setup,
                     requested_mode,
+                    requested_model: saved.resume.requested_model,
+                    requested_effort: saved.resume.requested_effort,
                 },
                 completion,
                 events,
@@ -228,6 +235,18 @@ impl SessionOwnerExecution {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn save_creation_selection(
+        &self,
+        address: OwnerAddress,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<
+        crate::session_store_lane::SessionStoreTicket,
+        crate::session_store_lane::SessionStoreOfferError,
+    > {
+        self.storage.save_creation_selection(address, model, effort)
     }
 
     pub(crate) fn configure_created(

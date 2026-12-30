@@ -190,7 +190,7 @@ fn default_filter_exports_only_the_listed_info_target_to_the_collector() {
         let guard = super::init_from_env(super::TelemetryMode::EnvironmentOnly);
         tracing::info!(target: "session_access", "{LISTED}");
         tracing::info!(target: "unlisted_export_target", "{UNLISTED}");
-        guard.shutdown_handle().flush_and_shutdown();
+        guard.flush_handle().flush();
         println!("{CHILD_DONE}");
         return;
     }

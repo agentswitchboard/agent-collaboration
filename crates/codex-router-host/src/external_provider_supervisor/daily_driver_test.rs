@@ -1,4 +1,4 @@
-//! Exercise a ticketed command over the Host, a managed ACP peer and enrolled Tokio Central.
+//! Exercise a ticketed command over the Host, a managed SDK or scripted ACP peer and enrolled Tokio Central.
 use super::{
     authenticated_create_intake_fixture::claude_binding, tests::fixture_session_key_custody,
 };
@@ -84,7 +84,9 @@ async fn agent_close_refusal_does_not_undo_a_saved_close() {
 }
 #[tokio::test]
 async fn whole_fork_registers_once_and_the_child_takes_a_prompt() {
-    Box::pin(run_driver(DriverScenario::Fork)).await
+    for transcript in [None, Some("post-clear")] {
+        Box::pin(run_driver(DriverScenario::Fork { transcript })).await;
+    }
 }
 #[tokio::test]
 async fn close_then_archive_preserves_read_only_history() {
@@ -100,10 +102,13 @@ async fn run_driver(scenario: DriverScenario) {
     let (mut central, enrolled, mac) = daily_driver_fixture::enroll(&clock).await;
     let host_root = collaboration_central_tokio::test_support::socket_root().expect("host root");
     let capture_path = host_root.path().join("a.jsonl");
-    let binding = claude_binding(
+    let mut binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",
         "019c0000-0000-7000-8000-00000000a002",
     );
+    if scenario.uses_managed_account() {
+        binding.transport = collaboration_protocol::ProviderTransport::LocalProtocol;
+    }
     let store = Arc::new(Mutex::new(
         ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
             .await
@@ -125,7 +130,13 @@ async fn run_driver(scenario: DriverScenario) {
         .expect("bind tcp");
     let tcp_addr = tcp_listener.local_addr().expect("tcp addr");
     let mcp_session_url = format!("http://{tcp_addr}/mcp/session");
+    let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
     let boot = managed::Boot {
+        fail_fork_mint: matches!(
+            scenario,
+            DriverScenario::Case(Scenario::ForkFailure(fork_reasons::Failure::Mint))
+        )
+        .then(|| Arc::new(fork_reasons::FailForkMint::new(mcp_tokens.clone()))),
         path: &capture_path,
         binding: &binding,
         machine: enrolled.address.machine_id.clone(),
@@ -134,7 +145,6 @@ async fn run_driver(scenario: DriverScenario) {
         clock: clock.clone(),
         server: &mcp_session_url,
     };
-    let mcp_tokens = Arc::new(fork_reasons::tokens_for(scenario, &capture_path));
     let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
@@ -142,13 +152,16 @@ async fn run_driver(scenario: DriverScenario) {
             .await
             .expect("credentials store"),
     ));
-    supervisor.require_central_start_authority(
-        store.clone(),
-        mac.system.central_calls(),
-        custody.clone(),
-        credentials.clone(),
-        host_root.path(),
-    );
+    let install_authority = |supervisor: &ExternalProviderSupervisor| {
+        supervisor.require_central_start_authority(
+            store.clone(),
+            mac.system.central_calls(),
+            custody.clone(),
+            credentials.clone(),
+            host_root.path(),
+        );
+    };
+    install_authority(&supervisor);
     supervisor
         .start_central_registration_reconciliation(mac.system.status())
         .await;
@@ -166,6 +179,32 @@ async fn run_driver(scenario: DriverScenario) {
         &workspace_id,
     )
     .await;
+    if let DriverScenario::Fork {
+        transcript: Some(id),
+    }
+    | DriverScenario::Case(Scenario::SideQuestion {
+        transcript: Some(id),
+    }) = scenario
+    {
+        store
+            .lock()
+            .await
+            .record_provider_resume_session_id(
+                &parent_session,
+                &id.to_owned().try_into().unwrap(),
+                42,
+            )
+            .await
+            .unwrap();
+    }
+    let parent_record = async || {
+        store
+            .lock()
+            .await
+            .session_record(&parent_session)
+            .await
+            .unwrap()
+    };
     if scenario.uses_managed_account()
         && !matches!(
             scenario,
@@ -182,25 +221,12 @@ async fn run_driver(scenario: DriverScenario) {
             .await
             .unwrap();
         supervisor = boot.start(scenario, true, mcp_tokens.clone()).await;
-        supervisor.require_central_start_authority(
-            store.clone(),
-            mac.system.central_calls(),
-            custody.clone(),
-            credentials.clone(),
-            host_root.path(),
-        );
+        install_authority(&supervisor);
         supervisor
             .start_central_registration_reconciliation(mac.system.status())
             .await;
         let mut changes = store.lock().await.subscribe_read_scope_changes();
-        while store
-            .lock()
-            .await
-            .session_record(&parent_session)
-            .await
-            .unwrap()
-            .is_none()
-        {
+        while parent_record().await.is_none() {
             changes.changed().await.unwrap();
         }
     }
@@ -220,17 +246,15 @@ async fn run_driver(scenario: DriverScenario) {
         credentials.clone(),
         Arc::new(NoPeer),
     ));
-    let session_id: workspace_ids::SessionId = "main-session".parse().unwrap();
-    let key = directory
-        .locate(&session_id)
-        .await
-        .expect("live entry")
-        .log_key;
+    let parent_id = String::from(parent_session.session_id.clone());
+    let session_id: workspace_ids::SessionId = parent_id.parse().unwrap();
+    let parent = directory.locate(&session_id).await.expect("live entry");
+    let key = parent.log_key;
     writer
         .ensure_session(&switchboard_session_log::SessionLogSessionInput {
             session_key: key.clone(),
             agent_kind: None,
-            agent_session_id: Some("main-session".into()),
+            agent_session_id: Some(parent_id),
         })
         .await
         .unwrap();
@@ -319,7 +343,7 @@ async fn run_driver(scenario: DriverScenario) {
     };
     let frames = || daily_driver_fixture::frames(&capture_path);
     match scenario {
-        DriverScenario::Fork | DriverScenario::ForkWithoutModes { .. } => {
+        DriverScenario::Fork { .. } | DriverScenario::ForkWithoutModes { .. } => {
             let request = command(Action::ForkSession { cut_item_id: None });
             let outsider = principal("019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap());
             assert!(matches!(
@@ -334,13 +358,13 @@ async fn run_driver(scenario: DriverScenario) {
                     ..
                 }
             ));
+            let missing_cut = command(Action::ForkSession {
+                cut_item_id: Some("item".parse().unwrap()),
+            });
             assert!(matches!(
-                send(command(Action::ForkSession {
-                    cut_item_id: Some("item".parse().unwrap())
-                }))
-                .await,
+                send(missing_cut).await,
                 Ending::Refused {
-                    reason: Reason::ForkUnsupported,
+                    reason: Reason::ForkRefused,
                     ..
                 }
             ));
@@ -352,34 +376,20 @@ async fn run_driver(scenario: DriverScenario) {
                 .record_session_mode(&parent_session, "bypassPermissions", 42)
                 .await
                 .unwrap();
-            if matches!(
+            let archived_parent = matches!(
                 scenario,
                 DriverScenario::ForkWithoutModes { archived: true }
-            ) {
-                assert!(matches!(
-                    send(command(Action::CloseSession)).await,
-                    Ending::Closed { .. }
-                ));
-                assert!(matches!(
-                    send(command(Action::ArchiveSession)).await,
-                    Ending::Archived { .. }
-                ));
+            );
+            if archived_parent {
+                let closed = send(command(Action::CloseSession)).await;
+                assert!(matches!(closed, Ending::Closed { .. }));
+                let archived = send(command(Action::ArchiveSession)).await;
+                assert!(matches!(archived, Ending::Archived { .. }));
                 assert!(directory.locate(&session_id).await.is_none());
                 assert!(directory.history(&session_id).await.is_some());
             }
-            assert_eq!(
-                store
-                    .lock()
-                    .await
-                    .session_record(&parent_session)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .resume
-                    .requested_mode
-                    .as_deref(),
-                Some("bypassPermissions")
-            );
+            let mode = parent_record().await.unwrap().resume.requested_mode;
+            assert_eq!(mode.as_deref(), Some("bypassPermissions"));
             let answer = send(request.clone()).await;
             assert_eq!(send(request).await, answer);
             let Ending::Forked { child, .. } = answer else {
@@ -390,13 +400,9 @@ async fn run_driver(scenario: DriverScenario) {
                 .await
                 .expect("registered child");
             assert_eq!(entry.log_key.hub_session().unwrap().2, "child-session");
+            let head = writer.head(&entry.log_key).await.unwrap().unwrap();
             assert_eq!(
-                writer
-                    .head(&entry.log_key)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .central_session_id,
+                head.central_session_id,
                 Some(child.central_session_id.clone())
             );
             let child_record = directory
@@ -444,10 +450,7 @@ async fn run_driver(scenario: DriverScenario) {
                     assert!(directory.history(&session_id).await.is_some());
                 }
             }
-            if !matches!(
-                scenario,
-                DriverScenario::ForkWithoutModes { archived: true }
-            ) {
+            if !archived_parent {
                 faults::pinned_parent(&supervisor, &directory, &session_id).await;
             }
         }
@@ -465,15 +468,13 @@ async fn run_driver(scenario: DriverScenario) {
             };
             drop(peer);
             let closed = close.await;
+            assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
+            assert!(directory.locate(&session_id).await.is_some());
             if matches!(scenario, DriverScenario::RefuseClose) {
-                assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
-                assert!(directory.locate(&session_id).await.is_some());
                 supervisor.shutdown().await.unwrap();
                 let _ = mac.system.close().await;
                 return;
             }
-            assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
-            assert!(directory.locate(&session_id).await.is_some());
             let request = command(Action::ArchiveSession);
             if matches!(
                 scenario,
@@ -501,23 +502,11 @@ async fn run_driver(scenario: DriverScenario) {
                 )
                 .await;
                 let fresh = boot.start(scenario, true, mcp_tokens.clone()).await;
-                fresh.require_central_start_authority(
-                    store.clone(),
-                    mac.system.central_calls(),
-                    custody,
-                    credentials.clone(),
-                    host_root.path(),
-                );
+                install_authority(&fresh);
                 let fresh_slot = fresh.registration_slot();
                 let restarted = fresh_slot.get().unwrap();
                 assert!(restarted.registered_link().is_err());
-                let record = store
-                    .lock()
-                    .await
-                    .session_record(&parent_session)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let record = parent_record().await.unwrap();
                 assert_eq!(
                     matches!(
                         record.desired_state,
@@ -547,15 +536,8 @@ async fn run_driver(scenario: DriverScenario) {
                         .unwrap(),
                     Some(ProviderRegistrationState::Ended { .. })
                 ));
-                assert_eq!(
-                    directory
-                        .history(&session_id)
-                        .await
-                        .unwrap()
-                        .attachment_generation
-                        .get(),
-                    7
-                );
+                let history = directory.history(&session_id).await.unwrap();
+                assert_eq!(history.attachment_generation.get(), 7);
                 Box::pin(pending_settlement::assert_blocked(
                     &fresh,
                     &parent_session,
@@ -629,6 +611,9 @@ async fn run_driver(scenario: DriverScenario) {
                 command: &command,
             };
             Box::pin(case.check(scenario)).await;
+            if let Some(failure) = &boot.fail_fork_mint {
+                failure.assert_fork_mint_attempted_once();
+            }
         }
     }
     service.stop_forks().await;

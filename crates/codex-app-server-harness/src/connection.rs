@@ -9,8 +9,8 @@ use std::{
     time::Duration,
 };
 use switchboard_harness_contracts::{
-    HarnessSessionId, ProviderConfigOption, ProviderConfigValue, ProviderSettingChoice,
-    ProviderSettingKind, ProviderSettingsCatalogRecord,
+    HarnessSessionId, LifecycleRefusal, OpenSetup, ProviderConfigOption, ProviderConfigValue,
+    ProviderSettingChoice, ProviderSettingKind, ProviderSettingsCatalogRecord,
 };
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
@@ -32,6 +32,53 @@ pub(crate) enum Failure {
     LiveElsewhere,
     #[error("no saved thread")]
     NotFound,
+}
+
+pub(crate) fn open_parameters(
+    setup: &OpenSetup,
+    inputs: &ConnectionInputs,
+) -> Result<Value, LifecycleRefusal> {
+    if !setup.cwd.is_absolute()
+        || setup
+            .work_roots
+            .roots
+            .iter()
+            .any(|root| !root.is_absolute())
+    {
+        return Err(LifecycleRefusal::Encoding);
+    }
+    let mut params =
+        json!({"cwd":setup.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
+    if !setup.work_roots.roots.is_empty() {
+        params
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .insert(
+                "config".into(),
+                json!({"sandbox_workspace_write":{"writable_roots":setup.work_roots.roots}}),
+            );
+    }
+    if let Some(auth) = &setup.mcp_session_auth {
+        let bridge = inputs
+            .bridge
+            .as_ref()
+            .ok_or(LifecycleRefusal::OperationNotOffered)?;
+        params
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .entry("config")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .insert(
+                "mcp_servers".into(),
+                json!({(bridge.name.clone()): {
+                    "url": bridge.url,
+                    "http_headers": {"Authorization": format!("Bearer {}", auth.bearer_token())}
+                }}),
+            );
+    }
+    Ok(params)
 }
 
 pub(crate) struct Connection {

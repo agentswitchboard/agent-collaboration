@@ -6,7 +6,7 @@
 async fn resync_reattaches_and_forwards_the_next_turn() -> Result<(), Box<dyn std::error::Error>> {
     use tokio::time::{Duration, timeout};
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new().prefix("sock-").tempdir_in("/tmp")?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket_path = directory.path().join("claude.sock");
     let listener = UnixListener::bind(&socket_path)?;
@@ -30,7 +30,7 @@ async fn resync_reattaches_and_forwards_the_next_turn() -> Result<(), Box<dyn st
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        crate::router_session_app_server::serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });

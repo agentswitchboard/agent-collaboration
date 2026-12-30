@@ -63,6 +63,7 @@ async fn unanswered_claims_keep_their_reconciliation_projection_across_two_reope
             },
             deadline_ms: post_created + FIFTEEN_MINUTES_MS,
             payload: post.payload.clone(),
+            notify_sender: true,
         },
         UnansweredOutboxClaim {
             key: OutboxRequestKey {
@@ -75,6 +76,7 @@ async fn unanswered_claims_keep_their_reconciliation_projection_across_two_reope
             },
             deadline_ms: direct_created + FIFTEEN_MINUTES_MS,
             payload: direct.payload.clone(),
+            notify_sender: true,
         },
     ];
 
@@ -207,7 +209,7 @@ async fn overdue_orphans_end_at_the_original_deadline_without_ending_live_claims
     let live_updated_at: i64 =
         sqlx::query_scalar("SELECT updated_at FROM outbox_items WHERE request_id = ?")
             .bind(live.request.as_str())
-            .fetch_one(&mut database.connection)
+            .fetch_one(database.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(live_updated_at, MARK);

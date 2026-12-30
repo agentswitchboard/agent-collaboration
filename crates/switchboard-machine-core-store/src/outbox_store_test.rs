@@ -63,6 +63,7 @@ fn item(seed: u16, body: &str, flush_at: i64) -> NewOutboxItem {
         caller: caller(1),
         payload: thread_post(&request, body),
         flush_at_ms: flush_at,
+        notify_sender: true,
     }
 }
 
@@ -129,6 +130,7 @@ async fn a_write_moves_in_outbox_sent_accepted_and_survives_a_reopen() {
             caller: write.caller.clone(),
             payload: write.payload.clone(),
             sent_at: chrono::DateTime::from_timestamp_millis(MARK - 20_000).unwrap(),
+            notify_sender: true,
         }]
     );
     assert_eq!(after_send, OutboxRequestStatus::Sent);
@@ -180,7 +182,7 @@ async fn an_answer_or_refusal_drops_the_text_from_the_row_and_every_view() {
         .await
         .unwrap();
     let rows: Vec<String> = sqlx::query_scalar("SELECT payload_json FROM outbox_items")
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let pending = MacOutbox::new(&mut store)
@@ -266,7 +268,7 @@ async fn ended_rows_read_as_cancelled_hold_no_text_and_are_pruned() {
         .bind(state)
         .bind(body_free.to_string())
         .bind(write.request.as_str())
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
         ids.push((write.request.clone(), write.caller.clone()));
@@ -278,7 +280,7 @@ async fn ended_rows_read_as_cancelled_hold_no_text_and_are_pruned() {
         .unwrap();
     sqlx::query("UPDATE outbox_items SET item_state = 'notSent' WHERE request_id = ?")
         .bind(with_text.request.as_str())
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
 
@@ -296,7 +298,7 @@ async fn ended_rows_read_as_cancelled_hold_no_text_and_are_pruned() {
         .await;
     sqlx::query("DELETE FROM outbox_items WHERE request_id = ?")
         .bind(with_text.request.as_str())
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let pending = MacOutbox::new(&mut store)
@@ -504,7 +506,7 @@ async fn an_invalid_stored_row_is_refused_not_coerced() {
         .await
         .unwrap();
     sqlx::query("UPDATE outbox_items SET item_state = 'delivered'")
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let bad_state = MacOutbox::new(&mut store)
@@ -514,7 +516,7 @@ async fn an_invalid_stored_row_is_refused_not_coerced() {
     let answer = serde_json::to_string(&accepted_answer()).unwrap();
     sqlx::query("UPDATE outbox_items SET item_state = 'answered', outcome_json = ?")
         .bind(&answer)
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let answered_with_text = MacOutbox::new(&mut store)
@@ -525,7 +527,7 @@ async fn an_invalid_stored_row_is_refused_not_coerced() {
         "contentDigest": "0".repeat(64)});
     sqlx::query("UPDATE outbox_items SET payload_json = ?, outcome_json = NULL")
         .bind(body_free.to_string())
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let missing_outcome = MacOutbox::new(&mut store)
@@ -553,4 +555,39 @@ async fn an_invalid_stored_row_is_refused_not_coerced() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn full_disk_outbox_preserves_prior_write_and_allows_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = open(&root).await;
+    let first = item(1, "first", MARK);
+    let next = item(2, "next", MARK);
+    MacOutbox::new(&mut store)
+        .insert(&first, MARK - 20_000)
+        .await
+        .unwrap();
+    store.force_full_on("INSERT ON outbox_items").await;
+    assert!(
+        matches!(MacOutbox::new(&mut store).insert(&next,MARK-20_000).await, Err(OutboxStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.release_full_disk().await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox_items")
+            .fetch_one(store.connection_mut().await.unwrap())
+            .await
+            .unwrap(),
+        1
+    );
+    MacOutbox::new(&mut store)
+        .insert(&next, MARK - 20_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox_items")
+            .fetch_one(store.connection_mut().await.unwrap())
+            .await
+            .unwrap(),
+        2
+    );
 }

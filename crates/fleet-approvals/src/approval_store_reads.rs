@@ -225,7 +225,7 @@ pub(crate) async fn read_session_approval_page(
     };
     let records = read_visible_page(
         transaction,
-        statement(1, 1)?,
+        Some(statement(1, 1)?),
         statement(0, limit_value)?,
         at,
         limit,
@@ -383,7 +383,7 @@ pub(crate) async fn read_person_approval_page(
     };
     read_visible_page(
         transaction,
-        statement(1, 1)?,
+        Some(statement(1, 1)?),
         statement(0, i64::from(limit.get()) + 1)?,
         at,
         with_next,
@@ -413,6 +413,31 @@ pub(crate) async fn read_approval_request_page_for_person(
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
     let scan_limit = usize::from(query.limit) + 1;
     let approval_workspaces = query.scope.bound()?;
+    if query.filter == ApprovalListFilter::Waiting {
+        let visible = checked_engine_statement!(
+            query_file,
+            [],
+            "src/queries/read_person_waiting_approval_request_page.sql",
+            organization_id = query.organization.as_str().to_owned(),
+            cursor = query
+                .cursor
+                .map_or("", ApprovalRequestId::as_str)
+                .to_owned(),
+            approval_workspaces = approval_workspaces,
+            holder_session = query.session.map(|session| session.as_str().to_owned()),
+            machine_pin = query.scope.machine_pin_arg(),
+            limit = portable_integer(i64::from(query.limit) + 1, "approval_requests.page_limit")?,
+        );
+        return read_visible_page(
+            transaction,
+            None,
+            visible,
+            query.at,
+            scan_limit,
+            Some(query.scope),
+        )
+        .await;
+    }
     let statement = |expired: i64, count: i64| -> Result<Statement, StoreFailure> {
         Ok(checked_engine_statement!(
             query_file,
@@ -437,7 +462,7 @@ pub(crate) async fn read_approval_request_page_for_person(
     };
     read_visible_page(
         transaction,
-        statement(1, 1)?,
+        Some(statement(1, 1)?),
         statement(0, i64::from(query.limit) + 1)?,
         query.at,
         scan_limit,
@@ -483,14 +508,15 @@ async fn read_visible_approval(
 
 async fn read_visible_page(
     transaction: &mut impl ApprovalStoreTransaction,
-    observe_expired: Statement,
+    observe_expired: Option<Statement>,
     select_visible: Statement,
     at: EngineTime,
     limit: usize,
     scope: Option<&ApprovalWorkspaceScope>,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
-    let expired = transaction.read_approval_statement(observe_expired).await?;
-    if let Some(row) = only_row(&expired)?
+    if let Some(statement) = observe_expired
+        && let expired = transaction.read_approval_statement(statement).await?
+        && let Some(row) = only_row(&expired)?
         && matches!(
             checked_lookup(&expired, row, scope)?
                 .observe(transaction, at)

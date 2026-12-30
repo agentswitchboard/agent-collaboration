@@ -530,6 +530,11 @@ impl ObjectStorage {
         self.faults.arm_alarm_publication(failure);
     }
     #[cfg(feature = "test-support")]
+    pub fn live_activity(&self) -> [usize; 2] {
+        self.faults.live_activity()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn batch_counts(&self) -> (usize, usize) {
         self.faults.batch_counts()
     }
@@ -590,3 +595,6 @@ impl ObjectStorage {
 
 #[path = "object_storage_stamp.rs"]
 mod object_storage_stamp;
+
+#[cfg(test)]
+mod full_disk_test;

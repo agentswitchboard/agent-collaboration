@@ -41,6 +41,7 @@ const REGISTRY: &[&str] = &[
     "uuid",
 ];
 const PROVIDERS: &[&str] = &[
+    "claude-sdk-harness",
     "acp-client-runtime",
     "acp-provider-adapters",
     "codex-acp-adapter",

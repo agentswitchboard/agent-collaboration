@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET requested_model = COALESCE(?1, requested_model),\n    requested_effort = CASE\n        WHEN ?1 IS NOT NULL AND requested_model IS NOT ?1 THEN ?2\n        ELSE COALESCE(?2, requested_effort)\n    END,\n    updated_at_ms = MAX(updated_at_ms, ?3)\nWHERE target_service_id = ?4 AND target_endpoint_id = ?5 AND target_session_id = ?6\n  AND (registration_phase IS NULL OR registration_phase = 'registered')\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "233ad1128327a4b0e31e56754da8db368da020f4a7c76ee0ddfcb4e62d707e3c"
+}

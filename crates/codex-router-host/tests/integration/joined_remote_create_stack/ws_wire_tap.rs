@@ -43,6 +43,27 @@ struct WireFrame {
     frame: LinkFrame,
 }
 
+// A day of virtual time checks both links thousands of times. Account for
+// each frame once, keeping the original frames for assertions and diagnostics.
+#[derive(Clone, Debug, Default)]
+struct ExchangeCounts {
+    requests: usize,
+    replies: usize,
+}
+
+impl ExchangeCounts {
+    fn answered(&self) -> bool {
+        self.requests == self.replies
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ConnectionTraffic {
+    heartbeat: ExchangeCounts,
+    mac: ExchangeCounts,
+    central: ExchangeCounts,
+}
+
 /// Everything the tap has relayed so far.
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct WireLog {
@@ -53,9 +74,39 @@ pub(in super::super) struct WireLog {
     vocabulary_headers_dropped: usize,
     close_causes: Vec<String>,
     frames: Vec<WireFrame>,
+    live: ConnectionTraffic,
+    renewal: ExchangeCounts,
+    granted: usize,
 }
 
 impl WireLog {
+    fn record(&mut self, wire: WireFrame) {
+        // Renewal counts span connections. Heartbeats and calls belong only
+        // to the latest connection, even when the old relay is still closing.
+        match &wire.frame {
+            LinkFrame::Data(DataFrame::RenewMachineToken { .. }) => self.renewal.requests += 1,
+            LinkFrame::Data(DataFrame::MachineTokenRenewal { result, .. }) => {
+                self.renewal.replies += 1;
+                if matches!(result, TokenRenewalResult::Renewed { .. }) {
+                    self.granted += 1;
+                }
+            }
+            _ if wire.connection != self.connections => {}
+            LinkFrame::Ping if wire.direction == FrameDirection::ToCentral => {
+                self.live.heartbeat.requests += 1
+            }
+            LinkFrame::Pong if wire.direction == FrameDirection::ToRouter => {
+                self.live.heartbeat.replies += 1
+            }
+            LinkFrame::Data(DataFrame::CallMac { .. }) => self.live.mac.requests += 1,
+            LinkFrame::Data(DataFrame::MacCallReply { .. }) => self.live.mac.replies += 1,
+            LinkFrame::Data(DataFrame::CallCentral { .. }) => self.live.central.requests += 1,
+            LinkFrame::Data(DataFrame::CentralCallReply { .. }) => self.live.central.replies += 1,
+            _ => {}
+        }
+        self.frames.push(wire);
+    }
+
     /// Count the unspent approvals already returned on the shared Mac link.
     pub(in super::super) fn approved_reads(&self, id: &str) -> usize {
         use central_link_protocol::{
@@ -138,15 +189,8 @@ impl WireLog {
     /// Whether every call either side made on the open socket has its answer: each `CallMac`
     /// its `MacCallReply` and each `CallCentral` its `CentralCallReply`.
     pub(in super::super) fn live_calls_answered(&self) -> bool {
-        let count = |wanted: fn(&DataFrame) -> bool| {
-            self.live_frames()
-                .filter(|wire| matches!(&wire.frame, LinkFrame::Data(data) if wanted(data)))
-                .count()
-        };
-        count(|data| matches!(data, DataFrame::CallMac { .. }))
-            == count(|data| matches!(data, DataFrame::MacCallReply { .. }))
-            && count(|data| matches!(data, DataFrame::CallCentral { .. }))
-                == count(|data| matches!(data, DataFrame::CentralCallReply { .. }))
+        self.connections <= self.closed
+            || (self.live.mac.answered() && self.live.central.answered())
     }
 
     /// Run registrations the Mac sent Central.
@@ -167,58 +211,22 @@ impl WireLog {
     /// Whether Central has answered every heartbeat the Mac sent on the open socket, so no
     /// heartbeat is waiting on its answer when a case moves the one clock.
     pub(in super::super) fn live_heartbeats_answered(&self) -> bool {
-        let count = |direction, heartbeat: &LinkFrame| {
-            self.live_frames()
-                .filter(|wire| wire.direction == direction && wire.frame == *heartbeat)
-                .count()
-        };
-        count(FrameDirection::ToCentral, &LinkFrame::Ping)
-            == count(FrameDirection::ToRouter, &LinkFrame::Pong)
+        self.connections <= self.closed || self.live.heartbeat.answered()
     }
 
     /// Token renewals the Mac sent.
     pub(in super::super) fn renewal_requests(&self) -> usize {
-        self.frames
-            .iter()
-            .filter(|wire| {
-                matches!(
-                    wire.frame,
-                    LinkFrame::Data(DataFrame::RenewMachineToken { .. })
-                )
-            })
-            .count()
+        self.renewal.requests
     }
 
     /// Whether Central has answered every token renewal the Mac sent.
     pub(in super::super) fn renewals_answered(&self) -> bool {
-        let sent = self.renewal_requests();
-        let answered = self
-            .frames
-            .iter()
-            .filter(|wire| {
-                matches!(
-                    wire.frame,
-                    LinkFrame::Data(DataFrame::MachineTokenRenewal { .. })
-                )
-            })
-            .count();
-        sent == answered
+        self.renewal.answered()
     }
 
     /// Machine-token renewals Central granted on the relayed sockets.
     pub(in super::super) fn renewals(&self) -> usize {
-        self.frames
-            .iter()
-            .filter(|wire| {
-                matches!(
-                    &wire.frame,
-                    LinkFrame::Data(DataFrame::MachineTokenRenewal {
-                        result: TokenRenewalResult::Renewed { .. },
-                        ..
-                    })
-                )
-            })
-            .count()
+        self.granted
     }
 
     /// The correlation of every `CallMac` of `kind` Central sent, in wire order.
@@ -487,6 +495,7 @@ async fn relay(
     let mut connection = 0;
     log.send_modify(|log| {
         log.connections += 1;
+        log.live = ConnectionTraffic::default();
         if saw_vocabulary {
             log.vocabulary_headers_seen += 1;
         }
@@ -546,7 +555,7 @@ where
             let relayed = to.send(Message::Text(text)).await;
             if let Ok(frame) = decoded {
                 log.send_modify(|log| {
-                    log.frames.push(WireFrame {
+                    log.record(WireFrame {
                         connection,
                         direction,
                         frame,

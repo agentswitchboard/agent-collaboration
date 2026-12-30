@@ -14,7 +14,6 @@ use collaboration_protocol::{
 };
 use std::{
     collections::HashSet,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 use switchboard_session_store_contracts::{
@@ -22,16 +21,27 @@ use switchboard_session_store_contracts::{
 };
 use tokio_util::sync::CancellationToken;
 
+use collaboration_protocol::{ProviderWorkingDirectory, RouterAccess};
+
+pub struct RegisteredCodexGrant {
+    pub access: RouterAccess,
+    pub working_directory: ProviderWorkingDirectory,
+    pub scratch_folder: Option<ProviderWorkingDirectory>,
+}
+
 pub trait ManagedCodexBearerPort: Send + Sync {
     type Pending: Send;
     fn mint_pending(
         &self,
         endpoint: EndpointRef,
         operation: OperationId,
-    ) -> std::io::Result<(Self::Pending, PathBuf)>;
+    ) -> std::io::Result<(Self::Pending, zeroize::Zeroizing<String>)>;
     fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool;
-    /// The file with the session's credential; `None` for a chat that its owner opened.
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<Option<PathBuf>>;
+    /// The session's in-memory credential; `None` for a chat that its owner opened.
+    fn ensure_bound_if_missing(
+        &self,
+        target: &SessionRef,
+    ) -> std::io::Result<Option<zeroize::Zeroizing<String>>>;
     fn revoke_session(&self, target: &SessionRef);
 }
 
@@ -42,12 +52,15 @@ pub type PanicCleanupHandle =
 /// The uncommitted launch owns the native connection. Dropping it discards the binding.
 pub trait ManagedCodexLaunchPort: Send {
     type Binding: Send;
+    fn scratch_folder(&self) -> Option<ProviderWorkingDirectory> {
+        None
+    }
     fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
         None
     }
     fn launch(
         &mut self,
-        token_file: PathBuf,
+        bearer_token: zeroize::Zeroizing<String>,
     ) -> impl Future<Output = Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>>> + Send;
     fn discard(self) -> impl Future<Output = ()> + Send;
     fn activate(
@@ -172,7 +185,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         &self,
         request: ConversationCreateRequest,
         authority: Option<(SessionRef, Option<WorkspaceId>)>,
-        mut launch: impl ManagedCodexLaunchPort,
+        launch: impl ManagedCodexLaunchPort,
     ) -> Result<ConversationCreateOutcome, ManagedCodexFailure> {
         let operation = request.operation_id.clone();
         let Some((creator, workspace)) = authority else {
@@ -190,6 +203,17 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             "Codex does not support full-access starts",
         )
         .map_err(|failure| ManagedCodexFailure::Admission(Box::new(failure)))?;
+        self.create_admitted(admitted, launch).await
+    }
+
+    /// Local authority and single-use grants converge before operation admission and bearer minting.
+    pub async fn create_admitted(
+        &self,
+        admitted: crate::AdmittedProviderStart,
+        mut launch: impl ManagedCodexLaunchPort,
+    ) -> Result<ConversationCreateOutcome, ManagedCodexFailure> {
+        let operation = admitted.operation_id().clone();
+        let registrar = self.registration.get();
         let failed = |failure: RegistrationFailure, target: Option<SessionRef>| {
             let mut refusal =
                 validation_failure(failure.failure_kind(), failure.message(), operation.clone());
@@ -227,10 +251,11 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .prepare_start(admitted)
             .await
             .map_err(|failure| failed(failure, None))?;
-        let (pending, token_file) = self
+        let (pending, bearer_token) = self
             .bearers
             .mint_pending(request.endpoint.clone(), operation.clone())
             .map_err(|_| failed(RegistrationFailure::Store, None))?;
+        let scratch_folder = launch.scratch_folder();
         let registration =
             prepared.with_record(move |target, updated_at_ms| ProviderSessionRecord {
                 target,
@@ -243,6 +268,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
                 approver: request.approver,
                 resume: ProviderSessionResumeInputs {
                     requested_mode: Some("auto".to_owned()),
+                    scratch_folder,
                     ..Default::default()
                 },
             });
@@ -251,7 +277,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .map_err(|failure| failed(failure, None))?;
         let (target, binding) =
             launch
-                .launch(token_file)
+                .launch(bearer_token)
                 .await
                 .map_err(|failure| ManagedCodexFailure::Adapter {
                     failure,
@@ -291,13 +317,33 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         }
     }
 
-    /// The file with the credential of a session that the Router started; `None` for every other
-    /// chat, open or not. A closed session is refused: it keeps a credential that it has, for a
-    /// bridge that runs on, but gets no new one.
+    pub async fn registered_codex_grant(
+        &self,
+        target: &SessionRef,
+    ) -> std::io::Result<Option<RegisteredCodexGrant>> {
+        let Some(registrar) = self.registration.get() else {
+            return Ok(None);
+        };
+        let record = registrar
+            .store
+            .lock()
+            .await
+            .session_record(target)
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(record.map(|record| RegisteredCodexGrant {
+            access: record.requested_policy.access,
+            working_directory: record.working_directory,
+            scratch_folder: record.resume.scratch_folder,
+        }))
+    }
+
+    /// Only open registered sessions receive a bearer. A closed thread keeps its
+    /// original headers for reuse if it reopens in this Host.
     pub async fn ensure_bearer_if_registered(
         &self,
         session: &SessionRef,
-    ) -> Result<Option<PathBuf>, crate::SessionCloseReopenError> {
+    ) -> Result<Option<zeroize::Zeroizing<String>>, crate::SessionCloseReopenError> {
         use crate::SessionCloseReopenError as Failure;
         let Some(registrar) = self.registration.get() else {
             return Ok(None);

@@ -220,7 +220,20 @@ impl CodexAppServerDeliveryRoute {
                         self.holder.restore(*binding);
                         checkout.disarm();
                     }
-                    _ => checkout.finish(),
+                    crate::native_message_dispatch::NativeMessageOutcome::Accepted(receipt) => {
+                        let (connection, schemas) = binding.into_connection();
+                        crate::native_message_dispatch::observer::track_start(
+                            &self.holder,
+                            receipt,
+                            connection,
+                            schemas,
+                            admission.retirement(),
+                        );
+                        checkout.finish();
+                    }
+                    crate::native_message_dispatch::NativeMessageOutcome::Failed(_) => {
+                        checkout.finish()
+                    }
                 }
                 (response, true)
             }
@@ -238,7 +251,7 @@ impl CodexAppServerDeliveryRoute {
                 ));
             }
             HeldBindingCheckout::Missing => {
-                let response = crate::native_message_dispatch::dispatch_message(
+                let response = crate::native_message_dispatch::dispatch_with_holder(
                     crate::native_message_dispatch::NativeMessageRequest {
                         params,
                         id: json!(request.attempt.as_str()),
@@ -248,6 +261,7 @@ impl CodexAppServerDeliveryRoute {
                         attempt_deadline: Some(deadline),
                         held_connection: None,
                     },
+                    Some(&self.holder),
                 )
                 .await;
                 (response, false)

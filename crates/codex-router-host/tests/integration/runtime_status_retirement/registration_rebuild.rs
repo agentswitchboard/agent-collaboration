@@ -114,7 +114,8 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
     })
     .with_collaboration_directory(collaboration.clone(), root.path().join("codex"))
     .with_collaboration_peer_registry_directory(root.path().join("peers"))
-    .with_message_system_fixture(fixture);
+    .with_message_system_fixture(fixture)
+    .with_own_program_policy(crate::operator_client::test_own_program_policy());
     let host = tokio::spawn(HostRuntime::run(
         config,
         ManagedChildLaunchPlans::new(None, plan),

@@ -33,7 +33,7 @@ pub(super) const ANTIGRAVITY_BRIDGE: &str = "/fixture/bin/codex-router";
 /// The agent behind the Router's ACP socket.
 pub(super) enum BusyAgent<'behaviours> {
     /// `provider-steering-agent.ts send-race`, an agent that steers unless
-    /// told `no-steering`, served as the Claude endpoint.
+    /// told `no-steering`, served as the Cursor endpoint.
     SendRace(&'behaviours [&'behaviours str]),
     /// `cursor-settings-agent.ts reactive`, an agent that cannot steer unless
     /// told `advertise-steering`, served as the Cursor endpoint.
@@ -47,19 +47,22 @@ pub(super) enum BusyAgent<'behaviours> {
 impl BusyAgent<'_> {
     fn endpoint_id(&self) -> &'static str {
         match self {
-            Self::SendRace(_) => "claude-local",
-            Self::Cursor(_) => "cursor-local",
+            Self::SendRace(_) | Self::Cursor(_) => "cursor-local",
             Self::Antigravity => "antigravity-local",
         }
     }
 
-    fn binding(&self, root: &Path, receipt: &Path) -> ExternalProviderLaunchBinding {
+    fn binding(&self, receipt: &Path) -> ExternalProviderLaunchBinding {
         let node =
             node_test_fixture::node_executable().unwrap_or_else(|error| panic!("Node: {error}"));
         let (program, scenario, behaviours) = match self {
             Self::SendRace(behaviours) => ("provider-steering-agent.ts", "send-race", behaviours),
             Self::Cursor(behaviours) => ("cursor-settings-agent.ts", "reactive", behaviours),
-            Self::Antigravity => ("antigravity-acp-agent.ts", "reactive", &[].as_slice()),
+            Self::Antigravity => (
+                "antigravity-acp-agent.ts",
+                "reactive",
+                &["http-mcp"].as_slice(),
+            ),
         };
         let mut arguments = vec![
             node_test_fixture::fixture_program(program)
@@ -70,16 +73,8 @@ impl BusyAgent<'_> {
         ];
         arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
         match self {
-            Self::SendRace(_) => {
-                let mut binding = ExternalProviderLaunchBinding::claude(node, arguments)
-                    .unwrap_or_else(|error| panic!("Claude binding: {error}"));
-                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                    root,
-                    &mut binding.launch.environment,
-                )
-                .unwrap_or_else(|error| panic!("declare test-owned global Claude: {error}"));
-                binding
-            }
+            Self::SendRace(_) => crate::provider_fixture_launch::scripted_acp(node, arguments)
+                .unwrap_or_else(|error| panic!("scripted peer: {error}")),
             Self::Cursor(_) => ExternalProviderLaunchBinding::cursor(node, arguments)
                 .unwrap_or_else(|error| panic!("Cursor binding: {error}")),
             Self::Antigravity => ExternalProviderLaunchBinding::antigravity(node, arguments)
@@ -209,7 +204,7 @@ impl AcpBusyHost {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
             .unwrap_or_else(|error| panic!("private runtime root: {error}"));
         let receipt = root.path().join("wire.json");
-        let mut binding = agent.binding(root.path(), &receipt);
+        let mut binding = agent.binding(&receipt);
         if matches!(agent, BusyAgent::Antigravity) {
             binding
                 .register_fixture_profile(

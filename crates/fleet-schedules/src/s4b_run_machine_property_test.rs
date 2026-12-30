@@ -5,9 +5,14 @@
 //! the run starts when the Mac accepted the turn and its
 //! timeout counts from then, a stale report changes nothing, an ended run never moves, the
 //! frozen instruction and timeout never change, and a timeout never stops the session.
-use super::*;
+use super::{
+    EngineTime, MacConnection, MissedReason, RunFailureSummary, RunStart, ScheduleRefusal,
+    ScheduleRunEffect, ScheduleRunEvent, ScheduleRunMachine, ScheduleRunRecord, ScheduleRunState,
+    StartAttempt, StartFailureReason, TransitionError,
+};
 use crate::s4b_schedule_model::RunTimeoutSeconds;
 use crate::s4b_test_fixtures::{five_minutely, run_of};
+use central_engine_model::{EventTag, StateTag};
 use central_engine_test_support::{checked_step, reach::ReachTracker};
 use chrono::Duration;
 use hegel::generators as gs;
@@ -25,6 +30,7 @@ fn reason(index: u8) -> StartFailureReason {
         0 => StartFailureReason::MacOffline,
         1 => StartFailureReason::SessionBusy,
         2 => StartFailureReason::SessionBlocked,
+        4 => StartFailureReason::InternalFault,
         _ => StartFailureReason::SessionGone,
     }
 }
@@ -169,7 +175,10 @@ fn run_history(
 ) {
     let mut schedule = five_minutely();
     let timeout = i64::from(case.draw(gs::integers::<u32>().min_value(60).max_value(7_200)));
-    schedule.run_timeout = RunTimeoutSeconds::try_from(u32::try_from(timeout).unwrap()).unwrap();
+    schedule.run_timeout = RunTimeoutSeconds::try_from(
+        u32::try_from(timeout).unwrap_or_else(|error| panic!("fixture: {error:?}")),
+    )
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let mut run = run_of(&schedule, ScheduleRunState::Due {});
     let late = Duration::milliseconds(
         case.draw(
@@ -181,8 +190,10 @@ fn run_history(
     run.created_at += late;
     run.updated_at = run.created_at;
     // The tries count from the last five-minute mark that had passed when it was recorded.
-    let first_try =
-        run.due_at + Duration::minutes(5) * i32::try_from(late.num_seconds() / 300).unwrap();
+    let first_try = run.due_at
+        + Duration::minutes(5)
+            * i32::try_from(late.num_seconds() / 300)
+                .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let is_catch_up = first_try > run.due_at;
     let mut now = run.created_at;
     let mut alarm = Some(run.due_at);
@@ -199,7 +210,8 @@ fn run_history(
                 next.state = state;
                 next.retry_count = retries;
                 next.updated_at = now;
-                let (observed, effects) = result.unwrap();
+                let (observed, effects) =
+                    result.unwrap_or_else(|error| panic!("fixture: {error:?}"));
                 assert_eq!(observed, next, "{event:?}");
                 assert_eq!(
                     effects.as_slice(),
@@ -290,7 +302,8 @@ fn draw_run_event(
     let attempt = if faithful && let ScheduleRunState::Starting { attempt } = run.state {
         attempt
     } else {
-        StartAttempt::try_from(case.draw(gs::integers::<u8>().max_value(3))).unwrap()
+        StartAttempt::try_from(case.draw(gs::integers::<u8>().max_value(3)))
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"))
     };
     match kind {
         0 => ScheduleRunEvent::DispatchAttempt {
@@ -305,7 +318,7 @@ fn draw_run_event(
         },
         2 => ScheduleRunEvent::StartRejected {
             attempt,
-            reason: reason(case.draw(gs::integers::<u8>().max_value(3))),
+            reason: reason(case.draw(gs::integers::<u8>().max_value(4))),
         },
         3 => ScheduleRunEvent::RetryDue {
             mark,
@@ -313,7 +326,8 @@ fn draw_run_event(
         },
         4 => ScheduleRunEvent::TurnFinished,
         5 => ScheduleRunEvent::TurnFailed {
-            reason: RunFailureSummary::try_from("the turn failed".to_owned()).unwrap(),
+            reason: RunFailureSummary::try_from("the turn failed".to_owned())
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         },
         6 => ScheduleRunEvent::TimeoutDue { at: mark },
         _ => ScheduleRunEvent::RecoverStart {
@@ -341,7 +355,10 @@ fn expected_run_step(
     first_try: EngineTime,
 ) -> ExpectedRunStep {
     let deadline = first_try + Duration::seconds(950);
-    use ScheduleRunEvent::*;
+    use ScheduleRunEvent::{
+        DispatchAttempt, RecoverStart, RetryDue, StartRejected, TimeoutDue, TurnAccepted,
+        TurnFailed, TurnFinished,
+    };
     use ScheduleRunState as State;
     if matches!(
         run.state,
@@ -515,7 +532,10 @@ fn expected_retry(
     let elapsed = (now - first_try).num_seconds();
     let next_slot = elapsed.div_euclid(300) + 1;
     if next_slot > i64::from(attempt.get()) && next_slot <= 3 {
-        let retry = StartAttempt::try_from(u8::try_from(next_slot).unwrap()).unwrap();
+        let retry = StartAttempt::try_from(
+            u8::try_from(next_slot).unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        )
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
         let at = first_try + Duration::seconds(next_slot * 300);
         let state = ScheduleRunState::Retrying {
             retries_used: retry,
@@ -545,6 +565,7 @@ fn expected_missed_reason(reason: StartFailureReason) -> MissedReason {
     match reason {
         StartFailureReason::MacOffline => MissedReason::MacOffline,
         StartFailureReason::SessionBusy => MissedReason::SessionBusy,
+        StartFailureReason::InternalFault => MissedReason::InternalFault,
         StartFailureReason::SessionBlocked => MissedReason::SessionBlocked,
         StartFailureReason::SessionGone => MissedReason::SessionGone,
     }

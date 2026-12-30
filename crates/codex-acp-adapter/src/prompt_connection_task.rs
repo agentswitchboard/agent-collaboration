@@ -1,6 +1,9 @@
 //! One prompt actor keeps frontend cancellation responsive while native work is pending.
-use crate::{AcpSchemaCatalog, AcpSessionBinding, PendingAcpPrompt, PromptEvent};
+use crate::{
+    AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnObserver, PendingAcpPrompt, PromptEvent,
+};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +25,14 @@ pub struct PromptTaskCompletion {
     pub terminal: Option<Value>,
     pub cancellation_barrier: Option<crate::CancellationBarrier>,
 }
-pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompletion {
+pub async fn run_prompt_task(inputs: PromptTaskInputs) -> PromptTaskCompletion {
+    run_prompt_task_with_observer(inputs, None).await
+}
+
+pub async fn run_prompt_task_with_observer(
+    mut inputs: PromptTaskInputs,
+    turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
+) -> PromptTaskCompletion {
     let session_released = inputs
         .session
         .admission_retirement()
@@ -100,7 +110,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
         }
     };
     let mut pending = match pending {
-        Ok(pending) => pending,
+        Ok(pending) => pending.with_turn_observer(turn_observer),
         Err(error) => {
             let message = error.to_string();
             return PromptTaskCompletion {
@@ -125,7 +135,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
         // A frontend detach leaves the in-flight native read intact. Once it
         // yields a refusal, the actor owns the write outside this select.
         let step = {
-            let next = pending.next_event(&mut catalog);
+            let next = pending.next_input();
             tokio::pin!(next);
             loop {
                 tokio::select! {
@@ -172,7 +182,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                     terminal,
                 };
             }
-            NextStep::Event(event) => event,
+            NextStep::Event(input) => pending.process_input(input, &mut catalog).await,
         };
         match event {
             Ok(Some(PromptEvent::Update(frame))) => {
@@ -191,63 +201,11 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                     terminal: (!frontend_detached).then_some(frame),
                 };
             }
-            Ok(Some(PromptEvent::InteractionRefused {
-                log,
-                id,
-                response,
-                refusal,
-                interrupt_turn,
-            })) => {
-                log.warn_before_reply(&id, refusal.code(), interrupt_turn);
-                if let Err(error) = pending.write_callback_refusal(id, response).await {
-                    return PromptTaskCompletion {
-                        cancellation_barrier: Some(pending.cancellation_barrier()),
-                        binding: None,
-                        terminal: (!frontend_detached)
-                            .then(|| failure(&inputs.request_id, &error.to_string())),
-                    };
-                }
-                if !interrupt_turn {
-                    continue;
-                }
-                let mut terminal = pending.cancel_after_refusal().await;
-                if let Some(metadata) = terminal
-                    .as_mut()
-                    .and_then(|frame| frame.pointer_mut("/result/_meta"))
-                    .and_then(Value::as_object_mut)
-                {
-                    metadata.insert(
-                        "codexRouter".into(),
-                        json!({"reasonCode":refusal.code(),"reason":refusal.reason()}),
-                    );
-                }
-                let cancellation_barrier = pending
-                    .blocks_next_prompt()
-                    .then(|| pending.cancellation_barrier());
-                return PromptTaskCompletion {
-                    cancellation_barrier,
-                    binding: pending.into_session().ok(),
-                    terminal: (!frontend_detached).then_some(terminal).flatten(),
-                };
-            }
-            Ok(Some(PromptEvent::NativeCallback(_))) => {
-                let _cancel = pending.cancel().await;
-                return PromptTaskCompletion {
-                    cancellation_barrier: pending
-                        .blocks_next_prompt()
-                        .then(|| pending.cancellation_barrier()),
-                    binding: None,
-                    terminal: (!frontend_detached).then(|| {
-                        failure(
-                            &inputs.request_id,
-                            "Unsupported native interaction or invalid update",
-                        )
-                    }),
-                };
-            }
             Err(error) => {
                 let message = error.to_string();
-                let _cancel = pending.cancel().await;
+                if !matches!(error, crate::PromptExecutionError::Native(_)) {
+                    let _cancel = pending.cancel_for_failure().await;
+                }
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()

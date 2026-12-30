@@ -151,11 +151,8 @@ mod tests {
     #[tokio::test]
     async fn missing_directories_and_parents_are_created_but_cargo_files_are_not() {
         // Arrange: an empty home, so every location and parent (`.bun`, `go`, `.local`) is absent.
-        let home = std::env::temp_dir().join(format!(
-            "router-tool-locations-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let temp_root = tempfile::tempdir().unwrap();
+        let home = temp_root.path().to_owned();
         std::fs::create_dir_all(&home).unwrap();
 
         // Act
@@ -182,7 +179,6 @@ mod tests {
                 "{file} must stay for Cargo to create"
             );
         }
-        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

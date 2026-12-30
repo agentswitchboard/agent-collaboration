@@ -24,7 +24,7 @@ pub enum SessionReplyMismatch {
     ParentForOrdinarySession,
     #[error("only an ordinary register naming no workspace can receive WorkspaceRequired")]
     WorkspaceRequiredUnexpected,
-    #[error("only a delegate naming its workspace may cross workspaces")]
+    #[error("a cross-workspace refusal requires a session or grant naming a workspace")]
     CrossWorkspaceUnexpected,
     #[error("only an admission-approval register can be refused for its approval")]
     AdmissionApprovalUnexpected,
@@ -136,7 +136,12 @@ impl RegisterReplyContext {
             }
             Reply::Refused {
                 reason: RegisterSessionRefusal::CrossWorkspaceDelegateDenied {},
-            } if !self.delegate || !self.names_workspace => {
+            } if !self.names_workspace
+                || !matches!(
+                    self.caller,
+                    RegisterCaller::SessionWithSecret | RegisterCaller::CentralGrant
+                ) =>
+            {
                 Err(SessionReplyMismatch::CrossWorkspaceUnexpected)
             }
             Reply::Registered { .. }

@@ -63,7 +63,7 @@ impl HarnessBinding for ScriptedBinding {
     ) -> Result<SettingOffer, WorkOfferRefusal> {
         match self.controls.setting {
             ScriptedSetting::Unavailable => Err(WorkOfferRefusal::SettingSetterUnavailable),
-            ScriptedSetting::UnknownReply => {
+            ScriptedSetting::UnknownReply | ScriptedSetting::ConfirmedReply(_) => {
                 self.record_work_offer(authorization, OfferedWorkKind::Setting, reply)?;
                 Ok(SettingOffer::Offered)
             }
@@ -127,7 +127,13 @@ impl HarnessBinding for ScriptedBinding {
                 );
                 reply.send(WorkReply::Dispatch(DispatchResult::SettingFinished {
                     authorization: authorization.clone(),
-                    observation: SettingObservation::Unknown,
+                    observation: match self.controls.setting {
+                        ScriptedSetting::ConfirmedReply(value) => {
+                            SettingObservation::Applied(SettingValueId(value.into()))
+                        }
+                        ScriptedSetting::UnknownReply => SettingObservation::Unknown,
+                        ScriptedSetting::Unavailable => return Err(HandOverRefusal::NoSuchOffer),
+                    },
                 }));
                 return Ok(DispatchResult::Taken(authorization));
             }
@@ -313,9 +319,21 @@ impl ScriptedHarness {
 }
 
 pub(super) fn finish_prompt(authorization: DispatchAuthorization, reply: ReservedWorkReply) {
+    finish_prompt_as(
+        authorization,
+        reply,
+        WireOutcome::Confirmed(prompt_completion()),
+    );
+}
+
+pub(super) fn finish_prompt_as(
+    authorization: DispatchAuthorization,
+    reply: ReservedWorkReply,
+    outcome: WireOutcome<PromptCompletion>,
+) {
     reply.send(WorkReply::Dispatch(DispatchResult::PromptFinished {
         authorization,
-        outcome: WireOutcome::Confirmed(prompt_completion()),
+        outcome,
     }));
 }
 

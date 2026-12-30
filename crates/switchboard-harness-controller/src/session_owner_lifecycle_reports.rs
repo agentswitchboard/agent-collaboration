@@ -174,6 +174,13 @@ impl SessionRunLifecycleReports {
                 expected_turn: self.expected_turn(run, turn)?,
                 observations,
             }),
+            SessionLifecycleFact::ConversationReset {
+                run,
+                new_provider_session_id,
+            } if run == generation => Ok(OwnerEvent::ConversationReset {
+                run,
+                new_provider_session_id,
+            }),
             SessionLifecycleFact::CatalogueObserved { run, update } if run == generation => {
                 Ok(OwnerEvent::CatalogueObserved { run, update })
             }
@@ -182,6 +189,9 @@ impl SessionRunLifecycleReports {
             }
             SessionLifecycleFact::ObservedActivity { run, activity } if run == generation => {
                 Ok(OwnerEvent::ObservedActivity { run, activity })
+            }
+            SessionLifecycleFact::OwnTurnObserved { run, turn } if run == generation => {
+                Ok(OwnerEvent::OwnTurnObserved { run, turn })
             }
             SessionLifecycleFact::ObservedTurnEnded { run, turn, outcome } if run == generation => {
                 Ok(OwnerEvent::ObservedTurnEnded { run, turn, outcome })

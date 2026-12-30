@@ -243,8 +243,12 @@ impl MessageUnit {
         if approval_link.is_some() {
             handled_kinds.push(MacCallKind::DeliverEnding);
         }
-        if remote_create_executor.is_some() {
-            handled_kinds.push(MacCallKind::CreateSession);
+        let mut remote_kinds = vec![MacCallKind::CreateSession];
+        if let Some(executor) = &remote_create_executor {
+            if executor.session_operations().is_some() {
+                remote_kinds.extend(crate::remote_session_ops_port::REMOTE_SESSION_CALLS);
+            }
+            handled_kinds.extend_from_slice(&remote_kinds);
         }
         if approval_notice_delivery.is_some() {
             handled_kinds.push(MacCallKind::ApprovalNotice);
@@ -353,9 +357,8 @@ impl MessageUnit {
             (None, None)
         };
         let (remote_create_feeder, remote_create_calls) = if remote_create_executor.is_some() {
-            let (feeder, handle) = mac_call_channel(
-                HandledMacCalls::try_from(vec![MacCallKind::CreateSession]).unwrap_or_default(),
-            );
+            let (feeder, handle) =
+                mac_call_channel(HandledMacCalls::try_from(remote_kinds).unwrap_or_default());
             (Some(feeder), Some(handle))
         } else {
             (None, None)
@@ -519,7 +522,10 @@ impl MessageUnit {
             link_run,
             Some(aux_task),
         );
-        let (front, custody) = custody_task(custody, custody_events);
+        let (front, custody) = custody_task(
+            custody,
+            crate::silent_write_logging::SilentWriteLogSink::wrap(custody_events),
+        );
         Ok(Self {
             driver,
             custody: Arc::new(custody),

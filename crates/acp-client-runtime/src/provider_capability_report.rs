@@ -8,6 +8,7 @@ use session_event_model::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderCapabilityReport {
     pub supports_fork: bool,
+    pub supports_delete: bool,
     pub supports_load: bool,
     pub supports_resume: bool,
     pub supports_close: bool,
@@ -41,6 +42,8 @@ impl ProviderCapabilityReport {
         let advertised = &response.agent_capabilities;
         Self {
             supports_fork: advertised.session_capabilities.fork.is_some(),
+            // Filled from the raw hello before the SDK drops unknown capabilities.
+            supports_delete: false,
             supports_load: advertised.load_session,
             supports_resume: advertised.session_capabilities.resume.is_some(),
             supports_close: advertised.session_capabilities.close.is_some(),

@@ -10,31 +10,12 @@ struct PendingUserReceipt {
     item_id: Option<String>,
 }
 
+#[derive(Default)]
 pub(crate) struct NativeUserReceipts {
     outstanding: VecDeque<PendingUserReceipt>,
     accepted: HashMap<String, InputId>,
-    capacity: usize,
 }
-
-impl Default for NativeUserReceipts {
-    fn default() -> Self {
-        Self {
-            outstanding: VecDeque::new(),
-            accepted: HashMap::new(),
-            capacity: 128,
-        }
-    }
-}
-
 impl NativeUserReceipts {
-    #[cfg(test)]
-    pub(crate) fn with_capacity(capacity: std::num::NonZeroUsize) -> Self {
-        Self {
-            capacity: capacity.get(),
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn register(&mut self, request: &Value, input_id: InputId) {
         let (Some(thread_id), Some(client_id)) = (
             request.pointer("/params/threadId").and_then(Value::as_str),
@@ -44,16 +25,6 @@ impl NativeUserReceipts {
         ) else {
             return;
         };
-        if self.outstanding.len() == self.capacity
-            && let Some(evicted) = self.outstanding.pop_front()
-        {
-            self.accepted
-                .retain(|_, accepted_id| accepted_id != &evicted.input_id);
-            tracing::warn!(
-                capacity = self.capacity,
-                "evicted oldest outstanding native user receipt correlation before completion"
-            );
-        }
         self.outstanding.push_back(PendingUserReceipt {
             thread_id: thread_id.to_owned(),
             input_id,

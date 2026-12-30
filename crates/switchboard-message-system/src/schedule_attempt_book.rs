@@ -59,6 +59,22 @@ impl BoundedAttemptStore {
 }
 
 impl ScheduleAttemptStorePort for BoundedAttemptStore {
+    fn accepted_without_terminal(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<AcceptedAttemptRow>, ScheduleAttemptStoreError>> {
+        self.store.accepted_without_terminal()
+    }
+    fn record_context<'a>(
+        &'a self,
+        id: &'a ScheduleRunId,
+        attempt: StartAttempt,
+        outcome: &'a ScheduleRunOutcome,
+        now: Timestamp,
+        context: Option<&'a AcceptedTurnContext>,
+    ) -> BoxFuture<'a, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+        self.store
+            .record_context(id, attempt, outcome, now, context)
+    }
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
@@ -156,7 +172,24 @@ pub enum StartAdmission {
     StoreBusy,
 }
 
+use switchboard_machine_core_store::{AcceptedAttemptRow, AcceptedTurnContext};
 pub trait ScheduleAttemptStorePort: Send + Sync {
+    fn accepted_without_terminal(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<AcceptedAttemptRow>, ScheduleAttemptStoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn record_context<'a>(
+        &'a self,
+        id: &'a ScheduleRunId,
+        attempt: StartAttempt,
+        outcome: &'a ScheduleRunOutcome,
+        now: Timestamp,
+        context: Option<&'a AcceptedTurnContext>,
+    ) -> BoxFuture<'a, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+        let _ = context;
+        self.record(id, attempt, outcome, now)
+    }
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
@@ -195,6 +228,26 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
 }
 
 impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
+    fn accepted_without_terminal(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<AcceptedAttemptRow>, ScheduleAttemptStoreError>> {
+        Box::pin(async move { self.lock().await.accepted_without_terminal().await })
+    }
+    fn record_context<'a>(
+        &'a self,
+        id: &'a ScheduleRunId,
+        attempt: StartAttempt,
+        outcome: &'a ScheduleRunOutcome,
+        now: Timestamp,
+        context: Option<&'a AcceptedTurnContext>,
+    ) -> BoxFuture<'a, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
+        Box::pin(async move {
+            self.lock()
+                .await
+                .record_with_context(id, attempt, outcome, now, context)
+                .await
+        })
+    }
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,

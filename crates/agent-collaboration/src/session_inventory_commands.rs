@@ -65,10 +65,21 @@ fn classify_endpoint_for_session_list(endpoint: &EndpointDescription) -> Invento
 enum InventoryCommand {
     /// Read stored metadata or live sessions without resuming them; live pages are not snapshots, so sessions may move between pages.
     List {
+        #[arg(long, required_unless_present_any = ["machine", "all_machines"])]
+        endpoint: Option<String>,
+        #[arg(long, value_enum, required_unless_present_any = ["machine", "all_machines"])]
+        view: Option<InventoryView>,
+        /// List workspace sessions on one enrolled Mac.
+        #[arg(long, conflicts_with = "all_machines")]
+        machine: Option<collaboration_client::protocol::remote_sessions::MachineId>,
+        /// List workspace sessions across all enrolled Macs.
         #[arg(long)]
-        endpoint: String,
-        #[arg(long, value_enum)]
-        view: InventoryView,
+        all_machines: bool,
+        /// Include workspace sessions registered more than 30 days ago.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        caller_session_id: Option<String>,
         #[arg(long)]
         cwd: Option<PathBuf>,
         #[arg(long)]
@@ -104,6 +115,10 @@ pub fn run_session_inventory_command(arguments: Vec<OsString>) -> i32 {
     let InventoryCommand::List {
         endpoint,
         view,
+        machine: machine_id,
+        all_machines,
+        all,
+        caller_session_id,
         cwd,
         checkout,
         repo,
@@ -120,6 +135,39 @@ pub fn run_session_inventory_command(arguments: Vec<OsString>) -> i32 {
         + usize::from(checkout.is_some())
         + usize::from(repo.is_some())
         + usize::from(any);
+    if machine_id.is_some() || all_machines {
+        if endpoint.is_some()
+            || view.is_some()
+            || scope_count != 0
+            || source.is_some()
+            || include_empty_sessions
+            || query.is_some()
+        {
+            return crate::endpoint_commands::report_failure(
+                "invalidUsage",
+                "workspace listing cannot use local inventory filters",
+                2,
+                machine,
+            );
+        }
+        return list_workspace(WorkspaceList {
+            machine_id,
+            all,
+            page_size,
+            cursor,
+            service_directory,
+            json: machine,
+            caller_session_id,
+        });
+    }
+    let (Some(endpoint), Some(view), false, None) = (endpoint, view, all, caller_session_id) else {
+        return crate::endpoint_commands::report_failure(
+            "invalidUsage",
+            "choose --machine, --all-machines, or a local --endpoint and --view",
+            2,
+            machine,
+        );
+    };
     if scope_count != 1 {
         return crate::endpoint_commands::report_failure(
             "invalidUsage",
@@ -278,6 +326,122 @@ pub fn run_session_inventory_command(arguments: Vec<OsString>) -> i32 {
                 machine,
             )
         }),
+    }
+}
+
+struct WorkspaceList {
+    machine_id: Option<collaboration_client::protocol::remote_sessions::MachineId>,
+    all: bool,
+    page_size: u32,
+    cursor: Option<String>,
+    service_directory: Option<PathBuf>,
+    json: bool,
+    caller_session_id: Option<String>,
+}
+fn list_workspace(input: WorkspaceList) -> i32 {
+    use collaboration_client::protocol::remote_sessions::{
+        ListWorkspaceSessionsReply, PersonSessionPageLimit, WorkspaceSessionWindow,
+        WorkspaceSessionsInput,
+    };
+    let invalid = |message: &str| {
+        crate::endpoint_commands::report_failure("invalidUsage", message, 2, input.json)
+    };
+    let directory = match crate::endpoint_commands::resolve_directory(input.service_directory) {
+        Ok(directory) => directory,
+        Err(message) => return invalid(&message),
+    };
+    let Some(limit) = u16::try_from(input.page_size)
+        .ok()
+        .and_then(|size| PersonSessionPageLimit::try_from(size).ok())
+    else {
+        return invalid("invalid page size");
+    };
+    let Ok(cursor) = input
+        .cursor
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+    else {
+        return invalid("invalid workspace cursor");
+    };
+    let caller = input.caller_session_id.or_else(|| {
+        crate::current_session_identity::read_caller_session_identity()
+            .ok()
+            .map(|identity| identity.session_id)
+    });
+    let Ok(caller_session_id) = caller.map(TryInto::try_into).transpose() else {
+        return invalid("invalid caller session ID");
+    };
+    let request = WorkspaceSessionsInput {
+        machine_id: input.machine_id,
+        caller_session_id,
+        workspace_id: None,
+        mode: if input.all {
+            WorkspaceSessionWindow::All
+        } else {
+            WorkspaceSessionWindow::LastThirtyDays
+        },
+        limit,
+        cursor,
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 3;
+    };
+    let result = runtime.block_on(async {
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
+        client.workspace_sessions_list(&request).await
+    });
+    match result {
+        Ok(page) if input.json => {
+            println!("{}", json!(page));
+            0
+        }
+        Ok(ListWorkspaceSessionsReply::Listed {
+            sessions,
+            next_cursor,
+            skipped_rows,
+        }) => {
+            for row in sessions {
+                println!(
+                    "{}  {}  {:?}  {:?}",
+                    row.machine_id, row.session_id, row.agent_program, row.standing
+                );
+            }
+            if skipped_rows != 0 {
+                eprintln!("Skipped {skipped_rows} unreadable rows.");
+            }
+            if let Some(cursor) = next_cursor {
+                println!("Next cursor {}", json!(cursor));
+            }
+            0
+        }
+        Ok(ListWorkspaceSessionsReply::Refused { .. }) => {
+            invalid("workspace session listing refused")
+        }
+        Err(ClientError::Rejected {
+            data: Some(data), ..
+        }) => {
+            if input.json {
+                println!("{data}");
+            } else {
+                eprintln!(
+                    "{}",
+                    data.get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("workspace session listing refused")
+                );
+            }
+            4
+        }
+        Err(error) => crate::endpoint_commands::report_failure(
+            "unavailable",
+            &error.to_string(),
+            3,
+            input.json,
+        ),
     }
 }
 

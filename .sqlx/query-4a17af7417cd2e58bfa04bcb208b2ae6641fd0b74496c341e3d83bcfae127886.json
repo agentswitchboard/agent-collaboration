@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO outbox_items\n               (request_id, caller_json, payload_json, item_state, flush_at_ms, expires_at_ms,\n                outcome_json, created_at, updated_at, notify_sender)\n             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "4a17af7417cd2e58bfa04bcb208b2ae6641fd0b74496c341e3d83bcfae127886"
+}

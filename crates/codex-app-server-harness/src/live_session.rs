@@ -127,8 +127,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     return Err(Failure::Migrated);
                 }
                 self.link.advance(LinkEvent::Opened);
-                next.resume(&self.held.session, self.held.params.clone())
-                    .await?;
+                let params = crate::connection::open_parameters(&self.held.setup, &inputs)
+                    .map_err(|_| Failure::Invalid)?;
+                next.resume(&self.held.session, params).await?;
                 let history = next.history(&self.held.session.0).await?;
                 self.held.connection = next;
                 Ok(history)

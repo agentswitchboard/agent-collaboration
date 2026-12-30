@@ -271,6 +271,7 @@ impl Mailbox {
             | OwnerEffect::SteerSubmitted(_)
             | OwnerEffect::ProviderStartedTurn(_)
             | OwnerEffect::ReopenRoute(_)
+            | OwnerEffect::RecordProviderSessionReset { .. }
             | OwnerEffect::ForwardTool { .. } => {}
         }
     }
@@ -564,19 +565,23 @@ fn a_live_holder_refuses_only_the_exact_unacknowledged_start(case: hegel::TestCa
         1 => stale.operation = unrelated.operation,
         _ => stale.turn = unrelated.turn,
     }
-    let refused = |input| {
-        OwnerEvent::Store(SessionStoreResult::DispatchBlockedByLive {
-            input,
-            operation: earlier,
-        })
+    let (holder, reason) = if case.draw(gs::booleans()) {
+        (DispatchHolder::Close, RevokeReason::BeingClosed)
+    } else {
+        (
+            DispatchHolder::Send { operation: earlier },
+            RevokeReason::EarlierSendInFlight { operation: earlier },
+        )
     };
+    let refused =
+        |input| OwnerEvent::Store(SessionStoreResult::DispatchBlockedByLive { input, holder });
     assert_late(&state, refused(stale));
     assert_eq!(state.snapshot().queue, original_line);
 
     let effects = apply(&mut state, refused(first.clone()));
     let expected = SessionOwnerReply::InputUnsent {
         input: first.clone(),
-        reason: RevokeReason::EarlierSendInFlight { operation: earlier },
+        reason,
     };
     let writes: Vec<_> = effects
         .iter()
@@ -634,6 +639,7 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
             OwnerEvent::Store(SessionStoreResult::QueuedDispatchBusy {
                 input: head.clone(),
                 attempt,
+                recording: None,
             }),
         );
         assert!(

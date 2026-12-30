@@ -56,7 +56,9 @@ fn view(name: &str) -> Result<SkillView, session_event_model::InvalidProviderSki
 )]
 async fn held_first_start_cannot_overwrite_overlapping_same_cwd_and_read_does_not_rebind()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let backend = ScriptedSessionBackend::new()?;
     let first = backend.session.clone();
@@ -92,7 +94,8 @@ async fn held_first_start_cannot_overwrite_overlapping_same_cwd_and_read_does_no
         super::test_support::model_catalog(tokio::sync::watch::channel(models).1),
     ));
     let path = root.path().join("native.sock");
-    let listener = RouterSessionAppServerListener::bind(&path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let serving = tokio::spawn(listener.run(shutdown.clone()));
     let (mut client, _) =

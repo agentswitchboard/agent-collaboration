@@ -32,9 +32,7 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
                 "plain-prompts".into(),
             ],
         ),
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
         fixture_clock.clone(),
     )
     .await

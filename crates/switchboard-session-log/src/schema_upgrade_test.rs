@@ -26,6 +26,28 @@ const RELEASE_VERSIONS: [i64; 5] = [
 
 #[path = "schema_upgrade_moved_item_test.rs"]
 mod moved_item;
+#[path = "schema_upgrade_stuck_item_test.rs"]
+mod stuck_item;
+
+/// An empty store under the migrations that v0.1.256 to v0.1.258 shipped.
+async fn open_release_store(path: &std::path::Path) -> SqliteConnection {
+    let release = Migrator::with_migrations(
+        super::MIGRATOR
+            .iter()
+            .filter(|migration| RELEASE_VERSIONS.contains(&migration.version))
+            .cloned()
+            .collect(),
+    );
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("fixture database");
+    release.run(&mut db).await.expect("release migrations");
+    db
+}
 
 #[test]
 fn new_session_log_migrations_follow_the_entire_shipped_chain() {
@@ -510,206 +532,10 @@ async fn open_turns_at_release_positions_survive_the_0_1_271_upgrade() {
     store.close().await.expect("close upgraded");
 }
 
+#[path = "schema_upgrade_waits_test.rs"]
+mod release_waits;
+
 #[tokio::test]
 async fn a_filled_0_1_272_log_keeps_turns_waits_items_and_queue_reasons() {
-    use crate::{AdmittedPart, SessionLogReader, SessionLogSessionInput};
-    use switchboard_session_payloads::WaitingReason;
-
-    let folder = tempfile::tempdir().expect("log directory");
-    let path = folder.path().join(SESSION_LOG_FILE_NAME);
-    let release = Migrator::with_migrations(
-        super::MIGRATOR
-            .iter()
-            .filter(|m| m.version <= 20261226000002)
-            .cloned()
-            .collect(),
-    );
-    assert_eq!(
-        release.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [
-            RELEASE_VERSIONS.as_slice(),
-            &[20261226000001, 20261226000002]
-        ]
-        .concat()
-    );
-    let mut store = SessionLogStore::open_with_migrator(&path, &release)
-        .await
-        .expect("0.1.272");
-    let key = SessionLogKey::new("release-272");
-    store
-        .ensure_session(
-            &SessionLogSessionInput {
-                session_key: key.clone(),
-                agent_kind: None,
-                agent_session_id: None,
-            },
-            AT_MS,
-        )
-        .await
-        .expect("session");
-    fill_0_1_272(&mut store, &key).await;
-    let before = read_session(&mut store, &key).await;
-    let waits = store.approval_waits().await.expect("release waits");
-    assert!(matches!(waits.as_slice(), [closed, open]
-        if closed.local_state == WaitLocalState::Closed && open.local_state == WaitLocalState::Open));
-    assert_eq!(before.events.len(), 13);
-    assert_eq!(before.items.len(), 2);
-    assert_eq!(before.waiting.len(), 2);
-    store.close().await.expect("close release");
-
-    let mut store = SessionLogStore::open(&path).await.expect("upgrade");
-    let db = store.connection.get().await.expect("upgraded database");
-    check_schema(db, &super::MIGRATOR, CURRENT_SCHEMA).await;
-    assert_eq!(read_session(&mut store, &key).await, before);
-    assert_eq!(store.approval_waits().await.expect("waits"), waits);
-
-    let reader = SessionLogReader::open(&store)
-        .await
-        .expect("production reader");
-    let pin = reader
-        .capture_position(&key)
-        .await
-        .expect("read")
-        .expect("session");
-    assert_eq!(pin.cut, before.cut);
-    assert!(pin.unreadable_request_ids.is_empty());
-    assert_eq!(pin.waiting, before.waiting);
-    let listed = store.waiting_prompts(&key).await.expect("waiting list");
-    assert!(listed.unreadable_request_ids.is_empty());
-    assert_eq!(listed.entries, pin.waiting);
-    assert_eq!(
-        listed
-            .entries
-            .iter()
-            .map(|entry| (entry.order, entry.state, entry.hold_reason))
-            .collect::<Vec<_>>(),
-        [
-            (
-                1,
-                WaitingState::Paused,
-                Some(WaitingReason::SenderMayNotDrive)
-            ),
-            (2, WaitingState::Paused, Some(WaitingReason::BehindHeld)),
-        ]
-    );
-    for entry in listed.entries {
-        assert!(
-            matches!(entry.prompt.parts.as_slice(), [AdmittedPart::Text { text }] if text == &format!("prompt {}",entry.order))
-        );
-    }
-    let events = reader
-        .events_after(&pin.history_id, 0, 20)
-        .await
-        .expect("history");
-    assert_eq!(events, before.events);
-    for (at, expected) in [
-        (1, Some("turn-1")),
-        (5, None),
-        (6, Some("turn-2")),
-        (7, None),
-        (13, Some("turn-3")),
-    ] {
-        let (items, turn) = reader
-            .items_and_turn_as_of(
-                &pin.history_id,
-                ItemCut {
-                    event_number: at,
-                    ..pin.cut
-                },
-                PlaceWindow::Older {
-                    before: None,
-                    limit: 10,
-                },
-            )
-            .await
-            .expect("pinned read");
-        assert_eq!(turn.as_ref().map(|id| id.as_str()), expected);
-        if at == pin.cut.event_number {
-            assert_eq!(
-                items.iter().rev().map(|row| &row.item).collect::<Vec<_>>(),
-                before.items.iter().map(|row| &row.item).collect::<Vec<_>>()
-            );
-        }
-    }
-    reader.close().await;
-    store.close().await.expect("close upgraded");
-}
-
-async fn fill_0_1_272(store: &mut SessionLogStore, key: &SessionLogKey) {
-    use crate::{CommandEvent, TurnEndOutcome, WaitCloseState, WaitingEntryChange};
-    use switchboard_session_payloads::{TurnId, WaitingReason};
-
-    let turn = |name: &str| name.parse::<TurnId>().expect("turn");
-    let mut current = assistant_message("current", 2, "in progress");
-    current.turn = Some(turn("turn-3"));
-    let mut events: Vec<_> = [
-        Payload::TurnStarted {
-            turn_id: turn("turn-1"),
-        },
-        Payload::ItemFinished {
-            item: assistant_message("answer", 1, "finished"),
-        },
-        Payload::ApprovalWaitOpened {
-            private_ref: "answered".into(),
-            turn_id: Some(turn("turn-1")),
-            item_id: None,
-        },
-        Payload::ApprovalWaitClosed {
-            private_ref: "answered".into(),
-            turn_id: Some(turn("turn-1")),
-            item_id: None,
-            local_state: WaitCloseState::Closed,
-        },
-        Payload::TurnEnded {
-            turn_id: turn("turn-1"),
-            outcome: TurnEndOutcome::Ended,
-        },
-        Payload::TurnStarted {
-            turn_id: turn("turn-2"),
-        },
-        Payload::TurnInterrupted {
-            turn_id: turn("turn-2"),
-        },
-        Payload::TurnStarted {
-            turn_id: turn("turn-3"),
-        },
-        Payload::ItemOpened { item: current },
-        Payload::ApprovalWaitOpened {
-            private_ref: "waiting".into(),
-            turn_id: Some(turn("turn-3")),
-            item_id: None,
-        },
-    ]
-    .into_iter()
-    .map(|payload| {
-        let mut saved = event(store, payload);
-        saved.context.router_run_id = Some("019f0000-0000-7000-8000-000000000272".into());
-        saved
-    })
-    .collect();
-    let first = store.ids().mint_text(AT_MS);
-    events.push(command_event(store, &first, queued_command(1)));
-    events.push(command_event(
-        store,
-        &first,
-        CommandEvent::EntryChanged {
-            target_request_id: first.parse().expect("request"),
-            change: WaitingEntryChange::Held {
-                reason: WaitingReason::SenderMayNotDrive,
-            },
-        },
-    ));
-    let mut second = queued_command(2);
-    let CommandEvent::Queued {
-        state,
-        waiting_reason,
-        ..
-    } = &mut second
-    else {
-        panic!("queued prompt")
-    };
-    *state = WaitingState::Paused;
-    *waiting_reason = Some(WaitingReason::BehindHeld);
-    events.push(command_event(store, &store.ids().mint_text(AT_MS), second));
-    save_commands(store, key, events).await;
+    release_waits::check_filled_log().await;
 }

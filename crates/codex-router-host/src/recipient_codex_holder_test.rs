@@ -242,7 +242,10 @@ pub(super) async fn initialize_native_fixture(
 
 #[tokio::test]
 async fn attached_session_new_admits_with_three_real_host_sources_and_no_native_lookup() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = temporary.path();
     let mut catalog = create_codex_catalog(root).await;
     let holder = Arc::new(UnmaterializedThreadHolder::new());
@@ -327,7 +330,10 @@ async fn attached_session_new_admits_with_three_real_host_sources_and_no_native_
 
 #[tokio::test]
 async fn ordinary_load_presence_is_fenced_by_generation_before_frontend_drop() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = temporary.path();
     let holder = Arc::new(UnmaterializedThreadHolder::new());
     let retirement = CancellationToken::new();
@@ -357,7 +363,10 @@ async fn ordinary_load_presence_is_fenced_by_generation_before_frontend_drop() {
 
 #[tokio::test]
 async fn materialized_prompt_keeps_presence_through_frontend_eof_and_detached_drain() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let root = temporary.path();
     create_codex_catalog(root).await.close().await.unwrap();
     let holder = Arc::new(UnmaterializedThreadHolder::new());

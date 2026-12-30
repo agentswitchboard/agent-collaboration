@@ -384,7 +384,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
 
 /// Copy a profile's launch specification onto a Claude provider launch: a cleared,
 /// allowlisted environment built by the adapter from this process's environment.
-/// Arguments stay as configured so `prepare_claude_launch` still qualifies them.
 pub fn apply_claude_launch_spec(
     launch: &mut ExternalProviderLaunch,
     spec: &ClaudeLaunchSpec,

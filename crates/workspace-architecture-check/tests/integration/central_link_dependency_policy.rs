@@ -9,20 +9,22 @@ use super::{
 
 const DEBUG_HOSTS: &str = "codex-router-debug-hosts";
 const LOCAL_CENTRAL: &str = "local-central-debug-host";
+const PREVIEW_HOST: &str = "preview-host";
 
 fn gated_fixture(features: &std::collections::BTreeMap<String, Vec<String>>, alias: &str) -> bool {
     let activation = format!("dep:{alias}");
     // Cargo only accepts dep:name for optional dependencies. Require the explicit
     // edge and reject alternate routes, including weak forwarding and aliases.
+    let gates = [LOCAL_CENTRAL, PREVIEW_HOST];
     features
-        .get(LOCAL_CENTRAL)
-        .is_some_and(|entries| entries.contains(&activation))
+        .iter()
+        .any(|(name, entries)| gates.contains(&name.as_str()) && entries.contains(&activation))
         && features.iter().all(|(name, entries)| {
             entries.iter().all(|entry| {
-                (entry == &activation && name == LOCAL_CENTRAL)
+                (entry == &activation && gates.contains(&name.as_str()))
                     || (entry != &activation
                         && entry != alias
-                        && entry != LOCAL_CENTRAL
+                        && !gates.contains(&entry.as_str())
                         && !entry
                             .split_once('/')
                             .is_some_and(|(target, _)| target.trim_end_matches('?') == alias))
@@ -369,10 +371,8 @@ fn test_constructor_scope(
                     &["test-support"],
                 ),
             )
-            && gated_fixture(
-                &package.package_features,
-                dependency.rename.as_deref().unwrap_or(&dependency.name),
-            )
+            && dependency.rename.is_none()
+            && gated_fixture(&package.package_features, &dependency.name)
         {
             continue;
         }

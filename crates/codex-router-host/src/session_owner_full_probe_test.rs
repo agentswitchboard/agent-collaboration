@@ -21,7 +21,7 @@ async fn v25_idle_full_probe_readmits_one_prompt_then_holds_the_next_until_its_a
     .await;
 }
 
-async fn full_receipt(log: &SessionLogWriter, key: &SessionLogKey, request: &str) {
+pub(super) async fn full_receipt(log: &SessionLogWriter, key: &SessionLogKey, request: &str) {
     let receipt = log.new_command_event(
         request,
         SessionLogEventPayload::Command {
@@ -115,10 +115,11 @@ async fn assert_full_refusal(setup: &mut ScriptedSession, owner: &SessionOwnerAd
     else {
         panic!("new prompt was not refused while records were waiting");
     };
-    assert_eq!(
-        reason,
-        RevokeReason::RecordingBehind(PromptRecordingHold::StorageFull)
-    );
+    let RevokeReason::RecordingBehind(wait) = reason else {
+        panic!("{reason:?}");
+    };
+    assert_eq!(wait.hold, PromptRecordingHold::StorageFull);
+    assert!(wait.since_ms.is_some());
     let terminal = caller.terminal.await.unwrap();
     assert!(
         matches!(terminal.reply, SessionOwnerReply::InputUnsent { input, reason: reported }
@@ -128,7 +129,7 @@ async fn assert_full_refusal(setup: &mut ScriptedSession, owner: &SessionOwnerAd
     assert!(
         detail.contains("cannot save session records")
             && detail.contains("disk or session log is full")
-            && detail.contains("accept prompts again"),
+            && detail.contains("Send the prompt again when saving has caught up"),
         "{detail}"
     );
     while let Ok(event) = setup.observations.try_recv() {

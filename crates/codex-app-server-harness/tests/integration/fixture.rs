@@ -148,7 +148,14 @@ pub fn scoped_provider(
     tasks: TaskTracker,
     scope: Option<codex_app_server_harness::CodexScope>,
 ) -> Provider {
-    routed_provider(connector, Arc::new(Endpoint(socket)), clock, tasks, scope)
+    routed_provider(
+        connector,
+        Arc::new(Endpoint(socket)),
+        clock,
+        tasks,
+        scope,
+        None,
+    )
 }
 pub fn routed_provider(
     connector: Arc<dyn SocketConnector>,
@@ -156,6 +163,7 @@ pub fn routed_provider(
     clock: Arc<dyn router_clock::RuntimeClock>,
     tasks: TaskTracker,
     scope: Option<codex_app_server_harness::CodexScope>,
+    bridge: Option<codex_app_server_harness::StdioBridge>,
 ) -> Provider {
     let next = AtomicU64::new(20);
     Provider::new(
@@ -166,7 +174,7 @@ pub fn routed_provider(
             next_id: Arc::new(move || id(next.fetch_add(1, Ordering::Relaxed))),
             workspace: id(1).to_string().parse().unwrap(),
             person: id(2).to_string().parse().unwrap(),
-            bridge: None,
+            bridge,
         },
         Arc::new(Policy),
         Arc::new(move |_| scope.clone()),

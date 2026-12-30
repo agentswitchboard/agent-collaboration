@@ -54,7 +54,9 @@ struct CodexRouteFixture {
 fn codex_route_fixture(
     activate_backend: bool,
 ) -> Result<CodexRouteFixture, Box<dyn std::error::Error + Send + Sync>> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = root.path().join("native.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
     let service_id = UuidIdentity::try_from("00000000-0000-4000-8000-000000000001".to_owned())?;

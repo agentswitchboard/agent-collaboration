@@ -267,7 +267,10 @@ fn cancel_snapshot() -> Value {
 
 #[tokio::test]
 async fn node_tap_session_command_tool_routes_to_command_port() {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     let backend = RecordingProviderBackend::default();
     let identity = test_identity()
         .with_endpoints(vec![
@@ -341,7 +344,10 @@ async fn node_tap_session_command_tool_routes_to_command_port() {
 
 #[tokio::test]
 async fn node_tap_acp_carrier_tool_routes_to_codex_acp_adapter() {
-    let temporary = tempfile::tempdir().expect("temporary service directory");
+    let temporary = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary service directory");
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700))
@@ -461,7 +467,10 @@ fn native_message_schemas() -> (Arc<codex_native_integration::NativePayloadSchem
 
 #[tokio::test]
 async fn node_tap_native_control_tool_routes_to_codex_client() {
-    let directory = tempfile::tempdir_in("/tmp").expect("private service directory");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private service directory");
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
@@ -544,10 +553,31 @@ async fn node_tap_native_control_tool_routes_to_codex_client() {
 /// today's surface, kept as a file so the whole value is compared (name, description, input and
 /// output schema).
 fn opaque_session_inspect_tool() -> Value {
-    serde_json::from_str(include_str!(
+    let mut tool: Value = serde_json::from_str(include_str!(
         "mcp_server_node_tap_session_inspect_tool.json"
     ))
-    .expect("baseline tool JSON")
+    .expect("baseline tool JSON");
+    let definitions = &mut tool["outputSchema"]["$defs"];
+    for path in [
+        "/NativeInspectResult",
+        "/SessionRef",
+        "/EndpointRef",
+        "/CodexGeneration",
+        "/SettingsObservation/oneOf/0",
+        "/SettingsObservation/oneOf/1",
+        "/EffectiveProviderSettings",
+        "/ProviderRequestedPolicy",
+    ] {
+        let schema = definitions
+            .pointer_mut(path)
+            .and_then(Value::as_object_mut)
+            .expect("output schema in baseline tool");
+        assert_eq!(
+            schema.remove("additionalProperties"),
+            Some(json!({"not": {}}))
+        );
+    }
+    tool
 }
 
 /// The same tool once the Codex `Thread` definition exists: its `thread` property points at the

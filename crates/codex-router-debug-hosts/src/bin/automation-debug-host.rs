@@ -10,6 +10,7 @@ mod host_replacement;
 mod launch_options;
 #[path = "automation_debug_host/proof_permissions.rs"]
 mod proof_permissions;
+mod provider_command;
 #[path = "automation_debug_host/startup_diagnostics.rs"]
 mod startup_diagnostics;
 
@@ -171,6 +172,18 @@ async fn run_acceptance_host() -> Result<(), Box<dyn std::error::Error>> {
     let config = match &options.peer_registry_directory {
         Some(directory) => config.with_collaboration_peer_registry_directory(directory.clone()),
         None => config,
+    };
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let config = {
+        let mut pins = Vec::new();
+        if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        ) {
+            pins.push(self_pin);
+        }
+        config.with_own_program_policy(
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins),
+        )
     };
     let config = options.attach_provider(
         config,
@@ -437,7 +450,7 @@ fn validate_resume_binding(
         || context.cursor_provider != options.cursor_provider
         || context.peer_registry_directory != options.peer_registry_directory
     {
-        return Err("resume refused: Router root or ACP command changed");
+        return Err("resume refused: Router root or provider launch changed");
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ pub(super) struct SessionWarmCell {
     pub(super) scope: Option<WarmSessionScope>,
     pub(super) timer: Option<CancellationToken>,
     pub(super) resolve_cancel: Option<CancellationToken>,
+    pub(super) history_requested: bool,
     next_attempt_id: u64,
     pub(super) active_submission: Option<(u64, CancellationToken)>,
 }
@@ -31,6 +32,7 @@ impl SessionWarmCell {
             timer: None,
             resolve_cancel: None,
             next_attempt_id: 0,
+            history_requested: false,
             active_submission: None,
         }
     }
@@ -79,6 +81,7 @@ impl SessionWarmCell {
         self.cancel_resolve();
         self.cancel_submit_fence();
         self.run = run;
+        self.history_requested = false;
         self.ever_confirmed = false;
         self.scope = None;
         self.standalone = CacheWarm::Cold {

@@ -19,30 +19,49 @@ use fleet_runtime_ports::{
     stored_values::{column, string},
     workspace_decode_error::corrupt,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap};
 use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 
-// Keeping the seek predicate outside an OR lets SQLite start at the cursor on every refill.
+// Keep each equality prefix and the tuple range visible to the SQLite planner.
 macro_rules! readable_sessions_sql {
-    ($position:literal) => {
+    ($index:literal,$machine:literal,$position:literal) => {
         concat!(
             "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
-             FROM actor_machine_sessions AS s \
+             FROM actor_machine_sessions AS s INDEXED BY ", $index, " \
              JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
-             WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
+             WHERE s.workspace_id = ? \
              AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
              AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
              AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
-             AND (? = '' OR s.current_machine_id = ?) ",
+             ", $machine,
             $position,
             "ORDER BY s.registered_at DESC, s.central_session_id DESC LIMIT ?"
         )
     };
 }
 
-const SELECT_READABLE_SESSIONS_FIRST: &str = readable_sessions_sql!("");
-const SELECT_READABLE_SESSIONS_AFTER: &str =
-    readable_sessions_sql!("AND (s.registered_at, s.central_session_id) < (?, ?) ");
+fn session_sql(machine: bool, after: bool) -> &'static str {
+    match (machine, after) {
+        (false, false) => {
+            readable_sessions_sql!("actor_machine_sessions_by_workspace_registered", "", "")
+        }
+        (false, true) => readable_sessions_sql!(
+            "actor_machine_sessions_by_workspace_registered",
+            "",
+            "AND (s.registered_at,s.central_session_id) < (?,?) "
+        ),
+        (true, false) => readable_sessions_sql!(
+            "actor_machine_sessions_by_workspace_machine_registered",
+            "AND s.current_machine_id=? ",
+            ""
+        ),
+        (true, true) => readable_sessions_sql!(
+            "actor_machine_sessions_by_workspace_machine_registered",
+            "AND s.current_machine_id=? ",
+            "AND (s.registered_at,s.central_session_id) < (?,?) "
+        ),
+    }
+}
 
 /// One question for a page of a person's readable sessions.
 pub(crate) struct PersonSessionQuery<'query> {
@@ -61,73 +80,112 @@ pub(crate) async fn read_person_sessions(
     host: &impl CentralStore,
     query: PersonSessionQuery<'_>,
 ) -> Result<(Vec<PersonSessionSummary>, SkippedStoredRows), StoreFailure> {
-    if query.readable_workspaces.is_empty() {
-        return Ok((Vec::new(), SkippedStoredRows::default()));
-    }
-    let workspaces = serde_json::to_string(
-        &query
-            .readable_workspaces
-            .iter()
-            .map(WorkspaceId::as_str)
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| corrupt("workspace_members.workspace_id"))?;
     let filter = query
         .title_contains
         .map_or_else(String::new, |title| like_contains_pattern(title.as_str()));
-    let mut after = query.after.map(|cursor| {
-        (
-            cursor.registered_at.as_str().to_owned(),
-            cursor.central_session_id.as_str().to_owned(),
-        )
-    });
-    let machine_pin = query.target_machine_id.map_or("", MachineId::as_str);
-    let limit = SafeInteger::new(i64::from(query.read_limit))
-        .map_err(|_| corrupt("actor_machine_sessions.page_limit"))?;
     let wanted = usize::from(query.read_limit);
     let mut sessions = Vec::new();
     let mut skipped = SkippedStoredRows::default();
-    while sessions.len() < wanted {
-        let mut args = vec![
-            SqlValue::Text(workspaces.clone()),
-            text(query.person),
-            SqlValue::Text(filter.clone()),
-            SqlValue::Text(filter.clone()),
-            text(machine_pin),
-            text(machine_pin),
-        ];
-        let sql = match after.take() {
-            None => SELECT_READABLE_SESSIONS_FIRST,
-            Some((registered_at, session_id)) => {
-                args.extend([SqlValue::Text(registered_at), SqlValue::Text(session_id)]);
-                SELECT_READABLE_SESSIONS_AFTER
-            }
-        };
-        args.push(SqlValue::Integer(limit));
-        let rows = host.read(Statement { sql, args }).await?;
-        for row in &rows.rows {
-            let id = string(&rows, row, "central_session_id")?;
-            if let Some(session) = skipped.readable(id, decode_row(&rows, row))? {
-                sessions.push(session);
-                if sessions.len() == wanted {
-                    break;
-                }
-            }
+    let mut pages = Vec::new();
+    let mut newest = BinaryHeap::new();
+    let start = query.after.map(|cursor| {
+        (
+            cursor.registered_at.as_str(),
+            cursor.central_session_id.as_str(),
+        )
+    });
+    for workspace in query.readable_workspaces {
+        let page = WorkspacePage::read(host, &query, workspace, &filter, start).await?;
+        if let Some(head) = page.head_key(pages.len())? {
+            newest.push(head);
+            pages.push(page);
         }
-        if rows.rows.len() < wanted || sessions.len() == wanted {
-            break;
-        }
-        // Even a corrupt timestamp (including "") is an exact position in the store.
-        let last = rows
-            .rows
-            .last()
+    }
+    // Compare raw storage keys first. A corrupt prefetched row beyond the
+    // merged page boundary must not count as a skip on this page.
+    while let Some((at, id, index)) = newest.pop() {
+        let page = pages
+            .get_mut(index)
             .ok_or_else(|| corrupt("actor_machine_sessions.page_cursor"))?;
-        after = Some((
-            string(&rows, last, "registered_at")?.to_owned(),
-            string(&rows, last, "central_session_id")?.to_owned(),
-        ));
+        let row = page
+            .rows
+            .rows
+            .pop()
+            .ok_or_else(|| corrupt("actor_machine_sessions.page_cursor"))?;
+        if let Some(session) = skipped.readable(&id, decode_row(&page.rows, &row))? {
+            sessions.push(session);
+            if sessions.len() == wanted {
+                break;
+            }
+        }
+        if page.rows.rows.is_empty() && page.full {
+            *page = WorkspacePage::read(host, &query, page.workspace, &filter, Some((&at, &id)))
+                .await?;
+        }
+        if let Some(head) = page.head_key(index)? {
+            newest.push(head);
+        }
     }
     Ok((sessions, skipped))
+}
+
+struct WorkspacePage<'a> {
+    workspace: &'a WorkspaceId,
+    rows: ReadOutcome,
+    full: bool,
+}
+
+impl<'a> WorkspacePage<'a> {
+    async fn read(
+        host: &impl CentralStore,
+        query: &PersonSessionQuery<'_>,
+        workspace: &'a WorkspaceId,
+        filter: &str,
+        after: Option<(&str, &str)>,
+    ) -> Result<Self, StoreFailure> {
+        let mut args = vec![
+            text(workspace),
+            text(query.person),
+            text(filter),
+            text(filter),
+        ];
+        if let Some(machine) = query.target_machine_id {
+            args.push(text(machine));
+        }
+        if let Some((registered, id)) = after {
+            args.extend([text(registered), text(id)]);
+        }
+        let limit = SafeInteger::new(i64::from(query.read_limit))
+            .map_err(|_| corrupt("actor_machine_sessions.page_limit"))?;
+        args.push(SqlValue::Integer(limit));
+        let mut rows = host
+            .read(Statement {
+                sql: session_sql(query.target_machine_id.is_some(), after.is_some()),
+                args,
+            })
+            .await?;
+        rows.rows.reverse();
+        let full = rows.rows.len() == usize::from(query.read_limit);
+        Ok(Self {
+            workspace,
+            rows,
+            full,
+        })
+    }
+
+    fn head_key(&self, index: usize) -> Result<Option<(String, String, usize)>, StoreFailure> {
+        self.rows
+            .rows
+            .last()
+            .map(|row| {
+                Ok((
+                    string(&self.rows, row, "registered_at")?.to_owned(),
+                    string(&self.rows, row, "central_session_id")?.to_owned(),
+                    index,
+                ))
+            })
+            .transpose()
+    }
 }
 
 /// A `LIKE` pattern matching text that contains `needle`, with `\` as the

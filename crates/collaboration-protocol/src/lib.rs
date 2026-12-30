@@ -12,6 +12,7 @@ mod conversation_create_outcome;
 mod provider_conversation_contract;
 mod provider_identity;
 mod provider_settings_contract;
+pub mod remote_sessions;
 pub use conversation_create_outcome::ConversationCreateOutcome;
 pub use message_board::HumanId;
 pub use provider_conversation_contract::{
@@ -33,13 +34,15 @@ pub use provider_conversation_contract::{
     ProviderOperationKind, ProviderOperationStage, ProviderPermissionOutcome,
     ProviderPromptStopReason, ProviderReconciliationState, ProviderRequestedPolicy,
     ProviderRequestedSettings, ProviderRuntimeIdentity, ProviderSettingName,
-    ProviderSettingsMappingStatus, ProviderTransport, ProviderWorkingDirectory,
+    ProviderSettingsMappingStatus, ProviderTransport, ProviderWorkingDirectory, QueueWait,
+    RequestedSessionKind,
 };
 pub use provider_identity::ProviderIdentity;
 pub use provider_settings_contract::{
     ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsFailureKind,
     ProviderSettingsResult, ProviderSettingsSetRequest,
 };
+pub use session_event_model::InputId;
 /// The owner-approved full-access approval id a create or a settings set
 /// carries (D119, P1), so a client can name the contract's own field type.
 pub use workspace_ids::SessionApprovalId;

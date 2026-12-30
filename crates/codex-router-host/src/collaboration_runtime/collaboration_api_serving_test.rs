@@ -30,7 +30,10 @@ struct Listeners {
     served: ServedCollaborationApi,
     local: SocketAddr,
     proxied: SocketAddr,
+    readiness_proof: collaboration_mcp::ReadinessProof,
     shutdown: CancellationToken,
+    /// The credential of a session that the Router started.
+    session_credential: String,
     _directory: tempfile::TempDir,
 }
 
@@ -46,12 +49,24 @@ impl Listeners {
             .await
             .expect("both listeners");
         let proxied = bound.proxied_address().expect("proxied listener");
+        let readiness_proof = bound
+            .proxied_readiness_proof()
+            .expect("proxied readiness proof");
         let advertised = bound.mcp_selectors();
         let tokens = Arc::new(SessionMcpTokenRegistry::new());
         // Both marks, in the order admission sets them.
         tokens.require_bearer_token(&admitted_chat());
         tokens.admit_interactive_chat(&admitted_chat());
+        let session_credential = {
+            let mut session = admitted_chat();
+            session.session_id = SessionId::try_from("router-session".to_owned()).expect("session");
+            let bearer = tokens.mint_bound(session, None).expect("a session token");
+            format!("Bearer {}", bearer.bearer_token())
+        };
         let directory = tempfile::tempdir().expect("service directory");
+        // It stands still, so that no look is ever late.
+        let start = "2030-01-01T00:00:00Z".parse().expect("time");
+        let clock = Arc::new(router_clock::ManualClock::new(start));
         let shutdown = CancellationToken::new();
         let served = bound.serve(
             None,
@@ -72,6 +87,12 @@ impl Listeners {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
+            crate::local_caller_descent::local_callers(
+                clock,
+                Arc::new(claude_code_peer_messaging::ClaudeCodeSessionRegistry::new(
+                    directory.path().join("sessions"),
+                )),
+            ),
         );
         let local = served.local_address();
         for selector in [
@@ -90,7 +111,9 @@ impl Listeners {
             served,
             local,
             proxied,
+            readiness_proof,
             shutdown,
+            session_credential,
             _directory: directory,
         }
     }
@@ -176,13 +199,150 @@ async fn only_the_local_listener_believes_an_admitted_chat_that_names_itself() {
         for forwarded in calls() {
             let tool = forwarded.1;
             let (status, answer) = call(listeners.proxied, Some(host), forwarded).await;
-            assert_eq!(status, StatusCode::OK, "{tool} as {host}: {answer}");
             assert_eq!(
-                answer.pointer("/result/structuredContent/kind"),
-                Some(&json!("authenticationRequired")),
+                status,
+                StatusCode::UNAUTHORIZED,
                 "{tool} through the proxy as {host}: {answer}"
             );
         }
+    }
+    listeners.stop().await;
+}
+
+async fn call_with_headers(
+    address: SocketAddr,
+    host: &str,
+    headers: &[(&str, &str)],
+    endpoint: McpEndpoint,
+    payload: Value,
+) -> (StatusCode, Value) {
+    let mut request = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client")
+        .post(format!("http://{address}{}", endpoint.path()))
+        .header("Host", host)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-11-25")
+        .json(&payload);
+    for &(name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.expect("HTTP answer");
+    let status = response.status();
+    let body = response.text().await.expect("body");
+    (
+        status,
+        serde_json::from_str(&body).unwrap_or(Value::String(body)),
+    )
+}
+
+#[tokio::test]
+async fn proxied_listener_accepts_readiness_proof_only_for_readiness_and_refuses_callerless_and_session_tokens()
+ {
+    let listeners = Listeners::start().await;
+    let proof_header = (
+        collaboration_mcp::READINESS_PROOF_HEADER,
+        listeners.readiness_proof.header_value(),
+    );
+
+    // Readiness tools/list and endpoints_list pass with the Host's in-memory proof.
+    let (status, _) = call_with_headers(
+        listeners.proxied,
+        PROXY_HOST,
+        &[proof_header],
+        McpEndpoint::Session,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) = call_with_headers(
+        listeners.proxied,
+        PROXY_HOST,
+        &[proof_header],
+        McpEndpoint::Session,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "endpoints_list", "arguments": {}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Readiness proof is refused for every other tool and every other endpoint.
+    for (endpoint, tool) in [
+        (McpEndpoint::Session, "installation_show"),
+        (McpEndpoint::Session, "sessions_list"),
+        (McpEndpoint::Session, "provider_sessions_list"),
+        (McpEndpoint::Coordination, "approval_list"),
+        (McpEndpoint::Workspace, "workspace_list"),
+    ] {
+        let (status, _) = call_with_headers(
+            listeners.proxied,
+            PROXY_HOST,
+            &[proof_header],
+            endpoint,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": {}}}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "readiness proof must be refused for {tool}"
+        );
+    }
+
+    // Wrong readiness proof is refused even for endpoints_list.
+    let (status, _) = call_with_headers(
+        listeners.proxied,
+        PROXY_HOST,
+        &[(collaboration_mcp::READINESS_PROOF_HEADER, "0000")],
+        McpEndpoint::Session,
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "endpoints_list", "arguments": {}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Every tool without a caller is refused on the proxied listener.
+    for tool in [
+        "endpoints_list",
+        "installation_show",
+        "sessions_list",
+        "session_inspect",
+        "provider_sessions_list",
+        "provider_session_inspect",
+    ] {
+        let (status, _) = call_with_headers(
+            listeners.proxied,
+            PROXY_HOST,
+            &[],
+            McpEndpoint::Session,
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": tool, "arguments": {}}}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "callerless {tool} must be refused on proxied listener"
+        );
+    }
+
+    // Session Bearer tokens and LocalOwner proofs are refused on the proxied listener.
+    for auth in [
+        listeners.session_credential.as_str(),
+        "LocalOwner lop1.fake.tag",
+    ] {
+        let (status, _) = call_with_headers(
+            listeners.proxied,
+            PROXY_HOST,
+            &[("Authorization", auth)],
+            McpEndpoint::Session,
+            json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "endpoints_list", "arguments": {}}}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "auth {auth} must be refused on proxied listener"
+        );
     }
     listeners.stop().await;
 }
@@ -198,6 +358,10 @@ async fn the_local_listener_does_not_answer_to_the_proxys_host_name() {
     }
     listeners.stop().await;
 }
+
+#[cfg(target_os = "macos")]
+#[path = "collaboration_api_serving_programs_test.rs"]
+mod started_programs;
 
 #[tokio::test]
 async fn without_remote_access_there_is_no_second_listener() {

@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use super::*;
+use super::{
+    Arc, BoxFuture, ProviderOperationEffect, ScheduleRunOutcome, ScheduledLoad, ScheduledPrompt,
+    ScheduledPromptOutcomes, ScheduledPromptRunner, ScheduledPromptTierOutcome,
+    ScheduledSessionBackend, ScheduledSessionReadFailed, ScheduledSubmission, SessionDesiredState,
+    SessionEventHub, SessionEventHubError, SessionId, SessionRef, SessionSnapshot,
+    StartFailureReason, SubmissionEvidence, submission_evidence,
+};
+use crate::scheduled_prompt_outcomes::ScheduledPromptTier;
 use collaboration_contracts::{
     HubFuture, HubSessionSummary, SessionEventAttachment, SkillViewAttachment,
 };
@@ -12,6 +19,7 @@ struct FixtureBackend {
     targets: Vec<SessionRef>,
     loads: std::sync::atomic::AtomicUsize,
     saved: SessionDesiredState,
+    load: ScheduledLoad,
 }
 
 impl ScheduledSessionBackend for FixtureBackend {
@@ -40,7 +48,7 @@ impl ScheduledSessionBackend for FixtureBackend {
     fn load<'call>(&'call self, _: &'call SessionRef) -> BoxFuture<'call, ScheduledLoad> {
         self.loads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Box::pin(std::future::ready(ScheduledLoad::Unsupported))
+        Box::pin(std::future::ready(self.load))
     }
 
     fn submit<'call>(
@@ -98,7 +106,7 @@ fn target(endpoint: &str) -> SessionRef {
         "endpoint":{"serviceId":"019f0000-0000-7000-8000-000000000001","endpointId":endpoint},
         "sessionId":"schedule-target"
     }))
-    .unwrap()
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"))
 }
 
 #[tokio::test]
@@ -111,6 +119,7 @@ async fn two_recorded_owners_are_refused_and_an_unsupported_single_owner_is_gone
         let backend = Arc::new(FixtureBackend {
             targets: candidates,
             loads: 0.into(),
+            load: ScheduledLoad::Unsupported,
             saved: SessionDesiredState::Open,
         });
         let runner = ScheduledPromptRunner::new(
@@ -147,6 +156,7 @@ async fn a_saved_closure_refuses_a_schedule_before_provider_load_or_native_fallb
             let backend = Arc::new(FixtureBackend {
                 targets,
                 loads: 0.into(),
+                load: ScheduledLoad::Unsupported,
                 saved,
             });
             let runner = ScheduledPromptRunner::new(
@@ -178,13 +188,21 @@ async fn a_saved_closure_refuses_a_schedule_before_provider_load_or_native_fallb
 fn submission_that_may_have_crossed_the_provider_boundary_never_authorizes_a_retry() {
     assert_eq!(
         submission_evidence(ScheduledSubmission::Failed(ProviderOperationEffect::None)),
-        SubmissionEvidence::Unsent
+        SubmissionEvidence::Unsent(StartFailureReason::InternalFault)
+    );
+    assert_eq!(
+        submission_evidence(ScheduledSubmission::Busy),
+        SubmissionEvidence::Unsent(StartFailureReason::SessionBusy)
     );
     assert_eq!(
         submission_evidence(ScheduledSubmission::Failed(
             ProviderOperationEffect::Unknown
         )),
         SubmissionEvidence::Ambiguous
+    );
+    assert_eq!(
+        submission_evidence(ScheduledSubmission::RecordingBehind),
+        SubmissionEvidence::RecordingBehind
     );
     assert_eq!(
         submission_evidence(ScheduledSubmission::ProviderStarted),
@@ -282,4 +300,37 @@ async fn cancellation_during_session_preparation_never_marks_submission_started(
         !outcomes.submission_started.load(Ordering::SeqCst),
         "cancellation during session load preparation must never mark submission started"
     );
+}
+
+#[tokio::test]
+async fn missing_ready_snapshot_is_a_fault_and_busy_load_is_contention() {
+    for (load, reason) in [
+        (ScheduledLoad::Ready, StartFailureReason::InternalFault),
+        (ScheduledLoad::Busy, StartFailureReason::SessionBusy),
+        (
+            ScheduledLoad::InternalFault,
+            StartFailureReason::InternalFault,
+        ),
+    ] {
+        let runner = ScheduledPromptRunner::new(
+            Arc::new(FixtureBackend {
+                targets: vec![target("first-provider")],
+                loads: 0.into(),
+                saved: SessionDesiredState::Open,
+                load,
+            }),
+            Arc::new(NoHub),
+            Arc::new(router_clock::ManualClock::new(
+                "2030-01-01T12:00:00Z".parse().unwrap(),
+            )),
+        );
+        let reports = Reports::default();
+        runner
+            .execute("schedule-target", "scheduled work", &reports)
+            .await;
+        assert_eq!(
+            *reports.0.lock().unwrap(),
+            [ScheduleRunOutcome::StartFailed { reason }]
+        );
+    }
 }

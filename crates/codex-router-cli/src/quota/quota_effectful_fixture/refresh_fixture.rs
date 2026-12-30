@@ -76,6 +76,7 @@ impl RefreshEffects {
         scenario: Scenario,
         events: FixtureEvents,
     ) -> FixtureResult<Self> {
+        crate::install_tls_provider_for_test();
         let failed = match scenario {
             Scenario::RefreshPartial => vec!["routing-effect-account-1".to_owned()],
             Scenario::RefreshAllFailed => vec![

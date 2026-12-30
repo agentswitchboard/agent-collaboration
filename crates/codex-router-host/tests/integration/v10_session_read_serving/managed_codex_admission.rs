@@ -1,5 +1,6 @@
 //! D136 and Hop 1 through the Host's real Codex creation and restart boundaries.
 
+mod enrolled_host;
 mod native_fixture;
 mod personal_plain_set;
 mod prompts_after_unload;
@@ -7,7 +8,6 @@ mod reloaded_thread;
 mod saved_session_fork;
 
 use std::{
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -75,16 +75,18 @@ struct ManagedCodexStack {
     wire: WireTap,
     registration_hold: Arc<RegistrationHold>,
     root: tempfile::TempDir,
+    _service_root: tempfile::TempDir,
 }
 
 impl ManagedCodexStack {
     async fn start() -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("fixture epoch")));
         let central = central_with_ticket_key(clock.clone()).await;
-        let root = socket_root().expect("private root for Host sockets");
+        let root = socket_root().expect("native socket root");
+        let service_root = enrolled_host::socket_directory();
         let (enrolled, _) = enroll_mac(&central, root.path(), clock.clone(), None).await;
         // Keep the native socket under Darwin's SUN_LEN even with a deep TMPDIR.
-        let service = private_directory(&root.path().join("c"));
+        let service = private_directory(&service_root.path().join("c"));
         let workspace = private_directory(&root.path().join("work"));
         let native = NativeFixture::start(root.path(), &workspace, &service).await;
         let registration_hold = Arc::new(RegistrationHold {
@@ -106,72 +108,28 @@ impl ManagedCodexStack {
             wire,
             registration_hold,
             root,
+            _service_root: service_root,
         }
     }
 
     async fn start_host(&self) -> CollaborationRuntime {
-        self.start_host_with(Some(McpStdioBridge {
-            executable: PathBuf::from("/bin/sh"),
-            arguments: vec!["mcp-stdio-bridge".to_owned()],
-        }))
-        .await
+        self.start_host_with(Some(enrolled_host::fixture_bridge()))
+            .await
     }
 
     async fn start_host_with(&self, bridge: Option<McpStdioBridge>) -> CollaborationRuntime {
-        let router_root = self.enrolled.root();
-        let export = &self.native.export;
-        let fixture = message_system_fixture(
-            self.enrolled.clone(),
-            DialAddress::test_loopback(
-                &self
-                    .wire
-                    .dial_url(&self.central.url(self.central.organization_id.as_str())),
-            )
-            .expect("tapped Central link"),
-            self.clock.clone(),
-        );
-        let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
-            .expect("owner proof authority");
-        let mut runtime =
-            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
-                CollaborationRuntimeInputs {
-                    directory: self.service.clone(),
-                    codex_home: router_root.join("codex"),
-                    backend_socket: self.root.path().join("b.sock"),
-                    mcp_bind: ([127, 0, 0, 1], 0).into(),
-                    native_schema: Some(export.clone()),
-                    peer_registry_directory: Some(router_root.join("peers")),
-                    remote_control_server_name: None,
-                    owner_human_id: None,
-                    mcp_stdio_bridge: bridge,
-                },
-                Vec::new(),
-                MessageSystemTestStart {
-                    router_root: router_root.to_owned(),
-                    message_system: fixture,
-                    local_owner_proofs: proofs.verifier(),
-                    tailscale: None,
-                    session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
-                        router_root.join("secrets"),
-                        Arc::new(FixtureSessionKey),
-                    )),
-                },
-                self.clock.clone(),
-            )
-            .await
-            .expect("enrolled Host");
-        runtime
-            .backend_ready(
-                EPOCH.to_owned().try_into().expect("backend timestamp"),
-                Some(BackendSchemaEvidence {
-                    running_executable: export.executable(),
-                    export,
-                }),
-            )
-            .await
-            .expect("advertised Codex generation");
-        assert!(runtime.provider_supervisor_for_test().is_none());
-        runtime
+        self.start_enrolled(
+            &self.enrolled,
+            &self.native,
+            &self.service,
+            self.root.path(),
+            &self.wire,
+            enrolled_host::HostPrograms {
+                bridge,
+                providers: vec![],
+            },
+        )
+        .await
     }
 
     async fn approval_ids(&self) -> Vec<Vec<SqlValue>> {
@@ -358,20 +316,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
             .is_none()
     );
 
-    let first_token = managed
-        .read(FIRST_MANAGED_CHAT)
-        .expect("safe managed file")
-        .expect("managed bearer");
-    assert_eq!(
-        managed
-            .path_for(FIRST_MANAGED_CHAT)
-            .metadata()
-            .expect("token mode")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    let first_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", FIRST_MANAGED_CHAT).await;
     stack
         .assert_workspace_call(FIRST_MANAGED_CHAT, first_token.as_str())
         .await;
@@ -397,10 +343,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         DEPTH_TWO_MANAGED_CHAT
     );
     stack.assert_registered(&depth_two).await;
-    let depth_two_token = managed
-        .read(DEPTH_TWO_MANAGED_CHAT)
-        .expect("safe depth-two managed file")
-        .expect("depth-two managed bearer");
+    let depth_two_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", DEPTH_TWO_MANAGED_CHAT).await;
     assert!(
         depth_two_token.as_str() != first_token.as_str(),
         "the depth-two session shared its parent's Hop 1 bearer"
@@ -426,10 +370,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
 
     let parent = register_managed_parent(&runtime, &target.endpoint, &stack.workspace).await;
     load(&lead_access, parent.clone(), &lead, &stack.workspace).await;
-    let parent_token = managed
-        .read(MANAGED_LEAD)
-        .expect("ordinary bearer file")
-        .expect("ordinary bearer");
+    let parent_token = reloaded_thread::latest_bearer(&stack, "thread/resume", MANAGED_LEAD).await;
     let parent_access = CollaborationAccess::api_with_bearer_token(&stack.service, parent_token);
     let created_and_prompted = ConversationClient::create_and_prompt(
         &parent_access,
@@ -458,10 +399,8 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     };
     assert_eq!(String::from(second.session_id.clone()), SECOND_MANAGED_CHAT);
     stack.assert_registered(&second).await;
-    let second_token = managed
-        .read(SECOND_MANAGED_CHAT)
-        .expect("safe managed file")
-        .expect("second bearer");
+    let second_token =
+        reloaded_thread::latest_bearer(&stack, "thread/start", SECOND_MANAGED_CHAT).await;
     assert!(
         second_token.as_str() != first_token.as_str(),
         "sessions shared a Hop 1 bearer"
@@ -506,10 +445,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
     );
     load(&lead_access, target, &lead, &stack.workspace).await;
     load(&lead_access, lead.clone(), &lead, &stack.workspace).await;
-    let renewed = managed
-        .read(FIRST_MANAGED_CHAT)
-        .expect("safe restored file")
-        .expect("restored managed bearer");
+    let renewed = reloaded_thread::latest_bearer(&stack, "thread/resume", FIRST_MANAGED_CHAT).await;
     assert!(
         renewed.as_str() != first_token.as_str(),
         "restored session retained its old bearer"
@@ -550,10 +486,7 @@ async fn prompt_timeout_after_managed_create_keeps_running_target() {
     let access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
     let parent = register_managed_parent(&runtime, &lead.endpoint, &stack.workspace).await;
     load(&access, parent.clone(), &lead, &stack.workspace).await;
-    let token = ManagedSessionTokenFiles::new(&stack.service)
-        .read(MANAGED_LEAD)
-        .expect("ordinary bearer file")
-        .expect("ordinary bearer");
+    let token = reloaded_thread::latest_bearer(&stack, "thread/resume", MANAGED_LEAD).await;
     let parent_access = CollaborationAccess::api_with_bearer_token(&stack.service, token);
     let outcome = ConversationClient::create_and_prompt(
         &parent_access,
@@ -593,3 +526,6 @@ async fn prompt_timeout_after_managed_create_keeps_running_target() {
     stack.native.close().await;
     stack.central.close().await.expect("Central shutdown");
 }
+
+mod remote_acp_journey;
+mod remote_codex_journey;

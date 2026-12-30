@@ -186,7 +186,7 @@ async fn failed_insert_has_no_pending_receipt_and_a_retry_keeps_the_payload() {
         "CREATE TRIGGER reject_first_delivery BEFORE INSERT ON inbox_messages
          BEGIN SELECT RAISE(ABORT, 'injected admission failure'); END",
     )
-    .execute(&mut fault_connection.connection)
+    .execute(fault_connection.connection_mut().await.unwrap())
     .await
     .unwrap();
     let delivery = message(0);
@@ -215,7 +215,7 @@ async fn failed_insert_has_no_pending_receipt_and_a_retry_keeps_the_payload() {
     );
 
     sqlx::query("DROP TRIGGER reject_first_delivery")
-        .execute(&mut fault_connection.connection)
+        .execute(fault_connection.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -337,7 +337,7 @@ fn unconfirmed_receipt_replays_reach_one_settlement_without_repeating_handoff(tc
         let mut database = MachineLocalStore::open(&path).await.unwrap();
         let (rows, retained_payloads): (i64, i64) =
             sqlx::query_as("SELECT count(*), count(message_json) FROM inbox_messages")
-                .fetch_one(&mut database.connection)
+                .fetch_one(database.connection_mut().await.unwrap())
                 .await
                 .unwrap();
         assert_eq!(usize::try_from(rows).unwrap(), trial.delivered.len());
@@ -374,7 +374,7 @@ async fn inbox_rejects_unknown_state_and_a_payload_with_the_wrong_message_id() {
     let mut database = MachineLocalStore::open(&path).await.unwrap();
     sqlx::query("UPDATE inbox_messages SET delivery_state_json = ?")
         .bind(r#"{"kind":"unknown"}"#)
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     let result = store
@@ -391,7 +391,7 @@ async fn inbox_rejects_unknown_state_and_a_payload_with_the_wrong_message_id() {
     sqlx::query("UPDATE inbox_messages SET delivery_state_json = ?, message_json = ?")
         .bind(r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"direct"}"#)
         .bind(serde_json::to_string(&message(1)).unwrap())
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     let scan = store.pending_handoffs().await.unwrap();
@@ -404,4 +404,30 @@ async fn inbox_rejects_unknown_state_and_a_payload_with_the_wrong_message_id() {
             reason: RowCorruptionReason::KeyMismatch,
         }]
     );
+}
+
+#[tokio::test]
+async fn full_disk_inbox_retries_the_failed_delivery() {
+    let root = tempfile::tempdir().unwrap();
+    let mut inbox = InboxStore::new(
+        MachineLocalStore::open(&root.path().join(crate::MACHINE_LOCAL_DATABASE))
+            .await
+            .unwrap(),
+    );
+    inbox
+        .record_delivery(&message(1), InboxDecision::Accepted, 0, fixture_expiry(0))
+        .await
+        .unwrap();
+    inbox.store.force_full_on("INSERT ON inbox_messages").await;
+    assert!(
+        matches!(inbox.record_delivery(&message(2),InboxDecision::Accepted,0,fixture_expiry(0)).await, Err(InboxStoreError::Database(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    inbox.store.release_full_disk().await;
+    for (id, inserted) in [(1, false), (2, true)] {
+        let result = inbox
+            .record_delivery(&message(id), InboxDecision::Accepted, 0, fixture_expiry(0))
+            .await
+            .unwrap();
+        assert_eq!(matches!(result, RecordDelivery::Inserted), inserted);
+    }
 }

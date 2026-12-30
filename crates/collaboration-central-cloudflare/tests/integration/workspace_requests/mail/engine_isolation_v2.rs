@@ -294,10 +294,10 @@ async fn unreadable_due_entries_in_mail_and_timer_concurrent_kinds_fail_alone_an
     assert_eq!(
         rows(
             &runtime,
-            "SELECT state, deadline_settled_at IS NOT NULL,
+            "SELECT state, still_waiting_notified_at IS NOT NULL,
                 (SELECT COUNT(*) FROM mail_messages WHERE message_kind='deliveryOutcome'
                  AND json_extract(body,'$.messageId')=direct.message_id
-                 AND json_extract(body,'$.outcome.kind')='deliveryNotConfirmed')
+                 AND json_extract(body,'$.outcome.kind')='stillWaiting')
          FROM mail_messages direct WHERE message_id=?",
             vec![text(healthy_dm)],
         )

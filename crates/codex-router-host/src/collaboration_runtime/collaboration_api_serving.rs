@@ -31,6 +31,7 @@ struct ProxiedListener {
     listener: TcpListener,
     address: SocketAddr,
     authority: collaboration_mcp::ProxyAuthority,
+    readiness_proof: collaboration_mcp::ReadinessProof,
 }
 
 impl BoundCollaborationApi {
@@ -46,10 +47,13 @@ impl BoundCollaborationApi {
         let proxied = match proxy_authority {
             Some(authority) => {
                 let listener = TcpListener::bind((local_address.ip(), 0)).await?;
+                let mut secret = [0u8; 32];
+                getrandom::fill(&mut secret).map_err(io::Error::other)?;
                 Some(ProxiedListener {
                     address: listener.local_addr()?,
                     listener,
                     authority,
+                    readiness_proof: collaboration_mcp::ReadinessProof::from_random_bytes(secret),
                 })
             }
             None => None,
@@ -86,18 +90,26 @@ impl BoundCollaborationApi {
         }
     }
 
-    /// Where the private proxy forwards to, when the Host was given one.
+    /// Where the private proxy forwards to, and the in-memory readiness proof for it,
+    /// when the Host was given a proxy authority.
     pub(super) fn proxied_address(&self) -> Option<SocketAddr> {
         self.proxied.as_ref().map(|proxied| proxied.address)
     }
 
+    pub(super) fn proxied_readiness_proof(&self) -> Option<collaboration_mcp::ReadinessProof> {
+        self.proxied
+            .as_ref()
+            .map(|proxied| proxied.readiness_proof.clone())
+    }
+
     /// Serves the API on every bound listener until the configuration's shutdown token is
-    /// cancelled.
+    /// cancelled. `local_callers` tells the callers of the local one apart.
     pub(super) fn serve(
         self,
         broker: Option<super::broker_composition::BrokerServing>,
         supervised: &mut tokio::task::JoinSet<io::Result<()>>,
         config: &CollaborationApiConfig,
+        local_callers: collaboration_mcp::LocalCallers,
     ) -> ServedCollaborationApi {
         let allow_switchboard_ticket = broker.is_none();
         let loopback = collaboration_mcp::collaboration_api_router(
@@ -125,11 +137,14 @@ impl BoundCollaborationApi {
                 Ok(())
             });
         }
-        let mut tasks = vec![tokio::spawn(collaboration_mcp::serve_collaboration_api(
-            self.listener,
-            loopback,
-            config.shutdown.clone(),
-        ))];
+        let mut tasks = vec![tokio::spawn(
+            collaboration_mcp::serve_local_collaboration_api(
+                self.listener,
+                loopback,
+                local_callers,
+                config.shutdown.clone(),
+            ),
+        )];
         if let Some(proxied) = self.proxied {
             let forwarded = collaboration_mcp::collaboration_api_router(
                 config,
@@ -137,6 +152,7 @@ impl BoundCollaborationApi {
                     allow_switchboard_ticket,
                     address: proxied.address,
                     proxy_authority: proxied.authority,
+                    readiness_proof: Some(proxied.readiness_proof),
                 },
             );
             tasks.push(tokio::spawn(collaboration_mcp::serve_collaboration_api(

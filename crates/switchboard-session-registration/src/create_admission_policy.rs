@@ -158,3 +158,27 @@ pub fn refuse_existing_operation_if_central_grant(
 #[cfg(test)]
 #[path = "create_admission_policy_test.rs"]
 mod create_admission_policy_tests;
+
+/// Validate on both Macs before allowing a native launch.
+pub(crate) fn check_remote_codex_settings(
+    request: &collaboration_protocol::ConversationCreateRequest,
+) -> Result<(), &'static str> {
+    let Some(settings) = &request.settings else {
+        return Err("Codex needs both model and effort");
+    };
+    if settings.mode.as_deref().is_some_and(|mode| mode != "auto") {
+        return Err("Codex accepts only auto mode");
+    }
+    if settings.fast.is_some() || !request.work_roots.is_empty() {
+        return Err("Codex remote starts do not accept fast or work roots");
+    }
+    if [settings.model.as_deref(), settings.effort.as_deref()]
+        .into_iter()
+        .any(|value| {
+            value.is_none_or(|text| text.is_empty() || text.chars().any(char::is_whitespace))
+        })
+    {
+        return Err("Codex needs both model and effort without whitespace");
+    }
+    Ok(())
+}

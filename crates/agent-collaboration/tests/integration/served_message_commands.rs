@@ -63,6 +63,7 @@ impl MessageUnitPort for CliFixture {
             }
         }
         Box::pin(ready(Ok(MessageInboxPage {
+            resolved_senders: Default::default(),
             messages: Vec::new(),
         })))
     }
@@ -230,6 +231,7 @@ async fn cli_send_and_status_use_the_harness_report_on_the_served_unix_socket() 
         assert_eq!(
             serde_json::from_slice::<MessageToolResult<MessageInboxPage>>(&exact.stdout).unwrap(),
             MessageToolResult::Returned(MessageInboxPage {
+                resolved_senders: Default::default(),
                 messages: Vec::new()
             })
         );

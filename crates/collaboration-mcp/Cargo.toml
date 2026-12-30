@@ -25,6 +25,7 @@ test-support = [
 ]
 
 [dependencies]
+uuid.workspace = true
 collaboration-runtime = { version = "0.1.105", path = "../collaboration-runtime" }
 switchboard-session-events = { workspace = true, optional = true }
 switchboard-session-store = { workspace = true, optional = true }
@@ -58,11 +59,14 @@ workspace-ids.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+subtle = "2.6.1"
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+switchboard-local-peer-auth.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-session-store-contracts.workspace = true
@@ -74,7 +78,6 @@ router-clock = { workspace = true, features = ["test-support"] }
 node-test-fixture = { version = "0.1.105", path = "../node-test-fixture" }
 collaboration-service = { path = "../collaboration-service", version = "0.1.30", features = ["test-support"] }
 runtime-primitives.workspace = true
-uuid.workspace = true
 agent-collaboration = { path = "../agent-collaboration", version = "0.1.30" }
 codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.30" }
 codex-router-host = { path = "../codex-router-host", version = "0.1.31", features = ["runtime-test-support", "test-support"] }
@@ -97,5 +100,4 @@ switchboard-session-ports = { workspace = true, features = ["test-support"] }
 tokio-tungstenite.workspace = true
 rustls.workspace = true
 switchboard-outbound-tls.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true

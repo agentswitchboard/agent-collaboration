@@ -14,6 +14,7 @@ use super::{
     provider_session_inspection, provider_session_lifecycle, provider_session_record,
     provider_settings_control, snapshot_failure, snapshot_from_record, unavailable_failure,
 };
+use provider_session_machines::session_lifecycle_machine::RestoreVia;
 
 impl ExternalProviderSupervisor {
     pub fn resume(
@@ -116,6 +117,14 @@ impl ExternalProviderSupervisor {
             {
                 return Ok(existing);
             }
+            let turn = match backend.free_session_load_turn(&target) {
+                Ok(turn) => turn,
+                Err(running) => {
+                    return backend
+                        .join_running_load(running, request.operation_id, target, RestoreVia::Load)
+                        .await;
+                }
+            };
             let (lease, claude_load) = backend.fence_load(&target, &request.operation_id).await?;
             let deadline = backend.admission_deadline();
             let (binding, runtime) = backend.runtime_binding(
@@ -162,14 +171,16 @@ impl ExternalProviderSupervisor {
                     ));
                     let completion_backend = backend.clone();
                     backend.spawn_operation_for_handoff(operation_id.clone(), live, async move {
-                        super::provider_owner_operations::restore(
+                        let ended = super::provider_owner_operations::restore(
                             &completion_backend,
                             operation_id,
                             record,
-                            provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
+                            RestoreVia::Load,
                             claude_load,
                         )
-                        .await
+                        .await;
+                        turn.end(super::session_load_turns::end_of(&ended));
+                        ended
                     });
                     Ok(admitted_submission(snapshot))
                 }
@@ -228,6 +239,17 @@ impl ExternalProviderSupervisor {
                 let snapshot = snapshot_from_record(record)
                     .map_err(|message| snapshot_failure(request.operation_id, message))?;
                 return Ok(existing_submission(snapshot));
+            }
+            let before_load = backend
+                .within_admission(
+                    deadline,
+                    &request.operation_id,
+                    Some(&target),
+                    backend.prompt_before_load(&request),
+                )
+                .await?;
+            if let Some(prompt) = before_load {
+                return backend.cancel_prompt_before_load(request, prompt).await;
             }
             backend
                 .hydrate_dispatch_pin(&target, &request.operation_id)
@@ -321,20 +343,37 @@ impl ExternalProviderSupervisor {
                     .map_err(|message| snapshot_failure(request.operation_id.clone(), message))?;
                 if snapshot.stage == ProviderOperationStage::Admitted {
                     let operation = uuid::Uuid::parse_str(request.operation_id.as_str()).ok();
+                    // Read before the owner's queue: a prompt that is handed over meanwhile is
+                    // in one of the two.
+                    let before_owner = match &snapshot.target {
+                        Some(target) => {
+                            self.inner
+                                .prompts_before_load
+                                .before_owner(target, &request.operation_id)
+                                .await
+                        }
+                        None => None,
+                    };
                     let owner_queue = snapshot
                         .target
                         .as_ref()
                         .and_then(|target| self.owner_session_snapshot(target))
                         .and_then(|owner| {
-                            owner.queue.into_iter().find(|entry| {
+                            let recording = owner.recording_wait_of(operation?);
+                            let mut line = owner.queue.into_iter();
+                            line.find(|entry| {
                                 !entry.started && Some(entry.input.operation) == operation
                             })
+                            .map(|entry| (entry.input, recording))
                         });
-                    if let Some(queued) = owner_queue {
-                        snapshot.queue_state = Some(
-                            collaboration_protocol::ConversationOperationQueueState::RouterQueued,
-                        );
-                        snapshot.input_id = Some(queued.input.input);
+                    if let Some(prompt) = before_owner {
+                        snapshot.queue_state =
+                            Some(collaboration_protocol::ConversationOperationQueueState::QUEUED);
+                        snapshot.input_id = Some(prompt.input_id.clone());
+                    } else if let Some((input, recording)) = owner_queue {
+                        snapshot.queue_state =
+                            Some(super::recording_wait_notice::queued(recording));
+                        snapshot.input_id = Some(input.input);
                     } else if let Some(queued) = self
                         .inner
                         .queued_operations
@@ -388,6 +427,7 @@ impl ExternalProviderSupervisor {
                 let deadline = clock
                     .monotonic_now()
                     .after(Duration::from_secs(timeout_seconds.into()));
+                let mut waits_since = None;
                 loop {
                     let changed = live.changed.notified();
                     if let Some(result) = live.result.lock().await.clone() {
@@ -402,10 +442,17 @@ impl ExternalProviderSupervisor {
                             output: ConversationOperationWaitOutput::Available { settlement },
                         });
                     }
-                    if router_clock::timeout_at(clock, deadline, changed)
-                        .await
-                        .is_err()
-                    {
+                    let still_waiting = tokio::select! {
+                        changed = router_clock::timeout_at(clock, deadline, changed) => {
+                            changed.is_err()
+                        }
+                        () = self.recording_wait_worth_telling(
+                            &operation_id,
+                            &live,
+                            &mut waits_since,
+                        ) => true,
+                    };
+                    if still_waiting {
                         // Through show, so a queued prompt says so (D1 R12).
                         let operation = self
                             .show(ConversationOperationShowRequest {

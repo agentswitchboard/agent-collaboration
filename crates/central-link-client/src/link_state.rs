@@ -557,6 +557,9 @@ impl LinkClient {
                 | DataFrame::MacCallReply { .. }
                 | DataFrame::MacCapabilities(_)
                 | DataFrame::RenewMachineToken { .. }
+                | DataFrame::SubscribeChanges { .. }
+                | DataFrame::ChangesSubscribed { .. }
+                | DataFrame::CentralChanged { .. }
                 | DataFrame::SubscribeTicketAuthority(_),
             ) => Err(ClientError::UnexpectedFrame),
         }

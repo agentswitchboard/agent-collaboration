@@ -2,19 +2,14 @@
 
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::{QueuedOperation, SessionCellEvent};
-use crate::session_owner::{DeliveryPlacementKind, InputWait, OwnerInput, RevokeReason};
+use crate::session_owner::{
+    DeliveryPlacementKind, InputWait, OwnerInput, RecordingWait, RevokeReason,
+};
 
 impl OwnerTransition {
     pub(super) fn drive_prompt_line(&mut self) -> OwnerResult {
-        if !self.next.ports.connection_alive
-            || self.prompt_in_progress()
-            || self.next.cell.settings_held()
-            || self.next.setting.is_some()
-        {
-            return Ok(());
-        }
         while let Some((&sequence, pending)) = self.next.prompts.first_key_value() {
-            if pending.parked_mark.is_some() || !self.is_live(pending.input.generation) {
+            if pending.parked_mark.is_some() || !self.line_can_start(pending.input.generation) {
                 return Ok(());
             }
             let input = pending.input.clone();
@@ -43,6 +38,7 @@ impl OwnerTransition {
         &mut self,
         input: &OwnerInput,
         attempt: uuid::Uuid,
+        recording: Option<RecordingWait>,
     ) -> OwnerResult {
         let sequence = self.prompt_sequence(input, InputWait::DispatchStore)?;
         if !self
@@ -62,6 +58,7 @@ impl OwnerTransition {
                 .ok_or(OwnerRejection::IgnoredLate)?;
             pending.wait = InputWait::Admission;
             pending.parked_mark = Some(attempt);
+            pending.recording = recording;
         }
         self.apply_entry_effects(effects)
     }

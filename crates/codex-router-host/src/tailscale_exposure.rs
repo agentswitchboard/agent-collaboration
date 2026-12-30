@@ -5,7 +5,7 @@ use crate::{
     tailscale_process::{OwnedServeProcess, TailscaleCommand},
     tailscale_status::{ServeSessionId, ServeStatus, https_node_name},
 };
-use collaboration_mcp::ProxyAuthority;
+use collaboration_mcp::{ProxyAuthority, ReadinessProof};
 use collaboration_protocol::UuidIdentity;
 use std::{io, net::SocketAddr};
 
@@ -56,6 +56,7 @@ impl PreparedTailscaleExposure {
     pub(crate) async fn start(
         self,
         backend: SocketAddr,
+        readiness_proof: &ReadinessProof,
         service_id: &UuidIdentity,
         service_epoch: &UuidIdentity,
     ) -> io::Result<TailscaleExposure> {
@@ -75,7 +76,7 @@ impl PreparedTailscaleExposure {
                 collaboration_protocol::SESSION_MCP_PATH
             );
             tokio::select! {
-                ready = mcp_readiness::verify(backend, &self.authority, service_id, service_epoch) => ready?,
+                ready = mcp_readiness::verify(backend, &self.authority, readiness_proof, service_id, service_epoch) => ready?,
                 failure = process.failure() => return Err(failure),
             }
             Ok::<_, io::Error>((session_id, url))

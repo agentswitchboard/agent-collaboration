@@ -201,6 +201,14 @@ pub fn runtime_failure(
             operation_id,
             target,
         ),
+        OperationFailureCause::OutputNotCaptured => failure(
+            ConversationOperationFailureKind::ProviderRejected,
+            ConversationOperationFailureStage::Settlement,
+            ProviderOperationEffect::Applied,
+            "provider turn completed, but its reply text could not be captured",
+            operation_id,
+            target,
+        ),
         OperationFailureCause::PromptOutputLimitExceeded => failure(
             ConversationOperationFailureKind::OutcomeUnknown,
             ConversationOperationFailureStage::Settlement,
@@ -388,7 +396,7 @@ fn coded_runtime_failure(
             let (effect, explanation) = if failure.kind == ProviderWireFailureKind::QuotaExhausted {
                 (
                     ProviderOperationEffect::None,
-                    "Antigravity quota exhausted (RESOURCE_EXHAUSTED)",
+                    "provider quota exhausted (RESOURCE_EXHAUSTED)",
                 )
             } else {
                 (

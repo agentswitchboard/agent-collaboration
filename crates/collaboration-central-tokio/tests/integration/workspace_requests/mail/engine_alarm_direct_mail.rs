@@ -2,6 +2,9 @@ use super::super::direct_receipt_sequences::queue_direct;
 use super::*;
 use fleet_runtime::PausePoint;
 
+#[path = "engine_alarm_still_waiting.rs"]
+mod still_waiting;
+
 #[tokio::test]
 async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() {
     let fixture = Fixture::new().await;

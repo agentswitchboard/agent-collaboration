@@ -34,7 +34,10 @@ impl CentralObject {
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
             .map_err(|_| worker::Error::RustError("portal body unavailable".into()))?;
-        let answer = runtime.handle_mcp_portal_body(&organization, &bytes).await;
+        let answer = {
+            let _scope = runtime.live_change_scope();
+            runtime.handle_mcp_portal_body(&organization, &bytes).await
+        };
         self.flush_ready_mail(&runtime).await;
         let response = match answer.answer {
             McpPortalEntryAnswer::Answered(reply) => Response::from_json(&reply),

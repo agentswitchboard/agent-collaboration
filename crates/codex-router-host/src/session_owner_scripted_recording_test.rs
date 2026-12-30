@@ -284,7 +284,7 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
     assert!(
         detail.contains("cannot save session records")
             && detail.contains("file is busy")
-            && detail.contains("accept prompts again"),
+            && detail.contains("Send the prompt again when saving has caught up"),
         "the prompt refusal must explain the save problem and recovery: {detail}"
     );
     while let Ok(event) = setup.observations.try_recv() {

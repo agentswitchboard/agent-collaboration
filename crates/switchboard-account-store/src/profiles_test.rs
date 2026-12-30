@@ -89,17 +89,11 @@ async fn check_plans(store: &AccountStore, key: &str) {
     }
 }
 
-async fn profile_work(count: i64) -> [usize; 6] {
-    let dir = tempfile::tempdir().unwrap();
-    let store = AccountStore::open(&dir.path().join(crate::HARNESS_ACCOUNTS_DATABASE))
-        .await
-        .unwrap();
-    let id = AccountProfileId::new_v7(9000, [2; 10]);
-    let missing = AccountProfileId::new_v7(9001, [3; 10]);
-    let mut row = AccountProfile {
+fn personal_profile(id: AccountProfileId, label: &str) -> AccountProfile {
+    AccountProfile {
         profile_id: id,
         harness: AccountHarnessKind::Codex,
-        label: ProfileLabel::try_from("late".to_owned()).unwrap(),
+        label: ProfileLabel::try_from(label.to_owned()).unwrap(),
         home: ProfileHomeKind::ManagedIsolated,
         credential: CredentialClass::Personal {
             owner_person_id: String::from(id).parse().unwrap(),
@@ -110,7 +104,17 @@ async fn profile_work(count: i64) -> [usize; 6] {
         principal_slot_id: None,
         created_at_ms: 1,
         updated_at_ms: 1,
-    };
+    }
+}
+
+async fn profile_work(count: i64) -> [usize; 6] {
+    let dir = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(&dir.path().join(crate::HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    let id = AccountProfileId::new_v7(9000, [2; 10]);
+    let missing = AccountProfileId::new_v7(9001, [3; 10]);
+    let mut row = personal_profile(id, "late");
     let counter = Arc::new(AtomicUsize::new(0));
     let steps = || counter.swap(0, Ordering::Relaxed);
     {
@@ -179,4 +183,63 @@ async fn profile_queries_isolate_unrelated_harness_growth() {
     for (a, b) in small.into_iter().zip(large) {
         assert!(a > 0 && b > 0 && b < 2 * a, "{a} -> {b}");
     }
+}
+
+#[tokio::test]
+async fn full_disk_autocommit_recovers_on_the_same_account_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(&root.path().join(crate::HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    use sqlx::error::DatabaseError as _;
+    let prior = personal_profile(AccountProfileId::new_v7(9000, [1; 10]), "prior");
+    let row = personal_profile(AccountProfileId::new_v7(9001, [2; 10]), "retry");
+    store.save_profile(&prior).await.unwrap();
+    // Force page allocation inside the real INSERT, even when its leaf has spare space.
+    let original: i64 = {
+        let mut db = store.connection.lock().await;
+        sqlx::query("CREATE TABLE full_probe(payload BLOB)")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER force_full AFTER INSERT ON account_profiles BEGIN INSERT INTO full_probe VALUES(zeroblob(4194304)); END").execute(&mut *db).await.unwrap();
+        let original = sqlx::query_scalar("PRAGMA max_page_count")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA max_page_count = 1")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        original
+    };
+    assert!(matches!(store.save_profile(&row).await, Err(Unavailable)));
+    {
+        // The port erases the database code. Read it before issuing any more SQL.
+        let mut db = store.connection.lock().await;
+        let error = db.lock_handle().await.unwrap().last_error().unwrap();
+        assert_eq!(error.code().as_deref(), Some("13"));
+        let restored: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "PRAGMA max_page_count = {original}"
+        )))
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+        assert_eq!(restored, original);
+    }
+    assert_eq!(store.load_profile(row.profile_id).await.unwrap(), None);
+    store.save_profile(&row).await.unwrap();
+    assert_eq!(store.load_profile(row.profile_id).await.unwrap(), Some(row));
+    assert_eq!(
+        store.load_profile(prior.profile_id).await.unwrap(),
+        Some(prior)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&mut *store.connection.lock().await)
+            .await
+            .unwrap(),
+        "ok"
+    );
+    store.close().await.unwrap();
 }

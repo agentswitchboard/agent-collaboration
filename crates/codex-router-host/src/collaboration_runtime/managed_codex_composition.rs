@@ -13,7 +13,7 @@ use collaboration_protocol::{
     OperationId, SessionRef,
 };
 use collaboration_runtime::{NativeGenerationGate, UnmaterializedThreadHolder};
-use collaboration_service::{PendingCreateTokenCustody, SessionMcpTokenRegistry};
+use collaboration_service::{CodexSessionBearerCustody, PendingCodexBearer};
 use std::{
     io,
     path::PathBuf,
@@ -29,46 +29,54 @@ use switchboard_session_registration::{
 
 pub(super) type RegistrationSlot = Arc<OnceLock<ProviderSessionRegistration>>;
 
-pub(super) struct CodexBearers(pub Arc<SessionMcpTokenRegistry>);
+pub(super) struct CodexBearers(pub Arc<CodexSessionBearerCustody>);
 impl ManagedCodexBearerPort for CodexBearers {
-    type Pending = PendingCreateTokenCustody;
+    type Pending = PendingCodexBearer;
     fn mint_pending(
         &self,
         endpoint: EndpointRef,
         operation: OperationId,
-    ) -> io::Result<(Self::Pending, PathBuf)> {
-        let (credential, pending) =
-            PendingCreateTokenCustody::mint_for_create(Some(&self.0), endpoint, operation)?;
-        let file = credential
-            .and_then(|credential| credential.stdio_token_file)
-            .ok_or_else(|| io::Error::other("missing Codex stdio credential"))?;
-        Ok((pending, file))
+    ) -> io::Result<(Self::Pending, zeroize::Zeroizing<String>)> {
+        self.0.mint_pending(endpoint, operation)
     }
-
     fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool {
-        pending
-            .settle_for_activation(target.clone(), true)
-            .is_some()
-            && self.0.has_managed_token_file(target)
+        self.0.settle_for_activation(pending, target)
     }
-
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> io::Result<Option<PathBuf>> {
-        self.0.ensure_managed_token_file(target)?;
-        self.0.router_session_token_file(target)
+    fn ensure_bound_if_missing(
+        &self,
+        target: &SessionRef,
+    ) -> io::Result<Option<zeroize::Zeroizing<String>>> {
+        self.0.ensure_bound_if_missing(target)
     }
-
     fn revoke_session(&self, target: &SessionRef) {
         self.0.revoke_session(target);
     }
 }
 
 pub(super) struct CodexAccess {
+    pub service_directory: PathBuf,
     pub endpoint: EndpointRef,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub tools: CodexThreadTools,
 }
 
 impl CodexAccess {
+    pub(super) fn holder(
+        lifecycle: Option<Arc<ManagedCodexSessionLifecycle<CodexBearers>>>,
+        endpoint: EndpointRef,
+        tools: CodexThreadTools,
+        service_directory: PathBuf,
+    ) -> UnmaterializedThreadHolder {
+        match lifecycle {
+            Some(lifecycle) => UnmaterializedThreadHolder::with_managed_access(Arc::new(Self {
+                endpoint,
+                lifecycle,
+                tools,
+                service_directory,
+            })),
+            None => UnmaterializedThreadHolder::new(),
+        }
+    }
     fn target(&self, session_id: &str) -> io::Result<SessionRef> {
         Ok(SessionRef {
             endpoint: self.endpoint.clone(),
@@ -129,25 +137,44 @@ impl CodexSessionAccess for CodexAccess {
         session_id: &'a str,
     ) -> futures_util::future::BoxFuture<'a, io::Result<Option<RouterThreadServers>>> {
         Box::pin(async move {
-            let token_file = self
-                .lifecycle
-                .ensure_bearer_if_registered(&self.target(session_id)?)
-                .await
-                .map_err(io::Error::other)?;
-            let Some(token_file) = token_file else {
+            let target = self.target(session_id)?;
+            let Some(grant) = self.lifecycle.registered_codex_grant(&target).await? else {
                 return Ok(None);
             };
-            self.tools
-                .servers_with(&token_file)
+            let bearer_token = self
+                .lifecycle
+                .ensure_bearer_if_registered(&target)
                 .await
-                .map(Some)
-                .ok_or_else(|| {
-                    // No later try of this Host can succeed.
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Router stdio bridge unavailable",
-                    )
-                })
+                .map_err(io::Error::other)?;
+            let bearer_token = bearer_token
+                .ok_or_else(|| io::Error::other("registered Codex session has no bearer"))?;
+            let mut servers = self.tools.servers_with_bearer(bearer_token.as_str()).await;
+            let scratch_folder = match grant.scratch_folder {
+                Some(folder) => PathBuf::from(String::from(folder)),
+                None => {
+                    let root = self
+                        .service_directory
+                        .parent()
+                        .ok_or_else(|| io::Error::other("service directory has no owner root"))?;
+                    if session_id.contains('/') {
+                        return Err(io::Error::other("invalid Codex scratch scope"));
+                    }
+                    let folder = codex_native_integration::router_scratch_root(root)
+                        .join(format!("session-{session_id}"));
+                    tokio::task::spawn_blocking(move || {
+                        codex_native_integration::prepare_scratch_scope(&folder)?;
+                        Ok::<_, io::Error>(folder)
+                    })
+                    .await
+                    .map_err(io::Error::other)??
+                }
+            };
+            servers.grant = Some(codex_acp_adapter::RouterThreadGrant {
+                access: grant.access,
+                working_directory: String::from(grant.working_directory).into(),
+                scratch_folder,
+            });
+            Ok(Some(servers))
         })
     }
 }
@@ -170,7 +197,7 @@ pub(super) fn codex_release(
 
 pub(super) fn codex_retirement(
     holder: &Arc<UnmaterializedThreadHolder>,
-    tokens: &Arc<SessionMcpTokenRegistry>,
+    tokens: &Arc<CodexSessionBearerCustody>,
 ) -> impl Fn(&SessionRef) + Send + Sync + 'static {
     let release = codex_release(holder);
     let tokens = Arc::downgrade(tokens);
@@ -183,6 +210,8 @@ pub(super) fn codex_retirement(
 }
 
 pub(super) struct CodexCreateAdapter {
+    pub service_directory: PathBuf,
+    pub endpoint: EndpointRef,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub holder: Arc<UnmaterializedThreadHolder>,
     pub gate: NativeGenerationGate,
@@ -198,17 +227,11 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
             let authority = create
                 .authority
                 .map(|(caller, workspace)| (caller.session().clone(), workspace));
-            let launch = NativeLaunch {
-                params: create.session_new,
-                tools: self.tools.clone(),
-                gate: self.gate.clone(),
-                recorder: self.recorder.clone(),
-                scopes: self.scopes.clone(),
-                operation: create.request.operation_id.clone(),
-                endpoint: create.request.endpoint.clone(),
-                holder: self.holder.clone(),
-                native: None,
-            };
+            let launch = self.launch(
+                &create.request,
+                create.session_new,
+                codex_acp_adapter::CreateActorPolicy::LocalSessions,
+            );
             self.lifecycle
                 .clone()
                 .create_tracked(
@@ -232,7 +255,58 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
     }
 }
 
+impl CodexCreateAdapter {
+    fn launch(
+        &self,
+        request: &collaboration_protocol::ConversationCreateRequest,
+        params: serde_json::Value,
+        actor_policy: codex_acp_adapter::CreateActorPolicy,
+    ) -> NativeLaunch {
+        NativeLaunch {
+            actor_policy,
+            params,
+            tools: self.tools.clone(),
+            gate: self.gate.clone(),
+            recorder: self.recorder.clone(),
+            scopes: self.scopes.clone(),
+            operation: request.operation_id.clone(),
+            endpoint: request.endpoint.clone(),
+            holder: self.holder.clone(),
+            native: None,
+        }
+    }
+
+    pub(super) async fn create_admitted(
+        &self,
+        admitted: switchboard_session_registration::AdmittedProviderStart,
+    ) -> Result<SessionRef, switchboard_session_registration::RemoteCreateRefusal> {
+        use switchboard_session_registration::remote_create_execution_failed;
+        let params = collaboration_client::codex_remote_session_new_params(
+            &self.service_directory,
+            admitted.request(),
+        )
+        .map_err(|_| remote_create_execution_failed("Codex session setup failed"))?;
+        let launch = self.launch(
+            admitted.request(),
+            params,
+            codex_acp_adapter::CreateActorPolicy::AdmittedRemoteGrant,
+        );
+        match self.lifecycle.create_admitted(admitted, launch).await {
+            Ok(
+                ConversationCreateOutcome::Created { target, .. }
+                | ConversationCreateOutcome::CreatedWithoutSettings { target, .. },
+            ) => Ok(target),
+            Ok(ConversationCreateOutcome::Pending { .. }) | Err(_) => {
+                Err(remote_create_execution_failed(
+                    "Codex start did not settle. Check the operation on the target Mac.",
+                ))
+            }
+        }
+    }
+}
+
 struct NativeLaunch {
+    actor_policy: codex_acp_adapter::CreateActorPolicy,
     params: serde_json::Value,
     tools: CodexThreadTools,
     gate: NativeGenerationGate,
@@ -250,7 +324,7 @@ fn unavailable() -> Box<AdapterOperationFailure> {
         service_kind: None,
         stage: "initialize".to_owned(),
         effect: collaboration_protocol::OperationEffect::None,
-        message: "Codex backend or Router stdio bridge unavailable".to_owned(),
+        message: "Codex backend unavailable".to_owned(),
         code: None,
         data: None,
     })
@@ -258,6 +332,14 @@ fn unavailable() -> Box<AdapterOperationFailure> {
 
 impl ManagedCodexLaunchPort for NativeLaunch {
     type Binding = PendingCodexBinding;
+    fn scratch_folder(&self) -> Option<collaboration_protocol::ProviderWorkingDirectory> {
+        self.params
+            .pointer("/_meta/codexRouter/scratchPath")?
+            .as_str()?
+            .to_owned()
+            .try_into()
+            .ok()
+    }
 
     fn panic_cleanup_handle(&self) -> Option<PanicCleanupHandle> {
         let recorder = Arc::clone(&self.recorder);
@@ -271,9 +353,9 @@ impl ManagedCodexLaunchPort for NativeLaunch {
 
     async fn launch(
         &mut self,
-        token_file: PathBuf,
+        bearer_token: zeroize::Zeroizing<String>,
     ) -> Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>> {
-        if self.tools.bridge.is_none() {
+        if self.scratch_folder().is_none() {
             return Err(unavailable());
         }
         let admission = self.gate.acquire().map_err(|_| unavailable())?;
@@ -284,14 +366,13 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         collaboration_client::prepare_codex_session_new(&self.params)
             .await
             .map_err(|error| Box::new(error.into_parts().0))?;
-        let RouterThreadServers { servers, settings } = self
-            .tools
-            .servers_with(&token_file)
-            .await
-            .ok_or_else(unavailable)?;
+        let RouterThreadServers {
+            servers, settings, ..
+        } = self.tools.servers_with_bearer(bearer_token.as_str()).await;
         *self.params.get_mut("mcpServers").ok_or_else(unavailable)? =
             serde_json::Value::Array(servers);
         let native = self.native.insert(ManagedCodexLaunch {
+            actor_policy: self.actor_policy,
             backend_path: admission.backend_path().to_owned(),
             generation: admission.generation().clone(),
             retirement: admission.retirement(),

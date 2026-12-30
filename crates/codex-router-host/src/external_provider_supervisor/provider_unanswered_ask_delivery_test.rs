@@ -293,11 +293,12 @@ async fn a_stopped_turn_is_answered_cancelled_and_told_nothing() {
 }
 
 #[tokio::test]
-async fn claude_reads_the_reason_in_the_answer_and_gets_no_message() {
+async fn an_error_carrying_the_reason_needs_no_followup_message() {
     // Arrange
-    let claude = acp_provider_adapters::ClaudeAcpBehavior::new(
-        acp_provider_adapters::ClaudeSkillSource::Annotated,
-    );
+    let carrier = acp_client_runtime::test_behavior::NoAnswerCarrierBehavior {
+        permission: acp_client_runtime::NoAnswerCarrier::ErrorCarriesReason,
+        question: acp_client_runtime::NoAnswerCarrier::CancelledThenMessage,
+    };
     let mut agent = AskingAgent::start(
         |root| {
             let script = working_agent()
@@ -310,7 +311,7 @@ async fn claude_reads_the_reason_in_the_answer_and_gets_no_message() {
                 }));
             ends_untold(script, root, "end_turn")
         },
-        Arc::new(claude),
+        Arc::new(carrier),
     )
     .await;
     let waits = agent.custody.wait_admitted(1).await;

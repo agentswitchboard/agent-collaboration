@@ -9,7 +9,9 @@ use serde_json::json;
 )]
 async fn thread_start_uses_the_client_existing_working_directory()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let backend = ScriptedSessionBackend::new()?;
     let started = handle_app_server_thread_request(
         "thread/start",
@@ -36,7 +38,9 @@ async fn thread_start_uses_the_client_existing_working_directory()
 )]
 async fn thread_start_rejects_a_missing_client_directory_before_create()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let missing = directory.path().join("does-not-exist");
     let backend = ScriptedSessionBackend::new()?;
     let result = handle_app_server_thread_request(
@@ -101,7 +105,9 @@ async fn thread_start_requires_an_explicit_client_directory()
 )]
 fn remote_trust_read_is_narrow_and_trust_write_is_refused() -> Result<(), Box<dyn std::error::Error>>
 {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let home = directory.path().join("codex-home");
     std::fs::create_dir(&home)?;
     std::fs::write(
@@ -157,7 +163,9 @@ fn remote_trust_read_is_narrow_and_trust_write_is_refused() -> Result<(), Box<dy
 fn default_model_batch_write_is_refused_without_project_trust_advice()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange: the native model picker persists model and effort together.
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let config_path = directory.path().join("config.toml");
     let original = "model = \"original-model\"\n";
     std::fs::write(&config_path, original)?;
@@ -270,7 +278,9 @@ fn configuration_write_refusals_only_give_trust_advice_for_project_trust_edits()
     reason = "Contract asserts; setup may fail."
 )]
 fn canonical_trust_key_produces_a_project_layer() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let home = directory.path().join("codex-home");
     let project = directory.path().join("project");
     let alias = directory.path().join("alias");
@@ -307,7 +317,9 @@ fn canonical_trust_key_produces_a_project_layer() -> Result<(), Box<dyn std::err
     reason = "Contract asserts; setup may fail."
 )]
 fn repository_root_trust_is_visible_to_remote_tui() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let home = directory.path().join("codex-home");
     let repo = directory.path().join("repo");
     let cwd = repo.join("child");
@@ -356,7 +368,9 @@ fn repository_root_trust_is_visible_to_remote_tui() -> Result<(), Box<dyn std::e
 )]
 fn untrusted_repository_root_remains_the_remote_trust_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let home = directory.path().join("codex-home");
     let repo = directory.path().join("repo");
     let cwd = repo.join("child");
@@ -393,7 +407,9 @@ async fn omitted_tui_cwd_gets_a_typed_launch_instruction() -> Result<(), Box<dyn
 {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{client_async, tungstenite::Message};
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let socket_path = directory.path().join("provider.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path)?;
     let backend = ScriptedSessionBackend::new()?;
@@ -406,7 +422,7 @@ async fn omitted_tui_cwd_gets_a_typed_launch_instruction() -> Result<(), Box<dyn
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve");
     });

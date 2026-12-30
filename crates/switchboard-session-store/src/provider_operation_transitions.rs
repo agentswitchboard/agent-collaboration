@@ -7,6 +7,7 @@ use collaboration_protocol::{
     OperationId, ProviderOperationEffect, ProviderOperationStage, ProviderPromptStopReason,
     ProviderReconciliationState, SessionRef,
 };
+use sqlx::{Executor, Row};
 use std::{collections::HashSet, num::NonZeroU32};
 
 impl ProviderOperationStore {
@@ -245,12 +246,17 @@ impl ProviderOperationStore {
 
     /// Terminal operations retention may delete, oldest first, settled before `before_ms`:
     /// the one rule the prune deletes by and the due read arms by.
+    ///
+    /// A row whose id or time cannot be read is passed over and stays in the store. It never
+    /// counts toward `limit`, so any number of them cannot hide the operations after them.
     async fn retention_candidates(
         &mut self,
         before_ms: i64,
         limit: i64,
     ) -> Result<Vec<(OperationId, i64)>, ProviderOperationStoreError> {
-        sqlx::query!(
+        let wanted =
+            usize::try_from(limit).map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+        let candidates = sqlx::query!(
             r#"SELECT operation_id, terminal_at_ms AS "terminal_at_ms!" FROM provider_operations
              WHERE stage=? AND reconciliation_state!=? AND effect!=? AND terminal_at_ms<?
              ORDER BY terminal_at_ms,operation_id LIMIT ?"#,
@@ -258,17 +264,42 @@ impl ProviderOperationStore {
             encode_enum(ProviderReconciliationState::Unresolved)?,
             encode_enum(ProviderOperationEffect::Unknown)?,
             before_ms,
-            limit,
-        )
-        .fetch_all(&mut self.connection)
-        .await?
-        .into_iter()
-        .map(|row| {
-            OperationId::try_from(row.operation_id)
-                .map(|operation_id| (operation_id, row.terminal_at_ms))
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)
-        })
-        .collect()
+            -1_i64,
+        );
+        // Raw rows in index order: a column that does not decode is one row's fault here, where
+        // the typed query would end the whole read.
+        let mut rows = self.connection_mut().await?.fetch(candidates);
+        let mut readable = Vec::new();
+        let mut unreadable = 0_u64;
+        while readable.len() < wanted {
+            let next = std::future::poll_fn(|context| rows.as_mut().poll_next(context)).await;
+            let Some(row) = next.transpose()? else {
+                break;
+            };
+            let operation_id = row
+                .try_get::<String, _>("operation_id")
+                .ok()
+                .and_then(|operation_id| OperationId::try_from(operation_id).ok());
+            let terminal_at_ms = row
+                .try_get::<i64, _>("terminal_at_ms!")
+                .ok()
+                .filter(|settled| first_retention_ms(*settled, None, 0).is_ok());
+            match (operation_id, terminal_at_ms) {
+                (Some(operation_id), Some(terminal_at_ms)) => {
+                    readable.push((operation_id, terminal_at_ms));
+                }
+                _ => unreadable = unreadable.saturating_add(1),
+            }
+        }
+        drop(rows);
+        if unreadable > 0 && !self.reported_invalid_retention_ids {
+            self.reported_invalid_retention_ids = true;
+            tracing::warn!(
+                unreadable,
+                "provider operation retention passed over rows whose id or time cannot be read"
+            );
+        }
+        Ok(readable)
     }
 
     /// The first moment at or after `now_ms` when retention may delete an operation the
@@ -358,3 +389,7 @@ impl ProviderOperationStore {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "provider_operation_transitions_test.rs"]
+mod tests;

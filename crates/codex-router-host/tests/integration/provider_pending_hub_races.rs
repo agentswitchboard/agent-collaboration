@@ -1,8 +1,7 @@
 //! Real Host, scripted ACP process, and Session hub race proof.
 
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
 };
 use collaboration_client::{ClientError, CollaborationClient};
 use collaboration_protocol::{
@@ -49,17 +48,12 @@ async fn start_host(root: &Path) -> TestResult<CollaborationRuntime> {
                 peer_registry_directory: None,
                 remote_control_server_name: None,
             },
-            vec![ExternalProviderStartup::Launch({
-                let mut binding = ExternalProviderLaunchBinding::claude(
+            vec![ExternalProviderStartup::Launch(
+                crate::provider_fixture_launch::scripted_acp(
                     provider,
                     vec![root.join("exit.sock").display().to_string()],
-                )?;
-                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                    root,
-                    &mut binding.launch.environment,
-                )?;
-                binding
-            })],
+                )?,
+            )],
         )
         .await?,
     )
@@ -73,7 +67,7 @@ async fn create_session(
     let provider = inventory
         .endpoints
         .iter()
-        .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == "claude-local")
+        .find(|entry| String::from(entry.endpoint.endpoint_id.clone()) == "cursor-local")
         .ok_or("provider endpoint missing")?;
     let generation = provider
         .channels
@@ -100,6 +94,7 @@ async fn create_session(
     submit_provider_create(
         client,
         ConversationCreateRequest {
+            session_kind: None,
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
                 mode: Some("auto".into()),

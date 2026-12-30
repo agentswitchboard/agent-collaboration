@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use codex_router_secret_store::account_tokens::AccountCredentialBundle;
 use codex_router_secret_store::account_tokens::openai_account_credential_bundle_key;
@@ -12,8 +12,6 @@ use codex_router_state::account::AccountStatus;
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 
 use super::*;
-
-static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_blocking_credential_read_holds_capacity_until_supervised_drain() {
@@ -365,9 +363,10 @@ async fn wal_reader_never_observes_uncommitted_generation_and_refreshes_after_co
 
 #[tokio::test]
 async fn authority_read_does_not_create_absent_state_or_secret_roots() {
-    let missing_state_root = unique_test_root("absent-state-root");
+    let directory = tempfile::tempdir().unwrap();
+    let missing_state_root = directory.path().join("absent");
     let database_path = codex_router_state::provider_proxy_database_path(&missing_state_root);
-    let test_secret_root = unique_test_root("existing-authority-secret-root");
+    let test_secret_root = directory.path().join("secrets");
     fs::create_dir_all(&test_secret_root)
         .unwrap_or_else(|error| panic!("test secret root should create: {error}"));
     let credential_store =
@@ -443,7 +442,7 @@ async fn claude_account_cannot_read_an_openai_quota_reset_bundle() {
 }
 
 struct AuthorityFixture {
-    root: PathBuf,
+    _directory: tempfile::TempDir,
     database_path: PathBuf,
     secret_root: PathBuf,
     secret_store: EncryptedCredentialStore,
@@ -452,7 +451,8 @@ struct AuthorityFixture {
 
 impl AuthorityFixture {
     async fn new(name: &str) -> Self {
-        let root = unique_test_root(name);
+        let directory = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let root = directory.path().to_owned();
         fs::create_dir_all(&root)
             .unwrap_or_else(|error| panic!("fixture root should create: {error}"));
         let database_path = codex_router_state::provider_proxy_database_path(&root);
@@ -463,7 +463,7 @@ impl AuthorityFixture {
         let account_id = AccountId::new("acct_authority")
             .unwrap_or_else(|error| panic!("fixture account id should parse: {error}"));
         let fixture = Self {
-            root,
+            _directory: directory,
             database_path,
             secret_root,
             secret_store,
@@ -602,21 +602,6 @@ impl AuthorityFixture {
         )
         .await
     }
-}
-
-impl Drop for AuthorityFixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root)
-            .unwrap_or_else(|error| panic!("fixture root should clean up: {error}"));
-    }
-}
-
-fn unique_test_root(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "codex-router-reset-{name}-{}-{}",
-        std::process::id(),
-        TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 fn recursive_manifest(root: &Path) -> BTreeMap<String, String> {

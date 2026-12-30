@@ -64,6 +64,7 @@ fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
             workspace_id: workspace("01"),
             agent_program: HarnessKind::Claude,
             authority: CentralCreateGrantAuthority::ParentSession {
+                requested_kind: crate::GrantedSessionKind::Delegate,
                 parent_central_session_id: central_session("01"),
                 parent_attachment: ParentAttachmentFence {
                     machine_id: machine("09"),

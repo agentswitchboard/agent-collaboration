@@ -398,6 +398,13 @@ impl ExternalProviderSupervisorBuilder {
         };
         let uncertainty = UncertaintyCells::default();
         let settings_catalogs = Arc::new(Mutex::new(HashMap::new()));
+        let side_questions = super::side_questions::Questions::default();
+        let recover_forks: Arc<super::account_doors::AttachDoorHook> = {
+            let tasks = operation_tasks.clone();
+            let store = store.clone();
+            let questions = side_questions.clone();
+            Arc::new(move |door| questions.recover_on_attach(&tasks, store.clone(), door))
+        };
         for mut binding in bindings {
             let endpoint = binding.identity.endpoint.clone();
             if endpoints.contains_key(&endpoint) && binding.boot.is_none() {
@@ -485,7 +492,10 @@ impl ExternalProviderSupervisorBuilder {
                 }
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(super::account_doors::EndpointEntry::new(
-                        runtime, sequence, boot,
+                        runtime,
+                        sequence,
+                        boot,
+                        recover_forks.clone(),
                     )?);
                 }
             }
@@ -507,6 +517,10 @@ impl ExternalProviderSupervisorBuilder {
                 uncertainty,
                 completions,
                 queued_operations,
+                prompt_session_loader: std::sync::OnceLock::new(),
+                prompts_before_load: Default::default(),
+                side_questions,
+                session_load_turns: Default::default(),
                 prepare_scratch,
                 latest_catalogs: Default::default(),
                 settings_catalogs,
@@ -536,6 +550,9 @@ impl ExternalProviderSupervisorBuilder {
                 result_published_test_pause: StdMutex::new(None),
             }),
         };
+        for door in supervisor.inner.live_doors() {
+            recover_forks(&door);
+        }
         supervisor.observe_client_catalogs();
         Ok((
             supervisor.clone(),

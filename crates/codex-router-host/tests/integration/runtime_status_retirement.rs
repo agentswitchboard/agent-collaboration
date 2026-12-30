@@ -47,7 +47,8 @@ async fn assert_pending_request_is_answered(request: OperatorRequest) -> TestRes
             operator_request: BOUND,
         })?,
     })
-    .with_collaboration_directory(collaboration.clone(), collaboration.clone());
+    .with_collaboration_directory(collaboration.clone(), collaboration.clone())
+    .with_own_program_policy(crate::operator_client::test_own_program_policy());
     let runtime = tokio::spawn(HostRuntime::run(
         config,
         ManagedChildLaunchPlans::new(None, plan),

@@ -4,6 +4,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v5.rs"]
+mod below_five;
+#[path = "mac_vocabulary_downgrade_v4.rs"]
+mod below_still_waiting;
 #[path = "mac_vocabulary_downgrade_v2.rs"]
 mod below_two;
 
@@ -45,7 +49,17 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     let mut adapted: Option<DataFrame> = None;
     // Vocabulary steps stand in descending number order, each keyed by a fixed
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
-    // newer Macs.
+    // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
+    // because it can refuse a call; it touches none of the frames changed here.
+    if vocabulary < 5 {
+        adapted = below_five::adapt(frame);
+    }
+    if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
+        let current = adapted.as_ref().unwrap_or(frame);
+        if let Some(next) = below_still_waiting::adapt_data_frame_below_still_waiting(current) {
+            adapted = Some(next);
+        }
+    }
     if vocabulary < 2 {
         let current = adapted.as_ref().unwrap_or(frame);
         if let Some(next) = below_two::adapt_data_frame_below_2(current) {
@@ -111,6 +125,9 @@ fn adapt_data_frame_below_1(frame: &DataFrame) -> Option<DataFrame> {
         | DataFrame::CallCentral { .. }
         | DataFrame::MacCallReply { .. }
         | DataFrame::RenewMachineToken { .. }
+        | DataFrame::SubscribeChanges { .. }
+        | DataFrame::ChangesSubscribed { .. }
+        | DataFrame::CentralChanged { .. }
         | DataFrame::SubscribeTicketAuthority(_) => None,
     }
 }
@@ -205,7 +222,8 @@ fn downgrade_delivery_message_v0(message: &DeliveryMessage) -> Option<DeliveryMe
             MessageBody::DeliveryOutcome {
                 outcome:
                     MessageOutcome::DeliveryNotConfirmed
-                    | MessageOutcome::DeliveredSeenNotConfirmed { .. },
+                    | MessageOutcome::DeliveredSeenNotConfirmed { .. }
+                    | MessageOutcome::StillWaiting { .. },
                 ..
             }
             | MessageBody::Direct { .. }
@@ -319,6 +337,13 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::EndFleetSession(_)
             | CentralCallReply::EndedSessionsSince(_)
             | CentralCallReply::UpdateSessionTitle(_)
+            | CentralCallReply::ListWorkspaceSessions(_)
+            | CentralCallReply::ControlRemoteSession(_)
+            | CentralCallReply::ReadMachineSessionControlState(_)
+            | CentralCallReply::StageRemotePromptPart(_)
+            | CentralCallReply::PromptRemoteSession(_)
+            | CentralCallReply::ReadRemotePromptPart(_)
+            | CentralCallReply::ReportRemotePromptOutcome(_)
             | CentralCallReply::CreateSession(_)
             | CentralCallReply::ReattachSession(_)
             | CentralCallReply::ReportMessageWaits(_)
@@ -546,6 +571,7 @@ fn downgrade_missed_reason_v0(reason: MissedReason) -> Option<MissedReason> {
     match reason {
         MissedReason::SessionClosed => Some(MissedReason::SessionGone),
         MissedReason::MacOffline
+        | MissedReason::InternalFault
         | MissedReason::SessionBusy
         | MissedReason::SessionBlocked
         | MissedReason::SessionGone

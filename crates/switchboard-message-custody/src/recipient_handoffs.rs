@@ -147,7 +147,15 @@ impl RecipientInbox {
                     .collect()
             }
         };
-        Ok(crate::inbox_read::RecipientInboxPage::new(messages))
+        let scan = self
+            .store
+            .resolved_senders(&messages)
+            .await
+            .map_err(InboxCustodyError::from)?;
+        let senders = inbox_scan(scan, &mut self.operator_events);
+        Ok(crate::inbox_read::RecipientInboxPage::new(
+            messages, senders,
+        ))
     }
 
     /// Marks the messages a session just received from its inbox as Seen and owes their
@@ -173,6 +181,7 @@ impl RecipientInbox {
                 true
             }
             DirectHandoff::Writing { .. }
+            | DirectHandoff::PendingPickup { .. }
             | DirectHandoff::NoticeRefused { .. }
             | DirectHandoff::Seen { .. } => false,
         });

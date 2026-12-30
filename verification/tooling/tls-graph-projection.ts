@@ -83,6 +83,7 @@ const inertFlags = new Set([
   "--debug",
   "--timings",
   "--no-run",
+  "--no-deps",
   "--no-fail-fast",
   "--no-capture",
   "--nocapture",

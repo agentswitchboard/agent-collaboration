@@ -23,6 +23,7 @@ pub(super) struct CollaborationLifecycle {
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
     harness_accounts_v2: bool,
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
+    own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     remote_control_server_name: Option<RemoteControlServerName>,
     router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
     clock: Arc<router_clock::SystemRuntimeClock>,
@@ -81,6 +82,8 @@ impl CollaborationLifecycle {
                     .with_session_read_facts(session_read_facts);
                     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
                     let startup = startup.with_fixture(config.message_system_fixture());
+                    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+                    let startup = with_configured_session_custody(startup, config);
                     startup
                 }),
             codex_home: config
@@ -101,6 +104,7 @@ impl CollaborationLifecycle {
             external_provider_startups,
             harness_accounts_v2: config.harness_accounts_v2(),
             provider_operation_retention_days: config.provider_operation_retention_days(),
+            own_program_policy: config.own_program_policy().clone(),
             remote_control_server_name,
             router_executable_check,
             clock,
@@ -199,6 +203,7 @@ impl CollaborationLifecycle {
                     remote_access: self.remote_access,
                     harness_accounts_v2: self.harness_accounts_v2,
                     provider_operation_retention_days: self.provider_operation_retention_days,
+                    own_program_policy: self.own_program_policy.clone(),
                 },
                 self.external_provider_startups.clone(),
                 std::sync::Arc::clone(&self.router_executable_check),
@@ -278,6 +283,18 @@ impl CollaborationLifecycle {
         Ok(())
     }
 }
+/// Hands a debug launcher's custody to the message services in place of the login Keychain's.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+fn with_configured_session_custody(
+    startup: crate::collaboration_runtime::HostMessageStartup,
+    config: &HostConfig,
+) -> crate::collaboration_runtime::HostMessageStartup {
+    match config.session_key_custody_fixture() {
+        Some(fixture) => startup.with_session_key_custody_fixture(fixture.custody()),
+        None => startup,
+    }
+}
+
 pub(super) async fn wait_failure(
     owner: &mut Option<CollaborationLifecycle>,
 ) -> crate::CollaborationFailure {

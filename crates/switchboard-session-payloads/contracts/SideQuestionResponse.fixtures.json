@@ -1,0 +1,6 @@
+{"examples":[
+{"name":"answer","value":{"outcome":"answered","text":"Because."}},
+{"name":"running","value":{"outcome":"running"}},
+{"name":"busy","value":{"outcome":"refused","reason":"busy"}},
+{"name":"unknown","value":{"outcome":"failed","reason":"endedUnknown"}}
+],"revision":"session-read-contract-v1-r11"}

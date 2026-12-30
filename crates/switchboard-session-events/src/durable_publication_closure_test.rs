@@ -8,231 +8,26 @@
 //! 4. `R48`: Coalesced log refusal replay preserves each commit's original publication timestamp
 //!    with zero uncounted gap while blocked on history locks or a registration lookup.
 
-use std::{
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
-
-use message_board::SessionRef;
-use router_clock::{ManualClock, RuntimeClock};
-use session_event_model::{ItemFamily, SessionState};
-use switchboard_session_log::{
-    SessionLogEventPayload, SessionLogFaultPoint, SessionLogKey, SessionLogStore, TurnEndOutcome,
-};
-use switchboard_session_payloads::{AssistantBody, ItemBody};
-
-use tokio_util::sync::CancellationToken;
-
 use super::{
     baseline, ended, fixed_v7,
     recovery::{completed, drafted, finished, named, reply, saved_payload_kinds},
     started,
 };
 use crate::{
-    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission, ProviderSessionEventHub,
-    RecordingBehindReason, RecordingBudget, SessionLiveChange, SessionLogWriter,
+    DurablePublicationOutcome, DurablePublisher, FORCE_STALL_ALLOWANCE, NewTurnAdmission,
+    RecordingBehindReason, SessionLiveChange,
     owner_inbox::{
-        HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
-        HubSessionInbox, InboxAppliedState,
+        HubHistoryAvailability, HubPublicationBaseline, HubPublicationStamp, InboxAppliedState,
     },
-    session_log_key,
 };
+use session_event_model::{ItemFamily, SessionState};
+use std::{num::NonZeroUsize, sync::atomic::Ordering, time::Duration};
+use switchboard_session_log::{SessionLogEventPayload, TurnEndOutcome};
+use switchboard_session_payloads::{AssistantBody, ItemBody};
 
-type FaultGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
-
-pub(super) struct ClosureFixture {
-    _root: tempfile::TempDir,
-    pub(super) clock: Arc<ManualClock>,
-    pub(super) scope_lookup: Arc<crate::registration_scope_test::GateableRegistrationScopeLookup>,
-    pub(super) hub: Arc<ProviderSessionEventHub>,
-    pub(super) session: SessionRef,
-    pub(super) inbox: HubSessionInbox,
-    pub(super) writer: Arc<SessionLogWriter>,
-    pub(super) publisher: DurablePublisher,
-    pub(super) key: SessionLogKey,
-    pub(super) incarnation: uuid::Uuid,
-    pub(super) group_begun_count: Arc<AtomicUsize>,
-    inbox_task: tokio::task::JoinHandle<()>,
-    gate: Arc<Mutex<Option<FaultGate>>>,
-    stop: CancellationToken,
-    writer_thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl ClosureFixture {
-    pub(super) async fn new(seed: u64) -> Self {
-        Self::build(seed, false).await
-    }
-
-    pub(super) async fn with_isolated_writer(seed: u64) -> Self {
-        Self::build(seed, true).await
-    }
-
-    async fn build(seed: u64, isolate_writer: bool) -> Self {
-        let root = tempfile::tempdir().expect("tempdir");
-
-        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let runtime_clock: Arc<dyn RuntimeClock> = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
-        let group_begun_count = Arc::new(AtomicUsize::new(0));
-        let gate: Arc<Mutex<Option<FaultGate>>> = Arc::new(Mutex::new(None));
-        let probe_count = Arc::clone(&group_begun_count);
-        let probe_gate = Arc::clone(&gate);
-        let log_store = SessionLogStore::open(
-            &root
-                .path()
-                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
-        )
-        .await
-        .expect("session log")
-        .with_probe(Box::new(move |point| {
-            if point == SessionLogFaultPoint::GroupBegun {
-                probe_count.fetch_add(1, Ordering::SeqCst);
-                let armed = probe_gate.lock().expect("gate").take();
-                if let Some((entered, release)) = armed {
-                    let _ = entered.send(());
-                    let _ = release.recv();
-                }
-            }
-        }));
-        let (writer, writer_task) = SessionLogWriter::with_store(
-            log_store,
-            Arc::clone(&runtime_clock),
-            RecordingBudget::default(),
-        );
-        writer.run_startup_recovery().await.expect("repair");
-        let stop = CancellationToken::new();
-        let writer_thread = if isolate_writer {
-            let writer_stop = stop.clone();
-            Some(std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("writer runtime");
-                rt.block_on(writer_task.run(writer_stop));
-            }))
-        } else {
-            tokio::spawn(writer_task.run(stop.clone()));
-            None
-        };
-        let scope_lookup =
-            Arc::new(crate::registration_scope_test::GateableRegistrationScopeLookup::default());
-        let hub = Arc::new(
-            ProviderSessionEventHub::new(runtime_clock, scope_lookup.clone())
-                .with_session_log(Arc::clone(&writer)),
-        );
-        let session: SessionRef = serde_json::from_value(serde_json::json!({
-            "endpoint": {"serviceId": fixed_v7(seed), "endpointId": "claude-local"},
-            "sessionId": fixed_v7(seed + 1),
-        }))
-        .expect("session");
-        let (inbox, inbox_task) =
-            hub.owner_inbox(session.clone(), NonZeroUsize::new(16).expect("cap"));
-        let incarnation = fixed_v7(seed + 2);
-        inbox.install_incarnation(None, incarnation).expect("owner");
-        let inbox_task = tokio::spawn(inbox_task.expect("inbox").run(stop.clone()));
-        let key = session_log_key(&session);
-        let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox.clone());
-        Self {
-            _root: root,
-            clock,
-            scope_lookup,
-            hub,
-            session,
-            inbox,
-            writer,
-            publisher,
-            key,
-            incarnation,
-            group_begun_count,
-            inbox_task,
-            gate,
-            stop,
-            writer_thread,
-        }
-    }
-
-    pub(super) fn stamp(&self, sequence: u64) -> HubPublicationStamp {
-        HubPublicationStamp {
-            incarnation: self.incarnation,
-            sequence,
-        }
-    }
-
-    pub(super) async fn rebase_and_start(&self, turn: &str) {
-        assert_eq!(
-            self.publisher
-                .publish_rebase(self.stamp(1), baseline())
-                .await,
-            DurablePublicationOutcome::Shown
-        );
-        self.commit_applied(2, vec![started(turn)]).await;
-    }
-
-    pub(super) async fn commit_applied(&self, seq: u64, facts: Vec<HubPublicationFact>) {
-        assert_eq!(
-            self.publisher
-                .publish_commit(self.stamp(seq), facts, 0)
-                .await,
-            DurablePublicationOutcome::Shown
-        );
-    }
-
-    pub(super) async fn assert_idle_no_open_parts(&self) {
-        let cut = self
-            .writer
-            .capture_head_and_subscribe(&self.key)
-            .await
-            .expect("cut")
-            .expect("history");
-        assert!(cut.open_parts.is_empty(), "open parts must be empty");
-        assert!(self.writer.is_idle(), "writer must return to idle");
-    }
-
-    pub(super) fn arm_group_begun(
-        &self,
-    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        *self.gate.lock().expect("gate") = Some((entered_tx, release_rx));
-        (entered_rx, release_tx)
-    }
-
-    pub(super) async fn read_events(&self) -> Vec<switchboard_session_log::StoredSessionLogEvent> {
-        let head = self
-            .writer
-            .head(&self.key)
-            .await
-            .expect("head")
-            .expect("history");
-        self.writer
-            .events_after(&head.history_id, 0, 100)
-            .await
-            .expect("events")
-    }
-}
-
-impl Drop for ClosureFixture {
-    fn drop(&mut self) {
-        *self
-            .gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.stop.cancel();
-        if let Some(handle) = self.writer_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-pub(super) async fn wait_gate(rx: std::sync::mpsc::Receiver<()>) {
-    tokio::task::spawn_blocking(move || rx.recv())
-        .await
-        .expect("gate task")
-        .expect("gate entered");
-}
+#[path = "durable_publication_closure_fixture.rs"]
+mod closure_fixture;
+pub(super) use closure_fixture::{ClosureFixture, wait_gate};
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_queue_reopened_inbox_keeps_the_waiting_answer_on_its_original_turn() {
@@ -690,14 +485,14 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
     );
     wait_gate(entered_ab).await;
 
-    // Hold `SessionHistory` and advance past `behind_after = 1s` (`Stalled`).
+    // Hold `SessionHistory` and advance past both the recording budget and the force allowance.
     let held_history = fixture
         .hub
         .hold_history_for_test(fixture.session.clone())
         .await;
     fixture
         .clock
-        .advance(Duration::from_millis(1200))
+        .advance(FORCE_STALL_ALLOWANCE + Duration::from_millis(100))
         .expect("advance clock");
     assert_eq!(
         fixture.writer.admit_new_turn(&fixture.key),

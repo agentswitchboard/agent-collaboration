@@ -58,8 +58,8 @@ use crate::provider_cache_warm::{
     ProviderCacheWarm, WarmPolicyResolver, WarmPromptSubmitter, WarmRun,
 };
 use collaboration_runtime::provider_cache_warm::{
-    WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture, WarmPromptFuture, WarmPromptRefused,
-    WarmSessionScope,
+    WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture, WarmPromptFuture,
+    WarmPromptRefusalReason, WarmSessionScope,
 };
 use provider_session_machines::{
     cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
@@ -88,7 +88,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if fence.is_cancelled() {
-                return Err(WarmPromptRefused);
+                return Err(WarmPromptRefusalReason::SessionBusy);
             }
             let _ = self.sent.send((target, input_id));
             Ok(())
@@ -155,8 +155,9 @@ fn claude_endpoint() -> EndpointRef {
         service_id: "019f0000-0000-7000-8000-00000000d910"
             .to_owned()
             .try_into()
-            .unwrap(),
-        endpoint_id: EndpointId::try_from("claude-local".to_owned()).unwrap(),
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        endpoint_id: EndpointId::try_from("claude-local".to_owned())
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
     }
 }
 
@@ -450,6 +451,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
             resume: Default::default(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Claude,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

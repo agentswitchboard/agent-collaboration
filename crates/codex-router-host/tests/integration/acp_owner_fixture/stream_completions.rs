@@ -36,6 +36,13 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
     {
         Box::pin(async move {
             let event = match fact {
+                SessionLifecycleFact::ConversationReset {
+                    run,
+                    new_provider_session_id,
+                } => OwnerEvent::ConversationReset {
+                    run,
+                    new_provider_session_id,
+                },
                 SessionLifecycleFact::Replay { run, history } => {
                     OwnerEvent::Replay { run, history }
                 }
@@ -61,6 +68,9 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
                 }
                 SessionLifecycleFact::ObservedActivity { run, activity } => {
                     OwnerEvent::ObservedActivity { run, activity }
+                }
+                SessionLifecycleFact::OwnTurnObserved { run, turn } => {
+                    OwnerEvent::OwnTurnObserved { run, turn }
                 }
                 SessionLifecycleFact::ObservedTurnEnded { run, turn, outcome } => {
                     OwnerEvent::ObservedTurnEnded { run, turn, outcome }

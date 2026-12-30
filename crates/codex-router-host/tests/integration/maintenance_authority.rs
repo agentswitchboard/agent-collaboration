@@ -12,7 +12,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 async fn maintenance_authority_blocks_host_start_and_preserves_the_socket_artifact()
 -> Result<(), Box<dyn std::error::Error>> {
     // Arrange: pin a stale socket so both its path and inode remain observable.
-    let directory = tempfile::tempdir()?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let paths = HostCoordinationPaths::new(
         directory.path().join("host.sock"),
         directory.path().join("host.lock"),

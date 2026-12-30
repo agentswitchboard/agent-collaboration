@@ -20,6 +20,11 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
+mod claude_sdk_runtime;
+pub use claude_sdk_harness::{
+    inspect_claude_sdk_installation, protocol::BridgeError as ClaudeSdkInspectionError,
+};
+pub use global_claude_executable::resolve_bound_claude_executable;
 mod claude_peer_notice_delivery;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
@@ -106,14 +111,12 @@ pub use provider_acp_delivery_route::{
     ProviderQueueAdmissionError, ProviderSteerContentsError,
 };
 use switchboard_harness_controller::external_provider_approval_context;
+mod prompt_session_loader;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
-/// The Claude ACP adapter release this Router qualifies, and a read-only look at
-/// the installed one, for `codex-router doctor`.
-pub use acp_provider_adapters::{
-    CLAUDE_ACP_PACKAGE_NAME, QUALIFIED_CLAUDE_ACP_VERSION, QUALIFIED_CLAUDE_SDK_VERSION,
-    inspect_claude_acp_package_version,
+pub use claude_sdk_harness::sdk_discovery::{
+    QUALIFIED as QUALIFIED_CLAUDE_SDK_VERSION, inspect_claude_sdk_for_doctor,
 };
 pub use external_provider_approval_context::ExternalProviderApprovalContext;
 pub use external_provider_runtime::{
@@ -142,6 +145,7 @@ mod host_singleton_authority;
 mod lifecycle_owner;
 mod lifecycle_state;
 mod lifecycle_telemetry;
+mod local_caller_descent;
 mod managed_app_server;
 mod operator_connection;
 mod operator_messages;
@@ -160,6 +164,7 @@ pub use router_settings::{
     router_settings_path,
 };
 mod codex_thread_loading;
+mod provider_executable;
 mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;
@@ -208,6 +213,8 @@ pub use host_configuration::HostCoordinationPaths;
 pub use host_configuration::HostDeadlineError;
 pub use host_configuration::HostDeadlineInputs;
 pub use host_configuration::HostDeadlines;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use host_configuration::HostSessionKeyCustodyFixture;
 pub use host_configuration::router_collaboration_directory;
 pub use host_singleton_authority::HostInstance;
 pub use host_singleton_authority::HostInstanceLock;
@@ -315,12 +322,15 @@ pub use account_exhaustion_notice_bridge::{
 };
 mod claude_account_startup;
 mod claude_managed_workers;
+mod delegate_parent_resolution;
 mod harness_accounts_antigravity;
 mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
 mod harness_accounts_grok;
+mod helper_turn_notifier_wiring;
+mod restart_interrupted_resumer;
 pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_claude::apply_claude_launch_spec;

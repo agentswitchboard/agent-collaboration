@@ -61,7 +61,7 @@ pub async fn machine_login_control<H: CentralStore, S: WorkspaceStores>(
                 {
                     let (ended, invalidation, statements) = revocation.into_applying();
                     runtime
-                        .apply_machine_login_write(statements, Some(&invalidation))
+                        .apply_machine_login_write(statements, Some(&invalidation), true)
                         .await?
                         .into_result()?;
                     Ok(Some(ended))

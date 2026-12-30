@@ -34,8 +34,6 @@ const PASS_ON_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a2";
 const APPROVAL_WINDOW: Duration = Duration::from_secs(3_600);
 /// Central's alarm grid.
 const GRID_SECONDS: i64 = 300;
-/// Runtime turns given to pending I/O before the drive moves time.
-const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
 
 type Instant = chrono::DateTime<chrono::Utc>;
 
@@ -76,10 +74,10 @@ fn link_is_quiet(
 /// live on the one clock and each renews on its own schedule: a renewal's store write and
 /// Central's commit are real disk I/O, which takes real time where a commit is flushed to
 /// disk, so neither Mac's renewal may be left in flight when time moves.
-async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) {
-    for _ in 0..IDLE_TURNS_BEFORE_TIME_MOVES {
-        tokio::task::yield_now().await;
-    }
+async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) -> usize {
+    // The current-thread driver publishes Busy in the poll that consumes its
+    // timer. Wait for that poll, then for the actual link and wire observations.
+    fired_waits_taken(stack).await;
     let [mut leases_a, mut leases_b] =
         [&stack.mac_a, &stack.mac_b].map(|mac| mac.mac.lease_acquisitions.clone());
     let [mut wire_a, mut wire_b] = [&stack.mac_a, &stack.mac_b].map(|mac| mac.wire.subscribe());
@@ -101,7 +99,7 @@ async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) {
             dial_leases[1],
         );
         if quiet_a && quiet_b {
-            return;
+            return wire_a.borrow().renewals();
         }
         tokio::select! {
             changed = driver_a.changed() => changed.unwrap(),
@@ -155,11 +153,7 @@ pub(super) async fn live_until(
     });
     let mut renewed = 0;
     loop {
-        // A Router whose heartbeat or renewal timer fired has woken and acted on it before its
-        // link is judged quiet, so a heartbeat about to be sent is never counted as answered.
-        fired_waits_taken(stack).await;
-        settle(stack, dial_leases).await;
-        let renewals = stack.mac_a.wire.log().renewals();
+        let renewals = settle(stack, dial_leases).await;
         if renewals > renewed {
             renewed = renewals;
             grant_fresh_bearers(stack, holder.as_deref_mut(), &enrollments).await;

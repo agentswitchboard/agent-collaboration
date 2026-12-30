@@ -20,7 +20,7 @@ async fn prompt_actor_cancellation_during_native_startup_includes_null_final_rep
 }
 
 async fn assert_early_cancellation(cancellation_point: CancellationPoint) -> TestResult {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     let mut catalog = AcpSchemaCatalog::load()?;
     let mut definitions = serde_json::Map::new();
     for name in [
@@ -66,6 +66,7 @@ async fn assert_early_cancellation(cancellation_point: CancellationPoint) -> Tes
         turn_start_sender,
     ));
     let setup_inputs = SessionSetupInputs {
+        actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
         scratch_scopes: std::sync::Arc::new(
             crate::recording_scratch_scopes::RecordingScratchScopes::default(),
         ),
@@ -74,7 +75,7 @@ async fn assert_early_cancellation(cancellation_point: CancellationPoint) -> Tes
         connection,
         schemas,
         generation,
-        params: json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
+        params: json!({"cwd":"/work","mcpServers":[],"_meta":{"codexRouter":{"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
     };
     let session = AcpSessionBinding::create(&mut catalog, setup_inputs).await?;
     let retired = tokio_util::sync::CancellationToken::new();

@@ -19,7 +19,13 @@ use schemars::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use switchboard_session_calls::session_client::*;
+use switchboard_session_calls::session_client::{
+    CapabilitiesRequest, CapabilitiesResponse, FilesFindRequest, FilesFindResponse,
+    SettingsChangeRequest, SettingsChangeResponse, StartOptionsRequest, StartOptionsResponse,
+};
+use switchboard_session_calls::side_question::{
+    SideQuestionCancelRequest, SideQuestionRequest, SideQuestionResponse, SideQuestionStatusRequest,
+};
 use switchboard_session_calls::{
     BeginStageRequest, CommandRequest, CommandResponse, FollowEnd, FollowFrame, FollowRequest,
     InspectRequest, InspectResponse, LoadResponse, PageRequest, PageResponse, SearchRequest,
@@ -35,7 +41,7 @@ use super::read_call_examples::{
 const REVISION: &str = "session-read-contract-v1-r11";
 
 /// The read-call roots this crate publishes, in manifest order.
-const CALL_ROOTS: [&str; 24] = [
+const CALL_ROOTS: [&str; 28] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -60,6 +66,10 @@ const CALL_ROOTS: [&str; 24] = [
     "StageResponse",
     "FilesFindRequest",
     "FilesFindResponse",
+    "SideQuestionRequest",
+    "SideQuestionCancelRequest",
+    "SideQuestionStatusRequest",
+    "SideQuestionResponse",
 ];
 
 fn contract_directory() -> PathBuf {
@@ -101,6 +111,10 @@ fn root_schema(root: &str) -> Value {
         "BeginStageRequest" => schema_for::<BeginStageRequest>(),
         "StageResponse" => schema_for::<StageResponse>(),
         "FilesFindRequest" => schema_for::<FilesFindRequest>(),
+        "SideQuestionRequest" => schema_for::<SideQuestionRequest>(),
+        "SideQuestionCancelRequest" => schema_for::<SideQuestionCancelRequest>(),
+        "SideQuestionStatusRequest" => schema_for::<SideQuestionStatusRequest>(),
+        "SideQuestionResponse" => schema_for::<SideQuestionResponse>(),
         "FilesFindResponse" => schema_for::<FilesFindResponse>(),
         "InspectRequest" => schema_for::<InspectRequest>(),
         "InspectResponse" => schema_for::<InspectResponse>(),
@@ -145,6 +159,10 @@ fn read_back(root: &str, value: &Value) -> Value {
         "BeginStageRequest" => round_trip::<BeginStageRequest>(value),
         "StageResponse" => round_trip::<StageResponse>(value),
         "FilesFindRequest" => round_trip::<FilesFindRequest>(value),
+        "SideQuestionRequest" => round_trip::<SideQuestionRequest>(value),
+        "SideQuestionCancelRequest" => round_trip::<SideQuestionCancelRequest>(value),
+        "SideQuestionStatusRequest" => round_trip::<SideQuestionStatusRequest>(value),
+        "SideQuestionResponse" => round_trip::<SideQuestionResponse>(value),
         "FilesFindResponse" => round_trip::<FilesFindResponse>(value),
         "InspectRequest" => round_trip::<InspectRequest>(value),
         "InspectResponse" => round_trip::<InspectResponse>(value),
@@ -189,22 +207,23 @@ fn rust_refusal(root: &str, input: &Value) -> (String, String) {
     }
 }
 
-fn all_examples() -> Vec<RootExamples> {
+fn all_examples() -> Result<Vec<RootExamples>, Box<dyn std::error::Error>> {
     let mut roots = Vec::new();
     roots.extend(inspect_examples());
     roots.extend(page_examples());
     roots.extend(follow_examples());
     roots.extend(search_examples());
     roots.extend(waiting_and_load_examples());
-    roots.extend(super::read_call_examples::saved_control_examples());
-    roots.extend(super::read_call_examples::session_client_examples());
-    roots.extend(super::read_call_examples::files_examples());
-    roots
+    roots.extend(super::read_call_examples::saved_control_examples()?);
+    roots.extend(super::read_call_examples::session_client_examples()?);
+    roots.extend(super::read_call_examples::files_examples()?);
+    roots.extend(super::read_call_examples::side_question_examples()?);
+    Ok(roots)
 }
 
 #[test]
 fn read_call_contract_artifacts_match_generation() {
-    let roots = all_examples();
+    let roots = all_examples().unwrap();
     assert_eq!(
         roots.iter().map(|root| root.root).collect::<Vec<_>>(),
         CALL_ROOTS,

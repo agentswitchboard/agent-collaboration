@@ -155,12 +155,14 @@ fn assert_work_reply(
             );
             return;
         }
+        // The agent's answer is kept, but its reader is gone: the text is missing, not empty.
         (TakenKind::Prompt, ExpectedReply::BufferedSuccess) => {
             assert!(
                 matches!(reply, WorkReply::Dispatch(DispatchResult::PromptFinished {
                 authorization, outcome: WireOutcome::Confirmed(completion)
             }) if authorization == auth && completion.stop_reason == StopReason::EndTurn
-                && completion.response.is_empty() && completion.local_cause.is_none())
+                && completion.response.is_empty() && completion.local_cause
+                    == Some(session_event_model::LocalCause::Other("outputNotCaptured".to_owned())))
             );
             return;
         }
@@ -441,6 +443,8 @@ fn take_open(
                         RestoreVia::Resume
                     },
                     requested_mode: None,
+                    requested_model: None,
+                    requested_effort: None,
                 },
             )
         }

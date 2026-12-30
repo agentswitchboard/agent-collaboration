@@ -59,12 +59,41 @@ pub(super) struct Case<'a> {
 }
 
 impl Case<'_> {
+    /// Subscribe before reading the log so a commit racing the read cannot be missed.
+    pub(super) async fn wait_for_saved(
+        &self,
+        matches: impl Fn(&switchboard_session_log::StoredSessionLogEvent) -> bool,
+    ) {
+        use switchboard_session_events::SessionLiveChange;
+        let mut changes = self.writer.subscribe_live(self.key).unwrap().changes;
+        let saved = self
+            .writer
+            .durable_cut(self.key, 0)
+            .await
+            .unwrap()
+            .expect("parent log");
+        if saved.events.iter().any(&matches) {
+            return;
+        }
+        loop {
+            let entry = changes.recv().await.expect("parent log subscription");
+            if let SessionLiveChange::Saved(row) = entry.change()
+                && matches(row)
+            {
+                return;
+            }
+        }
+    }
+
     pub async fn send(&self, action: Action) -> Ending {
         submit(self.service, self.driver, (self.command)(action)).await
     }
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
+            Scenario::SideQuestion { .. } => {
+                assert!(Box::pin(inline_question::check(self)).await.is_ok())
+            }
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact
@@ -345,17 +374,26 @@ pub(super) async fn reconnect(
 
 pub(super) async fn await_reconnect(mac: &RunningFixtureMac, clock: &ManualClock) {
     let calls = mac.system.central_calls();
-    let mut status = mac.system.status();
-    for _ in 0..120 {
-        if calls.registered_link().is_ok() {
-            return;
+    use router_clock::RuntimeClock as _;
+    use switchboard_message_system::test_support::DriverWait;
+    let mut registration = calls.subscribe_registered_link();
+    let mut driver = mac.driver_waits.clone();
+    while calls.registered_link().is_err() {
+        // Advance only the backoff the driver actually parked on, never during I/O.
+        let wait = *driver.borrow_and_update();
+        if let DriverWait::SocketlessRetry { until } | DriverWait::RegistrationRetry { until } =
+            wait
+            && until > clock.monotonic_now()
+        {
+            clock
+                .advance(until.saturating_duration_since(clock.monotonic_now()))
+                .unwrap();
         }
         tokio::select! {
-            changed=status.changed()=>changed.unwrap(),
-            ()=async{for _ in 0..1000 {tokio::task::yield_now().await;}}=>clock.advance(Duration::from_secs(1)).unwrap(),
+            changed = registration.changed() => changed.expect("registration watch closed"),
+            changed = driver.changed() => changed.expect("link driver stopped"),
         }
     }
-    panic!("no registered link after reconnect")
 }
 
 pub(super) async fn pinned_parent(
@@ -376,6 +414,7 @@ pub(super) async fn pinned_parent(
     let saved = record.clone();
     let target = record.target.clone();
     let start = ConversationCreateRequest {
+        session_kind: None,
         operation_id: OperationId::generate(),
         endpoint: target.endpoint.clone(),
         generation: None,
@@ -422,3 +461,6 @@ pub(super) async fn pinned_parent(
         .unwrap();
     assert_eq!(loaded.antigravity_account_id, Some(pin));
 }
+
+#[path = "daily_inline_question.rs"]
+mod inline_question;

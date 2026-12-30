@@ -266,6 +266,7 @@ async fn node_tap_n5_turn_started_reaches_every_subscriber() {
     case.state_after(hub_snapshot_state(&fixture).await);
     // Assert
     let expected_summary = crate::LiveSessionOverlay {
+        waiting_approval: false,
         updated_at_seconds: Some(0),
         preview: String::new(),
         name: None,

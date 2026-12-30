@@ -9,6 +9,8 @@
 
 mod central_policy_resolver;
 mod supervisor_submitter;
+mod terminal_claude_warm;
+pub(crate) use terminal_claude_warm::terminal_coordinator;
 
 pub(crate) use central_policy_resolver::CentralKeepWarmPolicyResolver;
 #[cfg(test)]
@@ -27,10 +29,10 @@ use collaboration_runtime::provider_cache_warm::{
 };
 use provider_session_machines::{
     cache_warm_machine::WarmCadence, cache_warm_policy::PolicyWarmCadence,
-    session_setting_machine::SettingValueId,
+    session_owner::ObservedOwnTurn, session_setting_machine::SettingValueId,
 };
 use router_clock::RuntimeClock;
-use session_event_model::{SessionEvent, SessionState};
+use session_event_model::{SessionEvent, SessionState, StopReason, TurnOutcome};
 use std::{sync::Arc, time::Duration};
 use switchboard_coordination_ports::keep_warm_tools::{
     HarnessKind, KeepWarmModelWire, KeepWarmScopeWire,
@@ -185,6 +187,7 @@ impl ProviderCacheWarm {
 pub(crate) fn compose_provider_cache_warms(
     endpoints: Vec<(ProviderKind, EndpointRef, Option<CacheWarmSetting>)>,
     gate: Option<supervisor_submitter::WarmGateSlot>,
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
     has_central: bool,
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     store: Option<&Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
@@ -198,7 +201,8 @@ pub(crate) fn compose_provider_cache_warms(
     for (provider, endpoint, setting) in endpoints {
         let submitter = Arc::new(
             SupervisorWarmPromptSubmitter::new(Arc::clone(supervisor), Arc::clone(store))
-                .with_account_pin_gate(gate.clone()),
+                .with_account_pin_gate(gate.clone())
+                .with_helper_turn_notifier(helper_turn_notifier.clone()),
         );
         let warm = if has_central {
             ProviderCacheWarm::for_managed_provider(
@@ -268,6 +272,32 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
         if previous.settings != current.settings || previous.lifecycle != current.lifecycle {
             self.runtime
                 .observe_session_settings(session, run, &current.settings);
+        }
+        // The program worked by itself. That is a real turn, so the clock counts from its end;
+        // a watch that skipped its start still shows it here, ended.
+        if previous.own_turn != current.own_turn
+            && let Some(own) = current.own_turn
+        {
+            let turn_id = own.turn().0.to_string();
+            if previous.own_turn.map(ObservedOwnTurn::turn) != Some(own.turn())
+                && let Ok(input_id) = session_event_model::InputId::new(turn_id.clone())
+            {
+                let started = SessionEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    input_id,
+                };
+                self.runtime.observe_live_event(session, run, &started);
+            }
+            if own.running_turn().is_none() {
+                let ended = SessionEvent::TurnEnded {
+                    turn_id,
+                    outcome: TurnOutcome::Ended {
+                        stop_reason: StopReason::EndTurn,
+                        local_cause: None,
+                    },
+                };
+                self.runtime.observe_live_event(session, run, &ended);
+            }
         }
         if previous.last_live_turn != current.last_live_turn
             && let Some(last) = &current.last_live_turn

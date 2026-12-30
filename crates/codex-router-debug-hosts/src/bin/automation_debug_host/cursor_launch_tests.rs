@@ -169,7 +169,7 @@ fn cursor_attaches_existing_binding_without_a_claude_selector() {
 
 #[test]
 fn cursor_attachment_preserves_the_existing_claude_command_and_selector() {
-    let mut options = isolated_acp_options();
+    let mut options = isolated_sdk_options();
     options.cursor_provider = cursor_options().expect("Cursor options").cursor_provider;
     let configured = options
         .attach_provider(
@@ -188,20 +188,21 @@ fn cursor_attachment_preserves_the_existing_claude_command_and_selector() {
         .collect::<Vec<_>>();
     let claude = bindings.first().expect("Claude first");
     assert_eq!(String::from(claude.endpoint_id.clone()), "claude-local");
-    assert_eq!(
-        claude.launch.executable,
-        PathBuf::from("/opt/homebrew/bin/pnpm")
-    );
-    assert_eq!(
-        claude.launch.arguments,
-        ["dlx", "@agentclientprotocol/claude-agent-acp@0.81.2"]
-    );
+    assert!(claude.launch.executable.is_absolute());
+    assert!(claude.launch.executable.ends_with("node"));
+    assert!(claude.launch.arguments.is_empty());
     assert_eq!(
         claude.launch.environment,
-        [(
-            "CLAUDE_CODE_EXECUTABLE".to_owned(),
-            "/global/claude".to_owned()
-        )]
+        [
+            (
+                "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+                "/opt/Claude SDK/sdk.mjs".to_owned()
+            ),
+            (
+                "CLAUDE_CODE_EXECUTABLE".to_owned(),
+                "/global/claude".to_owned()
+            )
+        ]
     );
     let cursor = bindings.get(1).expect("Cursor second");
     assert_eq!(String::from(cursor.endpoint_id.clone()), "cursor-local");

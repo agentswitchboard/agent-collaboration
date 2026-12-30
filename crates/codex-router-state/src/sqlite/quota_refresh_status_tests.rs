@@ -3,7 +3,6 @@ use codex_router_core::provider::Provider;
 use codex_router_core::route_profile::WindowKind;
 use codex_router_core::routes::RouteBand;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::account::{AccountRecord, AccountStatus};
 use crate::quota_snapshot::{
@@ -14,31 +13,18 @@ use crate::window_observation::{
     WindowObservation, WindowObservationProps, WindowRejection, WindowRejectionProps,
 };
 
-static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
-
-struct QuotaStatusDirectory(PathBuf);
-
-impl QuotaStatusDirectory {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "quota-refresh-status-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).expect("test directory");
-        Self(directory)
-    }
-}
-
-impl Drop for QuotaStatusDirectory {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).expect("remove synthetic test directory");
-    }
+struct QuotaStatusDirectory {
+    path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 async fn open_quota_status_state() -> (QuotaStatusDirectory, AsyncSqliteStateStore) {
-    let directory = QuotaStatusDirectory::new();
-    let state = AsyncSqliteStateStore::open(&directory.0.join("state.sqlite"))
+    let root = tempfile::tempdir().unwrap();
+    let directory = QuotaStatusDirectory {
+        path: root.path().to_owned(),
+        _directory: root,
+    };
+    let state = AsyncSqliteStateStore::open(&directory.path.join("state.sqlite"))
         .await
         .expect("state");
     (directory, state)
@@ -357,7 +343,7 @@ async fn status_only_success_rejects_unrepresentable_timestamps_without_writing(
 #[tokio::test]
 async fn status_only_success_on_read_only_store_preserves_existing_failure() {
     let (directory, state) = open_quota_status_state().await;
-    let database_path = directory.0.join("state.sqlite");
+    let database_path = directory.path.join("state.sqlite");
     let account_id = seed_protected_state(&state).await;
     state.close().await.expect("close writable state");
     let state = AsyncSqliteStateStore::open_read_only(&database_path)
@@ -390,3 +376,87 @@ async fn status_only_success_on_read_only_store_preserves_existing_failure() {
 
 #[path = "quota_refresh_status_ordering_tests.rs"]
 mod ordering_tests;
+
+#[tokio::test]
+async fn full_disk_status_failure_is_not_a_schema_change_and_the_pool_recovers() {
+    let (directory, state) = open_quota_status_state().await;
+    let id = seed_protected_state(&state).await;
+    let mutation = crate::sqlite::AsyncWeeklyQuotaFloorMutationStore::open(
+        &directory.path.join("state.sqlite"),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE full_probe(payload BLOB)")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER force_full AFTER UPDATE OF status ON accounts BEGIN INSERT INTO full_probe VALUES(zeroblob(4194304)); END").execute(&state.pool).await.unwrap();
+    sqlx::query("PRAGMA max_page_count = 1")
+        .execute(&mutation.pool)
+        .await
+        .unwrap();
+    let error = mutation
+        .set_account_status_by_account_id(&id, AccountStatus::Disabled)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error,StateStoreError::Sqlite { ref message } if message.contains("13")),
+        "{error:?}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM full_probe")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("PRAGMA max_page_count = 1073741823")
+        .execute(&mutation.pool)
+        .await
+        .unwrap();
+    mutation
+        .set_account_status_by_account_id(&id, AccountStatus::Disabled)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM full_probe")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    mutation.close().await;
+    sqlx::query("PRAGMA max_page_count = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut transaction = state.pool.begin().await.unwrap();
+    let error = sqlx::query("INSERT INTO full_probe VALUES(zeroblob(8388608))")
+        .execute(&mut *transaction)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("13")
+    );
+    drop(transaction);
+    sqlx::query("PRAGMA max_page_count = 1073741823")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let mut retry = state.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO full_probe VALUES(zeroblob(1))")
+        .execute(&mut *retry)
+        .await
+        .unwrap();
+    retry.commit().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        "ok"
+    );
+    state.close().await.unwrap();
+    assert!(state.pool.is_closed());
+}

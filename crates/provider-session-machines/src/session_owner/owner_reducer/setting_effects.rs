@@ -1,12 +1,14 @@
+mod confirmed_readback;
+
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::SessionCellEvent;
 use crate::session_lifecycle_machine::{LoadAttempt, SessionLifecycle};
 use crate::session_owner::{
-    AuthorizationStatus, AuthorizedWork, EffectInProgress, EffectOutcome, FastReadback,
-    ModelFastOutcome, ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting,
-    RemoteEffect, RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect,
-    SessionOwnerRefusal, SessionOwnerReply, SessionPublication, SessionStoreRequest,
-    SettingEffectInProgress, SettingEvidence, SettingObservation, SettingReadback, SettingWait,
+    AuthorizationStatus, AuthorizedWork, EffectInProgress, EffectOutcome, ModelFastOutcome,
+    ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting, RemoteEffect,
+    RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
+    SessionOwnerReply, SessionPublication, SessionStoreRequest, SettingEffectInProgress,
+    SettingEvidence, SettingObservation, SettingWait,
 };
 use crate::session_setting_machine::{
     SessionSettingEvent, SettingApplication, SettingValueId, UnresolvedCause,
@@ -429,111 +431,6 @@ impl OwnerTransition {
         self.drive_after_setting()
     }
 
-    fn apply_confirmed_readback(
-        &mut self,
-        setting: OwnerSetting,
-        readback: SettingReadback<ProviderSettingsCatalog>,
-        mode_request: Option<bool>,
-    ) -> OwnerResult {
-        let SettingReadback {
-            value,
-            catalogue,
-            fast,
-            mode_reason,
-        } = readback;
-        if setting.kind == ProviderSettingKind::Fast {
-            let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
-            self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
-        }
-        self.apply_setting(
-            setting,
-            SessionSettingEvent::Applied {
-                application: setting.change.attempt,
-                value: value.clone(),
-            },
-        )?;
-        self.observe_catalogue_values(&catalogue.to_session_settings())?;
-        self.next.ports.observed.insert(
-            setting.kind,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(value.clone()),
-                cause: None,
-            },
-        );
-        self.observe_companion_fast(&fast);
-        if let Some(requested) = mode_request {
-            self.next.ports.router_auto_requested = requested;
-        }
-        self.publish_accepted_catalogue(setting.change.generation, catalogue);
-        if setting.kind == ProviderSettingKind::Mode {
-            self.next.ports.mode_reason = mode_reason;
-            self.release(SessionOwnerEffect::Store(
-                SessionStoreRequest::RecordConfirmedSetting { setting, value },
-            ));
-            self.wait_for_setting(setting, SettingWait::Store);
-        } else if setting.kind == ProviderSettingKind::Model
-            && self.next.cell.keep_fast_off
-            && self.is_live(setting.change.generation)
-        {
-            self.finish_model_with_fast(setting, fast)?;
-        } else {
-            self.reply_setting(setting, RemoteEffect::Applied, false);
-        }
-        Ok(())
-    }
-
-    fn observe_companion_fast(&mut self, fast: &FastReadback) {
-        if self.setting_fenced(ProviderSettingKind::Fast)
-            || self
-                .next
-                .cell
-                .settings
-                .get(&ProviderSettingKind::Fast)
-                .is_some_and(crate::session_setting_machine::SessionSetting::outcome_unknown)
-        {
-            return;
-        }
-        let value = match fast {
-            FastReadback::NotOffered => {
-                self.next.ports.observed.remove(&ProviderSettingKind::Fast);
-                return;
-            }
-            FastReadback::Off => "off",
-            FastReadback::On { .. } => "on",
-        };
-        self.next.ports.observed.insert(
-            ProviderSettingKind::Fast,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(SettingValueId(value.to_owned())),
-                cause: None,
-            },
-        );
-    }
-
-    fn finish_model_with_fast(&mut self, model: OwnerSetting, fast: FastReadback) -> OwnerResult {
-        match fast {
-            FastReadback::NotOffered => self.reply_model_fast(model, ModelFastOutcome::NotOffered),
-            FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff),
-            FastReadback::On { application, input } => {
-                if self.setting_fenced(ProviderSettingKind::Fast) {
-                    self.reply_model_fast(model, ModelFastOutcome::Unconfirmed);
-                } else {
-                    let setting = OwnerSetting {
-                        change: crate::session_owner::RunAttempt {
-                            generation: model.change.generation,
-                            attempt: application,
-                        },
-                        kind: ProviderSettingKind::Fast,
-                    };
-                    self.next.setting = None;
-                    self.next.ports.model_fast_after = Some((model, setting));
-                    self.start_setting(input, setting, SettingValueId("off".to_owned()))?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn setting_recorded(
         &mut self,
         setting: OwnerSetting,
@@ -542,11 +439,21 @@ impl OwnerTransition {
         if self.next.setting != Some((setting, SettingWait::Store)) {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.reply_setting(
-            setting,
-            RemoteEffect::Applied,
-            outcome == EffectOutcome::Applied,
-        );
+        if let Some((_, fast)) = self
+            .next
+            .ports
+            .model_fast_readback
+            .take_if(|(model, _)| *model == setting)
+            && self.is_live(setting.change.generation)
+        {
+            self.finish_model_with_fast(setting, fast)?;
+        } else {
+            self.reply_setting(
+                setting,
+                RemoteEffect::Applied,
+                outcome == EffectOutcome::Applied,
+            );
+        }
         self.drive_after_setting()
     }
 
@@ -567,6 +474,7 @@ impl OwnerTransition {
 
     pub(super) fn discontinue_setting(&mut self) -> OwnerResult {
         if let Some((setting, wait)) = self.next.setting {
+            self.next.ports.model_fast_readback = None;
             let remote = match wait {
                 SettingWait::Enqueue => return Ok(()),
                 SettingWait::Wire => {

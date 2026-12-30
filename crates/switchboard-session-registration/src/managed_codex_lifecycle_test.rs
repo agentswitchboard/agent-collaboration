@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AdapterOperationFailure, Arc, CancellationToken, ConversationCreateOutcome,
+    ConversationOperationFailureKind, ConversationOperationFailureStage, EndpointRef, HashSet,
+    ManagedCodexBearerPort, ManagedCodexFailure, ManagedCodexLaunchPort,
+    ManagedCodexSessionLifecycle, Mutex, OnceLock, OperationId, PanicCleanupHandle,
+    ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState, SessionRef,
+};
 use crate::registration_fixture::{
     CHILD_ID, RegistrationFixture, create_request, parent, session_ref,
 };
@@ -30,18 +36,21 @@ impl ManagedCodexBearerPort for Bearers {
         &self,
         _: EndpointRef,
         operation: OperationId,
-    ) -> std::io::Result<((), PathBuf)> {
+    ) -> std::io::Result<((), zeroize::Zeroizing<String>)> {
         self.minted
             .lock()
             .map_err(|_| std::io::Error::other("mint log poisoned"))?
             .push(operation);
-        Ok(((), PathBuf::from("pending")))
+        Ok(((), zeroize::Zeroizing::new("pending".to_owned())))
     }
     fn settle_for_activation(&self, (): (), target: &SessionRef) -> bool {
         self.bound.lock().unwrap().push(target.clone());
         true
     }
-    fn ensure_bound_if_missing(&self, _: &SessionRef) -> std::io::Result<Option<PathBuf>> {
+    fn ensure_bound_if_missing(
+        &self,
+        _: &SessionRef,
+    ) -> std::io::Result<Option<zeroize::Zeroizing<String>>> {
         Err(std::io::Error::other("unexpected resume"))
     }
     fn revoke_session(&self, target: &SessionRef) {
@@ -129,7 +138,7 @@ impl ManagedCodexLaunchPort for Launch {
 
     async fn launch(
         &mut self,
-        _: PathBuf,
+        _: zeroize::Zeroizing<String>,
     ) -> Result<(SessionRef, ()), Box<AdapterOperationFailure>> {
         self.launches.lock().unwrap().push(self.operation.clone());
         if let LaunchResult::Panic { dispatched } = self.result {
@@ -345,6 +354,40 @@ fn assert_admission(
         )
     };
     assert_eq!((failure.stage, failure.effect), expected);
+}
+
+#[tokio::test]
+async fn codex_grant_is_absent_before_registration_and_preserves_registered_policy() {
+    let lifecycle = ManagedCodexSessionLifecycle::new(
+        Arc::default(),
+        Bearers::default(),
+        CancellationToken::new(),
+    );
+    assert!(matches!(
+        lifecycle.registered_codex_grant(&child()).await,
+        Ok(None)
+    ));
+
+    let harness = Harness::new().await;
+    // Activation runs after registration, so even this failed binding has a saved grant.
+    assert!(matches!(
+        harness.run(LaunchResult::FailActivation).await,
+        Err(ManagedCodexFailure::Adapter {
+            target: Some(_),
+            ..
+        })
+    ));
+    let grant = harness
+        .lifecycle
+        .registered_codex_grant(&child())
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = create_request();
+    assert_eq!(grant.access, expected.requested_policy.access);
+    assert_eq!(grant.working_directory, expected.working_directory);
+    assert!(grant.scratch_folder.is_none());
+    harness.drain().await;
 }
 
 #[tokio::test]

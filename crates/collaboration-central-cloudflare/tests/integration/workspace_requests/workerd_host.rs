@@ -160,12 +160,29 @@ impl Transport {
         })
     }
 }
+async fn wait_for_logs(
+    logs: &Mutex<Vec<String>>,
+    mut changed: tokio::sync::watch::Receiver<usize>,
+    ready: impl Fn(&[String]) -> bool,
+) {
+    loop {
+        changed.borrow_and_update();
+        if ready(&logs.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return;
+        }
+        assert!(
+            changed.changed().await.is_ok(),
+            "worker log stream ended before event"
+        );
+    }
+}
+
 pub(super) struct WorkerdHost {
     transport: Arc<Transport>,
     clock: Arc<dyn Clock>,
     orgs: Mutex<BTreeMap<OrganizationId, Arc<RemoteRuntime>>>,
     captured_logs: Arc<Mutex<Vec<String>>>,
-    log_changed: tokio::sync::watch::Sender<usize>,
+    log_changed: tokio::sync::watch::Receiver<usize>,
     _fixture_keys: Option<signed::SignInKeys>,
     _fixture_plan: Option<tempfile::TempDir>,
 }
@@ -246,9 +263,8 @@ impl WorkerdHost {
         let signin = plan.is_some();
         let initial_time_ms = clock.now().unix_millis();
         let captured_logs = Arc::new(Mutex::new(Vec::new()));
-        let log_changed = tokio::sync::watch::channel(0usize).0;
+        let (process_changed, log_changed) = tokio::sync::watch::channel(0usize);
         let process_logs = captured_logs.clone();
-        let process_changed = log_changed.clone();
         let (origin, process) = tokio::task::spawn_blocking(move || {
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
             let root = manifest.parent().unwrap().parent().unwrap();
@@ -381,21 +397,11 @@ impl WorkerdHost {
         self.until_log_after(0, fragment).await;
     }
     pub async fn until_log_after(&self, after: usize, fragment: &str) {
-        let mut changed = self.log_changed.subscribe();
-        loop {
-            if self
-                .captured_logs()
-                .iter()
-                .skip(after)
-                .any(|line| line.contains(fragment))
-            {
-                return;
-            }
-            assert!(
-                changed.changed().await.is_ok(),
-                "worker log stream ended before event"
-            );
-        }
+        self.wait_for_logs(|logs| logs.iter().skip(after).any(|line| line.contains(fragment)))
+            .await;
+    }
+    pub async fn wait_for_logs(&self, ready: impl Fn(&[String]) -> bool) {
+        wait_for_logs(&self.captured_logs, self.log_changed.clone(), ready).await;
     }
     pub fn signin_origin(&self) -> String {
         format!(

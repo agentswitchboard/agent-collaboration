@@ -140,6 +140,7 @@ pub struct WriteCase {
 
 fn launch() -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Claude,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
@@ -423,3 +424,54 @@ pub async fn finish_prompt(store: &mut ProviderOperationStore, id: &OperationId)
 #[cfg(test)]
 #[path = "session_write_counter_test.rs"]
 mod tests;
+
+/// Persist a healthy session and damage only the unknown create before a cold read.
+pub async fn seed_damaged_create(
+    store: &mut ProviderOperationStore,
+    binding: &collaboration_protocol::ProviderBindingIdentity,
+    broken_binding: bool,
+    endpoint: Option<&str>,
+    session: Option<&str>,
+) -> ProviderSessionRecord {
+    let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).expect("owner");
+    let record = ProviderSessionRecord {
+        target: SessionRef {
+            endpoint: binding.endpoint.clone(),
+            session_id: "healthy".to_owned().try_into().expect("session ID"),
+        },
+        desired_state: Default::default(),
+        working_directory: "/fixture/project".to_owned().try_into().expect("directory"),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        created_by: owner.clone(),
+        approver: owner,
+        antigravity_account_id: None,
+        updated_at_ms: 10,
+        resume: Default::default(),
+    };
+    store
+        .record_session(&record)
+        .await
+        .expect("healthy session");
+    let id = OperationId::generate();
+    let create = ProviderOperationAdmission {
+        operation_id: id.clone(),
+        operation_kind: ProviderOperationKind::ConversationCreate,
+        binding: collaboration_protocol::ConversationBindingIdentity::ExternalProvider {
+            binding: binding.clone(),
+        },
+        admitted_at_ms: 1,
+    };
+    store
+        .admit_with_target(create, None, Some(2), None, || true)
+        .await
+        .expect("admit create")
+        .expect("committed");
+    let damaged = sqlx::query("UPDATE provider_operations SET binding_json=CASE WHEN ? THEN '{}' ELSE binding_json END,
+        target_service_id=?, target_endpoint_id=?, target_session_id=? WHERE operation_id=? AND effect='unknown'")
+        .bind(broken_binding).bind(endpoint.map(|_|String::from(binding.endpoint.service_id.clone())))
+        .bind(endpoint).bind(session).bind(id.as_str()).execute(store.connection_mut().await.expect("writer")).await.expect("damage create");
+    assert_eq!(damaged.rows_affected(), 1);
+    record
+}

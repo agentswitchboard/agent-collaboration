@@ -70,6 +70,7 @@ pub(super) fn drain_settlement(
                     Some(
                         RevokeReason::EarlierOutcomeUnknown { .. }
                         | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::BeingClosed
                         | RevokeReason::RestoreDidNotActivate
                         | RevokeReason::QueueCancelled
                         | RevokeReason::QueueClosed

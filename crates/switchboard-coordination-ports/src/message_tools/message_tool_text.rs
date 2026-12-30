@@ -44,23 +44,36 @@ pub fn message_inbox_text(result: &MessageToolResult<MessageInboxPage>) -> Strin
     // breaks between messages belong to the page.
     page.messages
         .iter()
-        .filter_map(|message| match &message.body {
-            MessageBody::Direct { body, .. } => Some(format!(
-                "{} · {}\n{}",
-                message.created_at.to_rfc3339(),
-                message.message_id,
-                body.as_str()
-            )),
-            MessageBody::Wake { wake_id, text, .. } => Some(format!(
-                "{} · {} · wake {}\n{}",
-                message.created_at.to_rfc3339(),
-                message.message_id,
-                wake_id,
-                text.as_str()
-            )),
-            MessageBody::Notice { .. }
-            | MessageBody::Automation { .. }
-            | MessageBody::DeliveryOutcome { .. } => None,
+        .filter_map(|message| {
+            let sender = match page.resolved_senders.get(&message.message_id) {
+                Some(workspace_model::ResolvedSender::Session { session, .. }) => format!(
+                    "From: machineId {}, sessionId {}\n",
+                    session.machine_id, session.session_id
+                ),
+                Some(
+                    workspace_model::ResolvedSender::Person { .. }
+                    | workspace_model::ResolvedSender::Central {},
+                )
+                | None => String::new(),
+            };
+            match &message.body {
+                MessageBody::Direct { body, .. } => Some(format!(
+                    "{} · {}\n{sender}{}",
+                    message.created_at.to_rfc3339(),
+                    message.message_id,
+                    body.as_str()
+                )),
+                MessageBody::Wake { wake_id, text, .. } => Some(format!(
+                    "{} · {} · wake {}\n{sender}{}",
+                    message.created_at.to_rfc3339(),
+                    message.message_id,
+                    wake_id,
+                    text.as_str()
+                )),
+                MessageBody::Notice { .. }
+                | MessageBody::Automation { .. }
+                | MessageBody::DeliveryOutcome { .. } => None,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -123,26 +136,60 @@ fn delivery_text(observation: MessageDeliveryObservation) -> String {
         MessageDeliveryObservation::Unknown => "Delivery not known yet.".to_owned(),
         MessageDeliveryObservation::Detailed(detail) => {
             let words = status_words(detail.status);
-            let (
+            let cutoff = detail.cutoff.format("%Y-%m-%d %H:%M UTC");
+            let reason = detail
+                .wait
+                .map(|wait| format!(": {}", wait.reason.explanation()))
+                .unwrap_or_default();
+            match detail.status {
                 MessageStatus::Delivered {
-                    deadline_passed, ..
-                },
-                Some(wait),
-            ) = (detail.status, detail.wait)
-            else {
-                return words.to_owned();
-            };
-            let reason = wait.reason.explanation();
-            if deadline_passed {
-                format!("{words} Not shown within 15 minutes: {reason}.")
-            } else {
-                let cutoff = detail.cutoff.format("%H:%M UTC");
-                format!(
-                    "{words} Not shown yet: {reason}. The Router stops trying at {cutoff}; the message stays in the inbox."
-                )
+                    deadline_passed: true,
+                    ..
+                } => format!(
+                    "{words} Not shown by {cutoff}{reason}. The message stays readable in the inbox."
+                ),
+                MessageStatus::Delivered {
+                    deadline_passed: false,
+                    ..
+                } => format!(
+                    "{words} Not shown yet{reason}. Still trying until {cutoff}; the message stays readable in the inbox."
+                ),
+                MessageStatus::Sent {
+                    deadline_passed: true,
+                } => format!("{words} Not delivered by {cutoff}."),
+                MessageStatus::Sent {
+                    deadline_passed: false,
+                } => format!("{words} Still trying until {cutoff}."),
+                MessageStatus::Seen { .. }
+                | MessageStatus::Refused { .. }
+                | MessageStatus::NotFound {} => words.to_owned(),
             }
         }
-        MessageDeliveryObservation::Checked(status) => status_words(status).to_owned(),
+        // No cutoff came with this answer, so no time or duration is claimed.
+        MessageDeliveryObservation::Checked(status) => {
+            let words = status_words(status);
+            match status {
+                MessageStatus::Delivered {
+                    deadline_passed: true,
+                    ..
+                } => format!(
+                    "{words} The delivery window ended without confirmation; the message stays readable in the inbox."
+                ),
+                MessageStatus::Sent {
+                    deadline_passed: true,
+                } => format!("{words} The delivery window ended without confirmation."),
+                MessageStatus::Delivered {
+                    deadline_passed: false,
+                    ..
+                }
+                | MessageStatus::Sent {
+                    deadline_passed: false,
+                }
+                | MessageStatus::Seen { .. }
+                | MessageStatus::Refused { .. }
+                | MessageStatus::NotFound {} => words.to_owned(),
+            }
+        }
     }
 }
 

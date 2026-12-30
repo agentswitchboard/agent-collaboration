@@ -19,12 +19,22 @@ pub const REMOTE_CREATE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RemoteCreateTransportError {
     MachineOffline,
+    TargetRequiresUpdate,
     MachineDoesNotHandleCreate,
     CallFailed(String),
 }
 
-pub type RemoteCreateLookupFuture<'call> =
-    Pin<Box<dyn Future<Output = Result<EnrollmentId, RemoteCreateTransportError>> + Send + 'call>>;
+pub type RemoteCreateLookupFuture<'call> = Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    (EnrollmentId, central_link_protocol::MacVocabulary),
+                    RemoteCreateTransportError,
+                >,
+            > + Send
+            + 'call,
+    >,
+>;
 
 pub type RemoteCreateExecuteFuture<'call> = Pin<
     Box<
@@ -37,6 +47,17 @@ pub type RemoteCreateExecuteFuture<'call> = Pin<
 /// Runtime transport that looks up a connected target Mac's active enrollment (checking
 /// `MacCallKind::CreateSession` capability) and executes `CallMac(CreateSession)`.
 pub trait RemoteCreateMacTransport: Send + Sync {
+    fn execute_session_call(
+        &self,
+        call: central_link_protocol::MacCall,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<central_link_protocol::MacCallReply, fleet_rpc::CallFailure>>
+                + Send
+                + '_,
+        >,
+    >;
+
     /// Returns the active enrollment of the currently connected socket for
     /// `(organization_id, target_machine_id)` iff it advertised `MacCallKind::CreateSession`.
     fn target_enrollment_for_create<'call>(
@@ -59,6 +80,18 @@ pub trait RemoteCreateMacTransport: Send + Sync {
 pub struct NoRemoteCreateMacTransport;
 
 impl RemoteCreateMacTransport for NoRemoteCreateMacTransport {
+    fn execute_session_call(
+        &self,
+        _call: central_link_protocol::MacCall,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<central_link_protocol::MacCallReply, fleet_rpc::CallFailure>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async { Err(fleet_rpc::CallFailure::NeverReached) })
+    }
     fn target_enrollment_for_create<'call>(
         &'call self,
         _organization_id: &'call OrganizationId,

@@ -340,6 +340,7 @@ fn validate_person(
         },
         now_ms,
         0,
+        300_000,
     )
 }
 
@@ -354,6 +355,7 @@ pub(super) fn validate_person_lifetime(
     lifetime: PersonLifetime,
     now_ms: i64,
     snapshot_skew_ms: i64,
+    max_snapshot_lifetime_ms: i64,
 ) -> Result<i64, PersonRequestRefusal> {
     let jwt_expiry_ms = lifetime
         .expires_seconds
@@ -365,7 +367,7 @@ pub(super) fn validate_person_lifetime(
     let session_deadline = lifetime.session_expires_ms;
     if snapshot > now_ms.saturating_add(snapshot_skew_ms)
         || snapshot_deadline <= snapshot
-        || snapshot_deadline - snapshot > 300_000
+        || snapshot_deadline - snapshot > max_snapshot_lifetime_ms
         || session_deadline <= snapshot
     {
         return Err(PersonRequestRefusal::ExpiryBounds);
@@ -402,3 +404,7 @@ fn proof_thumbprint(key: &ProofJwk) -> Result<String, PersonRequestRefusal> {
     .map_err(|_| PersonRequestRefusal::ProofKey)?;
     Ok(sha256_url(&canonical))
 }
+
+#[cfg(test)]
+#[path = "verifier_test.rs"]
+mod tests;

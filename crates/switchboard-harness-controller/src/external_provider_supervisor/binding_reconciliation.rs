@@ -31,7 +31,10 @@ impl SupervisorInner {
                     use crate::session_close_evidence::{
                         RestoreCloseEvidence, RestoreUncertainty, classify_restore_uncertainty,
                     };
-                    let recovery = match classify_restore_uncertainty(
+                    let recovery = if row.unreadable {
+                        UnknownRecovery::Blocks
+                    } else {
+                        match classify_restore_uncertainty(
                         &row,
                         RestoreCloseEvidence::ReopenedStore,
                     ) {
@@ -41,6 +44,7 @@ impl SupervisorInner {
                         RestoreUncertainty::EarlierCloseIncomplete => UnknownRecovery::RetiredClose,
                         RestoreUncertainty::BlocksRestore if row.kind == collaboration_protocol::ProviderOperationKind::ConversationReopen => UnknownRecovery::SavedChange,
                         RestoreUncertainty::BlocksRestore => UnknownRecovery::Blocks,
+                    }
                     };
                     unknown.record_scoped_unknown(
                         row.operation,

@@ -20,11 +20,12 @@ mod outbox_store;
 mod outbox_views;
 pub mod pending_session_admission_store;
 mod schedule_attempt_store;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod sqlite_steps;
 pub use schedule_attempt_store::{
-    PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
-    ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
+    AcceptedAttemptRow, AcceptedTurnContext, PendingScheduleAttempt, PendingScheduleCursor,
+    PendingSchedulePage, ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError,
+    ScheduleOutcomeWrite,
 };
 mod sender_outcome;
 mod store_scan;

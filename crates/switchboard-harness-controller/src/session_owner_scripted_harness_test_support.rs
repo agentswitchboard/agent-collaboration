@@ -126,6 +126,7 @@ pub enum ScriptedSetting {
     #[default]
     Unavailable,
     UnknownReply,
+    ConfirmedReply(&'static str),
 }
 
 #[derive(Clone, Default)]
@@ -256,6 +257,19 @@ impl ScriptedHarness {
     pub fn finish_prompt(&self, owner: OwnerIncarnation) -> Option<DispatchAuthorization> {
         let (authorization, reply) = self.take_prompt_reply(owner)?;
         work::finish_prompt(authorization.clone(), reply);
+        Some(authorization)
+    }
+
+    /// Ends the held prompt with this answer in place of the scripted one.
+    pub fn finish_prompt_as(
+        &self,
+        owner: OwnerIncarnation,
+        outcome: provider_session_machines::session_owner::WireOutcome<
+            provider_session_machines::session_owner::PromptCompletion,
+        >,
+    ) -> Option<DispatchAuthorization> {
+        let (authorization, reply) = self.take_prompt_reply(owner)?;
+        work::finish_prompt_as(authorization.clone(), reply, outcome);
         Some(authorization)
     }
 

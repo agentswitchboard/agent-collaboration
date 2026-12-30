@@ -1,8 +1,9 @@
 //! Library integration with real Codex. The loopback model and the observing relay
 //! run inside the test future, so cancellation drops both listeners and every stream.
-use super::test_support::{BUSY, Reports, failed};
+use super::test_support::{BUSY, Reports};
 use super::*;
 use crate::CompositeScheduledPromptRunner;
+use codex_acp_adapter::test_support::native_approval_peer::NativeApprovalPeer;
 use codex_native_integration::NativeSchemaBundle;
 use futures_util::{SinkExt, StreamExt};
 use router_clock::ManualClock;
@@ -71,7 +72,7 @@ impl Mock {
             }
             index += 1;
             let payload: Value = serde_json::from_slice(&body).unwrap();
-            let script = "bootstrap schedule-a schedule-b held-c approval-d approval-e1 function_call_output approval-e2 held-f";
+            let script = "bootstrap schedule-a schedule-b held-c approval-d function_call_output approval-e1 function_call_output approval-e2 function_call_output held-f";
             let expected = script.split_whitespace().nth(index - 1).unwrap();
             assert!(
                 payload["input"].to_string().contains(expected),
@@ -82,11 +83,11 @@ impl Mock {
             let response = json!({"id":id,"status":"in_progress","output":[]});
             let created = json!({"type":"response.created","response":response});
             event(&mut socket, created).await;
-            if matches!(index, 4 | 7 | 9) {
+            if matches!(index, 4 | 8 | 11) {
                 self.held.notify_one();
                 self.release.notified().await;
             }
-            let item = if matches!(index, 5 | 6 | 8) {
+            let item = if matches!(index, 5 | 7 | 9) {
                 let args = json!({"cmd":"echo fixture-approval","login":false,
                     "sandbox_permissions":"require_escalated","justification":"Exercise fixture approval"});
                 json!({"type":"function_call","name":"exec_command","call_id":format!("call_{index}"),"arguments":args.to_string()})
@@ -245,10 +246,10 @@ impl Trace {
             if frame.is_text() {
                 let message: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
                 if from_runner {
-                    if message.get("result").is_some() {
+                    if message.get("result").is_some() || message.get("error").is_some() {
                         assert!(
                             !self.received.iter().any(|m| m["method"] == RESOLVED),
-                            "approval already resolved before cancellation"
+                            "approval already resolved before reply"
                         );
                     }
                     self.sent.push(message);
@@ -271,15 +272,23 @@ impl Trace {
             .unwrap_or_else(|| panic!("missing {method} for scheduled thread"))
     }
 
-    fn check_cancel(&self, id: &str) {
+    fn check_error(&self, id: &str, reason: &str) {
         let request = self.incoming(APPROVAL, id);
-        let turn = &request["params"]["turnId"];
-        assert!(turn.is_string() && !request["id"].is_null());
-        let cancel = json!({"id":request["id"],"result":{"decision":"cancel"}});
-        let mut sent = self.sent.iter();
-        assert!(sent.any(|msg| *msg == cancel), "missing cancellation");
-        let target = json!({"threadId":id,"turnId":turn});
-        assert!(sent.any(|msg| msg["method"] == "turn/interrupt" && msg["params"] == target));
+        assert!(request["params"]["turnId"].is_string() && !request["id"].is_null());
+        let expected = json!({"id":request["id"],"error":{"code":-32000,"message":reason}});
+        assert_eq!(
+            self.sent
+                .iter()
+                .filter(|msg| msg["id"] == request["id"])
+                .collect::<Vec<_>>(),
+            vec![&expected]
+        );
+        assert!(
+            !self
+                .sent
+                .iter()
+                .any(|msg| msg["method"] == "turn/interrupt")
+        );
     }
 }
 
@@ -309,13 +318,6 @@ impl App {
             .expect("lease still held");
         assert_eq!(read["params"]["threadId"], id);
         assert!(!trace.sent.iter().any(|msg| msg["method"] == "turn/start"));
-    }
-
-    async fn grace(&self, deadline: ClockInstant) {
-        self.clock.not_due_check_now(deadline).await;
-        let waits = self.clock.active_waits();
-        assert_eq!(waits.len(), 1);
-        assert_eq!(waits[0].deadline, deadline);
     }
 }
 
@@ -445,28 +447,27 @@ impl Fixture {
         };
         let waits = app.clock.wait_registrations_since(0);
         assert!(waits.iter().all(|wait| wait.deadline != deadline));
-        let failure = failed(
-            "The scheduled turn needed an approval that this build cannot answer without an attached Codex client.",
-        );
-        reports.check(1, &[accepted(&app.clock), failure]);
-        trace.check_cancel(id);
+        reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
+        trace.check_error(id, "Approval turn is not bound");
         let mut client = Connection::connect(&app.path).await.unwrap();
         let turn = &trace.incoming(APPROVAL, id)["params"]["turnId"];
-        settled(&mut client, id, "interrupted", turn).await;
-        eprintln!("(d) unloaded approval cancelled and interrupted without grace");
+        settled(&mut client, id, "completed", turn).await;
+        eprintln!("(d) unregistered approval failed alone and Codex continued");
 
         client
             .request("thread/resume", json!({"threadId":id}))
             .await
             .unwrap();
-        self.attended(&app, &native, id, &mut client).await;
+        let mut peer = NativeApprovalPeer::attach(native.holder.approvals(), app.clock.clone());
+        self.attended(&app, &native, id, &mut client, &mut peer)
+            .await;
         drop(client);
         let mut checker = Connection::connect(&app.path).await.unwrap();
         assert_eq!(read(&mut checker, id).await["status"]["type"], "idle");
         drop(checker);
         // The manual clock indexes previous checks by deadline and time of observation.
         app.clock.advance(Duration::from_secs(1)).unwrap();
-        self.unattended(&app, &native, id).await;
+        self.unattended(&app, &native, id, &mut peer).await;
         self.disconnected(&app, &native, id).await;
         child.kill().await.unwrap();
     }
@@ -477,12 +478,12 @@ impl Fixture {
         native: &NativeScheduledPromptRunner,
         id: &str,
         client: &mut Connection,
+        peer: &mut NativeApprovalPeer,
     ) {
         let reports = Reports::default();
-        let deadline = app.clock.monotonic_now().after(GRACE);
         let interact = async {
             let request = notification(client, id, APPROVAL).await;
-            app.grace(deadline).await;
+            let ask = peer.asks.recv().await.unwrap();
             assert!(
                 request["params"]["command"]
                     .as_str()
@@ -494,10 +495,8 @@ impl Fixture {
                 .await
                 .unwrap();
             self.mock.held.notified().await;
-            // Do not let completion itself disarm the timer.
-            while let Some(wait) = app.clock.active_waits().first() {
-                app.clock.wait_until_dropped(wait.id).await;
-            }
+            assert_eq!(peer.ends.recv().await.unwrap().0, *ask.waiting_request());
+            peer.decide(&ask, 1);
             self.mock.release.notify_one();
         };
         let run = native.try_execute(id, "approval-e1", &reports);
@@ -508,32 +507,44 @@ impl Fixture {
             request["id"]
         );
         for msg in &trace.sent {
-            assert!(msg.get("result").is_none() && msg["method"] != "turn/interrupt");
+            assert!(
+                msg.get("result").is_none()
+                    && msg.get("error").is_none()
+                    && msg["method"] != "turn/interrupt"
+            );
         }
         reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
-        eprintln!("(e1) second client resolved approval and cleared grace");
+        eprintln!("(e1) second client resolved approval and withdrew the exact wait");
     }
 
-    async fn unattended(&self, app: &App, native: &NativeScheduledPromptRunner, id: &str) {
+    async fn unattended(
+        &self,
+        app: &App,
+        native: &NativeScheduledPromptRunner,
+        id: &str,
+        peer: &mut NativeApprovalPeer,
+    ) {
         let reports = Reports::default();
         let accepted = accepted(&app.clock);
-        let deadline = app.clock.monotonic_now().after(GRACE);
         let run = native.try_execute(id, "approval-e2", &reports);
         let expire = async {
-            app.grace(deadline).await;
-            app.clock.advance(Duration::from_secs(59)).unwrap();
-            app.grace(deadline).await;
-            reports.check(1, std::slice::from_ref(&accepted));
-            app.clock.advance(Duration::from_secs(1)).unwrap();
+            let ask = peer.asks.recv().await.unwrap();
+            for advance in [59, 1] {
+                app.clock.advance(Duration::from_secs(advance)).unwrap();
+                reports.check(1, std::slice::from_ref(&accepted));
+                assert!(app.clock.active_waits().is_empty());
+            }
+            peer.expire(&ask);
         };
         let (trace, ()) = tokio::join!(app.trace(run), expire);
-        trace.check_cancel(id);
-        let cancel = &trace.incoming(APPROVAL, id)["params"]["turnId"];
-        let failure = failed("The scheduled turn needed an approval that went unanswered.");
-        reports.check(1, &[accepted, failure]);
+        trace.check_error(id, "Approval request timed out");
+        let turn = &trace.incoming(APPROVAL, id)["params"]["turnId"];
+        reports.check(1, &[accepted, Outcome::TurnFinished {}]);
         let mut client = Connection::connect(&app.path).await.unwrap();
-        settled(&mut client, id, "interrupted", cancel).await;
-        eprintln!("(e2) unattended grace expired after 59 + 1 seconds");
+        settled(&mut client, id, "completed", turn).await;
+        eprintln!(
+            "(e2) approval waited for custody beyond the old deadline and the turn continued"
+        );
     }
 
     async fn disconnected(&self, app: &App, native: &NativeScheduledPromptRunner, id: &str) {
@@ -576,7 +587,10 @@ impl Fixture {
 #[tokio::test]
 #[ignore = "requires installed codex binary on PATH; run with --run-ignored only"]
 async fn real_codex_app_server_native_schedule_journey() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = Fixture::new(root.path().canonicalize().unwrap(), &listener).await;
     tokio::select! {

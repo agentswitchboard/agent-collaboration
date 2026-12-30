@@ -90,6 +90,7 @@ impl DeliveryState {
     /// saying the session may have the message, so a later cancel never calls it undelivered.
     #[must_use]
     pub fn wake_view(&self) -> DeliveryView {
+        use workspace_model::s4a_wake_wire::WakeDeliveryFailureReason as Reason;
         match self {
             Self::Pending { .. } | Self::Retryable { .. } => DeliveryView::Undispatched,
             Self::Dispatching { .. } => DeliveryView::Dispatching,
@@ -98,11 +99,25 @@ impl DeliveryState {
             Self::Discarded {
                 possibly_delivered: true,
             } => DeliveryView::DiscardedPossiblyDelivered,
-            Self::Failed { .. }
-            | Self::Retired { .. }
-            | Self::Discarded {
+            Self::Failed { reason } => DeliveryView::NotDelivered {
+                reason: Some(match reason {
+                    PermanentFailure::SessionGone => Reason::SessionGone,
+                    PermanentFailure::SessionClosed => Reason::SessionClosed,
+                    PermanentFailure::MachineRevoked => Reason::MachineRevoked,
+                    PermanentFailure::GenerationMismatch => Reason::GenerationMismatch,
+                }),
+            },
+            Self::Retired { reason, .. } => DeliveryView::NotDelivered {
+                reason: Some(match reason {
+                    TemporaryFailure::MachineNotConnected => Reason::MachineNotConnected,
+                    TemporaryFailure::RetryableRefusal => Reason::RetryableRefusal,
+                }),
+            },
+            Self::Discarded {
                 possibly_delivered: false,
-            } => DeliveryView::NotDelivered,
+            } => DeliveryView::NotDelivered {
+                reason: Some(Reason::Discarded),
+            },
         }
     }
 }

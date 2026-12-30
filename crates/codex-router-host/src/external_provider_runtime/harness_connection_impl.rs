@@ -1,11 +1,9 @@
 //! `HarnessConnection` implementation for `ExternalProviderRuntime`.
 
 use std::sync::Arc;
+use switchboard_session_payloads::side_question::SideQuestionReply;
 
-use acp_client_runtime::{
-    ExternalProviderRuntimeError, ProviderCapabilityReport,
-    approval_bridge::AcpApprovalCustodyAttachment,
-};
+use acp_client_runtime::{ExternalProviderRuntimeError, ProviderCapabilityReport};
 use collaboration_protocol::OperationId;
 use provider_session_machines::{ProviderSettingKind, session_owner::RequestFuture};
 use session_event_model::{
@@ -23,9 +21,32 @@ use crate::{
 use super::ExternalProviderRuntime;
 
 use switchboard_harness_controller::external_provider_supervisor::harness_connection::{
-    ForkOpening, ForkReply,
+    ForkCustodyHook, ForkOpening, ForkReply,
 };
 impl HarnessConnection for ExternalProviderRuntime {
+    fn run_ephemeral_side_question(
+        &self,
+        opening: ForkOpening,
+        question: String,
+        timeout: std::time::Duration,
+        cancel: tokio_util::sync::CancellationToken,
+        on_forked: ForkCustodyHook,
+        on_deleted: ForkCustodyHook,
+    ) -> RequestFuture<'_, SideQuestionReply> {
+        Box::pin(self.client.run_ephemeral_side_question(
+            opening,
+            question,
+            timeout,
+            cancel,
+            Some(acp_client_runtime::EphemeralForkCustody {
+                on_forked,
+                on_deleted,
+            }),
+        ))
+    }
+    fn delete_ephemeral_fork(&self, id: String) -> RequestFuture<'_, bool> {
+        Box::pin(self.client.delete_session_transcript(id))
+    }
     fn fork_session(&self, opening: ForkOpening) -> RequestFuture<'_, ForkReply> {
         Box::pin(self.client.fork_session(opening))
     }
@@ -153,7 +174,10 @@ impl ExternalProviderRuntime {
 impl crate::external_provider_supervisor::harness_connection::HostConnection
     for ExternalProviderRuntime
 {
-    fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
-        self.client.attach_approval_custody(attachment);
+    fn attach_approval_custody(
+        &self,
+        attachment: crate::external_provider_supervisor::harness_connection::HostApprovalAttachment,
+    ) {
+        self.client.attach_approval_custody(attachment.acp);
     }
 }

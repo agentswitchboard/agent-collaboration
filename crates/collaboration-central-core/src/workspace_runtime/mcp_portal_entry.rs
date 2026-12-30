@@ -133,7 +133,8 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             self.execution.statement_host(),
             ids.as_ref(),
             self.execution.organization(),
-        );
+        )
+        .with_live_changes(&self.live_changes);
         let reply = plane
             .execute_portal_op(request.call, verified_caller.as_ref(), now)
             .await;

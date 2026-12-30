@@ -19,9 +19,14 @@ impl ExternalProviderSupervisor {
         Some(record)
     }
 
+    #[must_use]
+    pub fn supports_cut_fork(&self, endpoint: &collaboration_protocol::EndpointRef) -> bool {
+        self.provider_kind_for(endpoint) == Some(collaboration_protocol::ProviderKind::ClaudeCode)
+    }
     pub async fn fork_provider_session(
         &self,
         record: ProviderSessionRecord,
+        cut_message_id: Option<String>,
         registration: ProviderLaunchRegistration,
     ) -> ForkReply {
         let parent = record.target;
@@ -69,7 +74,13 @@ impl ExternalProviderSupervisor {
             return ForkReply::NotAsked;
         };
         let opening = ForkOpening {
-            parent: HarnessSessionId(String::from(parent.session_id)),
+            cut_message_id,
+            parent: HarnessSessionId(String::from(
+                record
+                    .resume
+                    .provider_resume_session_id
+                    .unwrap_or(parent.session_id),
+            )),
             setup,
             mode,
         };

@@ -25,7 +25,9 @@ mod native_claude_catalogue;
 pub use joined_session_event_hub::{JoinedSessionEventHub, StoreRegistrationScopeLookup};
 mod provider_session_inventory;
 pub use provider_session_inventory::ProviderSessionInventory;
+mod codex_session_bearer_custody;
 mod session_mcp_token_custody;
+pub use codex_session_bearer_custody::{CodexSessionBearerCustody, PendingCodexBearer};
 mod session_mcp_tokens;
 pub use session_mcp_token_custody::{
     GenerationLeaseRevoker, GenerationTokenCustody, PendingCreateTokenCustody,

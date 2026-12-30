@@ -14,7 +14,9 @@ pub use provider_operation_record::{
     ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
     StoredUncertainOperation, decode_pin, valid_pin,
 };
-pub use provider_session_record::{ProviderSessionRecord, ProviderSessionResumeInputs};
+pub use provider_session_record::{
+    ProviderSessionRecord, ProviderSessionResumeInputs, ProviderTurnHistory,
+};
 pub use provider_session_registration::{
     ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationCreator,
     ProviderRegistrationLaunch, ProviderRegistrationRead, ProviderRegistrationState,

@@ -150,7 +150,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
     let default_eff = client
         .keep_warm_effective(KeepWarmEffectiveArguments {
             caller_session_id: CURSOR_SESSION.parse().unwrap(),
-            session_id: central_id.clone(),
+            session_id: CURSOR_SESSION.parse().unwrap(),
             model: None,
         })
         .await
@@ -159,12 +159,12 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         default_eff,
         KeepWarmToolResult::Returned(KeepWarmEffectiveOutput {
             effective: EffectiveKeepWarmView {
-                subject: _,
+                ref subject,
                 policy: KeepWarmPolicyWire::Disabled {},
                 source: KeepWarmSourceWire::CompiledDefault {},
                 session_toggle_enabled: true,
             },
-        })
+        }) if subject.session_id==central_id
     ));
 
     // 2b. Cancelling the warm submission fence AFTER supervisor task retention and BEFORE

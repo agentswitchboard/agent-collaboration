@@ -250,8 +250,8 @@ fn receipt_rows(rows: Vec<InboxRow>) -> StoreScan<Vec<InboxReceiptRow>> {
 
 impl InboxStore {
     #[cfg(feature = "test-support")]
-    pub(crate) fn test_connection(&mut self) -> &mut SqliteConnection {
-        &mut self.store.connection
+    pub(crate) async fn test_connection(&mut self) -> Result<&mut SqliteConnection, sqlx::Error> {
+        self.store.connection_mut().await
     }
 
     /// Final receipt candidates in arrival order across both handover kinds.
@@ -259,7 +259,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<InboxReceiptRow>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(owed_handoff_receipts)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         Ok(receipt_rows(rows))
     }
@@ -271,7 +271,7 @@ impl InboxStore {
     ) -> Result<StoreScan<Vec<InboxReceiptRow>>, InboxStoreError> {
         let ids = serde_json::to_string(ids)?;
         let rows = indexed_inbox_rows!(receipt_answer, ids)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         Ok(receipt_rows(rows))
     }
@@ -282,13 +282,18 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<super::DirectHandoffRow>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(direct_recovery)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
             rows.into_iter()
                 .filter_map(StoredDelivery::into_direct_handoff)
-                .filter(|row| matches!(row.handoff, DirectHandoff::Writing { .. }))
+                .filter(|row| {
+                    matches!(
+                        row.handoff,
+                        DirectHandoff::Writing { .. } | DirectHandoff::PendingPickup { .. }
+                    )
+                })
                 .collect()
         }))
     }
@@ -297,7 +302,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(all_wake_handoffs)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         Ok(rows.into_iter().map(InboxRow::decode).collect())
     }
@@ -306,7 +311,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<MessageRecord>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(pending_handoffs)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
         Ok(scan.map_healthy(|rows| {
@@ -330,7 +335,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(wake_handoffs)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         Ok(rows.into_iter().map(InboxRow::decode).collect())
     }
@@ -340,7 +345,7 @@ impl InboxStore {
         &mut self,
     ) -> Result<StoreScan<Vec<InboxReceipt>>, InboxStoreError> {
         let rows = indexed_inbox_rows!(pending_receipts)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         Ok(rows
             .into_iter()

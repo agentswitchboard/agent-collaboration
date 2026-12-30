@@ -86,7 +86,10 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         )
         .await;
 
-    let host_root = tempfile::tempdir().expect("host root");
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("host root");
     let capture_path = host_root.path().join("acp-capture.jsonl");
     let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",
@@ -118,9 +121,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         )],
         hub.clone(),
         hub_endpoint,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await
@@ -206,6 +207,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     let parent_op =
         OperationId::try_from("019c0000-0000-7000-8000-00000000b001".to_owned()).expect("op");
     let parent_req = ConversationCreateRequest {
+        session_kind: None,
         operation_id: parent_op.clone(),
         endpoint: binding.endpoint.clone(),
         generation: None,

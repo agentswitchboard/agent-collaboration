@@ -195,3 +195,103 @@ async fn the_target_machine_flag_refuses_codex_only_fork_options() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn workspace_commands_reach_the_authenticated_route_with_plain_addresses() {
+    let root = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap();
+    let directory = root.path().to_owned();
+
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let app = ApplicationFixture::new(LOCAL_SERVICE, "019a0000-0000-7000-8000-0000000c2003")
+        .unwrap()
+        .build();
+    let served = ServedCollaborationApi::start(&directory, app).unwrap();
+    let exact = format!(r#"{{"machineId":"{TARGET_MACHINE}","sessionId":"worker"}}"#);
+    for args in [
+        vec!["sessions", "list", "--machine", TARGET_MACHINE],
+        vec!["sessions", "list", "--all-machines", "--all"],
+        vec![
+            "conversation",
+            "prompt",
+            "--to",
+            "worker",
+            "--target-machine-id",
+            TARGET_MACHINE,
+            "--text",
+            "hello",
+        ],
+        vec![
+            "conversation",
+            "prompt",
+            "--to",
+            &exact,
+            "--target-machine-id",
+            TARGET_MACHINE,
+            "--text",
+            "hello",
+        ],
+        vec![
+            "conversation",
+            "close",
+            "worker",
+            "--target-machine-id",
+            TARGET_MACHINE,
+        ],
+        vec![
+            "conversation",
+            "reopen",
+            "worker",
+            "--target-machine-id",
+            TARGET_MACHINE,
+        ],
+        vec![
+            "conversation",
+            "prompt",
+            "--to",
+            "worker",
+            "--text",
+            "hello",
+        ],
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+            .args(&args)
+            .args(["--json", "--service-directory"])
+            .arg(&directory)
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CURSOR_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+            .env_remove("SWITCHBOARD_SESSION_ID")
+            .env("CLAUDE_CODE_SESSION_ID", SESSION)
+            .output()
+            .await
+            .unwrap();
+        let text = printed(&output);
+        if !args.contains(&"--target-machine-id") && args[0] == "conversation" {
+            assert_eq!(output.status.code(), Some(2), "{text}");
+            assert!(text.contains("SessionRef"), "{text}");
+        } else {
+            assert_eq!(output.status.code(), Some(4), "{args:?} {text}");
+            assert!(
+                text.contains("authenticationRequired") || text.contains("notAuthorized"),
+                "{args:?} {text}"
+            );
+        }
+    }
+    for extra in [&[][..], &["--session-kind", "ordinary"][..]] {
+        let output =
+            create_as_claude_session_on(&directory, "claude-local", Some(TARGET_MACHINE), extra)
+                .await;
+        assert!(
+            printed(&output).contains(
+                "cross-Mac conversation creation requires an authenticated Hop 1 MCP session"
+            ),
+            "{}",
+            printed(&output)
+        );
+    }
+    served.stop().await.unwrap();
+}

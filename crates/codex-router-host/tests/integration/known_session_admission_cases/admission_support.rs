@@ -46,56 +46,6 @@ use workspace_ids::{ApprovalRequestId, CentralSessionId, MachineId};
 
 const HOLDER_RUN: &str = "019f0000-0000-7000-8000-0000000d2951";
 
-pub(super) const UUID_CLAUDE_PEER_SCRIPT: &str = r#"
-const fs = require('node:fs');
-const readline = require('node:readline');
-const capturePath = process.argv[1];
-const ids = [
-  '019f0000-0000-7000-8000-00000000c001',
-  '019f0000-0000-7000-8000-00000000c002',
-];
-let seq = 0;
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.method === 'initialize') {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0', id: msg.id,
-      result: { protocolVersion: 1, agentCapabilities: {
-        loadSession: true,
-        mcpCapabilities: { http: true }, sessionCapabilities: { close: {} },
-      }},
-    }) + '\n');
-  } else if (msg.method === 'session/new') {
-    const sessionId = ids[seq] ?? `019f0000-0000-7000-8000-00000000c0${seq + 10}`;
-    seq += 1;
-    if (capturePath) {
-      fs.appendFileSync(
-        capturePath,
-        JSON.stringify({ sessionId, mcpServers: msg.params?.mcpServers ?? [] }) + '\n',
-      );
-    }
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0', id: msg.id,
-      result: { sessionId, modes: {
-        currentModeId: 'plan',
-        availableModes: [
-          { id: 'plan', name: 'Plan' },
-          { id: 'acceptEdits', name: 'Accept edits' },
-        ],
-      }},
-    }) + '\n');
-  } else if (msg.method === 'session/prompt') {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' },
-    }) + '\n');
-  } else if (msg.method === 'session/set_mode' || msg.method === 'session/close') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
-  }
-});
-"#;
-
 pub(super) fn captured_bearer(capture_path: &Path, session_id: &str) -> Result<String, String> {
     let raw = std::fs::read_to_string(capture_path).map_err(|err| format!("{err:?}"))?;
     for line in raw.lines() {
@@ -103,21 +53,12 @@ pub(super) fn captured_bearer(capture_path: &Path, session_id: &str) -> Result<S
         if value.get("sessionId").and_then(Value::as_str) != Some(session_id) {
             continue;
         }
-        let Some(servers) = value.get("mcpServers").and_then(Value::as_array) else {
-            continue;
-        };
-        for server in servers {
-            let Some(headers) = server.get("headers").and_then(Value::as_array) else {
-                continue;
-            };
-            for header in headers {
-                if header.get("name").and_then(Value::as_str) == Some("Authorization")
-                    && let Some(val) = header.get("value").and_then(Value::as_str)
-                    && let Some(token) = val.strip_prefix("Bearer ")
-                {
-                    return Ok(token.to_owned());
-                }
-            }
+        if let Some(token) = value
+            .get("authorization")
+            .and_then(Value::as_str)
+            .and_then(|value| value.strip_prefix("Bearer "))
+        {
+            return Ok(token.to_owned());
         }
     }
     Err(format!("no captured bearer for {session_id}"))
@@ -321,6 +262,7 @@ pub(super) async fn start_managed_claude(
             .map_err(|err| format!("{err:?}"))?,
     });
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: op_id.clone(),
         endpoint,
         generation: None,
@@ -495,38 +437,69 @@ pub(super) async fn send_and_wait_for_answer(
             }
         }
     }
-    let receipt_mark = next_mark_after(mark);
-    let receipt_wake = wake_for_mark(
+    wait_for_receipt_across_marks(
+        target.clock,
         target.anchor,
-        receipt_mark,
-        jitter.jitter_millis(receipt_mark),
-    );
-    if target.clock.monotonic_now() < receipt_wake {
-        target.clock.not_due_check_now(receipt_wake).await;
-    }
-    move_clock(target.clock, receipt_wake)?;
+        target.machine,
+        mark,
+        || async {
+            let status = call_coordination(
+                target.client,
+                target.mcp_addr,
+                target.bearer,
+                "message_status",
+                json!({"callerSessionId": from, "requestId": request_id}),
+            )
+            .await?;
+            Ok(structured_content(&status)?.clone())
+        },
+    )
+    .await
+}
+
+/// Steps from mark to mark until Central reports the recipient receipt (or refusal).
+/// The Mac arms a receipt wake at every mark even when no receipt is ready yet, so an
+/// early advance can miss a late inbox save; advancing until the following mark is armed
+/// lets a receipt that lands a mark late arrive on the next mark with no step counting.
+pub(super) async fn wait_for_receipt_across_marks<Ask, Asking>(
+    clock: &ManualClock,
+    anchor: WelcomeClockAnchor,
+    machine: &MachineId,
+    flush_mark: SyncTime,
+    mut ask_status: Ask,
+) -> Result<Value, String>
+where
+    Ask: FnMut() -> Asking,
+    Asking: std::future::Future<Output = Result<Value, String>>,
+{
+    let jitter = MachineFlushJitter::new(machine);
+    let mut receipt_mark = next_mark_after(flush_mark);
     loop {
-        let status = call_coordination(
-            target.client,
-            target.mcp_addr,
-            target.bearer,
-            "message_status",
-            json!({"callerSessionId": from, "requestId": request_id}),
-        )
-        .await?;
-        let status_content = structured_content(&status)?;
+        let receipt_wake = wake_for_mark(anchor, receipt_mark, jitter.jitter_millis(receipt_mark));
+        if clock.monotonic_now() < receipt_wake {
+            clock.not_due_check_now(receipt_wake).await;
+        }
+        move_clock(clock, receipt_wake)?;
+        let following_mark = next_mark_after(receipt_mark);
+        let following_wake =
+            wake_for_mark(anchor, following_mark, jitter.jitter_millis(following_mark));
+        if clock.monotonic_now() < following_wake {
+            clock.not_due_check_now(following_wake).await;
+        }
+        let status_content = ask_status().await?;
         if status_content
             .pointer("/value/kind")
             .and_then(Value::as_str)
             == Some("refused")
         {
-            return Ok(status_content.clone());
+            return Ok(status_content);
         }
         let delivery_kind = status_content
             .pointer("/value/delivery/value/kind")
             .and_then(Value::as_str);
         if matches!(delivery_kind, Some("delivered" | "seen" | "refused")) {
-            return Ok(status_content.clone());
+            return Ok(status_content);
         }
+        receipt_mark = following_mark;
     }
 }

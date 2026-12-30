@@ -50,7 +50,7 @@ impl AcpSessionRoute for CodexAcpSessionRoute {
         router: AcpRouterChannels,
         _context: AcpConnectionContext,
     ) -> AcpRouteFuture {
-        Box::pin(route_codex_sessions(router, self.inputs, None))
+        Box::pin(route_codex_sessions(router, self.inputs, None, None))
     }
 }
 
@@ -58,6 +58,7 @@ pub(crate) async fn route_codex_sessions(
     mut router: AcpRouterChannels,
     inputs: AcpConnectionInputs,
     local_service: Option<UuidIdentity>,
+    turn_observer: Option<Arc<dyn crate::CodexPromptTurnObserver>>,
 ) -> io::Result<()> {
     let mut schema = AcpSchemaCatalog::load().map_err(io::Error::other)?;
     let actor_retirement = inputs.retired.child_token();
@@ -69,7 +70,8 @@ pub(crate) async fn route_codex_sessions(
         router.output.clone(),
         actor_retirement,
         Arc::clone(&inputs.holder),
-    );
+    )
+    .with_turn_observer(turn_observer);
     let mut catalog_requests: tokio::task::JoinSet<(Value, io::Result<Value>)> =
         tokio::task::JoinSet::new();
     let mut setup_requests: tokio::task::JoinSet<(Value, Option<String>, SetupCompletion)> =
@@ -170,7 +172,7 @@ pub(crate) async fn route_codex_sessions(
                         }
                     } else {None};
                     if create_new && let Some(service) = &local_service
-                        && let Err(failure) = crate::session_creation::validate_create_actors(&params, Some(service)) {
+                        && let Err(failure) = crate::session_creation::validate_create_actors(&params, Some(service), crate::CreateActorPolicy::LocalSessions) {
                         router.output.send(setup_error(id, &failure)).await?;
                         continue;
                     }
@@ -225,6 +227,11 @@ pub(crate) async fn route_codex_sessions(
                         .and_then(|session|collaboration_protocol::SessionId::try_from(session.clone()).ok())
                         .map(|id|presence.reserve_load(id,inputs.retired.clone()));
                     let setup=SetupTaskInputs {
+                        drain: inputs.holder.codex_approvals().map(|approvals|crate::orphan_drain::DrainContext{
+                            approvals,
+                            tasks:inputs.holder.host_tasks(),
+                            retired:inputs.retired.clone(),
+                        }),
                         cancellation_barrier,
                         known_session,
                         backend_path: inputs.backend_path.clone(),

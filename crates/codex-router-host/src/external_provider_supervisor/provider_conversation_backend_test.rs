@@ -265,7 +265,7 @@ impl KeychainAccess for EnrolledFixtureKey {
 }
 
 /// Oracle: R3 — start and show give the requested mode, the agent's actual
-/// mode and why they differ; Claude's auto stands in as acceptEdits.
+/// mode and the reason for any difference.
 #[tokio::test]
 async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
     use crate::external_provider_supervisor::ExternalProviderSupervisor;
@@ -291,9 +291,7 @@ async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
                 "grants-directories".to_owned(),
             ],
         ),
-        std::sync::Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        std::sync::Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
         clock.clone(),
     )
     .await
@@ -322,6 +320,7 @@ async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
         let operation_id = OperationId::generate();
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: requested.map(|mode: &str| ProviderRequestedSettings {
                     mode: Some(mode.to_owned()),

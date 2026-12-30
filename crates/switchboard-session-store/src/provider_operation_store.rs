@@ -40,10 +40,16 @@ mod schema;
 mod uncertain_operations;
 
 pub struct ProviderOperationStore {
-    pub(crate) connection: SqliteConnection,
+    connection: Option<SqliteConnection>,
+    reconnect_options: sqlx::sqlite::SqliteConnectOptions,
+
+    #[cfg(any(test, feature = "test-support"))]
+    page_limit: Option<u32>,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
+    /// The due read and the prune pass the same unreadable rows; they are logged once.
+    reported_invalid_retention_ids: bool,
     session_row_writes: Arc<AtomicU64>,
     #[cfg(feature = "test-support")]
     refuse_next_statement: bool,
@@ -99,34 +105,17 @@ where
     }
 }
 
-struct StoredProviderOperationRow {
-    antigravity_account_id: Option<String>,
-    operation_id: String,
-    operation_kind: String,
-    binding_json: String,
-    target_service_id: Option<String>,
-    target_endpoint_id: Option<String>,
-    target_session_id: Option<String>,
-    stage: String,
-    effect: String,
-    reconciliation_state: String,
-    admitted_at_ms: i64,
-    dispatched_at_ms: Option<i64>,
-    terminal_at_ms: Option<i64>,
-    terminal_stop_reason: Option<String>,
-    updated_at_ms: i64,
-}
-
+#[path = "provider_operation_row.rs"]
+mod operation_row;
+use operation_row::{StoredProviderOperationRow, decode_operation_target, decode_record};
+#[path = "remote_prompt_proof.rs"]
+mod remote_prompt_proof;
 impl ProviderOperationStore {
-    pub async fn open(path: &Path) -> Result<Self, ProviderOperationStoreError> {
-        let mut connection = schema::open_migrated_connection(path).await?;
-
-        // Only a filter for commit notifications. Rolled-back writes can cost one
-        // extra read. Every new session writer connection must hook this same counter.
-        // The hook matches one table by name, so update it if that table is
-        // renamed or the list starts reading another table in this store.
-        let session_row_writes = Arc::new(AtomicU64::new(0));
-        let writes = Arc::clone(&session_row_writes);
+    async fn install_session_hook(
+        connection: &mut SqliteConnection,
+        session_row_writes: &Arc<AtomicU64>,
+    ) -> Result<(), sqlx::Error> {
+        let writes = Arc::clone(session_row_writes);
         connection
             .lock_handle()
             .await?
@@ -135,10 +124,28 @@ impl ProviderOperationStore {
                     writes.fetch_add(1, Ordering::Relaxed);
                 }
             });
+        Ok(())
+    }
+
+    pub async fn open(path: &Path) -> Result<Self, ProviderOperationStoreError> {
+        let (mut connection, options) = schema::open_migrated_connection(path).await?;
+
+        // Only a filter for commit notifications. Rolled-back writes can cost one
+        // extra read. Every new session writer connection must hook this same counter.
+        // The hook matches one table by name, so update it if that table is
+        // renamed or the list starts reading another table in this store.
+        let session_row_writes = Arc::new(AtomicU64::new(0));
+        Self::install_session_hook(&mut connection, &session_row_writes).await?;
+
         Ok(Self {
-            connection,
+            connection: Some(connection),
+            reconnect_options: options.create_if_missing(false),
+
+            #[cfg(any(test, feature = "test-support"))]
+            page_limit: None,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            reported_invalid_retention_ids: false,
             session_row_writes,
             #[cfg(feature = "test-support")]
             refuse_next_statement: false,
@@ -168,8 +175,48 @@ impl ProviderOperationStore {
         &mut self,
         start: TransactionStart,
     ) -> Result<SignaledTransaction<'_, sqlx::Sqlite>, sqlx::Error> {
-        let transaction = self.connection.begin_with(start.statement()).await?;
+        self.ensure_connection().await?;
+        let transaction = self
+            .connection
+            .as_mut()
+            .ok_or(sqlx::Error::PoolClosed)?
+            .begin_with(start.statement())
+            .await?;
         SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await
+    }
+
+    async fn ensure_connection(&mut self) -> Result<(), sqlx::Error> {
+        if let Some(connection) = self.connection.as_mut() {
+            if !sqlite_storage_maintenance::is_connection_stuck_in_transaction(connection).await? {
+                return Ok(());
+            }
+            if let Some(stale) = self.connection.take() {
+                stale.close().await?;
+            }
+        }
+
+        let mut connection = SqliteConnection::connect_with(&self.reconnect_options).await?;
+
+        Self::install_session_hook(&mut connection, &self.session_row_writes).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        let connection = {
+            let mut connection = connection;
+            if let Some(limit) = self.page_limit {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA max_page_count = {limit}"
+                )))
+                .execute(&mut connection)
+                .await?;
+            }
+            connection
+        };
+        self.connection = Some(connection);
+        Ok(())
+    }
+
+    pub(crate) async fn connection_mut(&mut self) -> Result<&mut SqliteConnection, sqlx::Error> {
+        self.ensure_connection().await?;
+        self.connection.as_mut().ok_or(sqlx::Error::PoolClosed)
     }
 
     /// A receiver that wakes after each committed transaction that changed rows.
@@ -190,12 +237,14 @@ impl ProviderOperationStore {
 
     /// Releases one bounded batch of free pages after provider-operation retention.
     pub async fn incremental_vacuum_step(&mut self) -> Result<(), ProviderOperationStoreError> {
-        incremental_vacuum_step(&mut self.connection).await?;
+        incremental_vacuum_step(self.connection_mut().await?).await?;
         Ok(())
     }
 
     pub async fn close(self) -> Result<(), ProviderOperationStoreError> {
-        self.connection.close().await?;
+        if let Some(connection) = self.connection {
+            connection.close().await?;
+        }
         Ok(())
     }
 
@@ -302,7 +351,7 @@ impl ProviderOperationStore {
         &mut self,
         operation_id: &OperationId,
     ) -> Result<Option<ProviderOperationRecord>, ProviderOperationStoreError> {
-        Self::read_operation(&mut self.connection, operation_id).await
+        Self::read_operation(self.connection_mut().await?, operation_id).await
     }
 
     async fn read_operation(
@@ -314,7 +363,7 @@ impl ProviderOperationStore {
             "SELECT operation_id,operation_kind,binding_json,
                     target_service_id,target_endpoint_id,target_session_id,
                     stage,effect,reconciliation_state,admitted_at_ms,dispatched_at_ms,
-                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id
+                    terminal_at_ms,terminal_stop_reason,updated_at_ms,antigravity_account_id,caller_central_session_id,turn_id,history_id
              FROM provider_operations WHERE operation_id=?",
             operation_id.as_str(),
         )
@@ -350,7 +399,11 @@ impl ProviderOperationStore {
             .stored_uncertain_operations(binding)
             .await?
             .into_iter()
-            .filter(|row| row.stage != ProviderOperationStage::Terminal || !row.kind.is_restore())
+            .filter(|row| {
+                row.unreadable
+                    || row.stage != ProviderOperationStage::Terminal
+                    || !row.kind.is_restore()
+            })
             .map(|row| (row.operation, row.target))
             .collect())
     }
@@ -375,7 +428,8 @@ impl ProviderOperationStore {
         &mut self,
         target: &SessionRef,
     ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
-        account_profile_pin::read_pin(&mut self.connection, PinAddress::Provider(target)).await
+        account_profile_pin::read_pin(self.connection_mut().await?, PinAddress::Provider(target))
+            .await
     }
 
     pub async fn account_profile_pin_by_central_session(
@@ -383,7 +437,7 @@ impl ProviderOperationStore {
         central_session_id: uuid::Uuid,
     ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
         account_profile_pin::read_pin(
-            &mut self.connection,
+            self.connection_mut().await?,
             PinAddress::Central(central_session_id),
         )
         .await
@@ -449,55 +503,6 @@ fn validate_saved_binding(
         return Err(ProviderOperationStoreError::InvalidRecord);
     }
     Ok(())
-}
-
-fn decode_operation_target(
-    service_id: Option<String>,
-    endpoint_id: Option<String>,
-    session_id: Option<String>,
-) -> Result<Option<SessionRef>, ProviderOperationStoreError> {
-    Ok(match (service_id, endpoint_id, session_id) {
-        (None, None, None) => None,
-        (Some(service_id), Some(endpoint_id), Some(session_id)) => Some(SessionRef {
-            endpoint: collaboration_protocol::EndpointRef {
-                service_id: collaboration_protocol::UuidIdentity::try_from(service_id)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                endpoint_id: collaboration_protocol::EndpointId::try_from(endpoint_id)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            },
-            session_id: collaboration_protocol::SessionId::try_from(session_id)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-        }),
-        _ => return Err(ProviderOperationStoreError::InvalidRecord),
-    })
-}
-
-fn decode_record(
-    row: StoredProviderOperationRow,
-) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-    let target = decode_operation_target(
-        row.target_service_id,
-        row.target_endpoint_id,
-        row.target_session_id,
-    )?;
-    let record = ProviderOperationRecord {
-        antigravity_account_id: decode_pin(row.antigravity_account_id)?,
-        operation_id: OperationId::try_from(row.operation_id)
-            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-        operation_kind: decode_enum(row.operation_kind)?,
-        binding: decode_binding(&row.binding_json)?,
-        target,
-        stage: decode_enum(row.stage)?,
-        effect: decode_enum(row.effect)?,
-        reconciliation_state: decode_enum(row.reconciliation_state)?,
-        admitted_at_ms: row.admitted_at_ms,
-        dispatched_at_ms: row.dispatched_at_ms,
-        terminal_at_ms: row.terminal_at_ms,
-        terminal_stop_reason: row.terminal_stop_reason.map(decode_enum).transpose()?,
-        updated_at_ms: row.updated_at_ms,
-    };
-    validate_record(&record)?;
-    Ok(record)
 }
 
 pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOperationStoreError> {
@@ -566,7 +571,19 @@ fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOpera
             && record.stage == ProviderOperationStage::Terminal
             && record.effect == ProviderOperationEffect::Applied
     });
-    if timestamps_valid && state_valid && outcome_valid {
+    let proof_valid = record.history_id.is_some() == record.turn_id.is_some()
+        && record.turn_id.as_ref().is_none_or(|turn| {
+            record.caller_central_session_id.is_some()
+                && record.stage == ProviderOperationStage::Terminal
+                && record.effect == ProviderOperationEffect::Applied
+                && !turn.is_empty()
+                && turn.len() <= 256
+                && !turn.chars().any(char::is_control)
+        })
+        && (record.caller_central_session_id.is_none()
+            || (record.target.is_some()
+                && record.operation_kind == ProviderOperationKind::ConversationPrompt));
+    if proof_valid && timestamps_valid && state_valid && outcome_valid {
         Ok(())
     } else {
         Err(ProviderOperationStoreError::InvalidRecord)

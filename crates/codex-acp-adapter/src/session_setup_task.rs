@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) struct SetupTaskInputs {
+    pub drain: Option<crate::orphan_drain::DrainContext>,
     pub known_session: Option<AcpSessionBinding>,
     pub backend_path: PathBuf,
     pub schemas: Arc<NativePayloadSchemas>,
@@ -83,6 +84,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                 };
             }
         };
+        session.restore_grant(tool_servers.as_ref(), &inputs.scratch_scopes);
         let outcome = match session
             .resume_with_receipt(
                 &mut catalog,
@@ -96,7 +98,13 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                 if crate::session_creation::native_thread_activity(&response)
                     == crate::session_creation::NativeThreadActivity::Active =>
             {
-                Err(SessionSetupError::Busy)
+                if let Some(drain) = &inputs.drain {
+                    drain.on_busy(session, &response);
+                }
+                return SetupTaskOutput {
+                    binding: None,
+                    outcome: Err(SessionSetupError::Busy),
+                };
             }
             Ok(response)
                 if crate::session_creation::native_thread_activity(&response)
@@ -163,6 +171,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
             .await
             .map_err(|_| SessionSetupError::Unavailable)?;
         let setup = SessionSetupInputs {
+            actor_policy: crate::CreateActorPolicy::LocalSessions,
             connection,
             schemas: inputs.schemas,
             generation: inputs.generation,
@@ -199,6 +208,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                 setup,
                 inputs.cancellation_barrier.as_ref(),
                 tool_servers.as_ref(),
+                inputs.drain.as_ref(),
             )
             .await?;
             let session_id = SessionId::try_from(session.session_id().to_owned())
@@ -393,6 +403,7 @@ mod tests {
         let (mut binding, initial_history) = AcpSessionBinding::load_existing(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: crate::CreateActorPolicy::LocalSessions,
                 scratch_scopes: Arc::new(IgnoredScratchScopes),
                 operation_id: None,
                 recorder: Arc::new(AcceptingRecorder),
@@ -414,6 +425,7 @@ mod tests {
         });
 
         let resumed = run_session_setup(SetupTaskInputs {
+            drain: None,
             scratch_scopes: Arc::new(IgnoredScratchScopes),
             generation_retirement: tokio_util::sync::CancellationToken::new(),
             session_presence: None,

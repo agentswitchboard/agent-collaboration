@@ -19,7 +19,7 @@ struct NativeAccountStarter {
     pool: Arc<AntigravityAccountPool>,
     cli: Arc<NativeAntigravityCli>,
     root: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     fixture_arguments: Option<Vec<String>>,
     servers: Vec<acp_client_runtime::McpHttpServer>,
     hub: Arc<ProviderSessionEventHub>,
@@ -62,7 +62,7 @@ impl NativeAccountStarter {
             .cli
             .launch(account.profile_home.path())
             .map_err(|_| PoolError::Unavailable)?;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
         let launch = match &self.fixture_arguments {
             Some(arguments) => crate::ExternalProviderLaunch {
                 arguments: arguments.clone(),
@@ -129,7 +129,7 @@ pub(crate) async fn start_profiles(
     });
     let probes: Arc<dyn acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort> =
         cli.clone();
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     let probes: Arc<
         dyn acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort,
     > = if let Some(principal) = &binding.fixture_principal {
@@ -162,7 +162,7 @@ pub(crate) async fn start_profiles(
         hub,
         endpoint: hub_endpoint,
         clock,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
         fixture_arguments: (binding.fixture_principal.is_some()
             && binding.launch.arguments != ["acp"])
         .then(|| binding.launch.arguments.clone()),
@@ -199,9 +199,9 @@ pub(crate) async fn start_profiles(
     Ok(started)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
 struct EnrolledFixture(String);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
 impl acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort for EnrolledFixture {
     fn status<'a>(
         &'a self,
@@ -225,7 +225,7 @@ impl acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort for 
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
 impl ExternalProviderLaunchBinding {
     pub async fn register_fixture_profile(
         &mut self,

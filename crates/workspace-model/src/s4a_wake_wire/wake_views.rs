@@ -32,6 +32,18 @@ pub enum WakeDeliveryState {
     DiscardedPossiblyDelivered,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeDeliveryFailureReason {
+    SessionGone,
+    SessionClosed,
+    MachineRevoked,
+    GenerationMismatch,
+    MachineNotConnected,
+    RetryableRefusal,
+    Discarded,
+}
+
 /// One delivery of a wake's message.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,6 +54,8 @@ pub struct WakeDeliveryView {
     /// The latest due tick this delivery stands for; later ticks collapse into it.
     pub covered_through_at: Timestamp,
     pub state: WakeDeliveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<WakeDeliveryFailureReason>,
 }
 
 /// The wake's first fire: the occurrence that fired and when. Not delivery acceptance.

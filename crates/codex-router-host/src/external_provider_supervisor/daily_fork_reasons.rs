@@ -1,15 +1,25 @@
 //! Fork failures at the command, supervisor, registration and ACP boundaries.
 use super::{
-    Action, CommandRequest, CommandResponse, DriverScenario, Ending, Reason, Scenario,
-    SessionCommandPort, SessionMcpTokenRegistry,
+    Action, CommandRequest, CommandResponse, Ending, Reason, Scenario, SessionCommandPort,
+    SessionMcpTokenRegistry,
     daily_driver_fixture::frames,
     faults::{Case, take_down},
     run,
 };
 use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
+use crate::session_mcp_token_adapter::HostTokenCustody;
+use crate::session_mcp_token_port::{
+    GenerationTokenLeaseGuard, PendingCreateTokenGuard, SessionMcpTokenCustodyPort,
+};
+use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
+use provider_session_machines::harness_lifecycle::McpSessionAuth;
 use serde_json::json;
 use sqlx::Connection;
 use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
 use switchboard_session_calls::CommandNextMove;
 use switchboard_session_payloads::CommandReceiptState;
@@ -114,14 +124,46 @@ async fn empty_child_id_is_uncertain() {
     Box::pin(run(Scenario::ForkFailure(Failure::EmptyId))).await;
 }
 
-pub(super) fn tokens_for(scenario: DriverScenario, path: &Path) -> SessionMcpTokenRegistry {
-    if matches!(
-        scenario,
-        DriverScenario::Case(Scenario::ForkFailure(Failure::Mint))
-    ) {
-        SessionMcpTokenRegistry::with_stdio_token_dir(path.with_extension("fixture-auth")).unwrap()
-    } else {
-        SessionMcpTokenRegistry::new()
+pub(super) struct FailForkMint {
+    custody: HostTokenCustody,
+    attempts: AtomicUsize,
+}
+
+impl FailForkMint {
+    pub(super) fn new(tokens: Arc<SessionMcpTokenRegistry>) -> Self {
+        Self {
+            custody: HostTokenCustody(tokens),
+            attempts: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn assert_fork_mint_attempted_once(&self) {
+        assert_eq!(self.attempts.load(Ordering::Relaxed), 2, "parent and fork");
+    }
+}
+
+impl SessionMcpTokenCustodyPort for FailForkMint {
+    fn mint_for_create(
+        &self,
+        endpoint: EndpointRef,
+        operation: OperationId,
+    ) -> Result<(McpSessionAuth, PendingCreateTokenGuard), String> {
+        if self.attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            return self.custody.mint_for_create(endpoint, operation);
+        }
+        Err("fixture refused the fork credential".to_owned())
+    }
+
+    fn for_session(&self, target: SessionRef) -> Box<dyn GenerationTokenLeaseGuard> {
+        self.custody.for_session(target)
+    }
+
+    fn revoke_session(&self, target: &SessionRef) -> bool {
+        self.custody.revoke_session(target)
+    }
+
+    fn revoke_all(&self) {
+        self.custody.revoke_all();
     }
 }
 
@@ -234,25 +276,23 @@ impl Case<'_> {
     }
 
     pub(super) async fn await_fork_refusal(&self, request: &CommandRequest) {
-        for _ in 0..100_000 {
-            let receipt = self
-                .writer
-                .receipt(self.key, request.request_id.as_str())
-                .await
-                .unwrap()
-                .unwrap();
-            if receipt.state == CommandReceiptState::FailedBeforeEffect {
-                let repeat = self
-                    .service
-                    .submit_command(self.driver, request.clone())
-                    .await;
-                self.assert_fork_refusal(request, repeat, Reason::ForkUnavailable)
-                    .await;
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!("registration ended without the saved fork refusal")
+        use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
+        self.wait_for_saved(|row| {
+            row.record.request_id == request.request_id.as_str()
+                && matches!(
+                    row.record.payload,
+                    SessionLogEventPayload::Command {
+                        command: CommandEvent::Ended { .. }
+                    }
+                )
+        })
+        .await;
+        let repeat = self
+            .service
+            .submit_command(self.driver, request.clone())
+            .await;
+        self.assert_fork_refusal(request, repeat, Reason::ForkUnavailable)
+            .await;
     }
 
     // Exercise supervisor guards that the Host normally screens out earlier.
@@ -284,6 +324,7 @@ impl Case<'_> {
             .supervisor
             .fork_provider_session(
                 record,
+                None,
                 Box::new(crate::session_authority_adapters::LaunchRegistration(
                     opening,
                 )),
@@ -358,12 +399,6 @@ impl Case<'_> {
                 }
             }
             Failure::Admission => self.withdraw_workspace().await,
-            Failure::Mint => {
-                // A non-directory at the isolated fixture location prevents a new mint.
-                let directory = self.path.with_extension("fixture-auth");
-                std::fs::rename(&directory, self.path.with_extension("held")).unwrap();
-                std::fs::write(&directory, []).unwrap();
-            }
             Failure::ModeError | Failure::ModeExit => {
                 // Only a full-access parent makes the copy change its mode.
                 self.store

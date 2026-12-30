@@ -5,7 +5,9 @@
 use super::claude_startup::*;
 use super::*;
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationLoadRequest, EndpointAvailability, OperationId,
+    ConversationCancelRequest, ConversationCloseRequest, ConversationLoadRequest,
+    ConversationOperationQueueState, EndpointAvailability, OperationId, ProviderOperationEffect,
+    ProviderOperationStage,
 };
 use router_clock::RuntimeClock;
 
@@ -53,7 +55,7 @@ async fn create_on(
     created
 }
 
-/// The process ids of every worker ever started under `profile`.
+/// The SDK starts a separate bridge for each opened session.
 fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
     let starts = boot
         .root
@@ -64,6 +66,27 @@ fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
+        .collect()
+}
+
+/// What the sessions of `profile` were told, in the order in which they were told.
+fn prompts_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+    let prompts = boot
+        .root
+        .join("accounts/claude")
+        .join(String::from(profile.profile_id))
+        .join("config/prompts");
+    std::fs::read_to_string(prompts)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let prompt: serde_json::Value = serde_json::from_str(line).unwrap();
+            prompt
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .unwrap()
+                .to_owned()
+        })
         .collect()
 }
 
@@ -184,10 +207,58 @@ async fn an_ordinary_session_is_active_load_from_its_create_to_its_close() {
     boot.runtime.shutdown().await.unwrap();
 }
 
-/// The endpoint's only worker is killed. Its session is refused prompts until an
-/// ordinary load brings it back on a fresh worker of the same profile.
+/// Losing a session bridge leaves its sibling live on the same account worker.
 #[tokio::test]
-async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
+async fn a_prompt_restores_only_the_crashed_sdk_session_on_its_pin() {
+    let profile = claude_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::Starts,
+    )
+    .await;
+    let supervisor = boot.runtime.provider_supervisor_for_test().unwrap();
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let (target, session) = create_claude_session(&boot).await;
+    let [pid] = starts(&boot, &profile).try_into().unwrap();
+    let (sibling, _) = create_claude_session(&boot).await;
+    let Some(claude_account_adapter::RuntimeState::Ready { epoch }) =
+        accounts.claude_door_state(profile.profile_id).unwrap()
+    else {
+        panic!("profile worker not ready")
+    };
+    assert_eq!(starts(&boot, &profile).len(), 2);
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    wait_for_account_state("the lost SDK session to unload", async || {
+        supervisor.owner_session_activity(&target)
+            == codex_router_host::ProviderSessionActivity::NotLoaded
+    })
+    .await;
+    drop(supervisor);
+    prompt_and_wait(&boot, &sibling, &profile).await;
+    assert_eq!(starts(&boot, &profile).len(), 2);
+    prompt_and_wait(&boot, &target, &profile).await;
+    assert_eq!(starts(&boot, &profile).len(), 3);
+    assert_eq!(
+        accounts.pinned_profile_for_test(&session).await,
+        Some(profile.profile_id)
+    );
+    assert!(
+        matches!(accounts.claude_door_state(profile.profile_id).unwrap(),
+        Some(claude_account_adapter::RuntimeState::Ready { epoch: current }) if current == epoch)
+    );
+    boot.runtime.shutdown().await.unwrap();
+}
+
+/// A managed runtime retires independently of its endpoint. The next prompt
+/// restores the session under the same profile on a new account epoch.
+#[tokio::test]
+async fn a_prompt_restores_a_session_its_crashed_worker_lost() {
     let profile = claude_profile(3, owner());
     let boot = boot(
         true,
@@ -199,12 +270,17 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
     let accounts = boot.runtime.harness_accounts().unwrap();
     let (target, session) = create_claude_session(&boot).await;
     assert_eq!(active(&boot, &profile), 1);
-    let [pid] = starts(&boot, &profile).try_into().unwrap();
-    let killed = std::process::Command::new("/bin/kill")
-        .args(["-KILL", &pid])
-        .status()
+    let supervisor = boot.runtime.provider_supervisor_for_test().unwrap();
+    let (_, worker) = supervisor
+        .runtime_binding_for_test(
+            &target.endpoint,
+            &OperationId::generate(),
+            Some(target.clone()),
+        )
         .unwrap();
-    assert!(killed.success());
+    let _ = worker.connection.shutdown().await;
+    drop(worker);
+    drop(supervisor);
     let crashed = async || {
         matches!(
             accounts.claude_door_state(profile.profile_id).unwrap(),
@@ -223,20 +299,17 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
         endpoint.availability,
         EndpointAvailability::Available { .. }
     ));
-    assert!(!try_prompt(&boot, &target).await);
     boot.clock.advance(Duration::from_secs(1)).unwrap();
-    assert!(!try_prompt(&boot, &target).await, "only a load restores it");
     assert_eq!(starts(&boot, &profile).len(), 1);
+    assert!(turns_under(&boot, &profile).is_empty());
 
-    load(&boot, &target).await.unwrap();
+    prompt_and_wait(&boot, &target, &profile).await;
     assert_eq!(starts(&boot, &profile).len(), 2);
     assert_eq!(active(&boot, &profile), 1);
     assert_eq!(
         accounts.pinned_profile_for_test(&session).await,
         Some(profile.profile_id)
     );
-    assert!(turns_under(&boot, &profile).is_empty());
-    prompt_and_wait(&boot, &target, &profile).await;
     boot.runtime.shutdown().await.unwrap();
 }
 
@@ -259,7 +332,13 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         // The next run boots on the other profile: the first is still closed.
         let cold = boot_in(home, true, &[], Some(owner()), Agent::RejectsUsage).await;
         assert!(cold.available);
-        assert_eq!(starts(&cold, &second).len(), 1);
+        let imports = cold
+            .root
+            .join("accounts/claude")
+            .join(String::from(second.profile_id))
+            .join("config/imports");
+        assert_eq!(std::fs::read_to_string(imports).unwrap().lines().count(), 1);
+        assert!(starts(&cold, &second).is_empty());
         assert!(!try_prompt(&cold, &target).await, "{closed:?}");
         let refused = load(&cold, &target).await.unwrap_err();
         assert!(refused.contains(&format!("{closed:?}")), "{refused}");
@@ -268,12 +347,131 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         assert!(turns_under(&cold, &first).is_empty());
 
         set_status(&cold, &first, ProfileAdminStatus::Enabled).await;
-        assert!(!try_prompt(&cold, &target).await, "not loaded yet");
         load(&cold, &target).await.unwrap();
         assert_eq!(active(&cold, &first), 1);
         prompt_and_wait(&cold, &target, &first).await;
         cold.runtime.shutdown().await.unwrap();
     }
+}
+
+/// Prompts that come while a managed session loads: a managed worker takes nothing for a
+/// session before its load is confirmed, so each prompt is told that it waits. One of them is
+/// cancelled then; the others are sent in order, on one load.
+#[tokio::test]
+async fn prompts_wait_for_one_load_of_a_managed_session_and_a_cancel_is_answered_truly() {
+    one_of_three_waiting_prompts_is_cancelled(1).await;
+}
+
+/// The one that asked for the load. The worker still takes nothing before that load is
+/// confirmed, so the next prompt waits for all of it.
+#[tokio::test]
+async fn a_cancel_of_the_first_prompt_leaves_the_load_of_a_managed_session_to_the_next() {
+    one_of_three_waiting_prompts_is_cancelled(0).await;
+}
+
+async fn one_of_three_waiting_prompts_is_cancelled(cancelled_one: usize) {
+    let profile = claude_profile(3, owner());
+    let profiles = std::slice::from_ref(&profile);
+    let first_run = boot(true, profiles, Some(owner()), Agent::HoldsLoads).await;
+    let (target, _) = create_claude_session(&first_run).await;
+    let home = first_run.stop().await;
+    let boot = boot_in(home, true, &[], Some(owner()), Agent::HoldsLoads).await;
+    let loads = boot.root.join(HELD_LOADS);
+    let prompt = |text: &'static str| {
+        let operation_id = OperationId::generate();
+        let request = collaboration_protocol::ConversationPromptRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: human(),
+            approver: human(),
+            prompt: collaboration_protocol::MessageContent::HumanUser {
+                text: text.to_owned().try_into().unwrap(),
+            },
+            delivery: collaboration_protocol::MessageDelivery::Queue,
+            input_id: None,
+        };
+        let client = boot.client.clone();
+        tokio::spawn(async move {
+            crate::provider_conversation_submission::submit_provider_prompt(&client, request).await
+        });
+        operation_id
+    };
+    let show = async |operation_id: &OperationId| {
+        let request = collaboration_protocol::ConversationOperationShowRequest {
+            operation_id: operation_id.clone(),
+        };
+        boot.client
+            .show_provider_conversation_operation(request)
+            .await
+    };
+    let mut waiting = Vec::new();
+    let texts = ["first", "second", "third"];
+    for text in texts {
+        let operation = prompt(text);
+        wait_for_account_state("the prompt to be on record", async || {
+            show(&operation).await.is_ok()
+        })
+        .await;
+        waiting.push(operation);
+    }
+    wait_for_account_state("the program to be asked for the load", async || {
+        loads.exists()
+    })
+    .await;
+    for operation in &waiting {
+        let shown = show(operation).await.unwrap();
+        assert_eq!(shown.stage, ProviderOperationStage::Admitted, "{shown:?}");
+        assert_eq!(
+            shown.queue_state,
+            Some(ConversationOperationQueueState::QUEUED)
+        );
+    }
+
+    let revoked = waiting.remove(cancelled_one);
+    let cancel = OperationId::generate();
+    crate::provider_conversation_submission::submit_provider_cancel(
+        &boot.client,
+        ConversationCancelRequest {
+            operation_id: cancel.clone(),
+            target_operation_id: revoked.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: human(),
+            approver: human(),
+        },
+    )
+    .await
+    .unwrap();
+    let end = async |operation_id: &OperationId| {
+        let request = collaboration_protocol::ConversationOperationWaitRequest {
+            operation_id: operation_id.clone(),
+            timeout_seconds: 30.try_into().unwrap(),
+        };
+        boot.client
+            .wait_for_provider_conversation_operation(request)
+            .await
+    };
+    let cancelled = end(&cancel).await.unwrap();
+    assert_eq!(cancelled.operation.effect, ProviderOperationEffect::Applied);
+    let refused = end(&revoked).await.unwrap_err();
+    let refused = refused.conversation_failure().unwrap();
+    assert_eq!(refused.effect, ProviderOperationEffect::None);
+    assert_eq!(String::from(refused.message), "cancelled before sending");
+    assert!(turns_under(&boot, &profile).is_empty());
+
+    node_test_fixture::release_fixture(&loads, ".release").unwrap();
+    for operation in &waiting {
+        let sent = end(operation).await.unwrap();
+        assert_eq!(sent.operation.stage, ProviderOperationStage::Terminal);
+        assert_eq!(sent.operation.effect, ProviderOperationEffect::Applied);
+    }
+    assert_eq!(std::fs::read_to_string(&loads).unwrap(), "load\n");
+    let told: Vec<String> = prompts_under(&boot, &profile);
+    let mut expected = texts.to_vec();
+    expected.remove(cancelled_one);
+    assert_eq!(told, expected);
+    boot.runtime.shutdown().await.unwrap();
 }
 
 /// A closed delegate is no longer anyone's concern when the accounts later run out:
@@ -338,7 +536,7 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
 }
 
 /// A create waits for the worker it has to start past the Router's own ten seconds, and a
-/// worker that never answers ends it at the handshake's fifteen, with that start's error.
+/// worker that never answers ends it at the SDK probe's thirty, with that start's error.
 #[tokio::test]
 async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
     let (first, second) = pair();
@@ -351,17 +549,22 @@ async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
     .await;
     set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
     let started = boot.root.join("silent-worker-started");
-    // It never answers the handshake. The shell keeps its output open, and ends with `cat` when
-    // the Host closes its input.
-    std::fs::write(
-        boot.root.join("claude-agent-acp"),
-        format!("#!/bin/sh\n: > '{}'\ncat > /dev/null\n", started.display()),
-    )
-    .unwrap();
-
+    // A fresh process loads this module for the second profile's probe.
+    crate::provider_fixture_launch::sdk_package(
+        &boot.root,
+        &format!(
+            r#"
+            import {{writeFileSync}} from "node:fs";
+            writeFileSync({}, "");
+            process.stdin.resume();
+            await new Promise(resolve => process.stdin.once("end", resolve));
+        "#,
+            serde_json::json!(started)
+        ),
+    );
     let request = claude_create_request(&boot, human()).await;
     let answered = std::cell::Cell::new(false);
-    let (refused, waited_past_ten_seconds) = tokio::join!(
+    let (refused, waited_until_probe_deadline) = tokio::join!(
         async {
             let answer = crate::provider_conversation_submission::create_provider_conversation(
                 &boot.client,
@@ -379,18 +582,18 @@ async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
             boot.clock.advance(Duration::from_secs(10)).unwrap();
             // A whole request to the same Host gives a refusal at ten seconds time to arrive.
             boot.client.list_endpoints().await.unwrap();
+            assert!(!answered.get(), "create returned at the Router deadline");
+            boot.clock.advance(Duration::from_secs(19)).unwrap();
+            boot.client.list_endpoints().await.unwrap();
             let still_waiting = !answered.get();
-            boot.clock.advance(Duration::from_secs(5)).unwrap();
+            boot.clock.advance(Duration::from_secs(1)).unwrap();
             still_waiting
         }
     );
 
     let refusal = format!("{:?}", refused.unwrap_err());
-    assert!(
-        refusal.contains("provider ACP initialization timed out"),
-        "{refusal}"
-    );
-    assert!(waited_past_ten_seconds, "{refusal}");
+    assert!(refusal.contains("Claude bridge unavailable"), "{refusal}");
+    assert!(waited_until_probe_deadline, "{refusal}");
     assert_eq!(active(&boot, &second), 0);
     assert!(turns_under(&boot, &second).is_empty());
     boot.runtime.shutdown().await.unwrap();

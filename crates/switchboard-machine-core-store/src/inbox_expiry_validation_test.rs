@@ -179,7 +179,7 @@ async fn replace_expiry(
     sqlx::query("UPDATE inbox_messages SET expires_at = ? WHERE message_id = ?")
         .bind(value)
         .bind(event.message_id.as_str())
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
 }
@@ -246,6 +246,77 @@ async fn impossible_expiry_is_corrupt_for_accepted_and_refused_direct_and_system
     assert!(receipts.healthy.is_empty());
 }
 
+/// 0.1.270 wrote exactly this state for an accepted direct message, and never
+/// an expiry more than fifteen minutes after arrival.
+const STATE_WRITTEN_BY_0_1_270: &str = r#"{"decision":{"kind":"accepted"},"receipt":{"kind":"pending"},"handoff":{"kind":"pending"},"family":"direct"}"#;
+const SHIPPED_WINDOW_MS: i64 = 15 * 60 * 1_000;
+
+#[tokio::test]
+async fn an_upgraded_store_reads_fifteen_minute_rows_beside_seven_day_ones() {
+    // Arrange: a row the last release left, then this version's store over the same file.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let mut raw = MachineLocalStore::open(&path).await.unwrap();
+    let shipped = message(1);
+    sqlx::query(
+        "INSERT INTO inbox_messages
+         (message_id, message_json, delivery_state_json, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(shipped.message_id.as_str())
+    .bind(serde_json::to_string(&shipped).unwrap())
+    .bind(STATE_WRITTEN_BY_0_1_270)
+    .bind(ARRIVAL_MS)
+    .bind(ARRIVAL_MS)
+    .bind(ARRIVAL_MS + SHIPPED_WINDOW_MS)
+    .execute(raw.connection_mut().await.unwrap())
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+    let week_long = message(2);
+    let week_end = at(ARRIVAL_MS + 604_800_000);
+
+    // Act
+    let mut inbox = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    inbox
+        .record_delivery(
+            &week_long,
+            InboxDecision::Accepted,
+            ARRIVAL_MS,
+            InboxOfferExpiry::DirectWithExpiry(week_end),
+        )
+        .await
+        .unwrap();
+    drop(inbox);
+
+    // Assert: both rows read cleanly after a reopen, each with its own expiry.
+    let mut reopened = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    for (stored, expiry) in [
+        (&shipped, at(ARRIVAL_MS + SHIPPED_WINDOW_MS)),
+        (&week_long, week_end),
+    ] {
+        assert_eq!(
+            reopened
+                .expiry_for(&stored.message_id)
+                .await
+                .unwrap()
+                .expect_clean(),
+            Some(expiry)
+        );
+        assert_eq!(
+            reopened
+                .message_for(&stored.message_id)
+                .await
+                .unwrap()
+                .expect_clean()
+                .as_ref(),
+            Some(stored)
+        );
+    }
+    let receipts = reopened.pending_receipts().await.unwrap().expect_clean();
+    assert_eq!(receipts.len(), 2);
+}
+
 fn corrupt_expiry(event: &MessageRecord) -> StoreScan<Option<Timestamp>> {
     StoreScan {
         healthy: None,
@@ -276,7 +347,7 @@ async fn a_retained_payload_with_the_wrong_family_is_reported_by_field() {
     sqlx::query("UPDATE inbox_messages SET message_json = ? WHERE message_id = ?")
         .bind(serde_json::to_string(&system_message(1)).unwrap())
         .bind(direct.message_id.as_str())
-        .execute(&mut raw.connection)
+        .execute(raw.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -319,7 +390,7 @@ async fn historical_payloads_are_skipped_until_a_confirmed_row_is_due() {
         .unwrap();
     sqlx::query("UPDATE inbox_messages SET message_json = '{' WHERE message_id = ?")
         .bind(direct.message_id.as_str())
-        .execute(&mut raw.connection)
+        .execute(raw.connection_mut().await.unwrap())
         .await
         .unwrap();
 

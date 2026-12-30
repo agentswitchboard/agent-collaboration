@@ -11,6 +11,9 @@ use switchboard_session_store_contracts::ProviderOperationRecord;
 
 fn record(kind: ProviderOperationKind, target: Option<SessionRef>) -> ProviderOperationRecord {
     ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_id: OperationId::generate(),
         operation_kind: kind,
@@ -251,4 +254,40 @@ fn a_blocked_admission_advises_a_reconcile_only_where_it_helps() {
         assert!(answer.contains(step), "{answer}");
         assert!(answer.contains(blockers.unknown[0].as_str()), "{answer}");
     }
+}
+
+/// A close in flight is no earlier send, and waiting for it does not help.
+#[test]
+fn an_admission_blocked_by_a_close_says_that_the_session_is_being_closed() {
+    let (close, send) = (OperationId::generate(), OperationId::generate());
+    let kind_of = |operation: &OperationId| {
+        Some(if operation == &close {
+            ProviderOperationKind::ConversationClose
+        } else {
+            ProviderOperationKind::ConversationPrompt
+        })
+    };
+    let blockers = |in_flight: &[&OperationId]| AdmissionBlockers {
+        unknown: Vec::new(),
+        in_flight: in_flight.iter().copied().cloned().collect(),
+    };
+    let blocked_by = |in_flight: &[&OperationId]| blockers(in_flight).answer(kind_of);
+    let kind = |in_flight: &[&OperationId]| blockers(in_flight).failure_kind(kind_of);
+
+    use collaboration_protocol::ConversationOperationFailureKind as Failure;
+    assert_eq!(kind(&[&close]), Failure::SessionClosed);
+    assert_eq!(kind(&[&close, &send]), Failure::SessionClosed);
+    assert_eq!(kind(&[&send]), Failure::Busy);
+
+    assert_eq!(
+        blocked_by(&[&close]).as_deref(),
+        Some("not sent: the session is being closed")
+    );
+    assert_eq!(
+        blocked_by(&[&close, &send]),
+        Some(format!(
+            "not sent: the session is being closed; an earlier send is still in flight; wait for {}",
+            send.as_str()
+        ))
+    );
 }

@@ -492,7 +492,7 @@ async fn send_call<R: CentralLinkRpc<Target = OrganizationId>>(
     Ok(correlation)
 }
 
-async fn read_reply(
+pub(crate) async fn read_reply(
     socket: &mut WebSocket,
     expected: &CorrelationId,
 ) -> Result<TypedCallResult<CentralCallReply>> {

@@ -50,6 +50,7 @@ pub(super) fn thread_post(seed: u16) -> NewOutboxItem {
         }),
         request,
         flush_at_ms: SHARED_MARK_MS,
+        notify_sender: true,
     }
 }
 
@@ -68,6 +69,7 @@ pub(super) fn direct_message(seed: u16) -> NewOutboxItem {
         },
         request,
         flush_at_ms: SHARED_MARK_MS,
+        notify_sender: true,
     }
 }
 

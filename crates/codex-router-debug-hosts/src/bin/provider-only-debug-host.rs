@@ -1,4 +1,5 @@
 //! Provider-only proof Host: real collaboration runtime, no native Codex process or home.
+mod provider_command;
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
     ExternalProviderStartup, HostCoordinationPaths, HostInstance,
@@ -60,7 +61,7 @@ async fn run_provider_host() -> ExampleResult<()> {
     }
     if arguments == ["--help"] {
         println!(
-            "provider-only-debug-host RUN_DIRECTORY ROUTER_PORT MCP_PORT CLAUDE_ACP_EXECUTABLE\n\
+            "provider-only-debug-host RUN_DIRECTORY ROUTER_PORT MCP_PORT CLAUDE_SDK_PATH\n\
              RUN_DIRECTORY: existing owner-private direct child of /tmp, with a task-owned\n\
              debug Router snapshot in router/. Start the separate signed debug Router there.\n\
              Ports must be distinct, unused loopback ports (never 8787, 8788, 19741, 19742, 19743 or 43127).\n\
@@ -75,7 +76,7 @@ async fn run_provider_host() -> ExampleResult<()> {
         );
         return Ok(());
     }
-    let [run_directory, router_port, mcp_port, adapter] = arguments.as_slice() else {
+    let [run_directory, router_port, mcp_port, sdk_path] = arguments.as_slice() else {
         return Err("four arguments required; see --help".into());
     };
     if !cfg!(debug_assertions) {
@@ -91,10 +92,8 @@ async fn run_provider_host() -> ExampleResult<()> {
     if router_port == mcp_port {
         return Err("Router and MCP ports must differ".into());
     }
-    let adapter = PathBuf::from(adapter);
-    if !adapter.is_absolute() || !adapter.is_file() {
-        return Err("Claude ACP executable must be an absolute file path".into());
-    }
+    let mut provider =
+        provider_command::ProviderCommand::claude_sdk(sdk_path.into())?.claude_binding()?;
     let router_root = run_directory.join("router");
     validate_private_directory(&router_root)?;
     let token_store = FileSecretStore::open_read_only(router_root.join("secrets"))?;
@@ -102,8 +101,7 @@ async fn run_provider_host() -> ExampleResult<()> {
     if token.expose_secret().is_empty() {
         return Err("debug Router local token is empty".into());
     }
-    let mut provider = ExternalProviderLaunchBinding::claude(adapter, Vec::new())?;
-    provider.launch.environment = vec![
+    provider.launch.environment.extend([
         (
             "ANTHROPIC_BASE_URL".to_owned(),
             format!("http://127.0.0.1:{router_port}/anthropic"),
@@ -112,7 +110,7 @@ async fn run_provider_host() -> ExampleResult<()> {
             "ANTHROPIC_AUTH_TOKEN".to_owned(),
             token.expose_secret().to_owned(),
         ),
-    ];
+    ]);
     serve_provider_only(&run_directory, provider, mcp_port, Some(router_port)).await
 }
 
@@ -179,7 +177,23 @@ async fn serve_provider_only(
     instance
         .clear_stale_endpoint_sockets(&service_directory)
         .await?;
-    let mut runtime = CollaborationRuntime::start_with_external_providers(
+    let own_program_policy = {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        {
+            let mut pins = Vec::new();
+            if let Ok(self_pin) = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            ) {
+                pins.push(self_pin);
+            }
+            switchboard_local_peer_auth::OwnProgramPolicy::debug_build_with_pinned_test(pins)
+        }
+        #[cfg(not(all(target_os = "macos", debug_assertions)))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    };
+    let mut runtime = CollaborationRuntime::start_with_external_providers_and_policy(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
             owner_human_id: None,
@@ -192,6 +206,7 @@ async fn serve_provider_only(
             remote_control_server_name: None,
         },
         vec![ExternalProviderStartup::Launch(provider)],
+        own_program_policy,
     )
     .await?;
     // Provider retention uses the clock the Host already composed.

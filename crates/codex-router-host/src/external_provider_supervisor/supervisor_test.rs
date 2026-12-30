@@ -165,7 +165,10 @@ pub(crate) fn requester() -> SessionRef {
 
 #[tokio::test]
 async fn delivery_prompt_reports_submission_before_turn_settles() {
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let runtime = ExternalProviderRuntime::initialize(
         pending_prompt_fixture(),
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
@@ -216,7 +219,10 @@ async fn delivery_prompt_reports_submission_before_turn_settles() {
 
 #[tokio::test]
 async fn delivery_prompt_without_loaded_session_is_known_not_submitted() {
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let runtime = ExternalProviderRuntime::initialize(
         create_fixture(),
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
@@ -261,7 +267,10 @@ async fn delivery_prompt_without_loaded_session_is_known_not_submitted() {
 #[tokio::test]
 async fn router_queue_drains_provider_prompts_in_fifo_order() {
     use tokio::io::AsyncReadExt as _;
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let socket_path = root.path().join("prompt-events.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("fixture event listener");
     let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
@@ -411,7 +420,10 @@ async fn router_queue_drains_provider_prompts_in_fifo_order() {
 
 #[tokio::test]
 async fn router_queue_shutdown_drops_an_unstarted_prompt() {
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let runtime = ExternalProviderRuntime::initialize(
         pending_prompt_fixture(),
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
@@ -514,7 +526,10 @@ async fn provider_retirement_settles_queued_input_without_resubmission() {
     // Specification R5: queued Inputs of a lost Session become notSubmitted
     // "provider connection closed" and are never sent to a successor
     // connection.
-    let root = tempfile::tempdir().expect("temporary root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("temporary root");
     let runtime = ExternalProviderRuntime::initialize(
         pending_prompt_fixture(),
         std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),

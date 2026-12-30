@@ -1,6 +1,12 @@
 use super::test_support::{BUSY, Reports, failed};
-use super::*;
-use StartFailureReason::{SessionBlocked, SessionBusy, SessionGone};
+use super::{
+    Arc, BoxFuture, Connection, Duration, HeldBindingCheckout, ManagedPromptOutcome, Mutex,
+    NativePayloadSchemas, NativeScheduledPromptRunner, Outcome, ScheduledPromptTier,
+    ScheduledPromptTierOutcome, ScheduledThreadLease, StartFailureReason,
+    UnmaterializedBindingStore, UnmaterializedThreadHolder, Value, json, test_support,
+};
+use StartFailureReason::{InternalFault, SessionBlocked, SessionBusy, SessionGone};
+use codex_acp_adapter::test_support::native_approval_peer::NativeApprovalPeer;
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, SessionSetupInputs,
     test_support::conversation_operation_recorder::AcceptingConversationRecorder,
@@ -12,6 +18,8 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+#[path = "scheduled_file_approval_test.rs"]
+mod file_approval;
 #[path = "scheduled_refusal_warning_test.rs"]
 mod refusal_warning;
 
@@ -41,10 +49,13 @@ fn schemas() -> Arc<NativePayloadSchemas> {
     }});
     let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
         "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&doc).unwrap(),
+        serde_json::to_vec(&doc).unwrap_or_else(|error| panic!("fixture: {error:?}")),
     )]))
-    .unwrap();
-    Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap())
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
+    Arc::new(
+        NativePayloadSchemas::from_bundle(&bundle)
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+    )
 }
 
 struct Fixture {
@@ -58,7 +69,9 @@ struct Fixture {
 struct Server(WebSocketStream<UnixStream>);
 
 fn accepted() -> Outcome {
-    let accepted_at = "2030-01-01T10:00:00Z".parse().unwrap();
+    let accepted_at = "2030-01-01T10:00:00Z"
+        .parse()
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     Outcome::TurnAccepted { accepted_at }
 }
 
@@ -71,179 +84,17 @@ fn completion(status: &str) -> Value {
 }
 
 fn approval() -> Value {
-    json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN}})
+    json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN,"itemId":"cmd","command":"echo ok","availableDecisions":["accept","cancel"]}})
 }
 
 fn resolution() -> Value {
     json!({"method":"serverRequest/resolved","id":null,"params":{"threadId":THREAD,"requestId":0}})
 }
 
-impl Server {
-    async fn receive(&mut self) -> Value {
-        let frame = self.0.next().await.unwrap().unwrap();
-        serde_json::from_str(frame.to_text().unwrap()).unwrap()
-    }
-
-    async fn send(&mut self, message: Value) {
-        let frame = Message::text(message.to_string());
-        self.0.send(frame).await.unwrap();
-    }
-
-    async fn request(&mut self, method: &str) -> Value {
-        let request = self.receive().await;
-        assert_eq!(request["method"], method);
-        request
-    }
-
-    async fn reply(&mut self, request: &Value, result: Value) {
-        self.send(json!({"id":request["id"],"result":result})).await;
-    }
-
-    async fn reject(&mut self, request: &Value, message: &str) {
-        self.send(json!({"id":request["id"],"error":{"code":-32600,"message":message}}))
-            .await;
-    }
-
-    async fn read(&mut self) -> Value {
-        let read = self.request("thread/read").await;
-        let params = json!({"threadId":THREAD,"includeTurns":false});
-        assert_eq!(read["params"], params);
-        read
-    }
-
-    async fn resume(&mut self, status: &str) -> Value {
-        let read = self.read().await;
-        if status == "missing" {
-            self.reject(&read, &format!("thread not loaded: {THREAD}"))
-                .await;
-        } else {
-            self.reply(&read, thread(status)).await;
-        }
-        let resume = self.request("thread/resume").await;
-        assert_eq!(resume["params"], json!({"threadId":THREAD}));
-        resume
-    }
-
-    async fn accept_turn(&mut self, reports: &Reports) {
-        let start = self.request("turn/start").await;
-        reports.check(1, &[]);
-        let params = &start["params"];
-        assert_eq!(params["threadId"], THREAD);
-        assert_eq!(params["input"], json!([{"type":"text","text":TEXT}]));
-        let id = params["clientUserMessageId"].as_str().unwrap();
-        assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
-        self.reply(&start, json!({"turn":{"id":TURN}})).await;
-    }
-
-    async fn cancelled(&mut self) {
-        assert_eq!(
-            self.receive().await,
-            json!({"id":0,"result":{"decision":"cancel"}})
-        );
-        let interrupt = self.request("turn/interrupt").await;
-        assert_eq!(
-            interrupt["params"],
-            json!({"threadId":THREAD,"turnId":TURN})
-        );
-        self.reply(&interrupt, json!({})).await;
-    }
-}
-
 type Task = tokio::task::JoinHandle<ScheduledPromptTierOutcome>;
 
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("n");
-        let listener = UnixListener::bind(&path).unwrap();
-        let backend = test_support::backend(root.path().to_owned(), path, schemas());
-        let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-        let runner = NativeScheduledPromptRunner::new(backend, Arc::default(), clock.clone());
-        let runner = Arc::new(runner);
-        Self {
-            root,
-            listener,
-            runner,
-            clock,
-            reports: Arc::default(),
-        }
-    }
-
-    fn spawn(&self) -> Task {
-        let runner = self.runner.clone();
-        let reports = self.reports.clone();
-        tokio::spawn(async move { runner.try_execute(THREAD, TEXT, reports.as_ref()).await })
-    }
-
-    async fn server(&self) -> Server {
-        let (stream, _) = self.listener.accept().await.unwrap();
-        let mut server = Server(tokio_tungstenite::accept_async(stream).await.unwrap());
-        let init = server.request("initialize").await;
-        server.reply(&init, json!({})).await;
-        server.request("initialized").await;
-        server
-    }
-
-    async fn ready(&self, status: &str) -> (Task, Server) {
-        let task = self.spawn();
-        let mut server = self.server().await;
-        let resume = server.resume(status).await;
-        server.reply(&resume, thread("idle")).await;
-        (task, server)
-    }
-
-    async fn started(&self, status: &str) -> (Task, Server) {
-        let (task, mut server) = self.ready(status).await;
-        server.accept_turn(&self.reports).await;
-        (task, server)
-    }
-
-    async fn check(&self, task: Task, marks: usize, expected: &[Outcome]) {
-        assert_eq!(task.await.unwrap(), ScheduledPromptTierOutcome::Handled);
-        self.reports.check(marks, expected);
-        assert!(self.runner.active_threads.lock().unwrap().is_empty());
-    }
-
-    async fn terminal(&self, task: Task, outcome: Outcome) {
-        self.check(task, 1, &[accepted(), outcome]).await;
-    }
-
-    async fn held(&self) -> Server {
-        let scope = format!("session-{OTHER}");
-        let scratch = self.root.path().join("scratch").join(&scope);
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let admission = self.runner.backend.gate.acquire().unwrap();
-        let (connection, mut server) =
-            tokio::join!(Connection::connect(admission.backend_path()), self.server());
-        let actor = json!({"endpoint":self.runner.backend.endpoint,"sessionId":OTHER});
-        let cwd = self.root.path();
-        let inputs = SessionSetupInputs {
-            connection: connection.unwrap(),
-            schemas: admission.schemas().unwrap(),
-            generation: admission.generation().clone(),
-            params: json!({"cwd":cwd,"mcpServers":[],"_meta":{"codexRouter":{
-                "model":"fixture","effort":"medium","access":"workspace-write","createdBy":actor,"approver":actor,
-                "scratchScope":scope,"scratchPath":scratch
-            }}}),
-            operation_id: None,
-            recorder: Arc::new(AcceptingConversationRecorder),
-            scratch_scopes: Arc::new(crate::OpenScratchScopes::new()),
-        };
-        let mut catalog = AcpSchemaCatalog::load().unwrap();
-        let (binding, ()) = tokio::join!(AcpSessionBinding::create(&mut catalog, inputs), async {
-            let request = server.request("thread/start").await;
-            server
-                .reply(
-                    &request,
-                    json!({"model":"fixture","cwd":cwd,"thread":{"id":THREAD,"cwd":cwd}}),
-                )
-                .await;
-        });
-        self.runner.holder.hold(binding.unwrap());
-        server
-    }
-}
+#[path = "scheduled_prompt_fixture_io.rs"]
+mod fixture_io;
 
 struct ScheduledAccess(
     std::sync::Mutex<Result<(), collaboration_protocol::ConversationOperationFailureKind>>,
@@ -261,12 +112,20 @@ impl codex_acp_adapter::CodexSessionAccess for ScheduledAccess {
         session: &'a str,
     ) -> BoxFuture<'a, Result<(), collaboration_protocol::ConversationOperationFailureKind>> {
         assert_eq!(session, THREAD);
-        Box::pin(std::future::ready(*self.0.lock().unwrap()))
+        Box::pin(std::future::ready(
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        ))
     }
     fn restore<'a>(&'a self, session: &'a str) -> BoxFuture<'a, std::io::Result<()>> {
         assert_eq!(session, THREAD);
         assert!(
-            self.0.lock().unwrap().is_ok(),
+            self.0
+                .lock()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}"))
+                .is_ok(),
             "a closed session must not restore a bearer"
         );
         Box::pin(std::future::ready(Ok(())))
@@ -321,10 +180,18 @@ impl codex_acp_adapter::CodexSessionAccess for RouterThread {
         let settings = json!({"agent-router-session": {"enabled": false}});
         Box::pin(std::future::ready(Ok(Some(
             codex_acp_adapter::RouterThreadServers {
+                grant: Some(codex_acp_adapter::RouterThreadGrant {
+                    access: collaboration_protocol::RouterAccess::WorkspaceWrite,
+                    working_directory: "/work".into(),
+                    scratch_folder: "/scratch/thread".into(),
+                }),
                 servers: vec![json!({
                     "name": "router-session", "command": "/bin/bridge", "args": ["file"], "env": [],
                 })],
-                settings: settings.as_object().unwrap().clone(),
+                settings: settings
+                    .as_object()
+                    .unwrap_or_else(|| panic!("fixture missing"))
+                    .clone(),
             },
         ))))
     }
@@ -345,12 +212,23 @@ async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers(
 
     let resume = server.request("thread/resume").await;
 
+    assert_eq!(resume["params"]["threadId"], THREAD);
+    assert_eq!(resume["params"]["permissions"], "router-workspace-write");
+    let config = &resume["params"]["config"];
     assert_eq!(
-        resume["params"],
-        json!({"threadId": THREAD, "config": {"mcp_servers": {
+        config["permissions.router-workspace-write.filesystem"]["/scratch/thread"],
+        "write"
+    );
+    assert_eq!(
+        config["shell_environment_policy.set.TMPDIR"],
+        "/scratch/thread"
+    );
+    assert_eq!(
+        config["mcp_servers"],
+        json!({
             "router-session": {"command": "/bin/bridge", "args": ["file"], "env": {}},
             "agent-router-session": {"enabled": false},
-        }}})
+        })
     );
     server.reply(&resume, thread("idle")).await;
     server.accept_turn(&fixture.reports).await;
@@ -366,7 +244,7 @@ async fn a_schedule_whose_thread_cannot_have_its_tools_says_whether_waiting_help
     for (failure, closes, expected) in [
         (ErrorKind::Unsupported, false, SessionBlocked),
         (ErrorKind::Other, true, SessionBlocked),
-        (ErrorKind::Other, false, SessionBusy),
+        (ErrorKind::Other, false, InternalFault),
     ] {
         let mut fixture = Fixture::new();
         Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
@@ -480,7 +358,7 @@ async fn invalid_inputs_are_refused_before_admission() {
     for (id, text, reason) in [
         ("invalid", TEXT, SessionGone),
         (THREAD, "", SessionBlocked),
-        (THREAD, TEXT, SessionBusy),
+        (THREAD, TEXT, InternalFault),
     ] {
         let reports = Reports::default();
         f.runner.try_execute(id, text, &reports).await;
@@ -530,6 +408,8 @@ async fn read_and_resume_refuse_busy_missing_or_invalid_threads_before_submissio
         );
         let reason = if matches!(case, 1 | 4 | 5) {
             SessionGone
+        } else if matches!(case, 2 | 7 | 8 | 9) {
+            InternalFault
         } else {
             SessionBusy
         };
@@ -540,7 +420,7 @@ async fn read_and_resume_refuse_busy_missing_or_invalid_threads_before_submissio
 #[tokio::test]
 async fn rejection_reads_again_and_never_infers_missing_from_provider_text() {
     for (status, reason) in [
-        ("idle", SessionBusy),
+        ("idle", InternalFault),
         ("active", SessionBusy),
         ("notLoaded", SessionGone),
         ("missing", SessionGone),
@@ -608,7 +488,7 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
         let f = Fixture::new();
         let (task, mut server) = f.started("idle").await;
         let mut wrong = completion("failed");
-        wrong["params"]["turn"]["id"] = json!(OTHER);
+        *wrong.pointer_mut("/params/turn/id").unwrap() = json!(OTHER);
         server.send(wrong).await;
         server.send(json!({"method":"turn/completed","params":{"threadId":OTHER,"turn":{"id":TURN,"status":"failed"}}})).await;
         let expected = match status {
@@ -630,7 +510,10 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
             }
             _ => {
                 let mut done = completion(status);
-                done["id"] = Value::Null;
+                let _previous = done
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("id".into(), Value::Null);
                 server.send(done).await;
                 if status == "completed" {
                     Outcome::TurnFinished {}
@@ -644,171 +527,222 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
 }
 
 #[tokio::test]
-async fn loaded_client_resolves_in_grace_without_router_writes_or_stale_interrupts() {
+async fn loaded_client_resolution_withdraws_the_wait_without_a_late_reply() {
     let f = Fixture::new();
+    let mut peer = f.approvals();
     let (task, mut server) = f.started("idle").await;
     server.send(approval()).await;
-    let deadline = ClockInstant::ZERO.after(Duration::from_secs(60));
-    tokio::select! {
-        () = f.clock.not_due_check_now(deadline) => {}
-        msg = server.receive() => panic!("unexpected response during grace {msg}"),
-    }
-    f.clock.advance(Duration::from_secs(59)).unwrap();
-    f.clock.not_due_check_now(deadline).await;
-    let wait = f.clock.active_waits()[0];
+    let ask = peer.asks.recv().await.unwrap();
     server.send(resolution()).await;
-    f.clock.wait_until_dropped(wait.id).await;
-    assert!(f.clock.active_waits().is_empty());
-    f.clock.advance(Duration::from_secs(1)).unwrap();
+    let (ended, _) = peer.ends.recv().await.unwrap();
+    assert_eq!(&ended, ask.waiting_request());
+    peer.decide(&ask, 1);
     server.send(completion("completed")).await;
     f.terminal(task, Outcome::TurnFinished {}).await;
     assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
 }
 
 #[tokio::test]
-async fn socket_resolution_ready_at_grace_expiry_wins_without_cancel_or_interrupt() {
-    use std::task::{Context, Wake, Waker};
-    struct Readable(tokio::sync::Notify);
-    impl Wake for Readable {
-        fn wake(self: Arc<Self>) {
-            self.0.notify_one();
-        }
-    }
+async fn resolution_of_one_typed_id_never_withdraws_the_other_and_replays_do_not_duplicate() {
     let f = Fixture::new();
-    let mut run = f.runner.try_execute(THREAD, TEXT, f.reports.as_ref());
-    let mut server = tokio::select! {
-        _ = &mut run => panic!("ended before approval"),
-        server = async {
-            let mut server = f.server().await;
-            let resume = server.resume("idle").await;
-            server.reply(&resume,thread("idle")).await;
-            server.accept_turn(&f.reports).await;
-            server.send(approval()).await;
-            f.clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(60))).await;
-            server
-        } => server
-    };
-    // Observe the socket wake without letting the runner consume it until the timer is due.
-    let ready = Arc::new(Readable(tokio::sync::Notify::new()));
-    let waker = Waker::from(ready.clone());
-    assert!(
-        run.as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    let mut peer = f.approvals();
+    let (task, mut server) = f.started("idle").await;
+    let mut text = approval();
+    let _previous = text
+        .as_object_mut()
+        .unwrap()
+        .insert("id".into(), json!("0"));
+    server.send(approval()).await;
+    server.send(approval()).await;
+    server.send(text).await;
+    let first = peer.asks.recv().await.unwrap();
+    let second = peer.asks.recv().await.unwrap();
     server.send(resolution()).await;
-    ready.0.notified().await;
-    f.clock.advance(Duration::from_secs(60)).unwrap();
-    assert!(futures_util::poll!(&mut run).is_pending());
-    assert!(
-        f.clock.active_waits().is_empty(),
-        "resolution must clear grace before refusal"
+    assert_eq!(peer.ends.recv().await.unwrap().0, *first.waiting_request());
+    assert!(peer.asks.try_recv().is_err());
+    peer.decide(&second, 2);
+    assert_eq!(
+        server.receive().await,
+        json!({"id":"0","result":{"decision":"decline"}})
     );
     server.send(completion("completed")).await;
-    assert_eq!(run.await, ScheduledPromptTierOutcome::Handled);
-    f.reports.check(1, &[accepted(), Outcome::TurnFinished {}]);
-    assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
+    f.terminal(task, Outcome::TurnFinished {}).await;
 }
 
 #[tokio::test]
-async fn unanswered_loaded_request_expires_at_sixty_seconds() {
+async fn loaded_wait_survives_the_old_grace_deadline_until_custody_expires_it() {
     let f = Fixture::new();
+    let mut peer = f.approvals();
     let (task, mut server) = f.started("idle").await;
     server.send(approval()).await;
-    let mut wrong = resolution();
-    wrong["params"]["threadId"] = json!(OTHER);
-    server.send(wrong).await;
-    let deadline = ClockInstant::ZERO.after(Duration::from_secs(60));
-    f.clock.not_due_check_now(deadline).await;
-    f.clock.advance(Duration::from_secs(59)).unwrap();
-    f.clock.not_due_check_now(deadline).await;
-    assert!(server.0.next().now_or_never().is_none());
-    f.clock.advance(Duration::from_secs(1)).unwrap();
-    server.cancelled().await;
-    f.terminal(
-        task,
-        failed("The scheduled turn needed an approval that went unanswered."),
-    )
-    .await;
+    let ask = peer.asks.recv().await.unwrap();
+    let mut unrelated = resolution();
+    *unrelated.pointer_mut("/params/threadId").unwrap() = json!(OTHER);
+    server.send(unrelated).await;
+    for seconds in [59, 1] {
+        f.clock.advance(Duration::from_secs(seconds)).unwrap();
+        assert!(server.0.next().now_or_never().is_none());
+        assert!(f.clock.active_waits().is_empty());
+    }
+    peer.expire(&ask);
+    server.unanswered("Approval request timed out").await;
+    server.send(completion("completed")).await;
+    f.terminal(task, Outcome::TurnFinished {}).await;
+}
+
+#[path = "native_held_prompt_test.rs"]
+mod held_prompts;
+
+impl Fixture {
+    fn with_thread_owner(managed: bool) -> Self {
+        let mut fixture = Self::new();
+        if managed {
+            Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+                UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+            );
+        }
+        fixture
+    }
+
+    fn message_route(&self) -> crate::CodexAppServerDeliveryRoute {
+        let backend = self.runner.backend.clone();
+        let service = backend.endpoint.service_id.clone();
+        let directory = crate::EndpointDirectory::new(service.clone());
+        let admission = backend.gate.acquire().unwrap();
+        directory.publish(serde_json::from_value(json!({
+            "endpoint":backend.endpoint,"label":"fixture",
+            "availability":{"state":"available","observedAt":"2026-10-11T00:00:00Z"},
+            "channels":[{"kind":"nativeCodex","transport":"unixWebSocket","path":"n",
+                "schemaDigest":admission.schemas().unwrap().schema_digest(),"generation":admission.generation()}]
+        })).unwrap()).unwrap();
+        crate::CodexAppServerDeliveryRoute::new(
+            service,
+            directory,
+            backend,
+            self.runner.holder.clone(),
+        )
+    }
+}
+
+/// A saved thread from the old Router starts with "user". A loaded Codex
+/// ignores the resume override until the next turn.
+async fn check_reviewer_on_input(
+    fixture: &Fixture,
+    managed: bool,
+    held: Option<Server>,
+    loaded: bool,
+) {
+    let mut reviewer = json!("user");
+    let mut server = if let Some(server) = held {
+        server
+    } else {
+        let mut server = fixture.server().await;
+        let read = server.read().await;
+        server
+            .reply(&read, thread(if loaded { "idle" } else { "notLoaded" }))
+            .await;
+        let resume = server.request("thread/resume").await;
+        let field = resume["params"].get("approvalsReviewer");
+        assert_eq!(field, managed.then_some(&json!("auto_review")), "resume");
+        if !loaded && let Some(value) = field {
+            reviewer = value.clone();
+        }
+        let mut response = thread("idle");
+        response["approvalsReviewer"] = reviewer.clone();
+        server.reply(&resume, response).await;
+        server
+    };
+    let start = server.request("turn/start").await;
+    assert_eq!(start["params"]["threadId"], THREAD);
+    let field = start["params"].get("approvalsReviewer");
+    assert_eq!(
+        field,
+        managed.then_some(&json!("auto_review")),
+        "turn/start"
+    );
+    if let Some(value) = field {
+        reviewer = value.clone();
+    }
+    assert_eq!(reviewer, if managed { "auto_review" } else { "user" });
+    server.reply(&start, json!({"turn":{"id":TURN}})).await;
+    server.send(completion("completed")).await;
 }
 
 #[tokio::test]
-async fn router_opened_refuses_immediately_and_interrupts_only_its_turn() {
-    for status in ["missing", "notLoaded"] {
-        let f = Fixture::new();
-        let (task, mut server) = f.started(status).await;
-        let mut unrelated = approval();
-        unrelated["params"]["turnId"] = json!(OTHER);
-        unrelated["id"] = json!(1);
-        server.send(unrelated).await;
-        server.send(approval()).await;
-        tokio::select! {
-            () = f.clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(60))) => panic!("unexpected grace"),
-            () = server.cancelled() => {}
-        }
-        f.terminal(task,failed("The scheduled turn needed an approval that this build cannot answer without an attached Codex client.")).await;
+async fn scheduled_input_upgrades_only_router_threads_including_held_and_loaded() {
+    for (managed, held, loaded) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let fixture = Fixture::with_thread_owner(managed);
+        let existing = if held {
+            Some(fixture.held().await)
+        } else {
+            None
+        };
+        let task = fixture.spawn();
+        check_reviewer_on_input(&fixture, managed, existing, loaded).await;
+        fixture.terminal(task, Outcome::TurnFinished {}).await;
     }
 }
 
 #[tokio::test]
-async fn held_unavailable_connection_is_finished_and_healthy_rejection_restored() {
-    let cases = ["dead", "reusable", "read lost", "aborted", "stale"];
-    for case in cases {
-        let healthy = case == "reusable";
-        let f = Fixture::new();
-        let mut server = f.held().await;
-        let HeldBindingCheckout::Ready(mut binding) = f.runner.holder.checkout(THREAD) else {
-            panic!("missing binding")
+async fn message_input_upgrades_only_router_threads_including_held_and_loaded() {
+    for (managed, held) in [(false, false), (true, false), (true, true)] {
+        let fixture = Fixture::with_thread_owner(managed);
+        let existing = if held {
+            Some(fixture.held().await)
+        } else {
+            None
         };
-        let busy = Reports::default();
-        f.runner.try_execute(THREAD, TEXT, &busy).await;
-        busy.check(0, &[BUSY]);
-        if case == "dead" {
-            server.0.close(None).await.unwrap();
-            assert!(binding.connection_mut().next_message().await.is_err());
-        }
-        f.runner.holder.restore(*binding);
-        if case == "stale" {
-            let gate = &f.runner.backend.gate;
-            let gen2 =
-                serde_json::from_value(json!({"serviceEpoch":OTHER,"generation":2})).unwrap();
-            gate.retire().unwrap();
-            gate.activate(gen2, f.root.path().join("n"), Some(schemas()))
-                .unwrap();
-            f.check(f.spawn(), 0, &[BUSY]).await;
-            assert!(!f.runner.holder.contains(THREAD));
-            continue;
-        }
-        let task = f.spawn();
-        if case == "aborted" {
-            server.accept_turn(&f.reports).await;
-            f.reports.accepted.notified().await;
-            task.abort();
-            assert!(task.await.unwrap_err().is_cancelled());
-            assert!(!f.runner.holder.contains(THREAD));
-            continue;
-        }
-        if case != "dead" {
-            let start = server.request("turn/start").await;
-            server.reject(&start, "busy").await;
-            let read = server.read().await;
-            if healthy {
-                server.reply(&read, thread("idle")).await;
-            } else {
-                server.0.close(None).await.unwrap();
-            }
-        }
-        f.check(task, 1, &[BUSY]).await;
-        assert_eq!(f.runner.holder.contains(THREAD), healthy);
-        if healthy {
-            let retry = f.spawn();
-            let start = server.request("turn/start").await;
-            server.reply(&start, json!({"turn":{"id":TURN}})).await;
-            server.send(completion("completed")).await;
-            retry.await.unwrap();
-            assert!(!f.runner.holder.contains(THREAD));
-            f.reports
-                .check(2, &[BUSY, accepted(), Outcome::TurnFinished {}]);
-        }
+        let route = fixture.message_route();
+        let delivery = route.deliver_host_text(
+            collaboration_protocol::SessionRef {
+                endpoint: fixture.runner.backend.endpoint.clone(),
+                session_id: THREAD.to_owned().try_into().unwrap(),
+            },
+            TEXT.to_owned().try_into().unwrap(),
+            collaboration_protocol::MessageDelivery::Auto,
+            OTHER.to_owned().try_into().unwrap(),
+            agent_automation::AttemptId::generate(),
+        );
+        let (result, ()) = tokio::join!(
+            delivery,
+            check_reviewer_on_input(&fixture, managed, existing, true)
+        );
+        assert!(matches!(
+            result.unwrap().receipt().outcome,
+            collaboration_protocol::DeliveryOutcome::Started
+                | collaboration_protocol::DeliveryOutcome::StartedOrSteered
+        ));
+        fixture.runner.holder.drain_host_tasks().await;
+    }
+}
+
+#[tokio::test]
+async fn recovery_resumes_only_router_threads_with_auto_review_without_new_input() {
+    for managed in [false, true] {
+        let fixture = Fixture::with_thread_owner(managed);
+        let recovery = fixture
+            .runner
+            .recover_codex(THREAD, TURN, None, fixture.reports.as_ref());
+        let peer = async {
+            let mut server = fixture.server().await;
+            let read = server.request("thread/read").await;
+            server.reply(&read, json!({"thread":{"id":THREAD,"turns":[{"id":TURN,"status":"inProgress"}]},"approvalsReviewer":"user"})).await;
+            let resume = server.request("thread/resume").await;
+            assert_eq!(resume["params"]["threadId"], THREAD);
+            let field = resume["params"].get("approvalsReviewer");
+            assert_eq!(field, managed.then_some(&json!("auto_review")));
+            let reviewer = field.cloned().unwrap_or_else(|| json!("user"));
+            server.reply(&resume, json!({"thread":{"id":THREAD,"turns":[{"id":TURN,"status":"completed"}]},"approvalsReviewer":reviewer})).await;
+            server
+        };
+        let (_, mut server) = tokio::join!(recovery, peer);
+        fixture.reports.check(0, &[Outcome::TurnFinished {}]);
+        assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
     }
 }

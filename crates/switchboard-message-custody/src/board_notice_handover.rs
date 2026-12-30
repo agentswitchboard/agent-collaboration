@@ -106,7 +106,9 @@ impl StateMachine for BoardNoticeMachine {
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
                     | NoticeWriteOutcome::SteerNotInjected
                     | NoticeWriteOutcome::SteerRefused => (Waiting, vec![]),
-                    NoticeWriteOutcome::NotKnown(_) => (NotKnown, vec![]),
+                    NoticeWriteOutcome::SteerPendingPickup | NoticeWriteOutcome::NotKnown(_) => {
+                        (NotKnown, vec![])
+                    }
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),

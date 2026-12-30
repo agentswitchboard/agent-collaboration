@@ -17,6 +17,7 @@ use workspace_ids::{CentralSessionId, MachineId, MessageId};
 type MachineKey = (OrganizationId, MachineId);
 
 struct PushSocket {
+    vocabulary: central_link_protocol::MacVocabulary,
     enrollment: EnrollmentId,
     authority: MachineConnectionAttachment,
     sender: mpsc::Sender<MessageId>,
@@ -82,9 +83,17 @@ impl MachinePushRegistry {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn register(
         &self,
         connection: &ValidatedMachineConnection,
+    ) -> MachinePushRegistration {
+        self.register_with_vocabulary(connection, central_link_protocol::MacVocabulary::CURRENT)
+    }
+    pub(crate) fn register_with_vocabulary(
+        &self,
+        connection: &ValidatedMachineConnection,
+        vocabulary: central_link_protocol::MacVocabulary,
     ) -> MachinePushRegistration {
         let key = (
             connection.organization_id().clone(),
@@ -103,6 +112,7 @@ impl MachinePushRegistry {
             older.calls.end();
         }
         active.push(PushSocket {
+            vocabulary,
             enrollment: connection.enrollment_id().clone(),
             authority: connection.attachment(),
             sender: sender.clone(),
@@ -244,6 +254,31 @@ impl MachinePushRegistry {
             .map(|(attachment, _, _)| attachment)
     }
 
+    pub(crate) fn session_call_socket(
+        &self,
+        address: &MacCallAddress,
+        kind: central_link_protocol::MacCallKind,
+    ) -> Result<MacCallSender, CallFailure> {
+        let org = address.organization_id().ok_or(CallFailure::NeverReached)?;
+        let machine = address.machine_id();
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let socket = sockets
+            .get(&(org.clone(), machine.clone()))
+            .and_then(|entries| entries.last())
+            .filter(|socket| {
+                socket
+                    .calls
+                    .permits(address, org, machine, &socket.enrollment)
+            })
+            .ok_or(CallFailure::NeverReached)?;
+        if socket.vocabulary < central_link_protocol::MacVocabulary::V3
+            || !socket.calls.with_delivery(|state| state.handles(kind))
+        {
+            return Err(CallFailure::VocabularyTooOld);
+        }
+        Ok(socket.calls.clone())
+    }
+
     pub(crate) fn queue_call(
         &self,
         organization: &OrganizationId,
@@ -264,6 +299,9 @@ impl MachinePushRegistry {
                     .permits(&address, organization, machine, &socket.enrollment)
             })
             .ok_or(CallFailure::NeverReached)?;
+        if request.requires_v3() && socket.vocabulary < central_link_protocol::MacVocabulary::V3 {
+            return Err(CallFailure::VocabularyTooOld);
+        }
         socket
             .calls
             .enqueue(correlation, deadline, request, address)
@@ -337,7 +375,10 @@ impl MachinePushRegistry {
         &self,
         organization: &OrganizationId,
         machine: &MachineId,
-    ) -> Result<EnrollmentId, collaboration_central_core::RemoteCreateTransportError> {
+    ) -> Result<
+        (EnrollmentId, central_link_protocol::MacVocabulary),
+        collaboration_central_core::RemoteCreateTransportError,
+    > {
         let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(socket) = sockets
             .get(&(organization.clone(), machine.clone()))
@@ -351,7 +392,7 @@ impl MachinePushRegistry {
                 collaboration_central_core::RemoteCreateTransportError::MachineDoesNotHandleCreate,
             );
         }
-        Ok(socket.enrollment.clone())
+        Ok((socket.enrollment.clone(), socket.vocabulary))
     }
 
     pub(crate) fn mail_claim_retired(&self, organization: &OrganizationId, machine: MachineId) {

@@ -32,7 +32,10 @@ use crate::{ExternalProviderRuntime, ExternalProviderSupervisor};
 
 async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_registrar: bool) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
-    let host_root = tempfile::tempdir().expect("host root");
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("host root");
     let capture_path = host_root.path().join("acp-capture.jsonl");
     let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000d001",
@@ -64,9 +67,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
         )],
         hub.clone(),
         hub_endpoint,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await
@@ -267,6 +268,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
     let direct_err = collaboration_contracts::ProviderConversationBackend::create(
         supervisor.as_ref(),
         collaboration_protocol::ConversationCreateRequest {
+            session_kind: None,
             operation_id: "019c0000-0000-7000-8000-00000000d105"
                 .to_owned()
                 .try_into()

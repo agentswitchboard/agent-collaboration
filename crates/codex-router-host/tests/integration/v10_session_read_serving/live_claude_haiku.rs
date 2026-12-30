@@ -53,7 +53,7 @@ struct DebugProxy {
 impl DebugProxy {
     fn spawn() -> (Self, ExternalProviderLaunchBinding) {
         let binary = required_path("V10_LIVE_CLAUDE_PROXY_BINARY");
-        let adapter = required_path("V10_LIVE_CLAUDE_ACP_ADAPTER");
+        let sdk = required_path("V10_LIVE_CLAUDE_SDK_PATH");
         let executable = required_path("V10_LIVE_CLAUDE_EXECUTABLE");
         let port: u16 = std::env::var("V10_LIVE_CLAUDE_PROXY_PORT")
             .expect("missing V10_LIVE_CLAUDE_PROXY_PORT")
@@ -100,12 +100,9 @@ impl DebugProxy {
             .read_secret(&SecretKey::new("local_router_token").expect("token key"))
             .expect("debug token");
         assert!(!token.expose_secret().is_empty());
-        let mut provider = ExternalProviderLaunchBinding::claude(
-            "node".into(),
-            vec![adapter.to_str().expect("adapter path").to_owned()],
-        )
-        .expect("Claude binding");
-        // Startup resolves the global Claude from PATH before launching the adapter.
+        let mut provider = ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+            .expect("Claude binding");
+        // Startup resolves the global Claude from PATH before launching the SDK.
         // Give just this provider the requested executable under that canonical name.
         let selected = executable.canonicalize().expect("Claude CLI");
         assert!(selected.metadata().expect("executable metadata").mode() & 0o111 != 0);
@@ -117,6 +114,10 @@ impl DebugProxy {
         )
         .expect("search path");
         provider.launch.environment = vec![
+            (
+                "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+                sdk.to_str().expect("SDK path").to_owned(),
+            ),
             ("PATH".into(), path.into_string().expect("UTF-8 PATH")),
             (
                 "CLAUDE_CODE_EXECUTABLE".into(),

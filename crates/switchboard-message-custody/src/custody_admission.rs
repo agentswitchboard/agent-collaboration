@@ -341,7 +341,9 @@ impl SubmissionUnavailable {
 impl QueuedSubmission {
     fn new(payload: SubmissionPayload) -> Result<Self, SubmitRefusal> {
         let (lost_reply, unavailable) = match choose_submission_route(payload.clone())? {
-            SubmissionRoute::Outbox { request, payload } => (
+            SubmissionRoute::Outbox {
+                request, payload, ..
+            } => (
                 Submission::Uncertain {
                     request,
                     scope: wire_scope(payload.request_scope()),

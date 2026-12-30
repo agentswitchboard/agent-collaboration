@@ -1,15 +1,6 @@
-//! The Router's own tools inside Antigravity (DEL-12 Slice 3, D84). Antigravity
-//! advertises no HTTP MCP and runs client-supplied stdio MCP servers, so each
-//! session carries the Router's three MCP servers as the stdio bridge command
-//! with that server's real HTTP URL. Calls to those servers' tools are allowed
-//! once without a person; nothing else is.
-
-use super::acp_busy_host::{ANTIGRAVITY_BRIDGE, AcpBusyHost, BusyAgent, agent_frame_list};
-use collaboration_client::mcp_stdio_bridge::{
-    RouterMcpEndpointUrl, ToolSchemaPatterns, run_mcp_stdio_bridge,
-};
+//! Antigravity discovers the Router's HTTP tools and receives only the intended grants.
+use super::acp_busy_host::{AcpBusyHost, BusyAgent, agent_frame_list};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, duplex};
 
 /// The `mcpServers` of the session the Router opened on the agent.
 fn session_mcp_servers(frames: &[Value]) -> Vec<Value> {
@@ -22,18 +13,14 @@ fn session_mcp_servers(frames: &[Value]) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Oracle: D84 and real-session step 8. Every Router server arrives as one
-/// stdio entry running the bridge with `--url` set to that server's endpoint.
-/// Run against that URL, the bridge reaches the Host's live MCP endpoint: it
-/// initializes and lists the Router's tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn antigravity_sessions_carry_the_router_mcp_servers_over_the_stdio_bridge() {
+async fn antigravity_sessions_carry_the_router_mcp_servers_over_http() {
     // Arrange
     let host = AcpBusyHost::start(&BusyAgent::Antigravity).await;
     let servers = session_mcp_servers(&agent_frame_list(&host.receipt));
     let channels = host.published_capabilities("antigravity-local").await;
 
-    // Assert: the endpoint says the Router's MCP reaches it, by the Router's bridge.
+    // Assert: the endpoint says the Router's MCP reaches it, over HTTP.
     let collaboration_mcp = channels[0]["capabilities"]
         .as_array()
         .and_then(|capabilities| {
@@ -45,11 +32,11 @@ async fn antigravity_sessions_carry_the_router_mcp_servers_over_the_stdio_bridge
         .unwrap_or_default();
     assert_eq!(
         collaboration_mcp,
-        json!({"name":"collaborationMcp","status":"supported","evidence":"routerQualified"}),
+        json!({"name":"collaborationMcp","status":"supported","evidence":"advertised"}),
         "{channels}"
     );
 
-    // Assert: the three Router servers, each as the bridge with its URL.
+    // Assert: the three Router servers, each with an HTTP URL.
     let names: Vec<_> = servers
         .iter()
         .map(|server| server["name"].clone())
@@ -61,78 +48,46 @@ async fn antigravity_sessions_carry_the_router_mcp_servers_over_the_stdio_bridge
             json!("router-coordination"),
             json!("router-workspace")
         ],
-        "{servers:?}"
+        "unexpected MCP server names"
     );
     for server in &servers {
-        assert_eq!(server["command"], ANTIGRAVITY_BRIDGE, "{server}");
-        assert!(
-            server.get("type").is_none() || server["type"] == "stdio",
-            "{server}"
-        );
-        let args = server["args"].as_array().expect("bridge arguments");
-        assert_eq!(
-            args[..3],
-            [
-                json!("mcp-stdio-bridge"),
-                json!("--re2-schema-patterns"),
-                json!("--url")
-            ],
-            "{server}"
-        );
+        assert_eq!(server["type"], "http");
+        assert!(server.get("args").is_none());
     }
-    let session_url = servers[0]["args"][3]
-        .as_str()
-        .expect("session URL")
-        .to_owned();
-    assert!(session_url.ends_with("/mcp/session"), "{session_url}");
-
-    // Act: run the bridge against that URL as Antigravity would.
-    let endpoint = RouterMcpEndpointUrl::parse(&session_url).expect("a loopback endpoint");
-    // The bridge's client needs the TLS provider its `codex-router` entry installs first.
+    let session_url = servers[0]["url"].as_str().unwrap();
+    assert!(session_url.ends_with("/mcp/session?schemaPatterns=re2"));
     switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
-    let (mut client_input, bridge_input) = duplex(1 << 20);
-    let (bridge_output, client_output) = duplex(1 << 22);
-    let bridge = tokio::spawn(run_mcp_stdio_bridge(
-        endpoint,
-        ToolSchemaPatterns::Re2,
-        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-        bridge_input,
-        bridge_output,
-    ));
-    let mut replies = BufReader::new(client_output).lines();
-    for message in [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "protocolVersion":"2025-11-25","capabilities":{},
-            "clientInfo":{"name":"antigravity-client","version":"v1.0.0"}}}),
-    ] {
-        client_input
-            .write_all(format!("{message}\n").as_bytes())
-            .await
-            .expect("write");
-    }
-    let initialized: Value =
-        serde_json::from_str(&replies.next_line().await.expect("read").expect("reply"))
-            .expect("json");
-    for message in [
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
-    ] {
-        client_input
-            .write_all(format!("{message}\n").as_bytes())
-            .await
-            .expect("write");
-    }
-    let listed: Value =
-        serde_json::from_str(&replies.next_line().await.expect("read").expect("reply"))
-            .expect("json");
-    drop(client_input);
-    bridge
-        .await
-        .expect("bridge task")
-        .expect("bridge ends cleanly");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let call = |id: u64, method: &str, params: Value| {
+        let request = client
+            .post(session_url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-11-25")
+            .body(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string());
+        async move {
+            let text = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            text.lines()
+                .filter_map(|line| {
+                    serde_json::from_str::<Value>(line.strip_prefix("data:").unwrap_or(line)).ok()
+                })
+                .find(|reply| reply["id"] == id)
+                .unwrap()
+        }
+    };
+    let initialized=call(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"antigravity-client","version":"v1.0.0"}})).await;
+    let listed = call(2, "tools/list", json!({})).await;
     let stopped = host.shutdown().await;
 
-    // Assert: the live endpoint answered through the bridge.
+    // Assert: the live endpoint answered over HTTP.
     assert_eq!(initialized["id"], 1, "{initialized}");
     assert!(
         initialized["result"]["serverInfo"].is_object(),

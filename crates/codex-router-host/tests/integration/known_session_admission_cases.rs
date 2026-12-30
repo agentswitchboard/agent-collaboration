@@ -21,17 +21,16 @@ use std::sync::{
 };
 
 use admission_support::{
-    DelegateHolder, FixtureKey, MessageDeliveryTarget, UUID_CLAUDE_PEER_SCRIPT, call_coordination,
-    call_coordination_status, captured_bearer, close_managed_claude, http_client,
-    send_and_wait_for_answer, start_managed_claude, structured_content,
+    DelegateHolder, FixtureKey, MessageDeliveryTarget, call_coordination, call_coordination_status,
+    captured_bearer, close_managed_claude, http_client, send_and_wait_for_answer,
+    start_managed_claude, structured_content, wait_for_receipt_across_marks,
 };
 use approval_request_protocol::{HolderEnding, OfferedOptionId, PrivateEnding};
 use central_link_client::WelcomeClockAnchor;
 use codex_native_integration::NativeSchemaExport;
 use codex_router_host::{
     BackendSchemaEvidence, CollaborationRuntime, CollaborationRuntimeInputs,
-    ExternalProviderLaunchBinding, ExternalProviderStartup, HostMessageSystemFixture,
-    MessageSystemTestStart,
+    ExternalProviderStartup, HostMessageSystemFixture, MessageSystemTestStart,
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_tokio::test_support::start_session_link_fixture;
@@ -51,13 +50,13 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use workspace_ids::{CentralSessionId, MachineId};
 
-const OPEN_CLAUDE_UUID: &str = "019f0000-0000-7000-8000-00000000c001";
-const CLOSED_CLAUDE_UUID: &str = "019f0000-0000-7000-8000-00000000c002";
 const UNKNOWN_UUID: &str = "019f0000-0000-7000-8000-00000000ffff";
 
 struct ScenarioEnv<'a> {
     client: &'a Client,
     mcp_addr: SocketAddr,
+    open_id: &'a str,
+    closed_id: &'a str,
     open_bearer: &'a str,
     closed_bearer: &'a str,
     clock: &'a ManualClock,
@@ -73,6 +72,8 @@ async fn verify_all_tools_in_scenario(
     ordinal: u16,
     decide_op: &str,
 ) -> Result<(), String> {
+    let open_id = env.open_id;
+    let closed_id = env.closed_id;
     let client = env.client;
     let mcp_addr = env.mcp_addr;
     let open_bearer = Some(env.open_bearer);
@@ -91,7 +92,7 @@ async fn verify_all_tools_in_scenario(
         mcp_addr,
         open_bearer,
         "approval_list",
-        json!({"callerSessionId": OPEN_CLAUDE_UUID}),
+        json!({"callerSessionId": open_id}),
     )
     .await?;
     let list_sc = structured_content(&list_reply)?;
@@ -106,7 +107,7 @@ async fn verify_all_tools_in_scenario(
         mcp_addr,
         open_bearer,
         "approval_read",
-        json!({"callerSessionId": OPEN_CLAUDE_UUID, "requestId": req_id}),
+        json!({"callerSessionId": open_id, "requestId": req_id}),
     )
     .await?;
     let read_sc = structured_content(&read_reply)?;
@@ -121,7 +122,7 @@ async fn verify_all_tools_in_scenario(
             open_bearer,
             "approval_decide",
             json!({
-                "callerSessionId": OPEN_CLAUDE_UUID,
+                "callerSessionId": open_id,
                 "operationId": decide_op,
                 "requestId": req_id,
                 "answer": {"kind": "approval", "optionId": 1},
@@ -149,8 +150,7 @@ async fn verify_all_tools_in_scenario(
 
     // 2. Direct message to the known Claude session arrives and is readable in its inbox.
     let body = format!("direct message in {label}");
-    let status =
-        send_and_wait_for_answer(&delivery, OPEN_CLAUDE_UUID, OPEN_CLAUDE_UUID, &body).await?;
+    let status = send_and_wait_for_answer(&delivery, open_id, open_id, &body).await?;
     let delivery_kind = status
         .pointer("/value/delivery/value/kind")
         .and_then(Value::as_str);
@@ -162,7 +162,7 @@ async fn verify_all_tools_in_scenario(
         mcp_addr,
         open_bearer,
         "message_inbox",
-        json!({"callerSessionId": OPEN_CLAUDE_UUID}),
+        json!({"callerSessionId": open_id}),
     )
     .await?;
     if !inbox_reply.to_string().contains(&body) {
@@ -177,7 +177,7 @@ async fn verify_all_tools_in_scenario(
         mcp_addr,
         Some(env.closed_bearer),
         "approval_list",
-        json!({"callerSessionId": CLOSED_CLAUDE_UUID}),
+        json!({"callerSessionId": closed_id}),
     )
     .await?;
     if closed_status == 200 && !closed_body.contains("sessionClosed") {
@@ -185,13 +185,8 @@ async fn verify_all_tools_in_scenario(
             "{label}: closed session bearer must be refused: HTTP {closed_status} {closed_body}"
         ));
     }
-    let closed_msg = send_and_wait_for_answer(
-        &delivery,
-        OPEN_CLAUDE_UUID,
-        CLOSED_CLAUDE_UUID,
-        "to closed session",
-    )
-    .await?;
+    let closed_msg =
+        send_and_wait_for_answer(&delivery, open_id, closed_id, "to closed session").await?;
     let closed_reason = closed_msg
         .pointer("/value/reason/value/kind")
         .and_then(Value::as_str);
@@ -365,20 +360,7 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         .and_then(|reservation| reservation.local_addr())
         .unwrap();
     let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw()).unwrap();
-    let mut claude_binding = ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().unwrap(),
-        vec![
-            "-e".to_owned(),
-            UUID_CLAUDE_PEER_SCRIPT.to_owned(),
-            capture_path.to_string_lossy().into_owned(),
-        ],
-    )
-    .unwrap();
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        &root,
-        &mut claude_binding.launch.environment,
-    )
-    .unwrap();
+    let claude_binding = crate::provider_fixture_launch::host_sdk(&capture_path, "known");
     let (native_export, native_backend, codex_list_requests) =
         start_readable_codex_list_fixture(&root).await.unwrap();
     let mut runtime = CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
@@ -425,7 +407,11 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     )
     .await
     .unwrap();
-    assert_eq!(String::from(open_target.session_id), OPEN_CLAUDE_UUID);
+    let open_id = String::from(open_target.session_id);
+    assert_eq!(
+        uuid::Uuid::parse_str(&open_id).unwrap().get_version_num(),
+        7
+    );
     let closed_target = start_managed_claude(
         &runtime,
         endpoint,
@@ -434,10 +420,12 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     )
     .await
     .unwrap();
+    let closed_id = String::from(closed_target.session_id.clone());
     assert_eq!(
-        String::from(closed_target.session_id.clone()),
-        CLOSED_CLAUDE_UUID
+        uuid::Uuid::parse_str(&closed_id).unwrap().get_version_num(),
+        7
     );
+    assert_ne!(open_id, closed_id);
     close_managed_claude(
         &runtime,
         &closed_target,
@@ -449,7 +437,7 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     let admitted_open =
         AdmittedLocalSession::admitted_by_local_session_directory(workspace_ids::SessionRef {
             machine_id: machine.clone(),
-            session_id: OPEN_CLAUDE_UUID.parse().unwrap(),
+            session_id: open_id.parse().unwrap(),
         });
     let proof = runtime
         .provider_supervisor_for_test()
@@ -470,11 +458,13 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         central_time: clock.utc_now(),
         observed_at: clock.monotonic_now(),
     };
-    let open_bearer = captured_bearer(&capture_path, OPEN_CLAUDE_UUID).unwrap();
-    let closed_bearer = captured_bearer(&capture_path, CLOSED_CLAUDE_UUID).unwrap();
+    let open_bearer = captured_bearer(&capture_path, &open_id).unwrap();
+    let closed_bearer = captured_bearer(&capture_path, &closed_id).unwrap();
     let mut env = ScenarioEnv {
         client: &client,
         mcp_addr: mcp_bind,
+        open_id: &open_id,
+        closed_id: &closed_id,
         open_bearer: &open_bearer,
         closed_bearer: &closed_bearer,
         clock: &clock,
@@ -530,4 +520,67 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     native_backend.abort();
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn receipt_one_mark_late_arrives_on_the_following_mark() {
+    use std::sync::atomic::AtomicBool;
+    use switchboard_message_custody::flush_clock::{
+        FlushJitter as _, MachineFlushJitter, wake_for_mark,
+    };
+    use switchboard_message_custody::flush_marks::next_mark_after;
+
+    let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
+    let anchor = WelcomeClockAnchor {
+        central_time: clock.utc_now(),
+        observed_at: clock.monotonic_now(),
+    };
+    let machine: MachineId = "019f0000-0000-7000-8000-00000000295a".parse().unwrap();
+    let jitter = MachineFlushJitter::new(&machine);
+    let flush_mark =
+        runtime_primitives::SyncTime::from_unix_millis(clock.utc_now().timestamp_millis() + 5_000);
+    let mark2 = next_mark_after(flush_mark);
+    let mark3 = next_mark_after(mark2);
+    let mark4 = next_mark_after(mark3);
+    let wake2 = wake_for_mark(anchor, mark2, jitter.jitter_millis(mark2));
+    let wake3 = wake_for_mark(anchor, mark3, jitter.jitter_millis(mark3));
+    let wake4 = wake_for_mark(anchor, mark4, jitter.jitter_millis(mark4));
+    let delivered = Arc::new(AtomicBool::new(false));
+    let mac = tokio::spawn({
+        let clock = Arc::clone(&clock);
+        let delivered = Arc::clone(&delivered);
+        async move {
+            // Mark 2 fires before the inbox has saved the offer: no receipt yet.
+            clock.sleep_until(wake2).await;
+            // Mark 3 flushes the one-mark-late receipt before arming mark 4.
+            clock.sleep_until(wake3).await;
+            delivered.store(true, Ordering::Release);
+            clock.sleep_until(wake4).await;
+        }
+    });
+    let asks = Arc::new(AtomicUsize::new(0));
+    let status = wait_for_receipt_across_marks(&clock, anchor, &machine, flush_mark, || {
+        let delivered = Arc::clone(&delivered);
+        let asks = Arc::clone(&asks);
+        async move {
+            asks.fetch_add(1, Ordering::AcqRel);
+            let kind = if delivered.load(Ordering::Acquire) {
+                "delivered"
+            } else {
+                "queued"
+            };
+            Ok(json!({"kind": "returned", "value": {"kind": "answered", "delivery": {"kind": "checked", "value": {"kind": kind}}}}))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        status
+            .pointer("/value/delivery/value/kind")
+            .and_then(Value::as_str),
+        Some("delivered")
+    );
+    assert_eq!(asks.load(Ordering::Acquire), 2);
+    assert_eq!(clock.monotonic_now(), wake3);
+    mac.abort();
 }

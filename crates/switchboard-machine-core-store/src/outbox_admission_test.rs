@@ -10,19 +10,19 @@ async fn insert_failure_distinguishes_before_begin_and_after_begin() {
     let write = item(96, "write awaiting storage", MARK);
 
     sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     let before_begin = MacOutbox::new(&mut database).insert(&write, MARK).await;
     sqlx::query("ROLLBACK")
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     sqlx::query(
         "CREATE TRIGGER refuse_outbox_insert BEFORE INSERT ON outbox_items
          BEGIN SELECT RAISE(ABORT, 'injected write failure'); END",
     )
-    .execute(&mut database.connection)
+    .execute(database.connection_mut().await.unwrap())
     .await
     .unwrap();
     let after_begin = MacOutbox::new(&mut database).insert(&write, MARK).await;
@@ -89,7 +89,7 @@ async fn workspace_refusal_retains_the_original_json_bytes_and_caller_scope() {
     );
 
     let stored: String = sqlx::query_scalar("SELECT outcome_json FROM outbox_items")
-        .fetch_one(&mut database.connection)
+        .fetch_one(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -97,7 +97,7 @@ async fn workspace_refusal_retains_the_original_json_bytes_and_caller_scope() {
         r#"{"kind":"workspace","reason":{"kind":"requestIdReused"}}"#
     );
     sqlx::query("UPDATE outbox_items SET outcome_json = '{\"kind\":\"unrecognized\"}'")
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert!(matches!(
@@ -131,6 +131,7 @@ async fn incompatible_results_and_authority_loss_leave_the_claim_recoverable() {
             .unwrap(),
         },
         flush_at_ms: MARK,
+        notify_sender: true,
     };
     let mut outbox = MacOutbox::new(&mut database);
     outbox.insert(&write, MARK - 1000).await.unwrap();
@@ -278,7 +279,7 @@ async fn mail_refusal_retains_the_original_json_bytes_and_round_trips() {
         .unwrap();
 
     let stored: String = sqlx::query_scalar("SELECT outcome_json FROM outbox_items")
-        .fetch_one(&mut database.connection)
+        .fetch_one(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     assert_eq!(

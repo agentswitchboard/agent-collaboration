@@ -29,9 +29,7 @@ impl HostConversationFixture {
             clock,
             custody,
             launch,
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                acp_provider_adapters::ClaudeSkillSource::Annotated,
-            )),
+            Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
             "claude-local",
             ProviderKind::ClaudeCode,
         )
@@ -170,6 +168,7 @@ impl HostConversationFixture {
             .application
             .conversations()
             .conversation_create(ConversationCreateRequest {
+                session_kind: None,
                 operation_id: operation_id.clone(),
                 endpoint: self.binding.endpoint.clone(),
                 generation: None,

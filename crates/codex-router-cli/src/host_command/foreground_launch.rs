@@ -36,11 +36,11 @@ use router_child_command::{RouterChildCommandInputs, router_child_command};
 #[cfg(test)]
 mod tailnet_replacement_tests;
 
-struct HostPreExecTelemetry(crate::telemetry::TelemetryShutdownHandle);
+struct HostPreExecTelemetry(crate::telemetry::TelemetryFlushHandle);
 
 impl PreExecTelemetry for HostPreExecTelemetry {
-    fn flush_and_shutdown(&self) {
-        self.0.flush_and_shutdown();
+    fn flush(&self) {
+        self.0.flush();
     }
 }
 
@@ -61,7 +61,7 @@ pub(super) struct ForegroundHostInputs {
 pub(super) async fn run_foreground_host(
     inputs: ForegroundHostInputs,
     context: &CliContext,
-    telemetry: Option<crate::telemetry::TelemetryShutdownHandle>,
+    telemetry: Option<crate::telemetry::TelemetryFlushHandle>,
 ) -> Result<(), HostCommandError> {
     let ForegroundHostInputs {
         owner_human_id,
@@ -353,6 +353,18 @@ pub(super) fn host_replacement_command(
     }
     for binding in external_provider_launches {
         let (executable_flag, argument_flag) = binding.command_flags();
+        let Some(argument_flag) = argument_flag else {
+            if let Some((_, path)) = binding
+                .launch
+                .environment
+                .iter()
+                .find(|(name, _)| name == super::provider_launch_configuration::SDK_PATH_ENV)
+            {
+                arguments.push(OsString::from(executable_flag));
+                arguments.push(OsString::from(path));
+            }
+            continue;
+        };
         arguments.push(OsString::from(executable_flag));
         arguments.push(binding.launch.executable.clone().into_os_string());
         for argument in &binding.launch.arguments {
@@ -570,7 +582,15 @@ mod tests {
                 std::num::NonZeroU32::new(60).expect("positive"),
             ),
             owner_human_id: None,
-            external_provider_launches: &[provider],
+            external_provider_launches: &[
+                provider,
+                codex_router_host::ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+                    .unwrap(),
+                crate::host_command::provider_launch_configuration::claude_sdk_launch(
+                    std::path::Path::new("/opt/sdk.mjs"),
+                )
+                .unwrap(),
+            ],
             launch_mode: HostLaunchMode::OwnerProduction,
         });
         assert_eq!(
@@ -589,6 +609,8 @@ mod tests {
                 OsString::from("/tmp/agent"),
                 OsString::from("--cursor-acp-arguments"),
                 OsString::from("acp"),
+                OsString::from("--claude-sdk-path"),
+                OsString::from("/opt/sdk.mjs"),
             ])
         );
     }

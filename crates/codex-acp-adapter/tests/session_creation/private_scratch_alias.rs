@@ -209,6 +209,10 @@ async fn assert_private_scratch_binding(
                 .and_then(Value::as_str),
             Some("router-write-restricted")
         );
+        assert_eq!(
+            request.pointer("/params/approvalsReviewer"),
+            Some(&json!("auto_review"))
+        );
         let filesystem = request
             .pointer("/params/config")
             .and_then(|config| config.get("permissions.router-write-restricted.filesystem"))
@@ -223,7 +227,7 @@ async fn assert_private_scratch_binding(
             "id": request.get("id").ok_or("native request ID")?,
             "result": {
                 "cwd":"/work/project", "model":"gpt-6-luna",
-                "approvalPolicy":"on-request", "approvalsReviewer":"user",
+                "approvalPolicy":"on-request", "approvalsReviewer":"auto_review",
                 "activePermissionProfile":{"id":"router-write-restricted","extends":":read-only"},
                 "sandbox":{"type":"workspaceWrite","writableRoots":expected_roots,
                     "networkAccess":true,"excludeTmpdirEnvVar":false,"excludeSlashTmp":false},
@@ -236,6 +240,7 @@ async fn assert_private_scratch_binding(
 
     // Act: real create, scratch validation, projection and native protocol consumer.
     let result = AcpSessionBinding::create(&mut catalog, SessionSetupInputs {
+actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: std::sync::Arc::new(crate::recording_scratch_scopes::RecordingScratchScopes::default()),
             operation_id: None,
         recorder: Arc::new(AcceptingConversationRecorder),

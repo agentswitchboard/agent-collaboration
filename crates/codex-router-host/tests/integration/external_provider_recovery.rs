@@ -222,6 +222,7 @@ async fn crash_child_records_durable_boundary() -> TestResult {
     if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),
@@ -369,7 +370,9 @@ async fn reopened_supervisor(
 #[cfg(unix)]
 #[tokio::test]
 async fn host_restart_preserves_admission_without_claiming_effect() -> TestResult {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let database_path = root.path().join("provider-operations.sqlite");
     let dispatch_log = root.path().join("dispatch.log");
     let replay_log = root.path().join("replay.log");
@@ -410,7 +413,9 @@ async fn crash_after_load_dispatch_retains_known_target_and_never_replays() -> T
 
 #[cfg(unix)]
 async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>) -> TestResult {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
     let database_path = root.path().join("provider-operations.sqlite");
     let dispatch_log = root.path().join("dispatch.log");
     let replay_log = root.path().join("replay.log");
@@ -440,6 +445,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
     let duplicate = if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),
@@ -504,6 +510,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
     let fresh = if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),

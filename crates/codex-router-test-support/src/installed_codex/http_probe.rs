@@ -3,7 +3,7 @@ use super::{
     MaybeTlsStream, Message, MockHttpSseTranscript, MockWebSocketTranscript, Mutex, Ordering,
     Output, Path, PathBuf, RETAIN_SMOKE_ROOT_ENV, Read, Request, Response, SMOKE_EXPECTED_TEXT,
     SMOKE_PROMPT, SMOKE_TARGET_MODEL, Shutdown, SmokeSeed, Stdio, TcpListener, Value, Write,
-    accept_hdr, connect, fs, thread,
+    accept_hdr, connect, thread,
 };
 
 pub(super) fn record_http_sse_only_transcript(
@@ -808,27 +808,16 @@ pub(super) fn timestamp_seconds() -> u64 {
 
 pub(super) struct SmokeTempRoot {
     pub(super) path: PathBuf,
+    _directory: Option<tempfile::TempDir>,
 }
 
 impl SmokeTempRoot {
-    pub(super) fn new(name: &str) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "codex-router-{name}-{}-{}",
-            std::process::id(),
-            timestamp_millis()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path).map_err(|error| {
-                format!(
-                    "failed to remove stale temp root {}: {error}",
-                    path.display()
-                )
-            })?;
-        }
-        fs::create_dir_all(&path)
-            .map_err(|error| format!("failed to create temp root {}: {error}", path.display()))?;
-
-        Ok(Self { path })
+    pub(super) fn new(_name: &str) -> Result<Self, String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            _directory: Some(directory),
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -839,11 +828,10 @@ impl SmokeTempRoot {
 impl Drop for SmokeTempRoot {
     fn drop(&mut self) {
         if std::env::var_os(RETAIN_SMOKE_ROOT_ENV).is_some() {
+            if let Some(directory) = self._directory.take() {
+                let _ = directory.keep();
+            }
             eprintln!("retaining smoke temp root: {}", self.path.display());
-            return;
-        }
-        if self.path.exists() {
-            let _ = fs::remove_dir_all(&self.path);
         }
     }
 }

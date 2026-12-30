@@ -1,8 +1,7 @@
 //! The real Host command port behind the Router's ACP socket, which carries no
 //! mode in `session/new` (D1 spec R1: such doors ask for auto by name).
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
 };
 use collaboration_protocol::{ProviderSessionInspectRequest, SessionId, SessionRef};
 use serde_json::{Value, json};
@@ -11,27 +10,6 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
-
-/// Writes an executable that runs the permission-mode fixture as Claude.
-#[expect(
-    clippy::expect_used,
-    reason = "A fixture that cannot be written must fail its test."
-)]
-fn claude_permission_fixture(root: &std::path::Path) -> (std::path::PathBuf, Vec<String>) {
-    let program = node_test_fixture::fixture_program("permission-mode-agent.ts")
-        .canonicalize()
-        .expect("fixture program");
-    let node = node_test_fixture::node_executable().expect("node");
-    (
-        node,
-        vec![
-            program.display().to_string(),
-            root.join("receipt.json").display().to_string(),
-            "claude".to_owned(),
-            "grants-directories".to_owned(),
-        ],
-    )
-}
 
 async fn next_json(
     lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
@@ -49,7 +27,7 @@ async fn protocol_door_create_succeeds_in_auto() {
     let root = tempfile::tempdir().expect("runtime root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private runtime root");
-    let (provider, provider_arguments) = claude_permission_fixture(root.path());
+
     let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
@@ -65,8 +43,8 @@ async fn protocol_door_create_succeeds_in_auto() {
             remote_control_server_name: None,
         },
         vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(provider, provider_arguments)
-                .expect("provider binding");
+            let mut binding =
+                crate::provider_fixture_launch::recording_sdk(&root.path().join("sdk.json"));
             codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
                 root.path(),
                 &mut binding.launch.environment,
@@ -95,6 +73,7 @@ async fn protocol_door_create_succeeds_in_auto() {
         .expect("ACP socket");
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
+    let mut answer = Value::Null;
     for request in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":1,"clientCapabilities":{},"_meta":{
@@ -110,7 +89,7 @@ async fn protocol_door_create_succeeds_in_auto() {
             .write_all(format!("{request}\n").as_bytes())
             .await
             .expect("ACP request");
-        let answer = next_json(&mut lines).await;
+        answer = next_json(&mut lines).await;
         assert_eq!(answer["id"], request["id"], "{answer}");
         assert!(answer.get("error").is_none(), "{answer}");
     }
@@ -118,8 +97,13 @@ async fn protocol_door_create_succeeds_in_auto() {
         .inspect_provider_session(ProviderSessionInspectRequest {
             target: SessionRef {
                 endpoint: claude,
-                session_id: SessionId::try_from("fixture-session-1".to_owned())
-                    .expect("session id"),
+                session_id: SessionId::try_from(
+                    answer["result"]["sessionId"]
+                        .as_str()
+                        .expect("created session")
+                        .to_owned(),
+                )
+                .expect("session id"),
             },
         })
         .await

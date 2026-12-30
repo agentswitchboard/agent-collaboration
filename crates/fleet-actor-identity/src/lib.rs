@@ -7,7 +7,9 @@ mod central_create_grant;
 mod pending_create_grants;
 mod person_actor_repository;
 mod session_close_authority;
-pub use session_close_authority::SessionCloseAuthority;
+pub use session_close_authority::{
+    RemoteControlAction, RemoteControlDecision, SessionCloseAuthority,
+};
 mod session_edges;
 mod session_list;
 mod session_machine;
@@ -20,8 +22,8 @@ mod session_state;
 
 pub use authenticated_session::{AuthenticatedSession, ScopedSession};
 pub use central_create_grant::{
-    AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, OwnerCreateCaller,
-    OwnerCreateWitness, ParentAttachmentFence, PendingGrantSettlementRecorder,
+    AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority, GrantedSessionKind,
+    OwnerCreateCaller, OwnerCreateWitness, ParentAttachmentFence, PendingGrantSettlementRecorder,
     RemoteCreateAuthorizationRefusal, SettledRemoteCreateGrant,
 };
 pub use pending_create_grants::{

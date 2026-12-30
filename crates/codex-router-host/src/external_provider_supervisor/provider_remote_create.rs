@@ -61,26 +61,63 @@ impl super::HostSupervisor {
     /// so this Host can execute incoming Central `CallMac(CreateSession)` requests.
     #[must_use]
     pub fn remote_create_executor(self: &Arc<Self>) -> Arc<dyn RemoteCreateExecutionPort> {
-        let lookup_supervisor = Arc::clone(self);
-        let run_supervisor = Arc::clone(self);
-        switchboard_session_registration::remote_create_executor(
-            Arc::new(move |provider| {
-                let registrar = lookup_supervisor
-                    .services
-                    .central_start_admission
-                    .get()?
-                    .clone();
-                let endpoint = lookup_supervisor.endpoint_for_provider(provider)?;
-                Some(
-                    switchboard_session_registration::RemoteCreateRuntimeTarget {
-                        registrar,
-                        endpoint,
-                    },
-                )
+        Self::compose_remote_create_executor(
+            Some(self.clone()),
+            None,
+            self.registration_slot(),
+            None,
+        )
+    }
+
+    pub(crate) fn compose_remote_create_executor(
+        providers: Option<Arc<Self>>,
+        codex: Option<(
+            collaboration_protocol::EndpointRef,
+            switchboard_session_registration::RunAdmittedRemoteCreate,
+        )>,
+        registration: Arc<
+            std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>,
+        >,
+        operations: Option<
+            Arc<dyn switchboard_message_system::remote_session_ops_port::RemoteSessionOpsPort>,
+        >,
+    ) -> Arc<dyn RemoteCreateExecutionPort> {
+        use collaboration_protocol::ProviderKind;
+        use switchboard_session_registration::{
+            HarnessKind, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
+        };
+        let lookup_supervisor = providers.clone();
+        let codex_endpoint = codex.as_ref().map(|(endpoint, _)| endpoint.clone());
+        switchboard_session_registration::remote_create_with_operations(
+            Arc::new(move |harness| {
+                let registrar = registration.get()?.clone();
+                let endpoint = match harness {
+                    HarnessKind::Codex => codex_endpoint.clone()?,
+                    HarnessKind::Claude => lookup_supervisor
+                        .as_ref()?
+                        .endpoint_for_provider(ProviderKind::ClaudeCode)?,
+                    HarnessKind::Cursor => lookup_supervisor
+                        .as_ref()?
+                        .endpoint_for_provider(ProviderKind::Cursor)?,
+                    HarnessKind::Antigravity => lookup_supervisor
+                        .as_ref()?
+                        .endpoint_for_provider(ProviderKind::Antigravity)?,
+                };
+                Some(RemoteCreateRuntimeTarget {
+                    registrar,
+                    endpoint,
+                })
             }),
             Arc::new(move |admitted| {
-                let supervisor = Arc::clone(&run_supervisor);
+                if let Some((endpoint, run)) = &codex
+                    && admitted.request().endpoint == *endpoint
+                {
+                    return run(admitted);
+                }
+                let supervisor = providers.clone();
                 Box::pin(async move {
+                    let supervisor =
+                        supervisor.ok_or(RemoteCreateRefusal::UnsupportedProgram {})?;
                     let operation_id = admitted.operation_id().clone();
                     if let Err(error) = supervisor.create_admitted(admitted).await {
                         return Err(map_local_failure(&error));
@@ -116,6 +153,7 @@ impl super::HostSupervisor {
                     }
                 })
             }),
+            operations,
         )
     }
 

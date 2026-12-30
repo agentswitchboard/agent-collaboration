@@ -176,10 +176,28 @@ pub(crate) async fn apply(
         kind,
     };
     let input = session_event_model::InputId::generate();
+    // Only the explicit, already authorized operation may enter a privileged mode.
+    let _access = if intent == session_event_model::SettingApplicationIntent::ExplicitChange
+        && kind == ProviderSettingKind::Mode
+        && supervisor
+            .provider_kind_for(&request.target.endpoint)
+            .is_some_and(|kind| collaboration_contracts::is_full_access_mode(kind, &request.value))
+    {
+        supervisor
+            .inner
+            .for_session(&request.target)
+            .and_then(|binding| {
+                binding.connection.approved_access(
+                    super::harness_connection::ApprovedAccess::Elevate(input.clone()),
+                )
+            })
+    } else {
+        None
+    };
     let value = SettingValueId(request.value.clone());
     let command = match intent {
         session_event_model::SettingApplicationIntent::ExplicitChange => {
-            owner.expect_confirmed_mode(setting, request.value.clone());
+            owner.expect_confirmed_setting(setting, request.value.clone());
             SessionOwnerCommand::Set {
                 input,
                 setting,
@@ -314,11 +332,42 @@ pub(crate) async fn apply(
     if let Some(expected) = snapshot.projection.settings.as_ref()
         && let Ok(board_session) = ProviderIdentity::session_to_board(&request.target)
     {
-        let confirmed = supervisor
-            .inner
-            .owner_hub
-            .wait_for_applied_settings(&board_session, expected)
-            .await;
+        let hub = &supervisor.inner.owner_hub;
+        let clock = supervisor.clock();
+        let deadline = clock
+            .monotonic_now()
+            .after(switchboard_session_events::SETTINGS_SYNC_WAIT);
+        // A restore settles before the session log necessarily publishes its replay.
+        // Subscribe before checking activation so a concurrent replay cannot be missed.
+        let confirmed = router_clock::timeout_at(clock.as_ref(), deadline, async {
+            let mut snapshots = owner.snapshots();
+            if snapshot.last_restore.is_some() {
+                loop {
+                    if snapshots.borrow().lifecycle != (SessionLifecycle::Live { generation }) {
+                        return false;
+                    }
+                    let Ok(mut watch) = hub.attach_or_prepare_live(board_session.clone()).await
+                    else {
+                        return false;
+                    };
+                    if hub.live_state(&board_session).await
+                        != Some(session_event_model::SessionState::Unloaded)
+                    {
+                        break;
+                    }
+                    tokio::select! {
+                        changed = snapshots.changed() => if changed.is_err(){return false},
+                        _ = watch.receiver.recv() => {}
+                    }
+                }
+            }
+            let remaining = deadline.saturating_duration_since(clock.monotonic_now());
+            hub.wait_for_settings(&board_session, expected, remaining)
+                .await
+                && snapshots.borrow().lifecycle == SessionLifecycle::Live { generation }
+        })
+        .await
+        .unwrap_or(false);
         if !confirmed {
             return Err(ProviderSettingsFailure {
                 kind: ProviderSettingsFailureKind::Unavailable,
@@ -461,6 +510,19 @@ fn result(
         target,
         effective_settings: effective,
     }
+}
+
+/// What a loaded session runs with, as a load of it would answer. `None` when its record cannot be
+/// read or it is not loaded any more.
+pub(super) async fn of_loaded_session(
+    supervisor: &ExternalProviderSupervisor,
+    target: &SessionRef,
+) -> Option<collaboration_protocol::EffectiveProviderSettings> {
+    let mut store = supervisor.inner.store.lock().await;
+    let record = store.session_record(target).await.ok().flatten()?;
+    drop(store);
+    let observed = snapshot_settings(&supervisor.owner_session_snapshot(target)?);
+    Some(result(target.clone(), record, observed).effective_settings)
 }
 
 test_visible! {

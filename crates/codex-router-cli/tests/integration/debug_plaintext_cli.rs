@@ -129,7 +129,8 @@ async fn debug_plaintext_compiled_cli_activates_and_selects_current_token_across
             "credential activation must advance the active generation",
         )?;
     }
-    drop(state);
+    // `drop` leaves the last close of the file, and the lock that it needs, to another thread.
+    state.close().await?;
     let current_key = openai_account_credential_bundle_key(&account_id, 2)?;
     check(
         std::fs::read_to_string(secret_root.join(format!("{}.secret", current_key.as_str())))?

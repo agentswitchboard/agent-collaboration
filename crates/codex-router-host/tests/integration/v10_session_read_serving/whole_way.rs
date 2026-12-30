@@ -7,7 +7,9 @@
 //! Codex's app server with the arguments that the Host gives it. And both programs get an
 //! environment of their own instead of the Host's.
 mod codex_prompts;
-mod connection_guard;
+pub(crate) mod connection_guard;
+mod conversation;
+mod tools_by_descent;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -65,7 +67,7 @@ fn declared(name: &str) -> PathBuf {
     path
 }
 
-fn installed(program: &str) -> PathBuf {
+pub(crate) fn installed(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("search path");
     std::env::split_paths(&path)
         .map(|folder| folder.join(program))
@@ -122,7 +124,7 @@ fn write_personal_settings(home: &Path, router: &str, model: &str) {
 }
 
 /// The surroundings of both programs: nothing of this process's own.
-fn surroundings(home: &Path) -> Vec<(String, String)> {
+pub(crate) fn surroundings(home: &Path) -> Vec<(String, String)> {
     let folders = [installed("node"), installed("claude"), installed("codex")];
     let own = folders.iter().filter_map(|program| program.parent());
     let path = std::env::join_paths(own.chain([Path::new("/usr/bin"), Path::new("/bin")]))
@@ -136,9 +138,8 @@ fn surroundings(home: &Path) -> Vec<(String, String)> {
 }
 
 fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProviderLaunchBinding {
-    let mut binding =
-        ExternalProviderLaunchBinding::claude(installed("claude-agent-acp"), Vec::new())
-            .expect("Claude binding");
+    let mut binding = ExternalProviderLaunchBinding::claude(installed("node"), Vec::new())
+        .expect("Claude binding");
     binding.launch.env_policy = acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist;
     binding.launch.environment = surroundings(home);
     // As the Host does for its proxy; Claude lists every tool where nothing is searched for.
@@ -154,6 +155,13 @@ fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProv
     binding.personal_settings = (plain_set == PlainSet::LeftOut)
         .then(|| Arc::new(PersonalSettings::in_home(home.to_owned())));
     binding
+}
+
+/// Which programs the Host starts, besides Codex.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Started {
+    Claude,
+    ClaudeAndAntigravity,
 }
 
 fn ready_at() -> collaboration_protocol::ObservationTimestamp {
@@ -248,6 +256,8 @@ struct WholeWay {
     lead: SessionRef,
     access: CollaborationAccess,
     work: PathBuf,
+    home: PathBuf,
+    service: PathBuf,
     router_port: u16,
     codex: InstalledCodex,
     _root: tempfile::TempDir,
@@ -261,11 +271,13 @@ struct Turn {
 
 impl WholeWay {
     async fn start(plain_set: PlainSet) -> Self {
-        Self::start_with(plain_set, declared("CODEX_ROUTER_BINARY")).await
+        let bridge = declared("CODEX_ROUTER_BINARY");
+        Self::start_with(plain_set, bridge, Started::Claude).await
     }
 
-    /// `bridge` is the program that Codex starts for each of the Router's servers.
-    async fn start_with(plain_set: PlainSet, bridge: PathBuf) -> Self {
+    /// `bridge` is the program that Codex starts for each of the Router's servers. Antigravity gets
+    /// it too, for a version of it that takes no servers over HTTP.
+    async fn start_with(plain_set: PlainSet, bridge: PathBuf, started: Started) -> Self {
         let clock: Arc<dyn RuntimeClock> = Arc::new(SystemRuntimeClock::new());
         let central_clock = Arc::new(ManualClock::new(clock.utc_now()));
         let central = central_with_ticket_key(central_clock.clone()).await;
@@ -321,6 +333,18 @@ impl WholeWay {
             executable: bridge,
             arguments: vec!["mcp-stdio-bridge".to_owned()],
         };
+        let mut providers = vec![claude_binding(&home, &model.origin(), plain_set)];
+        if started == Started::ClaudeAndAntigravity {
+            let antigravity = tools_by_descent::antigravity_binding(
+                &router_root,
+                &home,
+                &work,
+                &format!("http://{mcp_bind}"),
+                &model.origin(),
+            )
+            .await;
+            providers.push(antigravity.with_mcp_stdio_bridge(bridge.clone()));
+        }
         let mut runtime =
             CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
                 CollaborationRuntimeInputs {
@@ -334,11 +358,10 @@ impl WholeWay {
                     owner_human_id: None,
                     mcp_stdio_bridge: Some(bridge),
                 },
-                vec![ExternalProviderStartup::Launch(claude_binding(
-                    &home,
-                    &model.origin(),
-                    plain_set,
-                ))],
+                providers
+                    .into_iter()
+                    .map(ExternalProviderStartup::Launch)
+                    .collect(),
                 MessageSystemTestStart {
                     router_root: router_root.clone(),
                     message_system: observed_message_system_fixture(
@@ -377,188 +400,19 @@ impl WholeWay {
             lead,
             access: CollaborationAccess::api_with_bearer_token(&service, token),
             work,
+            home,
+            service,
             router_port: mcp_bind.port(),
             codex,
             _root: root,
         }
     }
 
-    fn endpoint(&self, program: &str) -> EndpointRef {
-        EndpointRef {
-            service_id: self.runtime.service_id().clone(),
-            endpoint_id: format!("{program}-local").try_into().expect("endpoint"),
-        }
-    }
-
-    /// `conversation_create` of the Host's own tool server, called by the Lead.
-    async fn create(&self, program: &str) -> SessionRef {
-        match self.try_create(program).await {
-            Ok(ConversationCreateOutcome::Created { target, .. }) => target,
-            other => panic!("{program} did not start: {other:?}"),
-        }
-    }
-
-    async fn try_create(
-        &self,
-        program: &str,
-    ) -> Result<ConversationCreateOutcome, ConversationClientError> {
-        let is_codex = program == "codex";
-        let endpoint = self.endpoint(program);
-        let input = ConversationCreateInput {
-            operation_id: OperationId::generate(),
-            endpoint: endpoint.clone(),
-            working_directory: self.work.clone(),
-            access: RouterAccess::WorkspaceWrite,
-            created_by: self.lead.clone().into(),
-            approver: None,
-            generation: None,
-            model: is_codex.then(|| "gpt-5.6-sol".to_owned()),
-            mode: (!is_codex).then(|| "auto".to_owned()),
-            effort: is_codex.then(|| "medium".to_owned()),
-            fast: None,
-            fork: None,
-            root_message_id: None,
-            work_roots: Vec::new(),
-            full_access_approval_id: None,
-        };
-        let create = async {
-            ConversationClient::connect(&self.access, &endpoint)
-                .await
-                .expect("endpoint is served")
-                .create(input, STEP)
-                .await
-        };
-        self.guard.during(create).await
-    }
-
-    /// Codex's server ends and another one starts, which has no thread loaded.
-    async fn codex_starts_again(&mut self) {
-        self.runtime
-            .backend_unavailable(
-                ready_at(),
-                "it ended".to_owned().try_into().expect("reason"),
-            )
-            .expect("the Host knows that Codex ended");
-        self.codex.server.kill().await.expect("Codex ends");
-        std::fs::remove_file(&self.codex.socket).expect("its socket");
-        self.codex.server = app_server(
-            &self.codex.program,
-            &self.codex.home,
-            &self.work,
-            &self.codex.socket,
-        );
-        self.codex.listens(self.clock.as_ref()).await;
-        self.codex.serve(&mut self.runtime).await;
-    }
-
-    /// `conversation load`, asked for by the Lead.
-    async fn load(&self, target: &SessionRef) {
-        let input = ConversationLoadInput {
-            operation_id: None,
-            target: target.clone(),
-            working_directory: self.work.clone(),
-            requested_by: self.lead.clone().into(),
-            approver: None,
-            access: RouterAccess::WorkspaceWrite,
-            generation: None,
-        };
-        let load = async {
-            ConversationClient::connect(&self.access, &target.endpoint)
-                .await
-                .expect("endpoint is served")
-                .load(input, STEP)
-                .await
-        };
-        let loaded = self.guard.during(load).await;
-        assert!(
-            matches!(loaded, Ok(ConversationOperationResult::Completed { .. })),
-            "{loaded:?}"
-        );
-    }
-
-    /// One turn in which the model asks for `calls`, one after the other.
-    async fn turn(&self, program: &str, target: &SessionRef, mut calls: Vec<Value>) -> Turn {
-        if program == "codex" {
-            calls.insert(0, json!({"script": LIST_CODEX_TOOLS}));
-        }
-        let planned = calls.len();
-        self.model.plan(calls);
-        let input = ConversationPromptInput {
-            operation_id: (program != "codex").then(OperationId::generate),
-            target: target.clone(),
-            working_directory: (program == "codex").then(|| self.work.clone()),
-            requested_by: self.lead.clone().into(),
-            approver: None,
-            message: PublicPromptContent::Agent {
-                sender: self.lead.clone(),
-                text: "go".to_owned().try_into().expect("text"),
-            },
-            effort: None,
-            generation: None,
-            delivery: collaboration_protocol::MessageDelivery::default(),
-        };
-        let prompt = async {
-            ConversationClient::connect(&self.access, &target.endpoint)
-                .await
-                .expect("endpoint is served")
-                .prompt(input, STEP, CancellationToken::new())
-                .await
-        };
-        let ended = self.guard.during(prompt).await;
-        self.keep(target);
-        assert!(
-            matches!(ended, Ok(ConversationOperationResult::Completed { .. })),
-            "{program}: {ended:?}; {:?}",
-            self.model.results()
-        );
-        let mut results = self.model.results();
-        assert_eq!(results.len(), planned, "{program}: {results:?}");
-        if program == "codex" {
-            results.remove(0);
-        }
-        Turn {
-            servers: self.model.offered_servers(),
-            results,
-        }
-    }
-
-    /// Writes what the model was sent and what the calls gave back, for the one who judges.
-    fn keep(&self, target: &SessionRef) {
-        let session = format!(
-            "{}.{}",
-            String::from(target.endpoint.endpoint_id.clone()),
-            String::from(target.session_id.clone())
-        );
-        let folder = declared("WHOLE_WAY_OUTPUT");
-        let case = case();
-        let requests: String = self
-            .model
-            .requests()
-            .iter()
-            .map(|request| format!("{request}\n"))
-            .collect();
-        std::fs::write(
-            folder.join(format!("{case}.{session}.requests.jsonl")),
-            requests,
-        )
-        .expect("raw requests");
-        let summary = json!({
-            "offeredServers": self.model.offered_servers(),
-            "offeredTools": self.model.offered(),
-            "results": self.model.results(),
-            "portsConnectedTo": self.guard.seen(),
-            "portOfThisHost": self.router_port,
-        });
-        std::fs::write(
-            folder.join(format!("{case}.{session}.seen.json")),
-            serde_json::to_vec_pretty(&summary).expect("summary"),
-        )
-        .expect("summary");
-    }
-
     async fn stop(self) {
-        // The guard sees what these programs connect to: it saw them reach this Host.
-        assert!(self.guard.seen().contains(&self.router_port));
+        // The guard sees what these programs connect to: it sees them reach this Host.
+        let sees = self.guard.sees(self.router_port);
+        let sees = timeout(self.clock.as_ref(), Duration::from_secs(20), sees).await;
+        assert!(matches!(sees, Ok(true)), "{:?}", self.guard.seen());
         self.runtime.shutdown().await.expect("Host shutdown");
         self.central.close().await.expect("Central shutdown");
         drop(self.clock);

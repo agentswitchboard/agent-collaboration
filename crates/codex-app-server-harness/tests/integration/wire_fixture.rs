@@ -270,6 +270,12 @@ impl Rig {
         Self::with_connector(None)
     }
     pub fn with_connector(transport: Option<Arc<dyn SocketConnector>>) -> Self {
+        Self::with_endpoint(transport, None)
+    }
+    pub fn with_endpoint(
+        transport: Option<Arc<dyn SocketConnector>>,
+        bridge: Option<codex_app_server_harness::StdioBridge>,
+    ) -> Self {
         let (tx, links) = mpsc::unbounded_channel();
         let (admit, admitted) = mpsc::unbounded_channel();
         let (end, ended) = mpsc::unbounded_channel();
@@ -294,6 +300,7 @@ impl Rig {
             clock.clone(),
             tasks.clone(),
             Some(scope),
+            bridge,
         );
         let binding = provider.bind(owner(), route.child.clone());
         let (_, observations) = mpsc::unbounded_channel();
@@ -322,6 +329,15 @@ impl Rig {
         tx
     }
     pub fn open(&mut self, restore: bool) -> oneshot::Receiver<OpeningFact> {
+        self.open_with_auth(restore, None)
+    }
+    pub fn open_with_auth(
+        &mut self,
+        restore: bool,
+        auth: Option<McpSessionAuth>,
+    ) -> oneshot::Receiver<OpeningFact> {
+        let mut setup = setup();
+        setup.mcp_session_auth = auth;
         let request = if restore {
             OpenRequest::Restore {
                 owner: owner(),
@@ -331,15 +347,17 @@ impl Rig {
                 },
                 session: HarnessSessionId(thread()),
                 via: RestoreVia::Load,
-                setup: setup(),
+                setup,
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             }
         } else {
             OpenRequest::Create {
                 owner: owner(),
                 attempt: CreateAttempt(id(5)),
                 registration: CreateRegistration::Standalone,
-                setup: setup(),
+                setup,
                 requested: Default::default(),
             }
         };

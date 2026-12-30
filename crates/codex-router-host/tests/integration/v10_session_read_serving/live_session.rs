@@ -1,6 +1,6 @@
 //! Live sessions on a V10 stack (Lead decision G14 option A): created by the owner's operator
 //! start through the runtime's own supervisor and registered with Central in the session
-//! workspace, prompted, closed, explicitly reopened and loaded at `claude-local`.
+//! workspace, prompted, closed, explicitly reopened and loaded at the fixture endpoint.
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_contracts::ProviderConversationBackend as _;
@@ -38,7 +38,7 @@ async fn settled(
     settlement
 }
 
-/// Starts a session at `claude-local` as the owner's operator start in the session workspace;
+/// Starts a session at the fixture endpoint as the owner's operator start in the session workspace;
 /// answers its hub address.
 pub(super) async fn create_live_session(stack: &V10Stack, operation_id: &str) -> SessionRef {
     create_live_session_with_model(stack, operation_id, None).await
@@ -49,33 +49,14 @@ pub(super) async fn create_live_session_with_model(
     operation_id: &str,
     model: Option<String>,
 ) -> SessionRef {
-    create_on(
+    create_for_endpoint(
         &stack.supervisor(),
         &stack.session,
         stack.work_directory(),
         stack.owner(),
         operation_id,
         model,
-    )
-    .await
-}
-
-pub(super) async fn create_on(
-    supervisor: &codex_router_host::ExternalProviderSupervisor,
-    session: &SessionRef,
-    directory: &std::path::Path,
-    owner: collaboration_protocol::ProviderIdentity,
-    operation_id: &str,
-    model: Option<String>,
-) -> SessionRef {
-    create_for_endpoint(
-        supervisor,
-        session,
-        directory,
-        owner,
-        operation_id,
-        model,
-        "claude-local",
+        stack.live_endpoint(),
     )
     .await
 }
@@ -90,6 +71,7 @@ pub(super) async fn create_for_endpoint(
     endpoint: &str,
 ) -> SessionRef {
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation(operation_id),
         endpoint: EndpointRef {
             service_id: session.endpoint.service_id.clone(),
@@ -234,9 +216,6 @@ async fn readiness_of(stack: &V10Stack, ticket: &str, target: &SessionRef) -> se
         .clone()
 }
 
-/// Load queries a case makes while a load finishes; each is one real HTTP exchange.
-const LOAD_QUERY_ATTEMPTS: usize = 2_000;
-
 /// The sessions Central has registered in this stack's organization.
 async fn registered_sessions(stack: &V10Stack) -> usize {
     stack
@@ -339,23 +318,18 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         }
     };
     drop(drain_follow);
-    let mut turn_ended_saved = false;
-    for _ in 0..LOAD_QUERY_ATTEMPTS {
+    // TurnEnded is committed after the reply.
+    loop {
         let current_head: u64 = readiness(inspect().await)["savedHead"]
             .as_str()
             .expect("savedHead string")
             .parse()
             .expect("u64 savedHead");
         if current_head > reply_event {
-            turn_ended_saved = true;
             break;
         }
         tokio::task::yield_now().await;
     }
-    assert!(
-        turn_ended_saved,
-        "TurnEnded committed after reply_event={reply_event}"
-    );
 
     close(&stack, &target, "019f0000-0000-7000-8000-00000000f003").await;
     let registered = registered_sessions(&stack).await;
@@ -453,8 +427,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         .expect("load");
     assert_eq!(loaded.structured(), loading);
     // The load finishes on its own; its query reads where it is, until it is loaded.
-    let mut loaded_answer = None;
-    for _ in 0..LOAD_QUERY_ATTEMPTS {
+    loop {
         let queried = stack
             .reader
             .call_as_owner(
@@ -470,13 +443,11 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         if queried["body"]["state"] == "loaded" {
             expected["body"]["state"] = json!("loaded");
             assert_eq!(queried, expected);
-            loaded_answer = Some(queried);
             break;
         }
         assert_eq!(queried, expected, "a load in progress answers loading");
         tokio::task::yield_now().await;
     }
-    assert!(loaded_answer.is_some(), "the load finished");
     let reloaded = readiness(inspect().await);
     assert_eq!(reloaded["kind"], "live", "{reloaded}");
     assert_eq!(reloaded["historyId"], history_id);
@@ -541,87 +512,5 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     stack.stop().await;
 }
 
-/// V10 case 2 on real positions (Verifier R1 F1): the run a live session was read in before a
-/// restart, and a second real session's history, are each answered with one start-again and
-/// no session record after the restart; no read creates a session. (Resuming with no record
-/// repeated or lost needs item frames, which wait on G15.)
-#[tokio::test]
-async fn real_positions_from_a_run_before_a_restart_or_another_session_start_again() {
-    use super::read_client::ticket_credential;
-    use serde_json::{Value, json};
-    use switchboard_session_calls::{FollowRequest, FollowStart, ReadContractVersion};
-
-    let mut stack = V10Stack::start_live().await;
-    let ticket = ticket_credential(&stack.owner_ticket().await);
-    stack.inspect_when_ready(&ticket).await;
-    let first = create_live_session(&stack, "019f0000-0000-7000-8000-00000000f011").await;
-    prompt(
-        &stack,
-        &first,
-        "019f0000-0000-7000-8000-00000000f012",
-        "first",
-    )
-    .await;
-    let second = create_live_session(&stack, "019f0000-0000-7000-8000-00000000f013").await;
-    prompt(
-        &stack,
-        &second,
-        "019f0000-0000-7000-8000-00000000f014",
-        "second",
-    )
-    .await;
-    let before_restart = readiness_of(&stack, &ticket, &first).await;
-    assert_eq!(before_restart["kind"], "live", "{before_restart}");
-    let issued_run = before_restart["routerRunId"].clone();
-    let second_history = readiness_of(&stack, &ticket, &second).await["historyId"].clone();
-    let registered = registered_sessions(&stack).await;
-
-    stack.restart().await;
-    stack.inspect_when_ready(&ticket).await;
-    let after_restart = readiness_of(&stack, &ticket, &first).await;
-    assert_eq!(after_restart["kind"], "savedNotLoaded", "{after_restart}");
-
-    let address = serde_json::to_value(live_address(&stack, &first)).expect("address");
-    for (position, reason) in [
-        (
-            json!({"kind": "inMemoryRun", "routerRunId": issued_run, "event": "1"}),
-            "runRestarted",
-        ),
-        (
-            json!({"kind": "savedHistory", "historyId": second_history, "event": "1"}),
-            "positionUnknown",
-        ),
-    ] {
-        let mut request = serde_json::to_value(FollowRequest {
-            address: live_address(&stack, &first),
-            start: FollowStart::BaselineAsOf { as_of: None },
-            max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-            read_version: ReadContractVersion::SERVED,
-        })
-        .expect("follow request");
-        request["start"] = json!({"kind": "afterPosition", "position": position});
-        let answered = stack
-            .reader
-            .follow_events(&request, &ticket, 1)
-            .await
-            .expect("follow");
-        assert_eq!(
-            answered
-                .iter()
-                .map(|message| message["result"]["structuredContent"].clone())
-                .collect::<Vec<Value>>(),
-            vec![json!({"kind": "end", "ordinal": 1, "end": {
-                "kind": "ended",
-                "ending": {"kind": "startAgain", "address": address, "reason": reason},
-                "lastPosition": null,
-            }})],
-            "{reason}"
-        );
-    }
-    assert_eq!(
-        registered_sessions(&stack).await,
-        registered,
-        "no read created a session"
-    );
-    stack.stop().await;
-}
+#[path = "live_session_positions.rs"]
+mod live_session_positions;

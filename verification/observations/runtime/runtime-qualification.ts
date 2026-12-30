@@ -142,3 +142,54 @@ export function qualifyGlobalClaude(
     throw new Error("planned Claude executable differs from qualified Host PATH selection");
   return { canonicalPath: actual, sha256: sha256(actual) };
 }
+
+export const MIN_CLAUDE_SDK_VERSION = [0, 3, 341] as const;
+
+function parseSemverTriple(version: string): readonly [number, number, number] | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u.exec(version.trim());
+  if (match === null) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function semverAtLeast(
+  actual: readonly [number, number, number],
+  minimum: readonly [number, number, number],
+): boolean {
+  if (actual[0] !== minimum[0]) return actual[0] > minimum[0];
+  if (actual[1] !== minimum[1]) return actual[1] > minimum[1];
+  return actual[2] >= minimum[2];
+}
+
+export function qualifyClaudeSdkPackage(sdkPath: string): {
+  readonly canonicalEntryPath: string;
+  readonly packageDirectory: string;
+  readonly version: string;
+  readonly sha256: string;
+} {
+  if (!isAbsolute(sdkPath)) throw new Error("Claude SDK path must be absolute");
+  const resolved = realpathSync(sdkPath);
+  const stat = statSync(resolved);
+  const packageDirectory = stat.isDirectory() ? resolved : join(resolved, "..");
+  const entryPath = stat.isDirectory() ? realpathSync(join(resolved, "sdk.mjs")) : resolved;
+  const manifestPath = join(packageDirectory, "package.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    readonly name?: unknown;
+    readonly version?: unknown;
+  };
+  if (manifest.name !== "@anthropic-ai/claude-agent-sdk" || typeof manifest.version !== "string") {
+    throw new Error("Claude SDK path does not point to @anthropic-ai/claude-agent-sdk");
+  }
+  const parsed = parseSemverTriple(manifest.version);
+  if (parsed === null || !semverAtLeast(parsed, MIN_CLAUDE_SDK_VERSION)) {
+    throw new Error(
+      `Claude Agent SDK ${manifest.version} is below minimum ${MIN_CLAUDE_SDK_VERSION.join(".")}`,
+    );
+  }
+  if (!statSync(entryPath).isFile()) throw new Error("Claude SDK sdk.mjs entry is missing");
+  return {
+    canonicalEntryPath: entryPath,
+    packageDirectory,
+    version: manifest.version,
+    sha256: sha256(entryPath),
+  };
+}

@@ -1,6 +1,6 @@
 use super::HostResult;
+pub(super) use crate::provider_command::ProviderCommand;
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Parser)]
@@ -15,31 +15,33 @@ pub(super) struct Arguments {
     resume_run_directory: Option<PathBuf>,
     #[arg(long)]
     admit_directory: Option<PathBuf>,
-    #[arg(long,requires_all=["port","claude_acp_executable"])]
+    #[arg(long, requires_all = ["port", "claude_sdk_path", "proxy_root"])]
     router_binary: Option<PathBuf>,
     #[arg(long, requires = "router_binary")]
     port: Option<u16>,
-    #[arg(long, requires = "claude_acp_executable")]
+    #[arg(long, requires_all = ["claude_sdk_path", "router_binary"])]
     proxy_root: Option<PathBuf>,
-    #[arg(long,requires_all=["router_binary","proxy_root"],conflicts_with="cursor_acp_executable",required_unless_present="cursor_acp_executable")]
-    claude_acp_executable: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
-    claude_acp_arguments: Vec<String>,
+    #[arg(long, required_unless_present_any = ["cursor_acp_executable", "antigravity_acp_executable", "codex_executable"])]
+    claude_sdk_path: Option<PathBuf>,
     #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
     cursor_acp_arguments: Vec<String>,
+    #[arg(long)]
+    antigravity_acp_executable: Option<PathBuf>,
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        requires = "antigravity_acp_executable"
+    )]
+    antigravity_acp_arguments: Vec<String>,
+    #[arg(long)]
+    codex_executable: Option<PathBuf>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LaunchMode {
     Fresh,
     Resume,
-}
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProviderCommand {
-    pub executable: PathBuf,
-    pub arguments: Vec<String>,
 }
 pub(super) struct ClaudeProxy {
     pub root: PathBuf,
@@ -51,15 +53,22 @@ pub(super) struct LaunchOptions {
     pub run: PathBuf,
     pub mode: LaunchMode,
     pub admit_directory: Option<PathBuf>,
-    pub provider: ProviderCommand,
+    pub claude: Option<ProviderCommand>,
+    pub cursor: Option<ProviderCommand>,
+    pub antigravity: Option<ProviderCommand>,
+    pub codex_executable: Option<PathBuf>,
     pub proxy: Option<ClaudeProxy>,
 }
 impl LaunchOptions {
     pub fn harness(&self) -> &'static str {
-        if self.proxy.is_some() {
+        if self.claude.is_some() {
             "claude"
-        } else {
+        } else if self.antigravity.is_some() {
+            "antigravity"
+        } else if self.cursor.is_some() {
             "cursor"
+        } else {
+            "codex"
         }
     }
     pub fn router_root(&self) -> PathBuf {
@@ -109,52 +118,58 @@ impl Arguments {
             .admit_directory
             .map(|admit| validate_admit_directory(admit, &path, &run))
             .transpose()?;
-        let (provider, proxy) = match (self.claude_acp_executable, self.cursor_acp_executable) {
-            (Some(adapter), None) => {
-                let port = self.port.ok_or("missing port")?;
-                if matches!(port, 0 | 8787 | 8788 | 19741..=19743 | 43127) {
-                    return Err("protected port".into());
-                }
-                let root = self.proxy_root.ok_or("missing proxy root")?;
-                let protected = home.join(".codex-router");
-                codex_native_integration::validate_debug_directory(&root, &protected)?;
-                let root = root.canonicalize()?;
-                if run.starts_with(&root) || root.starts_with(&run) {
-                    return Err("proxy overlaps Host state".into());
-                }
-                for name in ["provider-proxy.sqlite", "secrets"] {
-                    let path = root.join(name);
-                    if path.canonicalize()? != path {
-                        return Err("linked proxy state".into());
-                    }
-                }
-                (
-                    ProviderCommand {
-                        executable: executable(adapter)?,
-                        arguments: self.claude_acp_arguments,
-                    },
-                    Some(ClaudeProxy {
-                        port,
-                        root,
-                        binary: executable(self.router_binary.ok_or("missing router")?)?,
-                        claude: executable(claude.ok_or("missing CLAUDE_CODE_EXECUTABLE")?)?,
-                    }),
-                )
+        let proxy = if let Some(root) = self.proxy_root {
+            let port = self.port.ok_or("missing port")?;
+            if matches!(port, 0 | 8787 | 8788 | 19741..=19743 | 43127) {
+                return Err("protected port".into());
             }
-            (None, Some(cursor)) => (
-                ProviderCommand {
-                    executable: executable(cursor)?,
-                    arguments: self.cursor_acp_arguments,
-                },
-                None,
-            ),
-            _ => return Err("choose exactly one provider".into()),
+
+            let protected = home.join(".codex-router");
+            codex_native_integration::validate_debug_directory(&root, &protected)?;
+            let root = root.canonicalize()?;
+            if run.starts_with(&root) || root.starts_with(&run) {
+                return Err("proxy overlaps Host state".into());
+            }
+            for name in ["provider-proxy.sqlite", "secrets"] {
+                let path = root.join(name);
+                if path.canonicalize()? != path {
+                    return Err("linked proxy state".into());
+                }
+            }
+            Some(ClaudeProxy {
+                port,
+                root,
+                binary: executable(self.router_binary.ok_or("missing router")?)?,
+                claude: executable(claude.ok_or("missing CLAUDE_CODE_EXECUTABLE")?)?,
+            })
+        } else {
+            None
+        };
+        let provider = |path: Option<PathBuf>,
+                        arguments: Vec<String>|
+         -> HostResult<Option<ProviderCommand>> {
+            Ok(path
+                .map(executable)
+                .transpose()?
+                .map(|executable| ProviderCommand {
+                    executable,
+                    arguments,
+                }))
         };
         Ok(LaunchOptions {
             mode,
             run,
             admit_directory,
-            provider,
+            claude: self
+                .claude_sdk_path
+                .map(ProviderCommand::claude_sdk)
+                .transpose()?,
+            cursor: provider(self.cursor_acp_executable, self.cursor_acp_arguments)?,
+            antigravity: provider(
+                self.antigravity_acp_executable,
+                self.antigravity_acp_arguments,
+            )?,
+            codex_executable: self.codex_executable.map(executable).transpose()?,
             proxy,
         })
     }

@@ -44,6 +44,8 @@ mod workspace_boundaries;
 #[path = "controller_boundary_policy.rs"]
 mod controller_boundary_policy;
 
+#[path = "claude_sdk_edges.rs"]
+mod claude_sdk_edges;
 #[path = "crate_layer_policy.rs"]
 mod crate_layer_policy;
 use crate_layer_policy::layer_policy;
@@ -169,6 +171,18 @@ impl NonDevDependencyGraph {
                 continue;
             };
             for (destination, kind) in self.edges.get(source).into_iter().flatten() {
+                if source_name == "claude-sdk-harness"
+                    && self
+                        .names
+                        .get(destination)
+                        .is_some_and(|name| name == "sqlx")
+                {
+                    return Err(LayerPolicyViolation {
+                        source_name,
+                        destination_name: "sqlx",
+                        kind: *kind,
+                    });
+                }
                 for (destination_name, _) in layer_policy() {
                     if self.workspace_id(destination_name) == Some(destination.as_str())
                         && !allowed.contains(&destination_name)

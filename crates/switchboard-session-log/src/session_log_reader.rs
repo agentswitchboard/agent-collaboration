@@ -17,7 +17,23 @@ use sqlx::{
 };
 use std::{path::Path, time::Duration};
 
+const OPEN_WAITS_AT_SQL: &str = "SELECT private_ref, opened_event_number AS opened_at, turn_id
+     FROM approval_waits
+     WHERE history_id = ?1 AND closed_event_number IS NULL AND opened_event_number <= ?2
+     UNION ALL
+     SELECT private_ref, opened_event_number AS opened_at, turn_id
+     FROM approval_waits
+     WHERE history_id = ?1 AND closed_event_number > ?2 AND opened_event_number <= ?2
+     ORDER BY opened_at ASC, private_ref ASC";
+
 const RECENT_SESSIONS: &str = "SELECT session_key FROM session_headers WHERE workspace_id = ? ORDER BY updated_at DESC, session_log_id DESC LIMIT 200";
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct OpenApprovalWaitRow {
+    pub private_ref: String,
+    pub opened_at: u64,
+    pub turn_id: Option<switchboard_session_payloads::TurnId>,
+}
 
 pub struct SessionLogReader {
     pool: SqlitePool,
@@ -162,6 +178,37 @@ impl SessionLogReader {
         Ok(Some((head, after, events)))
     }
 
+    /// Open at the pinned event, even if the wait has since closed.
+    pub async fn open_waits_at(
+        &self,
+        history_id: &SessionLogHistoryId,
+        as_of: u64,
+    ) -> Result<Vec<OpenApprovalWaitRow>, SessionLogStoreError> {
+        use sqlx::Row;
+        let rows = sqlx::query(OPEN_WAITS_AT_SQL)
+            .bind(history_id.as_str())
+            .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OpenApprovalWaitRow {
+                    private_ref: row.try_get("private_ref")?,
+                    opened_at: crate::session_rows::stored_count(
+                        row.try_get("opened_at")?,
+                        "opened_at",
+                    )?,
+                    turn_id: row
+                        .try_get::<Option<String>, _>("turn_id")?
+                        .map(|id| id.parse())
+                        .transpose()
+                        .map_err(|_| SessionLogStoreError::InvalidRow("approval_waits.turn_id"))?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn events_after(
         &self,
         history: &SessionLogHistoryId,
@@ -191,9 +238,13 @@ impl SessionLogReader {
             .begin()
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
-        let turn =
-            pinned_reads::open_turn_as_of(&mut snapshot, &self.codec, history, cut.event_number)
-                .await?;
+        let turn = pinned_reads::displayed_open_turn_as_of(
+            &mut snapshot,
+            &self.codec,
+            history,
+            cut.event_number,
+        )
+        .await?;
         let items =
             pinned_reads::items_as_of(&mut snapshot, &self.codec, history, cut, window).await?;
         snapshot
@@ -225,7 +276,14 @@ impl SessionLogReader {
         item: &str,
         at: u64,
     ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
-        pinned_reads::item_as_of(&mut *self.acquire().await?, &self.codec, history, item, at).await
+        pinned_reads::displayed_item_as_of(
+            &mut *self.acquire().await?,
+            &self.codec,
+            history,
+            item,
+            at,
+        )
+        .await
     }
 
     pub async fn history_standing(
@@ -297,3 +355,10 @@ impl SessionLogReader {
 #[cfg(test)]
 #[path = "session_log_reader_test.rs"]
 mod tests;
+
+#[path = "turn_reply.rs"]
+mod turn_reply;
+
+#[cfg(test)]
+#[path = "sql_cost_and_upgrade_test.rs"]
+mod sql_cost_and_upgrade_test;

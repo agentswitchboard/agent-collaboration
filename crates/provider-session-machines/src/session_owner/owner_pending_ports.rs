@@ -11,7 +11,7 @@ use super::{
 };
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_owner::owner_reducer::{
-    OwnerProjection, PendingCancelConfirmation, PreviousPromptSettlement,
+    OwnTurn, OwnerProjection, PendingCancelConfirmation, PreviousPromptSettlement,
 };
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
@@ -112,6 +112,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub route_ready: bool,
     pub latest_setting: BTreeMap<ProviderSettingKind, OwnerSetting>,
     pub queued_settings: VecDeque<QueuedSetting>,
+    // The companion fast correction follows the model's ordered save.
+    pub model_fast_readback: Option<(OwnerSetting, super::FastReadback)>,
     pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
@@ -120,6 +122,7 @@ pub(in crate::session_owner) struct PendingPorts {
     pub steer_replacement: Option<OwnerInput>,
     pub unattributed_running: bool,
     pub provider_started_turn: Option<OwnerInput>,
+    pub own_turn: Option<OwnTurn>,
     pub previous_wire_prompts: BTreeMap<OwnerInput, PreviousPromptSettlement>,
     pub recent_steer: Option<OwnerInput>,
     pub cancel_confirmation: Option<PendingCancelConfirmation>,
@@ -157,6 +160,7 @@ impl PendingPorts {
             route_ready: false,
             latest_setting: BTreeMap::new(),
             queued_settings: VecDeque::new(),
+            model_fast_readback: None,
             model_fast_after: None,
             restore_setting_fences: BTreeMap::new(),
             fast_reapply: None,
@@ -164,6 +168,7 @@ impl PendingPorts {
             steer_replacement: None,
             unattributed_running: false,
             provider_started_turn: None,
+            own_turn: None,
             previous_wire_prompts: BTreeMap::new(),
             recent_steer: None,
             cancel_confirmation: None,

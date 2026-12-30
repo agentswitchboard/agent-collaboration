@@ -205,3 +205,5 @@ impl<'de, Arguments: MessageArguments> Deserialize<'de> for DecodedMessageInput<
 #[cfg(test)]
 #[path = "message_tools_test.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::fixture_message_operations;

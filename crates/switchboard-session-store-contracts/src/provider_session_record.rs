@@ -18,18 +18,45 @@ pub struct ProviderSessionRecord {
 }
 
 /// What a resumed session needs to rebuild the setup it was created with
-/// (D1 R18; owner Decision 3, option A): the mode it was asked to start in,
-/// the work roots its creator named, and its scratch folder. A session
+/// (D1 R18; owner Decision 3, option A): confirmed settings, the work roots
+/// its creator named, and its scratch folder. A session
 /// recorded before these were kept has none of them, and a resume keeps the
 /// fallback: no Router allowance, every request asks the approver.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSessionResumeInputs {
+    /// Inner conversation to load after a provider reset. The Router target stays unchanged.
+    pub provider_resume_session_id: Option<collaboration_protocol::SessionId>,
     pub requested_mode: Option<String>,
+    pub requested_model: Option<String>,
+    pub requested_effort: Option<String>,
     pub work_roots: Option<Vec<ProviderWorkingDirectory>>,
     pub scratch_folder: Option<ProviderWorkingDirectory>,
 }
 
+/// A separate update keeps an older session snapshot from replacing newer activity.
+pub trait ProviderTurnHistory {
+    fn read_end<'a>(&'a mut self, target: &'a SessionRef) -> crate::StoreFuture<'a, Option<i64>>;
+    fn save_end<'a>(
+        &'a mut self,
+        target: &'a SessionRef,
+        ended_at_ms: i64,
+    ) -> crate::StoreFuture<'a, ()>;
+}
 impl ProviderSessionRecord {
+    pub async fn last_real_turn_ended_at(
+        &self,
+        store: &mut impl ProviderTurnHistory,
+    ) -> Result<Option<i64>, SessionStoreError> {
+        store.read_end(&self.target).await
+    }
+    pub async fn record_last_real_turn_ended_at(
+        &self,
+        store: &mut impl ProviderTurnHistory,
+        ended_at_ms: i64,
+    ) -> Result<(), SessionStoreError> {
+        store.save_end(&self.target, ended_at_ms).await
+    }
+
     pub fn is_legacy_unpinned_antigravity(&self) -> bool {
         self.antigravity_account_id.is_none()
             && ManagedEndpoint::parse(&String::from(self.target.endpoint.endpoint_id.clone()))

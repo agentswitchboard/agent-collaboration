@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use central_link_protocol::SessionRequestProof;
 use codex_router_secret_store::model::SecretStoreError;
+use switchboard_message_system::keep_warm_tool_port::LocalToCentralSessionLookup;
 use switchboard_message_system::{
     RegisteredWorkLink,
     session_proof::{
@@ -182,6 +183,54 @@ impl WakeSessionProof {
         Ok(SessionRequestProof {
             central_session_id: proof.central_session_id,
             secret: proof.secret,
+        })
+    }
+}
+
+impl LocalToCentralSessionLookup for WakeSessionProof {
+    fn central_id<'a>(
+        &'a self,
+        address: &'a SessionRef,
+        link: &'a RegisteredWorkLink,
+    ) -> switchboard_message_system::keep_warm_tool_port::KeepWarmOperationFuture<
+        'a,
+        Option<workspace_ids::CentralSessionId>,
+    > {
+        use switchboard_message_system::keep_warm_tool_port::KeepWarmToolRefusal;
+        Box::pin(async move {
+            let unavailable = || KeepWarmToolRefusal::TransportUnavailable {};
+            let owners = self.custody_owners().map_err(|_| unavailable())?;
+            if let Some(slot) = owners.registrar {
+                let registrar = slot.get().ok_or_else(unavailable)?;
+                if let Some((record, current)) = registrar
+                    .read_wake_binding(address)
+                    .await
+                    .map_err(|_| unavailable())?
+                {
+                    if current != *link {
+                        return Err(unavailable());
+                    }
+                    return Ok(Some(record.binding.central_session_id));
+                }
+            }
+            let Some(slot) = owners.interactive else {
+                return Ok(None);
+            };
+            let interactive = slot.get().ok_or_else(unavailable)?;
+            if !interactive.interactive_proofs_open() {
+                return Err(unavailable());
+            }
+            let Some((credential, current)) = interactive
+                .read_proof_binding(address)
+                .await
+                .map_err(|_| unavailable())?
+            else {
+                return Ok(None);
+            };
+            if current != *link {
+                return Err(unavailable());
+            }
+            Ok(Some(credential.central_session_id))
         })
     }
 }

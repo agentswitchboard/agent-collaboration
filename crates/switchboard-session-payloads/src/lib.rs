@@ -11,6 +11,7 @@ pub mod session_client;
 mod session_event_record;
 mod session_item;
 mod session_load;
+pub mod side_question;
 pub mod text_size_bounds;
 mod tool_call;
 mod usage_reading;

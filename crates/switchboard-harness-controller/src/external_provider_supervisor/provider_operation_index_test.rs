@@ -290,3 +290,50 @@ fn a_published_writer_survives_result_window_eviction_until_its_receipt() {
     assert!(!index.operations.contains_key(&operation));
     assert_eq!(index.operations.len(), MAX_RETAINED_SETTLEMENTS);
 }
+
+/// A close is no earlier send, and waiting for it does not help. It is named also when a send
+/// is in the way as well.
+#[test]
+fn a_close_that_holds_the_way_is_named_as_a_close() {
+    let binding = crate::external_provider_supervisor::tests::binding();
+    let target = SessionRef {
+        endpoint: binding.endpoint.clone(),
+        session_id: "closing".to_owned().try_into().expect("session"),
+    };
+    let prompt = OperationId::generate();
+    let request = AdmissionRequest {
+        operation: &prompt,
+        kind: ProviderOperationKind::ConversationPrompt,
+        target: Some(&target),
+        mode: AdmissionMode::deferred(AdmissionClass::Independent),
+    };
+    let mut index = LiveOperations::default();
+    let mut hold = |kind, mode| {
+        let operation = OperationId::generate();
+        let holder = LiveOperation::reserving(&binding, Some(target.clone()), kind, mode);
+        holder.admitted();
+        holder.dispatch_marked();
+        index.operations.insert(operation.clone(), Arc::new(holder));
+        operation
+    };
+    let send = hold(
+        ProviderOperationKind::ConversationPrompt,
+        AdmissionMode::deferred(AdmissionClass::OwnerPlaced),
+    );
+    let close = hold(
+        ProviderOperationKind::ConversationClose,
+        AdmissionMode::HANDOFF,
+    );
+
+    let conflict = index
+        .lane_mark_conflict(&binding, request, None)
+        .expect("both hold the way");
+    assert!(conflict.is_close);
+    assert_eq!(conflict.operation, close);
+    index.operations.remove(&close);
+    let conflict = index
+        .lane_mark_conflict(&binding, request, None)
+        .expect("the send holds the way");
+    assert!(!conflict.is_close);
+    assert_eq!(conflict.operation, send);
+}

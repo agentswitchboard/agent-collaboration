@@ -17,9 +17,15 @@ mod assistant_text_projection;
 mod cancellation_reload;
 mod connection_negotiation;
 mod history_projection;
+#[cfg(feature = "test-support")]
+mod managed_resume;
 mod mcp_configuration;
+#[cfg(test)]
+#[path = "../../src/test_support/native_approval_peer.rs"]
+mod native_approval_peer;
 mod native_prompt_execution;
 mod native_prompt_terminal;
+#[cfg(test)]
 mod permission_translation;
 mod prompt_content_translation;
 mod prompt_detach;
@@ -28,3 +34,15 @@ mod session_creation;
 mod stable_protocol_schema;
 mod stored_session_listing;
 mod tool_progress_projection;
+
+#[cfg(test)]
+fn private_scratch() -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root
+        .path()
+        .join("scratch/session-00000000-0000-4000-8000-000000000099");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (root, path)
+}

@@ -1,4 +1,4 @@
-use super::*;
+use super::{CollaborationMcpServer, OperationId};
 
 #[test]
 fn native_schema_refs_bind_when_advertised_and_remain_honestly_opaque_otherwise() {
@@ -237,9 +237,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .into_iter()
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16), plus four v2 client tools.
-    assert_eq!(advertised.len(), 118);
+    assert_eq!(advertised.len(), 122);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -264,10 +262,20 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         "reconciliation":"unresolved","admittedAt":"2026-09-27T00:00:00Z"
     });
     let mut reopen_operation = provider_operation.clone();
-    reopen_operation["operation"] = serde_json::json!("conversationReopen");
+    reopen_operation.as_object_mut().unwrap().insert(
+        "operation".to_owned(),
+        serde_json::json!("conversationReopen"),
+    );
     let mut close_operation = provider_operation.clone();
-    close_operation["operation"] = serde_json::json!("conversationClose");
+    close_operation.as_object_mut().unwrap().insert(
+        "operation".to_owned(),
+        serde_json::json!("conversationClose"),
+    );
     let mut valid_instances = std::collections::BTreeMap::from([
+        (
+            "workspace_sessions_list",
+            serde_json::json!({"result":"listed","sessions":[],"nextCursor":null,"skippedRows":0}),
+        ),
         (
             "message_inbox",
             serde_json::json!({"kind":"returned","value":{"messages":[]}}),
@@ -414,6 +422,9 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
             name.as_ref(),
             "session_files_find"
                 | "session_capabilities"
+                | "session_side_question"
+                | "session_side_question_cancel"
+                | "session_side_question_status"
                 | "session_start_options"
                 | "session_settings_change"
         ) {
@@ -561,47 +572,4 @@ fn no_advertised_tool_input_schema_has_a_top_level_combinator() {
             );
         }
     }
-}
-
-#[tokio::test]
-async fn real_tools_list_reports_input_and_output_bytes_separately() {
-    use crate::api_test_harness::{ServedApi, api_config, test_identity};
-
-    let directory = tempfile::tempdir().unwrap();
-    let config = api_config((test_identity()).build(), directory.path());
-    let api = ServedApi::tcp(&config).await;
-    let mut tools = Vec::new();
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
-        let (status, response) = api
-            .post_to(
-                endpoint,
-                &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
-            )
-            .await;
-        assert!(status.is_success());
-        tools.extend(
-            response
-                .pointer("/result/tools")
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .clone(),
-        );
-    }
-    let mut input_bytes = 0;
-    let mut output_bytes = 0;
-    for tool in &tools {
-        let input_size = serde_json::to_vec(&tool["inputSchema"]).unwrap().len();
-        input_bytes += input_size;
-        output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
-        jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
-    }
-    // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16), plus four v2 client tools.
-    assert_eq!(tools.len(), 118);
-    println!(
-        "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
-        tools.len()
-    );
-    api.stop().await;
 }

@@ -6,7 +6,7 @@ use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderOperationEffect, ProviderOperationKind,
     ProviderOperationStage, ProviderPromptStopReason, ProviderReconciliationState, SessionRef,
 };
-use provider_session_machines::session_owner::{OwnerIncarnation, OwnerInput};
+use provider_session_machines::session_owner::{DispatchHolder, OwnerIncarnation, OwnerInput};
 use router_clock::{ClockInstant, RuntimeClock};
 use session_event_model::InputId;
 use std::{
@@ -55,7 +55,12 @@ pub enum SessionStoreWrite {
         operation: OperationId,
         record: Box<ProviderSessionRecord>,
     },
+    SaveProviderResumeSessionId(collaboration_protocol::SessionId),
     SaveMode(String),
+    SaveSelection {
+        model: Option<String>,
+        effort: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -63,7 +68,9 @@ pub enum SessionStoreSettlement {
     Operation(Box<ProviderOperationRecord>),
     Setup(Option<Box<ProviderSessionRecord>>),
     SetupClosed,
+    ProviderResumeIdSaved,
     ModeSaved,
+    SelectionSaved,
     Activated,
     MarkNeverWritten,
     HandedOver,
@@ -79,7 +86,7 @@ pub enum SessionStoreOfferError {
     EarlierOutcomeUnknown { operation: uuid::Uuid },
     #[error("an earlier send is still in flight")]
     DispatchBusy {
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
         wait_for_eligibility: bool,
     },
 }
@@ -218,6 +225,8 @@ impl LaneRequest {
             ) => Some(operation),
             Self::Write(
                 SessionStoreWrite::SaveMode(_)
+                | SessionStoreWrite::SaveSelection { .. }
+                | SessionStoreWrite::SaveProviderResumeSessionId(_)
                 | SessionStoreWrite::ReconcileLateCancelledPrompt { .. },
             )
             | Self::ReadSetup

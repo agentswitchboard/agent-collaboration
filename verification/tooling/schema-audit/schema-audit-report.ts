@@ -552,7 +552,7 @@ export function pinnedKinds(
  * (each with its declared sender). */
 function claudeKinds(): PinnedKind[] {
   const pin = JSON.parse(
-    readFileSync(join(schemas, "claude-agent-acp-0.81.0.extensions.json"), "utf8"),
+    readFileSync(join(schemas, "claude-agent-acp-0.117.0.extensions.json"), "utf8"),
   ) as {
     "x-methods"?: Record<string, unknown>;
     "x-notifications"?: Record<string, { sender?: string }>;

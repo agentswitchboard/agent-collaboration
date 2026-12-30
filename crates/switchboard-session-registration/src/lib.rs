@@ -8,6 +8,7 @@ use codex_router_secret_store::{
     session_secret_sealer::{SessionSecretContext, SessionSecretSealer},
 };
 use collaboration_protocol::{ConversationCreateRequest, SessionRef};
+pub use fleet_identity_protocol::HarnessKind;
 use fleet_identity_protocol::SessionCreator;
 use router_clock::RuntimeClock;
 use switchboard_credentials_store::CredentialsStore;
@@ -61,12 +62,18 @@ mod registration_read_scope;
 mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
+mod remote_prompt_execution;
+mod remote_prompt_state;
+mod remote_session_caller;
+mod remote_session_ops;
+pub mod remote_session_runtime;
 mod session_approval_status;
 mod session_close_recovery;
 mod session_close_reopen;
 mod session_control_contract;
 mod session_control_lanes;
 mod session_control_operation;
+mod session_control_sync;
 mod session_read_directory;
 mod session_read_disclosure;
 mod session_title_calls;
@@ -98,6 +105,7 @@ use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use remote_create_registration::{
     LookupRemoteCreateRuntime, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
     RunAdmittedRemoteCreate, remote_create_execution_failed, remote_create_executor,
+    remote_create_with_operations,
 };
 pub use session_approval_status::{
     FullAccessApprovalInput, FullAccessTargetInput, SessionApprovalAction,
@@ -128,6 +136,8 @@ pub struct ProviderSessionRegistration {
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
     session_controls: session_control_lanes::SessionControlLanes,
+    sync_walk_lock: Arc<Mutex<()>>,
+    pub(crate) prompt_waiters: Arc<Mutex<remote_prompt_state::CallerPromptWaiters>>,
     /// Running title lanes; a lane is retired when its registration ends.
     title_lanes: session_title_lanes::TitleLanes,
     #[cfg(any(test, feature = "test-support"))]
@@ -203,6 +213,10 @@ pub struct AdmittedProviderStart {
 }
 
 impl AdmittedProviderStart {
+    pub fn request(&self) -> &ConversationCreateRequest {
+        &self.request
+    }
+
     pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
         &self.request.operation_id
     }
@@ -213,6 +227,7 @@ pub enum ProviderStartAuthority {
         workspace: OperatorWorkspaceSelection,
     },
     Session {
+        session_kind: collaboration_protocol::RequestedSessionKind,
         creator: SessionRef,
         workspace: Option<WorkspaceId>,
     },
@@ -220,6 +235,7 @@ pub enum ProviderStartAuthority {
         grant: fleet_identity_protocol::SessionCreateGrant,
         workspace: WorkspaceId,
         parent: Option<CentralSessionId>,
+        session_creator: Option<CentralSessionId>,
         execution: fleet_identity_protocol::SessionStartExecution,
     },
 }
@@ -258,6 +274,8 @@ impl ProviderSessionRegistration {
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
             session_controls: session_control_lanes::SessionControlLanes::default(),
+            sync_walk_lock: Arc::default(),
+            prompt_waiters: Arc::default(),
             title_lanes: session_title_lanes::TitleLanes::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
@@ -311,15 +329,6 @@ impl ProviderSessionRegistration {
 
     pub fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
         self.calls.registered_link()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admit_fixture_start(
-        &self,
-        request: ConversationCreateRequest,
-        authority: ProviderStartAuthority,
-    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
-        self.admit_exact_start(request, authority)
     }
 
     /// Use the approved full-access approval once at Central for `request`,

@@ -8,7 +8,7 @@ async fn only_daemons_reach_http_and_partial_headers_time_out() {
     let dir = tempfile::Builder::new()
         .prefix("d")
         .rand_bytes(5)
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

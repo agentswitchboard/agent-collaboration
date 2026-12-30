@@ -29,6 +29,27 @@ pub trait SessionStore: Send + Sync {
 
 /// Holds exclusive access across a sequence of operations until dropped.
 pub trait SessionStoreGuard: Send {
+    /// The caller supplies a fresh UUIDv7. Recording the same harness fork again
+    /// preserves its original identity and place in the cleanup queue.
+    fn record_ephemeral_fork<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+        harness_session_id: &'call str,
+        fork_id: &'call str,
+        now_ms: i64,
+    ) -> StoreFuture<'call, ()>;
+
+    fn clear_ephemeral_fork<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+        harness_session_id: &'call str,
+    ) -> StoreFuture<'call, ()>;
+
+    fn pending_ephemeral_forks<'call>(
+        &'call mut self,
+        endpoint: &'call EndpointRef,
+    ) -> StoreFuture<'call, Vec<String>>;
+
     fn archived_session<'a>(
         &'a mut self,
         id: &'a SessionId,
@@ -148,6 +169,21 @@ pub trait SessionStoreGuard: Send {
         &'call mut self,
         target: &'call SessionRef,
         requested_mode: &'call str,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()>;
+    /// Only confirmed values replace stored selections. A model change clears
+    /// the previous model's effort unless its replacement was confirmed with it.
+    fn record_session_selection<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        requested_model: Option<&'call str>,
+        requested_effort: Option<&'call str>,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()>;
+    fn record_provider_resume_session_id<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        resume_session_id: &'call collaboration_protocol::SessionId,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, ()>;
     fn session_record<'call>(

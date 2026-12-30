@@ -113,6 +113,13 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::CloseSession(_)
             | CentralCall::ReopenSession(_)
+            | CentralCall::ListWorkspaceSessions(_)
+            | CentralCall::ControlRemoteSession(_)
+            | CentralCall::ReadMachineSessionControlState(_)
+            | CentralCall::StageRemotePromptPart(_)
+            | CentralCall::PromptRemoteSession(_)
+            | CentralCall::ReadRemotePromptPart(_)
+            | CentralCall::ReportRemotePromptOutcome(_)
             | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
@@ -266,6 +273,8 @@ pub trait CentralLinkDispatcher: Send + Sync {
     {
         Box::pin(async { Err(StoreFailure::Unavailable) })
     }
+
+    fn recover_session_controls(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
 
     fn recover_approval_endings(
         &self,

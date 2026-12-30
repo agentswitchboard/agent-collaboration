@@ -47,7 +47,8 @@ fn active_reservation_rereserve_keeps_external_lease_reporter() {
 
 #[tokio::test]
 async fn sqlite_active_client_lease_reporter_records_release_clock_timestamp() {
-    let database_path = proxy_test_database_path("sqlite_active_client_release_clock");
+    let (_directory, database_path) =
+        proxy_test_database_path("sqlite_active_client_release_clock");
     let store = AsyncSqliteStateStore::open(&database_path)
         .await
         .unwrap_or_else(|error| panic!("async state store should open and migrate: {error}"));

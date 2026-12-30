@@ -355,6 +355,43 @@ async fn malformed_reply_at(point: FaultPoint) {
     client.shutdown().await;
 }
 
+#[test]
+fn unhandled_claude_notifications_preserve_the_turn_and_the_next_prompt() {
+    let mut simulation = turmoil::Builder::new().build();
+    simulation.client("router", async {
+        let (client, agent, _, session, _) = admit_session(scenario_clock()).await;
+        agent.hold_next_prompt();
+        let prompt = start_prompt(&client, &session);
+        agent.wait_for_held_prompt().await;
+
+        agent
+            .send_notification("auth/status_update", json!({"state":"unauthenticated"}))
+            .await;
+        agent
+            .send_notification("quota/status_update", json!({"pools":[]}))
+            .await;
+        agent
+            .send_replay_chunk(&session, "after notifications")
+            .await;
+        agent.release_held_prompt().await;
+
+        let first = prompt
+            .await
+            .expect("prompt task")
+            .expect("held prompt ends");
+        assert_eq!(first.output, "after notifications");
+        assert_eq!(first.stop_reason, StopReason::EndTurn);
+        let next = fixture_prompt(&client, session.clone())
+            .await
+            .expect("same connection accepts another prompt");
+        assert_eq!(next.stop_reason, StopReason::EndTurn);
+        assert_eq!(agent.prompt_sessions(), [session.clone(), session]);
+        client.shutdown().await;
+        Ok(())
+    });
+    simulation.run().expect("notification scenario completes");
+}
+
 async fn uncorrelated_malformed_json() {
     let (client, agent, _, session, _) = admit_session(scenario_clock()).await;
     agent.hold_next_prompt();

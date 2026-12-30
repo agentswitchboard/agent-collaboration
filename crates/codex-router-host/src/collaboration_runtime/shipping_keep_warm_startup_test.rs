@@ -52,7 +52,7 @@ use crate::{
     external_provider_supervisor::PromptBusyPolicy, provider_cache_warm::WARM_PROMPT_TEXT,
 };
 
-const CURSOR_SESSION: &str = "shipping-cursor-keep-warm";
+const CURSOR_SESSION: &str = "7c812071-b4ec-46ab-91db-d508943516a9";
 
 include!("cursor_warm_journey_test.rs");
 
@@ -64,7 +64,7 @@ async fn refuses_a_warm_prompt_authorized_for_another_model(
     // Arrange: the live owner confirms the fixture's starting model.
     let owner = supervisor
         .session_owner_for(&session.target)
-        .expect("loaded cursor owner");
+        .unwrap_or_else(|_| panic!("loaded cursor owner missing"));
     let snapshot = owner.snapshots().borrow().clone();
     let provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { generation } =
         snapshot.lifecycle
@@ -83,7 +83,8 @@ async fn refuses_a_warm_prompt_authorized_for_another_model(
         requested_by: session.created_by.clone(),
         approver: session.approver.clone(),
         input: ProviderTurnInput::Prompt(ProviderSubmission::plain(vec![
-            PromptContent::text(WARM_PROMPT_TEXT.to_owned()).unwrap(),
+            PromptContent::text(WARM_PROMPT_TEXT.to_owned())
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         ])),
         busy: PromptBusyPolicy::RefuseBusy,
     };
@@ -145,19 +146,26 @@ async fn enroll_mac(
         parent,
         CURSOR_SESSION,
         clock,
-        central.organization_id.as_str().parse().unwrap(),
+        central
+            .organization_id
+            .as_str()
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         |machine| async move {
             let (enrollment, bearer) = central
                 .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000d921")
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| panic!("fixture: {error:?}"));
             central
                 .allow_session_workspace(machine.as_str())
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| panic!("fixture: {error:?}"));
             (
-                enrollment.parse().unwrap(),
-                switchboard_machine_enrollment::SecretValue::new(bearer).unwrap(),
+                enrollment
+                    .parse()
+                    .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+                switchboard_machine_enrollment::SecretValue::new(bearer)
+                    .unwrap_or_else(|| panic!("missing fixture secret")),
             )
         },
     )
@@ -171,7 +179,9 @@ async fn register_and_persist_cursor(
     custody: &KeychainDataKeyCustody,
     session: &ProviderSessionRecord,
 ) -> CentralSessionId {
-    let link = calls.registered_link().unwrap();
+    let link = calls
+        .registered_link()
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let enrollment = link.enrollment();
     let request: RegisterFleetSession = serde_json::from_value(json!({
         "agentSessionId": CURSOR_SESSION,
@@ -181,7 +191,7 @@ async fn register_and_persist_cursor(
         "creator": {"kind": "routerOperator"},
         "mode": {"kind": "initial"},
     }))
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let CentralWorkOutcome::Answered(RegisterFleetSessionReply::Registered {
         central_session_id,
         secret,
@@ -199,28 +209,41 @@ async fn register_and_persist_cursor(
     };
     let attachment = ProviderRegistrationAttachment {
         machine_id: enrollment.machine_id.clone(),
-        enrollment_id: enrollment.enrollment_id.as_str().parse().unwrap(),
-        organization_id: enrollment.organization_id.as_str().parse().unwrap(),
-        workspace_id: SESSION_WORKSPACE.parse().unwrap(),
+        enrollment_id: enrollment
+            .enrollment_id
+            .as_str()
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        organization_id: enrollment
+            .organization_id
+            .as_str()
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
+        workspace_id: SESSION_WORKSPACE
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
     };
-    let sealer = SessionSecretSealer::load(custody).await.unwrap();
+    let sealer = SessionSecretSealer::load(custody)
+        .await
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let context = SessionSecretContext::new(
         attachment.machine_id.as_str(),
         attachment.enrollment_id.as_str(),
         CURSOR_SESSION,
         central_session_id.as_str(),
     )
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let sealed = sealer
         .seal(
             &context,
-            &SessionSecret::copy_from(secret.expose_secret()).unwrap(),
+            &SessionSecret::copy_from(secret.expose_secret())
+                .unwrap_or_else(|| panic!("missing fixture secret")),
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let binding = ProviderSessionBinding::new(central_session_id.clone());
     let mut credentials = switchboard_credentials_store::CredentialsStore::open_in_directory(root)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let credential_write = switchboard_credentials_store::SessionCredentialWrite::new(
         central_session_id.clone(),
         attachment.machine_id.clone(),
@@ -232,19 +255,23 @@ async fn register_and_persist_cursor(
         String::from(session.target.endpoint.endpoint_id.clone()),
         String::from(session.target.session_id.clone())
             .try_into()
-            .unwrap(),
+            .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         sealed,
     )
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     credentials
         .save_session_credential(&credential_write, session.updated_at_ms)
         .await
-        .unwrap();
-    credentials.close().await.unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
+    credentials
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let mut store = ProviderOperationStore::open(&root.join("provider-operations.sqlite"))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Cursor,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
@@ -252,7 +279,7 @@ async fn register_and_persist_cursor(
     store
         .record_provider_launch(session, &attachment, &launch)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     store
         .save_provider_registration(
             &session.target,
@@ -261,14 +288,17 @@ async fn register_and_persist_cursor(
             session.updated_at_ms,
         )
         .await
-        .unwrap();
-    store.close().await.unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
+    store
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     central_session_id
 }
 
 fn scripted_cursor_provider(warm_wire: &Path) -> ExternalProviderStartup {
     let binding = ExternalProviderLaunchBinding::cursor(
-        node_test_fixture::node_executable().expect("Node"),
+        node_test_fixture::node_executable().unwrap_or_else(|error| panic!("Node: {error:?}")),
         vec![
             node_test_fixture::fixture_program("cursor-settings-agent.ts")
                 .display()
@@ -277,7 +307,7 @@ fn scripted_cursor_provider(warm_wire: &Path) -> ExternalProviderStartup {
             warm_wire.display().to_string(),
         ],
     )
-    .unwrap();
+    .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     ExternalProviderStartup::Launch(binding)
 }
 
@@ -290,17 +320,20 @@ async fn assert_cursor_binding_started(
     root: &Path,
     clock: Arc<ManualClock>,
 ) {
-    let supervisor = runtime.external_provider_supervisor.as_ref().unwrap();
+    let supervisor = runtime
+        .external_provider_supervisor
+        .as_ref()
+        .unwrap_or_else(|| panic!("fixture missing"));
     if supervisor.has_binding(&session.target.endpoint) {
         return;
     }
     let reader = CollaborationClient::connect_fixture(root, CURSOR_SESSION, clock)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let published = reader
         .list_endpoints()
         .await
-        .unwrap()
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"))
         .endpoints
         .into_iter()
         .find(|description| description.endpoint == session.target.endpoint)
@@ -312,21 +345,27 @@ async fn assert_cursor_binding_started(
 }
 
 async fn load_cursor_provider(runtime: &CollaborationRuntime, session: &ProviderSessionRecord) {
-    let store = runtime.provider_store.as_ref().unwrap();
+    let store = runtime
+        .provider_store
+        .as_ref()
+        .unwrap_or_else(|| panic!("fixture missing"));
     loop {
         if store
             .lock()
             .await
             .session_record(&session.target)
             .await
-            .unwrap()
+            .unwrap_or_else(|error| panic!("fixture: {error:?}"))
             .is_some()
         {
             break;
         }
         tokio::task::yield_now().await;
     }
-    let supervisor = runtime.external_provider_supervisor.as_ref().unwrap();
+    let supervisor = runtime
+        .external_provider_supervisor
+        .as_ref()
+        .unwrap_or_else(|| panic!("fixture missing"));
     let op = OperationId::generate();
     supervisor
         .load(ConversationLoadRequest {
@@ -339,14 +378,16 @@ async fn load_cursor_provider(runtime: &CollaborationRuntime, session: &Provider
             requested_policy: session.requested_policy.clone(),
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     let loaded = supervisor
         .wait(ConversationOperationWaitRequest {
             operation_id: op,
-            timeout_seconds: 10.try_into().unwrap(),
+            timeout_seconds: 10
+                .try_into()
+                .unwrap_or_else(|error| panic!("fixture: {error:?}")),
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture: {error:?}"));
     assert!(matches!(
         loaded.output,
         ConversationOperationWaitOutput::Available {

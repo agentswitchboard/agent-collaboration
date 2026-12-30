@@ -14,7 +14,7 @@ use crate::endpoint_tool_names;
 
 const OPERATION: &str = "019f0000-0000-7000-8000-000000002520";
 
-fn chat() -> SessionRef {
+pub(crate) fn chat() -> SessionRef {
     SessionRef {
         endpoint: EndpointRef {
             service_id: TEST_SERVICE_ID.to_owned().try_into().expect("service"),
@@ -55,6 +55,10 @@ async fn an_admitted_chat_that_names_itself_passes_on_the_local_listener_and_the
 
     for api in [&local, &owner] {
         for (tool, arguments) in [
+            (
+                "workspace_sessions_list",
+                json!({"callerSessionId": chat.session_id}),
+            ),
             ("approval_list", json!({"callerSessionId": chat.session_id})),
             ("message_inbox", json!({"callerSessionId": chat.session_id})),
             (
@@ -136,7 +140,9 @@ async fn a_chat_that_is_only_marked_for_admission_is_told_how_to_join() {
 
 /// The arguments with which `actor` calls each tool of the session server that names its caller,
 /// and whether that tool wants to see proof of it.
-fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str, bool, Value)> {
+pub(crate) fn session_tools_that_name_their_caller(
+    actor: &SessionRef,
+) -> Vec<(&'static str, bool, Value)> {
     let target = json!(actor);
     let create = |endpoint: &str| {
         json!({"operationId": OPERATION, "endpoint": {"serviceId": TEST_SERVICE_ID, "endpointId": endpoint},
@@ -144,18 +150,33 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
             "mode": "auto"})
     };
     let mut remote = create("claude-local");
-    remote["targetMachineId"] = json!("019f0000-0000-7000-8000-000000002522");
+    assert!(remote.is_object(), "expected create arguments");
+    if let Value::Object(fields) = &mut remote {
+        fields.insert(
+            "targetMachineId".to_owned(),
+            json!("019f0000-0000-7000-8000-000000002522"),
+        );
+    }
     let control = json!({"operationId": OPERATION, "target": target, "requestedBy": actor,
         "approver": actor});
     let with = |more: Value| {
         let mut arguments = control.clone();
-        for (name, value) in more.as_object().expect("arguments") {
-            arguments[name] = value.clone();
+        assert!(
+            arguments.is_object() && more.is_object(),
+            "expected argument maps"
+        );
+        if let (Value::Object(fields), Value::Object(extra)) = (&mut arguments, more) {
+            fields.extend(extra);
         }
         arguments
     };
     let policy = json!({"access": "workspace-write"});
     vec![
+        (
+            "workspace_sessions_list",
+            true,
+            json!({"callerSessionId": actor.session_id}),
+        ),
         ("conversation_create", true, create("claude-local")),
         ("conversation_create", true, remote),
         (
@@ -201,7 +222,7 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
 
 /// The tools of the session server in which nobody says who calls. No proof of a session is
 /// missing there; the reads and commands of the clients take credentials of their own.
-const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 30] = [
+pub(crate) const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 33] = [
     "conversation_operation_reconcile",
     "conversation_operation_show",
     "conversation_operation_wait",
@@ -229,6 +250,9 @@ const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 30] = [
     "session_read_waiting_approvals",
     "session_rename",
     "session_settings_change",
+    "session_side_question",
+    "session_side_question_cancel",
+    "session_side_question_status",
     "session_start_options",
     "sessions_list",
     "turn_interrupt",
@@ -290,7 +314,9 @@ async fn a_session_of_the_routers_is_told_which_server_sends_its_token() {
         let refusal = refusal_of(&api, McpEndpoint::Session, tool, arguments).await;
         if wants_proof {
             names_the_server(&refusal, tool, "router-session");
-            if !tool.starts_with("conversation_settings_") {
+            if tool == "workspace_sessions_list" {
+                assert!(refusal.get("operationId").is_none());
+            } else if !tool.starts_with("conversation_settings_") {
                 assert_eq!(refusal["operationId"], OPERATION, "{tool}");
             }
         } else {
@@ -328,7 +354,9 @@ async fn a_chat_that_a_person_opened_keeps_the_refusals_of_the_session_tools() {
                 "notAuthorized",
                 "Close and Reopen require the local owner socket",
             ),
-            "conversation_settings_set" | "conversation_settings_accept" => {
+            "workspace_sessions_list"
+            | "conversation_settings_set"
+            | "conversation_settings_accept" => {
                 ("authenticationRequired", "`codex-router session admit`")
             }
             _ if is_remote => (
@@ -349,6 +377,6 @@ async fn a_chat_that_a_person_opened_keeps_the_refusals_of_the_session_tools() {
         );
         refused += 1;
     }
-    assert_eq!(refused, 7);
+    assert_eq!(refused, 8);
     api.stop().await;
 }

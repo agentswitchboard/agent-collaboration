@@ -13,11 +13,7 @@ use native_permission_echo::applied_router_sandbox;
 use session_event_model::{
     SessionEvent, SessionItem, SessionItemKind, SessionState, ToolCallStatus,
 };
-use std::{
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    sync::Arc,
-    time::Duration,
-};
+use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
@@ -27,11 +23,12 @@ use acp_provider_backend::ScriptedProviderBackend;
 #[tokio::test]
 async fn acp_listener_reports_unavailable_codex_without_closing_the_connection() {
     // Arrange: real private listener with no accepting backend generation.
-    let root = std::path::PathBuf::from(format!("/tmp/acp-admission-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let path = root.join("codex-acp.sock");
     let provider = Arc::new(ScriptedProviderBackend::new().unwrap());
     let gate = NativeGenerationGate::default();
@@ -45,6 +42,21 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
         Arc::new(codex_acp_adapter::test_support::recording_scratch_scopes::RecordingScratchScopes::default()),
     )
     .unwrap()
+    .with_own_program_policy({
+        #[cfg(target_os = "macos")]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                    switchboard_local_peer_auth::OwnProgram::Router,
+                )
+                .unwrap(),
+            ])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    })
     .with_provider_session_backend(
         provider.endpoint.clone(),
         Arc::clone(&provider) as Arc<dyn SessionCommandPort>,
@@ -564,5 +576,4 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
     std::fs::remove_file(backend_path).unwrap();
     std::fs::remove_dir(scratch).unwrap();
     std::fs::remove_dir(root.join("scratch")).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }

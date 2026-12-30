@@ -229,7 +229,7 @@ fn store_claude_fixture_credential<S: SecretStore>(
 
 #[test]
 fn loopback_b1_credential_maintenance_refusal_excludes_account_on_next_request() {
-    let database_path = test_database_path("b1-r9-next-request");
+    let (_directory, database_path) = test_database_path("b1-r9-next-request");
     let secret_root = database_path.with_extension("secrets");
     let credentials =
         codex_router_secret_store::test_support::open_encrypted_credential_store(&secret_root)
@@ -345,7 +345,7 @@ fn loopback_b1_credential_maintenance_refusal_excludes_account_on_next_request()
 
 #[test]
 fn loopback_b1_all_reauth_required_accounts_return_r12_three_and_name_accounts() {
-    let database_path = test_database_path("b1-all-reauth-required");
+    let (_directory, database_path) = test_database_path("b1-all-reauth-required");
     let secret_root = database_path.with_extension("secrets");
     let setup_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -399,7 +399,7 @@ fn loopback_b1_all_reauth_required_accounts_return_r12_three_and_name_accounts()
 fn loopback_b1_reauth_required_pin_releases_and_selects_elsewhere() {
     const SESSION_ID: &str = "b1-reauth-pin-session";
 
-    let database_path = test_database_path("b1-reauth-pin-release");
+    let (_directory, database_path) = test_database_path("b1-reauth-pin-release");
     let secret_root = database_path.with_extension("secrets");
     let credentials =
         codex_router_secret_store::test_support::open_encrypted_credential_store(&secret_root)

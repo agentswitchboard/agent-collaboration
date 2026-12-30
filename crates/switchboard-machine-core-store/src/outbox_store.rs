@@ -74,6 +74,7 @@ pub struct NewOutboxItem {
     pub caller: Caller,
     pub payload: OutboxQueuedWrite,
     pub flush_at_ms: i64,
+    pub notify_sender: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -92,6 +93,7 @@ pub struct StoredOutboxWrite {
     pub caller: Caller,
     pub payload: OutboxQueuedWrite,
     pub sent_at: Timestamp,
+    pub notify_sender: bool,
 }
 
 /// A claimed write awaiting reconciliation by custody.
@@ -103,6 +105,7 @@ pub struct UnansweredOutboxClaim {
     pub deadline_ms: i64,
     /// The original validated write, used to bind the reconciled outcome.
     pub payload: OutboxQueuedWrite,
+    pub notify_sender: bool,
 }
 
 /// Answered writes are kept this long after their answer, then deleted.
@@ -150,11 +153,12 @@ impl<'store> MacOutbox<'store> {
         // The creation stamp is the agent's send time (design 2026-11-17).
         outbox_content(request_id, &item.payload)?;
         let expires_at_ms = crate::outbox_deadline::expires_at_ms(now_ms);
+        let notify_sender = i64::from(item.notify_sender);
         sqlx::query!(
             "INSERT INTO outbox_items
                (request_id, caller_json, payload_json, item_state, flush_at_ms, expires_at_ms,
-                outcome_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                outcome_json, created_at, updated_at, notify_sender)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
             request_id,
             caller_json,
             payload_json,
@@ -162,12 +166,26 @@ impl<'store> MacOutbox<'store> {
             flush_at_ms,
             expires_at_ms,
             now_ms,
-            now_ms
+            now_ms,
+            notify_sender
         )
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
         Ok(OutboxInsert::Stored)
+    }
+
+    /// Whether the sender's session should be told outcomes for this write.
+    pub async fn should_notify_sender(
+        &mut self,
+        caller: &Caller,
+        request: &RequestId,
+    ) -> Result<bool, OutboxStoreError> {
+        Ok(
+            read_owned_outbox(self.store.connection_mut().await?, caller, request)
+                .await?
+                .is_none_or(|row| row.notify_sender),
+        )
     }
 
     /// The caller's own write; another caller's id answers NotFound.
@@ -176,7 +194,8 @@ impl<'store> MacOutbox<'store> {
         caller: &Caller,
         request: &RequestId,
     ) -> Result<OutboxRequestStatus, OutboxStoreError> {
-        let Some(stored) = read_owned_outbox(&mut self.store.connection, caller, request).await?
+        let Some(stored) =
+            read_owned_outbox(self.store.connection_mut().await?, caller, request).await?
         else {
             return Ok(OutboxRequestStatus::NotFound);
         };

@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    BindingOutcomes, BindingUncertainty, ConversationBindingIdentity, Mutex, OperationId,
+    ProviderBindingIdentity, ProviderOperationEffect, ProviderOperationKind,
+    ProviderOperationRecord, ProviderOperationStage, ProviderReconciliationState, SessionRef,
+    SessionStoreError, UnknownRecovery, lock,
+};
 use futures_util::FutureExt as _;
 use hegel::generators as gs;
 
@@ -66,6 +71,9 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
     let outcomes = cell.outcomes.get().unwrap();
     lock(outcomes).record_unknown(unrelated.clone(), None, UnknownRecovery::Blocks);
     let mut row = ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_id: operation.clone(),
         operation_kind: ProviderOperationKind::ConversationPrompt,
@@ -138,6 +146,9 @@ fn row_of(
     binding: ProviderBindingIdentity,
 ) -> ProviderOperationRecord {
     ProviderOperationRecord {
+        caller_central_session_id: None,
+        turn_id: None,
+        history_id: None,
         antigravity_account_id: None,
         operation_id: operation.clone(),
         operation_kind: kind,

@@ -33,65 +33,11 @@ fn setup_report() -> SetupReport<CapabilityReport, SessionSettings> {
         observed: BTreeMap::new(),
     }
 }
-fn open_parameters(
-    setup: &OpenSetup,
-    inputs: &ConnectionInputs,
-) -> Result<Value, LifecycleRefusal> {
-    if !setup.cwd.is_absolute()
-        || setup
-            .work_roots
-            .roots
-            .iter()
-            .any(|root| !root.is_absolute())
-    {
-        return Err(LifecycleRefusal::Encoding);
-    }
-    let mut params =
-        json!({"cwd":setup.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
-    if !setup.work_roots.roots.is_empty() {
-        params
-            .as_object_mut()
-            .ok_or(LifecycleRefusal::Encoding)?
-            .insert(
-                "config".into(),
-                json!({"sandbox_workspace_write":{"writable_roots":setup.work_roots.roots}}),
-            );
-    }
-    if let Some(auth) = &setup.mcp_session_auth {
-        let path = auth
-            .stdio_token_file()
-            .filter(|p| p.is_absolute())
-            .ok_or(LifecycleRefusal::Encoding)?;
-        let bridge = inputs
-            .bridge
-            .as_ref()
-            .ok_or(LifecycleRefusal::OperationNotOffered)?;
-        let mut args = bridge.arguments.clone();
-        args.extend([
-            "--url".into(),
-            bridge.url.clone(),
-            "--bearer-token-file".into(),
-            path.to_str().ok_or(LifecycleRefusal::Encoding)?.to_owned(),
-        ]);
-        params
-            .as_object_mut()
-            .ok_or(LifecycleRefusal::Encoding)?
-            .entry("config")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or(LifecycleRefusal::Encoding)?
-            .insert(
-                "mcp_servers".into(),
-                json!({(bridge.name.clone()):{"command":bridge.executable,"args":args}}),
-            );
-    }
-    Ok(params)
-}
-
 async fn prepare(
     inputs: Arc<ConnectionInputs>,
     attempt: OpenAttempt,
     session: Option<HarnessSessionId>,
+    setup: OpenSetup,
     params: Value,
 ) -> Result<HeldThread, Failure> {
     let request = session
@@ -99,11 +45,11 @@ async fn prepare(
         .map_or_else(|| inputs.new_request(), CodexServerRequest::Existing);
     let mut connection = Connection::open(inputs, request).await?;
     let (session, history) = if let Some(id) = session {
-        connection.resume(&id, params.clone()).await?;
+        connection.resume(&id, params).await?;
         let history = connection.history(&id.0).await?;
         (id, history)
     } else {
-        let mut start = params.clone();
+        let mut start = params;
         start
             .as_object_mut()
             .ok_or(Failure::Invalid)?
@@ -122,7 +68,7 @@ async fn prepare(
         session,
         connection,
         history,
-        params,
+        setup,
     })
 }
 fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs) -> OpeningFact {
@@ -261,6 +207,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 via,
                 setup,
                 requested_mode,
+                ..
             } => {
                 if requested_mode.is_some() {
                     return Err(LifecycleRefusal::SettingValueNotOffered);
@@ -271,7 +218,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         if owner != self.owner {
             return Err(LifecycleRefusal::AttemptMismatch);
         }
-        let params = open_parameters(&setup, &self.inputs)?;
+        let params = crate::connection::open_parameters(&setup, &self.inputs)?;
         let route = self.route.clone();
         let inputs = self.inputs.clone();
         let stopped = {
@@ -297,7 +244,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 let held = router_clock::timeout(
                     inputs.clock.as_ref(),
                     std::time::Duration::from_secs(60),
-                    prepare(inputs.clone(), attempt, session, params),
+                    prepare(inputs.clone(), attempt, session, setup, params),
                 )
                 .await
                 .map_err(|_| Failure::Lost)??;

@@ -80,6 +80,7 @@ where
             reason: match reason {
                 WireReason::MacOffline => StartFailureReason::MacOffline,
                 WireReason::SessionBusy => StartFailureReason::SessionBusy,
+                WireReason::InternalFault => StartFailureReason::InternalFault,
                 WireReason::SessionBlocked => StartFailureReason::SessionBlocked,
                 WireReason::SessionGone => StartFailureReason::SessionGone,
             },

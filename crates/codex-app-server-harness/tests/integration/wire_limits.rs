@@ -12,6 +12,58 @@ use switchboard_harness_contracts::{
 };
 
 #[tokio::test]
+async fn authenticated_open_and_repair_use_session_http_headers_without_a_command() {
+    for restore in [false, true] {
+        let endpoint = codex_app_server_harness::StdioBridge {
+            name: "router".into(),
+            url: "http://127.0.0.1:8080/mcp".into(),
+            executable: "/unused".into(),
+            arguments: vec![],
+        };
+        let mut rig = Rig::with_endpoint(None, Some(endpoint));
+        let auth = switchboard_harness_contracts::McpSessionAuth::new("fixture-only");
+        let opening = rig.open_with_auth(restore, Some(auth));
+        let mut peer = rig.accept().await;
+        let method = if restore {
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let expected = json!({"router":{
+            "url":"http://127.0.0.1:8080/mcp",
+            "http_headers":{"Authorization":"Bearer fixture-only"}
+        }});
+        let params = peer.answer(method, json!({"thread":{"id":thread()}})).await;
+        assert_eq!(params["config"]["mcp_servers"], expected);
+        if !restore {
+            assert!(matches!(
+                opening.await.unwrap(),
+                OpeningFact::Created { .. }
+            ));
+            rig.finish().await;
+            continue;
+        }
+        peer.history(vec![active()], vec![]).await;
+        let OpeningFact::Restored { run, .. } = opening.await.unwrap() else {
+            panic!("restore failed")
+        };
+        rig.activate(&mut peer, ActivationSetup::Restored(run))
+            .await;
+        peer.fence().await;
+        drop(peer);
+        rig.advance_reconnect().await;
+        let mut repaired = rig.accept().await;
+        let params = repaired
+            .answer("thread/resume", json!({"thread":{"id":thread()}}))
+            .await;
+        assert_eq!(params["config"]["mcp_servers"], expected);
+        repaired.history(vec![active()], vec![]).await;
+        repaired.fence().await;
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn not_offered_leaves_the_wire_live_until_retirement() {
     let mut rig = Rig::new();
     let mut peer = rig.create().await;

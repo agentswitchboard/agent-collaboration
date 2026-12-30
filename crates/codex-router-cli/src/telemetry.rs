@@ -31,7 +31,7 @@ mod secret_filter;
 mod tls_export_tests;
 use secret_filter::{SECRET_SUPPRESSION_DIRECTIVES, secret_suppression_filter};
 
-const DEFAULT_LOG_FILTER: &str = "warn,session_access=info,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
+const DEFAULT_LOG_FILTER: &str = "warn,session_access=info,local_caller_observation=info,local_caller_signature=info,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
 const SERVICE_NAME: &str = "codex-router";
 const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OBSERVABILITY_MARKER_ENV: &str = "CODEX_ROUTER_OBSERVABILITY_MARKER";
@@ -52,36 +52,33 @@ pub(crate) struct TelemetryGuard {
 }
 
 #[derive(Clone)]
-pub(crate) struct TelemetryShutdownHandle {
+pub(crate) struct TelemetryFlushHandle {
     tracer_provider: Option<SdkTracerProvider>,
     meter_provider: Option<SdkMeterProvider>,
     logger_provider: Option<SdkLoggerProvider>,
     completed: Arc<AtomicBool>,
 }
 
-impl TelemetryShutdownHandle {
-    pub(crate) fn flush_and_shutdown(&self) {
-        if self.completed.swap(true, Ordering::AcqRel) {
+impl TelemetryFlushHandle {
+    pub(crate) fn flush(&self) {
+        if self.completed.load(Ordering::Acquire) {
             return;
         }
         if let Some(tracer_provider) = &self.tracer_provider {
             let _ = tracer_provider.force_flush();
-            let _ = tracer_provider.shutdown();
         }
         if let Some(meter_provider) = &self.meter_provider {
             let _ = meter_provider.force_flush();
-            let _ = meter_provider.shutdown();
         }
         if let Some(logger_provider) = &self.logger_provider {
             let _ = logger_provider.force_flush();
-            let _ = logger_provider.shutdown();
         }
     }
 }
 
 impl TelemetryGuard {
-    pub(crate) fn shutdown_handle(&self) -> TelemetryShutdownHandle {
-        TelemetryShutdownHandle {
+    pub(crate) fn flush_handle(&self) -> TelemetryFlushHandle {
+        TelemetryFlushHandle {
             tracer_provider: self.tracer_provider.clone(),
             meter_provider: self.meter_provider.clone(),
             logger_provider: self.logger_provider.clone(),
@@ -433,14 +430,15 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_shutdown_completion_is_shared_across_guard_and_handles() {
+    fn telemetry_flush_leaves_providers_open_until_guard_drops() {
+        let completed = Arc::new(AtomicBool::new(false));
         let guard = TelemetryGuard {
             tracer_provider: None,
             meter_provider: None,
             logger_provider: None,
-            completed: Arc::new(AtomicBool::new(false)),
+            completed: Arc::clone(&completed),
         };
-        let first_handle = guard.shutdown_handle();
+        let first_handle = guard.flush_handle();
         let second_handle = first_handle.clone();
 
         assert!(Arc::ptr_eq(&guard.completed, &first_handle.completed));
@@ -449,10 +447,17 @@ mod tests {
             &second_handle.completed
         ));
 
-        first_handle.flush_and_shutdown();
-        assert!(guard.completed.load(Ordering::Acquire));
+        first_handle.flush();
+        assert!(
+            !completed.load(Ordering::Acquire),
+            "flush must not mark providers shut down"
+        );
         drop(guard);
-        second_handle.flush_and_shutdown();
+        assert!(
+            completed.load(Ordering::Acquire),
+            "dropping the guard shuts providers down"
+        );
+        second_handle.flush();
     }
 
     #[test]
@@ -461,6 +466,17 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             assert!(tracing::enabled!(target: "session_access", tracing::Level::INFO));
             assert!(!tracing::enabled!(target: "session_access", tracing::Level::DEBUG));
+        });
+    }
+
+    #[test]
+    fn default_filter_exports_local_caller_observation_and_signature_at_info() {
+        let subscriber = tracing_subscriber::registry().with(effective_log_filter(None));
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(tracing::enabled!(target: "local_caller_observation", tracing::Level::INFO));
+            assert!(!tracing::enabled!(target: "local_caller_observation", tracing::Level::DEBUG));
+            assert!(tracing::enabled!(target: "local_caller_signature", tracing::Level::INFO));
+            assert!(!tracing::enabled!(target: "local_caller_signature", tracing::Level::DEBUG));
         });
     }
 

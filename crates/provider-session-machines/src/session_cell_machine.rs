@@ -128,9 +128,17 @@ impl SessionCell {
                 QueuedEntry::Committed
                     | QueuedEntry::Marking
                     | QueuedEntry::Withdrawing(_)
+                    | QueuedEntry::Returning
                     | QueuedEntry::Sent
             )
         })
+    }
+
+    /// The message goes back into its place, and its mark is not known to be undone yet.
+    pub(crate) fn is_returning(&self, sequence: u64) -> bool {
+        self.entries
+            .get(&sequence)
+            .is_some_and(|slot| slot.entry == QueuedEntry::Returning)
     }
 }
 
@@ -191,6 +199,12 @@ pub enum SessionCellEvent {
     },
     MarkUncertain {
         sequence: u64,
+    },
+    /// The message at `sequence` was handed over for `turn` and never reached the agent, because
+    /// the turn cannot be recorded. The turn did not happen, and the message goes back.
+    Withheld {
+        sequence: u64,
+        turn: TurnId,
     },
     UnmarkCommitted {
         sequence: u64,
@@ -310,6 +324,7 @@ impl EventTag for SessionCellEvent {
             Self::MarkFailed { .. } => "mark_failed",
             Self::MarkBusy { .. } => "mark_busy",
             Self::MarkUncertain { .. } => "mark_uncertain",
+            Self::Withheld { .. } => "withheld",
             Self::UnmarkCommitted { .. } => "unmark_committed",
             Self::UnmarkFailed { .. } => "unmark_failed",
             Self::CancelEntry { .. } => "cancel_entry",
@@ -679,6 +694,21 @@ impl StateMachine for SessionCellMachine {
             }
             V::MarkUncertain { sequence } => {
                 entry_move(cell, sequence, QueuedEntryEvent::MarkUncertain, None)
+            }
+            V::Withheld { sequence, turn } => {
+                // Nobody is told of a turn that did not happen.
+                let (idle, _the_turn_ended) = SessionTurnMachine::transition(
+                    &cell.turn,
+                    SessionTurnEvent::TurnEnded { turn },
+                )
+                .map_err(|refusal| lift(refusal, SessionCellRefusal::Turn))?;
+                let (mut next, effects) =
+                    entry_move(cell, sequence, QueuedEntryEvent::Withheld, None)?;
+                next.turn = idle;
+                if let Some(slot) = next.entries.get_mut(&sequence) {
+                    slot.turn = None;
+                }
+                Ok((next, effects))
             }
             V::UnmarkCommitted { sequence } => {
                 entry_move(cell, sequence, QueuedEntryEvent::UnmarkCommitted, None)

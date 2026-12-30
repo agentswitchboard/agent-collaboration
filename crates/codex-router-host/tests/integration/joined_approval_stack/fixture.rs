@@ -436,6 +436,7 @@ impl JoinedApprovalStack {
                 target.clone(),
                 ProviderStartAuthority::Session {
                     creator: parent,
+                    session_kind: collaboration_protocol::RequestedSessionKind::Delegate,
                     workspace: None,
                 },
                 operation_id,
@@ -455,6 +456,7 @@ impl JoinedApprovalStack {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap();
         let create_request = ConversationCreateRequest {
+            session_kind: None,
             operation_id: OperationId::try_from(operation_id.to_owned()).unwrap(),
             endpoint: target.endpoint.clone(),
             generation: None,
@@ -462,7 +464,8 @@ impl JoinedApprovalStack {
                 .unwrap(),
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
-                mode: Some("plan".to_owned()),
+                mode: (String::from(target.endpoint.endpoint_id.clone()) != "codex-local")
+                    .then(|| "plan".to_owned()),
                 ..Default::default()
             }),
             requested_policy: ProviderRequestedPolicy {

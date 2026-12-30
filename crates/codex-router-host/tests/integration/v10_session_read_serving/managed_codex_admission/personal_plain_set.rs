@@ -32,10 +32,11 @@ async fn a_thread_on_the_shared_server_has_one_set_whatever_the_persons_settings
     // Act: a thread beside the person's own server, then a fork of it and a thread beside the
     // plain set.
     let mut source = None;
+    let with_prompt = PLAIN.replace("approve", "prompt");
     for (settings, operation, is_fork) in [
         (PERSONS_OWN, CREATE_FIRST, false),
-        (PLAIN, CREATE_SECOND, true),
-        (PLAIN, CREATE_DEPTH_TWO, false),
+        (with_prompt.as_str(), CREATE_SECOND, true),
+        (with_prompt.as_str(), CREATE_DEPTH_TWO, false),
     ] {
         std::fs::write(codex_home.join("config.toml"), settings).expect("settings");
         let mut input = create_input(&lead, &stack.workspace, operation);
@@ -75,6 +76,12 @@ async fn a_thread_on_the_shared_server_has_one_set_whatever_the_persons_settings
     assert_eq!(methods, ["thread/fork", "thread/start"]);
     // The fixture has checked the first one: our three servers, each with three words.
     assert_eq!(beside_persons_own.len(), 3);
+    for server in ["router-session", "router-coordination", "router-workspace"] {
+        assert_eq!(
+            beside_persons_own[server]["default_tools_approval_mode"], "approve",
+            "{server}"
+        );
+    }
     for (method, servers) in beside_plain {
         assert_eq!(servers.len(), 6, "{method}");
         for tools in ["session", "coordination", "workspace"] {
@@ -84,13 +91,17 @@ async fn a_thread_on_the_shared_server_has_one_set_whatever_the_persons_settings
                 "{method}"
             );
             let own = &servers[&format!("router-{tools}")];
-            assert!(own["command"].is_string(), "{method}");
+            assert!(
+                own["url"].is_string() && own["http_headers"]["Authorization"].is_string(),
+                "{method}"
+            );
+            assert!(own.get("command").is_none());
         }
         let session = &servers["router-session"];
         assert_eq!(session["disabled_tools"], json!(["conversation_close"]));
-        assert_eq!(session["default_tools_approval_mode"], "approve");
+        assert_eq!(session["default_tools_approval_mode"], "prompt");
         let workspace = &servers["router-workspace"];
-        assert_eq!(workspace.get("default_tools_approval_mode"), None);
+        assert_eq!(workspace["default_tools_approval_mode"], "approve");
     }
     runtime.shutdown().await.expect("Host shutdown");
     stack.native.close().await;

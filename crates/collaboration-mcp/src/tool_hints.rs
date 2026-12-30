@@ -4,9 +4,9 @@ use rmcp::model::{Tool, ToolAnnotations};
 // Name, read-only, destructive, open world. Each column describes the strongest effect available.
 const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("approval_decide", false, true, true),
-    ("approval_list", false, true, false),
+    ("approval_list", true, false, false),
     ("approval_pass_on", false, true, false),
-    ("approval_read", false, true, false),
+    ("approval_read", true, false, false),
     ("area_archive", false, true, false),
     ("area_create", false, false, false),
     ("area_list", true, false, false),
@@ -47,7 +47,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("message_address", true, false, false),
     ("message_inbox", true, false, false),
     ("message_send", false, true, true),
-    ("message_status", false, true, false),
+    ("message_status", true, false, false),
     ("notice_cadence_set", false, true, false),
     ("post_list", true, false, false),
     ("post_search", true, false, false),
@@ -79,6 +79,9 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("session_capabilities", true, false, false),
     ("session_settings_change", false, true, true),
     ("session_files_find", true, false, false),
+    ("session_side_question", false, false, true),
+    ("session_side_question_cancel", false, true, true),
+    ("session_side_question_status", true, false, false),
     ("session_start_options", true, false, false),
     ("session_command_body_range", true, false, false),
     ("session_command_stage_append", false, false, false),
@@ -121,6 +124,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("work_trail_propose_owner_decision", false, false, false),
     ("work_trail_show", true, false, false),
     ("workspace_list", true, false, false),
+    ("workspace_sessions_list", true, false, false),
 ];
 
 pub(crate) fn annotate_tools(tools: &mut [Tool]) {

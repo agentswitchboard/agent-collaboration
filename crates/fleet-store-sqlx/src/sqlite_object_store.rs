@@ -53,6 +53,16 @@ impl SqliteObjectStore {
             .pragma("secure_delete", "ON");
         // One connection: the object is the only writer, and batches never interleave.
         let pool = SqlitePoolOptions::new()
+            // UW-22: discard a stale SQLx transaction after draining queued rollbacks.
+            .after_release(|connection, _| {
+                Box::pin(async move {
+                    use sqlx::Connection as _;
+                    if connection.is_in_transaction() {
+                        connection.ping().await?;
+                    }
+                    Ok(!connection.is_in_transaction())
+                })
+            })
             .max_connections(1)
             .connect_with(options)
             .await

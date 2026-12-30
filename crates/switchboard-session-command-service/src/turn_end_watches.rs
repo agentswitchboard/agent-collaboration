@@ -207,8 +207,8 @@ async fn watch_recording(
                 state = owner.lock() => state,
             };
             if match wake {
-                Wake::Authority => state.authority_wait.is_some(),
-                Wake::Directory => state.awaiting_record,
+                Wake::Authority => state.gate.authority_wait.is_some(),
+                Wake::Directory => state.gate.awaiting_record,
                 Wake::Recording => writer.take_recording_wake(&session),
             } {
                 service.dispatch_waiting_locked(&mut state, &session).await;

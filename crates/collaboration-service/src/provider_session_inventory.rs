@@ -44,8 +44,11 @@ fn view_name(view: NativeSessionView) -> &'static str {
     }
 }
 
-fn state_tag(state: &SessionState) -> ProviderSessionState {
+fn state_tag(state: &SessionState, waiting: bool) -> ProviderSessionState {
     match state {
+        SessionState::Idle | SessionState::Running if waiting => {
+            ProviderSessionState::RequiresAction
+        }
         SessionState::Unloaded => ProviderSessionState::Unloaded,
         SessionState::Idle => ProviderSessionState::Idle,
         SessionState::Running => ProviderSessionState::Running,
@@ -322,11 +325,17 @@ impl ProviderSessionInventory {
                 let session =
                     collaboration_protocol::ProviderIdentity::session_to_board(&record.target)
                         .map_err(|_| failure(ProviderInventoryFailureKind::Unavailable))?;
-                hub.live_state(&session).await
+                hub.live_session_overlay(&session).await
             } else {
                 None
             };
-            let state = state_tag(&project_saved_state(record.desired_state, live));
+            let waiting = live
+                .as_ref()
+                .is_some_and(|overlay| overlay.waiting_approval);
+            let state = state_tag(
+                &project_saved_state(record.desired_state, live.map(|overlay| overlay.state)),
+                waiting,
+            );
             if !view_matches(params.view, state) {
                 continue;
             }
@@ -406,3 +415,7 @@ impl ProviderSessionInventory {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "inventory_approval_test.rs"]
+mod approval_tests;

@@ -1,8 +1,10 @@
 //! Directional conflicts between one admission and an existing operation.
 
-use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
+use collaboration_protocol::{
+    ConversationOperationFailureKind, OperationId, ProviderOperationKind, SessionRef,
+};
 use provider_session_machines::session_owner::{
-    earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
+    BEING_CLOSED, earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +43,8 @@ pub struct AdmissionMode {
     pub(crate) mark: DispatchMark,
     pub(crate) class: AdmissionClass,
     pub(crate) cancel_target: Option<uuid::Uuid>,
+    /// It loads the session first, so what a load may pass does not hold it.
+    pub(crate) loads_session: bool,
 }
 
 impl AdmissionMode {
@@ -49,6 +53,7 @@ impl AdmissionMode {
         class: AdmissionClass::Independent,
         cancel_target: None,
         account: None,
+        loads_session: false,
     };
 
     pub const fn deferred(class: AdmissionClass) -> Self {
@@ -57,6 +62,7 @@ impl AdmissionMode {
             class,
             cancel_target: None,
             account: None,
+            loads_session: false,
         }
     }
 
@@ -145,8 +151,22 @@ pub struct AdmissionBlockers {
 }
 
 impl AdmissionBlockers {
-    /// What the caller can do. `kind_of` names each unknown operation's kind where it is
-    /// known: only a prompt's outcome is settled by a reconcile.
+    /// While the session is being closed it does not help to wait and send again.
+    pub(crate) fn failure_kind(
+        &self,
+        kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
+    ) -> ConversationOperationFailureKind {
+        let is_close =
+            |operation| kind_of(operation) == Some(ProviderOperationKind::ConversationClose);
+        if self.in_flight.iter().any(is_close) {
+            ConversationOperationFailureKind::SessionClosed
+        } else {
+            ConversationOperationFailureKind::Busy
+        }
+    }
+
+    /// What the caller can do. `kind_of` names an operation's kind where it is known: only a
+    /// prompt's outcome is settled by a reconcile, and a close in flight is no earlier send.
     pub fn answer(
         &self,
         kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
@@ -194,8 +214,16 @@ impl AdmissionBlockers {
                 ids(&others)
             ));
         }
-        if !self.in_flight.is_empty() {
-            clauses.push(earlier_send_in_flight_answer(ids(&self.in_flight)));
+        let (closes, sends): (Vec<_>, Vec<_>) = self
+            .in_flight
+            .iter()
+            .cloned()
+            .partition(|operation| kind_of(operation) == Some(Kind::ConversationClose));
+        if !closes.is_empty() {
+            clauses.push(BEING_CLOSED.to_owned());
+        }
+        if !sends.is_empty() {
+            clauses.push(earlier_send_in_flight_answer(ids(&sends)));
         }
         (!clauses.is_empty()).then(|| clauses.join("; "))
     }

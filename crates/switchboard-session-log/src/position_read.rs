@@ -1,8 +1,9 @@
 //! Read the queue and head through the same connection and snapshot.
-use super::{CAPTURE_WAITING_SQL, WaitingRowFault, damaged_request_id};
 use crate::{
     CapturedPosition, ItemCut, MAX_WAITING_ENTRIES, SessionLogCodec, SessionLogKey,
-    SessionLogStore, SessionLogStoreError,
+    SessionLogStoreError,
+    session_rows::reported_row_id,
+    waiting_rows::{CAPTURE_WAITING_SQL, WaitingRowFault, waiting_entry},
 };
 use sqlx::Row;
 
@@ -50,7 +51,7 @@ pub(crate) async fn capture_position_on(
             return Err(SessionLogStoreError::InvalidRow("waiting count"));
         }
         for row in rows.drain(MAX_WAITING_ENTRIES..) {
-            unreadable_request_ids.push(damaged_request_id(&row)?);
+            unreadable_request_ids.push(reported_row_id(&row, "request_id"));
         }
     }
     // SQLite seeks by queue order. Only ties need the original admission number.
@@ -64,7 +65,7 @@ pub(crate) async fn capture_position_on(
     let mut previous = 0;
     let mut previous_was_uncertain = false;
     for row in &rows {
-        match SessionLogStore::waiting_entry(codec, row) {
+        match waiting_entry(codec, row) {
             Ok(entry)
                 // Older Routers could reuse a place once a claim removed its row.
                 // Only a recovered, non-runnable claim may precede such a tie.
@@ -76,7 +77,7 @@ pub(crate) async fn capture_position_on(
                 waiting.push(entry);
             }
             Ok(_) | Err(WaitingRowFault::Damaged) => {
-                unreadable_request_ids.push(damaged_request_id(row)?);
+                unreadable_request_ids.push(reported_row_id(row, "request_id"));
             }
             Err(WaitingRowFault::Read(error)) => return Err(error),
         }

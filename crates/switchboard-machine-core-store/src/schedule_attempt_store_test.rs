@@ -1,13 +1,125 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use super::*;
+use super::{
+    ACCEPTED_WITHOUT_TERMINAL, PendingScheduleAttempt, SCHEDULE_ATTEMPT_RETENTION,
+    ScheduleAttemptClaim, ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
+    ScheduleRunId, ScheduleRunOutcome, StartAttempt, TimeDelta, Timestamp, canonical_time,
+};
+use sqlx::Row as _;
 
 fn run() -> ScheduleRunId {
     "019f0000-0000-7000-8000-000000000001"
         .to_owned()
         .try_into()
         .unwrap()
+}
+
+#[tokio::test]
+async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
+    let mut costs = Vec::new();
+    for terminal_count in [100_u32, 5000] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(crate::MACHINE_LOCAL_DATABASE);
+        let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
+        let now: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+        let accepted = ScheduleRunOutcome::TurnAccepted { accepted_at: now };
+        let finished = ScheduleRunOutcome::TurnFinished {};
+        let terminal = serde_json::to_string(&[&accepted, &finished]).unwrap();
+        let seeded = sqlx::query(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?1)
+             INSERT INTO schedule_run_attempts
+               (run_id, attempt, outcomes_json, acknowledged_count, pending_delivery, created_at, updated_at)
+             SELECT printf('019f0000-0000-7000-8001-%012x',i), 0, ?2, 2, 0, ?3, ?3 FROM ids",
+        )
+        .bind(i64::from(terminal_count))
+        .bind(terminal)
+        .bind(canonical_time(now))
+        .execute(store.0.connection_mut().await.unwrap())
+        .await
+        .unwrap();
+        assert_eq!(seeded.rows_affected(), u64::from(terminal_count));
+
+        let ids = [
+            run(),
+            "019f0000-0000-7000-8000-000000000002"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+        ];
+        let attempt = StartAttempt::AT_MARK;
+        for id in &ids {
+            store.admit_and_claim(id, attempt, now).await.unwrap();
+            store
+                .record_outcome(id, attempt, &accepted, now)
+                .await
+                .unwrap();
+        }
+        store
+            .mark_acknowledged(&ids[0], attempt, 1, now)
+            .await
+            .unwrap();
+
+        let explain = format!("EXPLAIN QUERY PLAN {ACCEPTED_WITHOUT_TERMINAL}");
+        let plan = sqlx::query(sqlx::AssertSqlSafe(explain))
+            .fetch_all(store.0.connection_mut().await.unwrap())
+            .await
+            .unwrap();
+        let details: Vec<_> = plan
+            .iter()
+            .map(|row| row.get::<&str, _>("detail"))
+            .collect();
+        eprintln!("recovery with {terminal_count} terminal rows: {details:?}");
+        assert!(
+            details.iter().any(|line| line.contains(
+                "SEARCH schedule_run_attempts USING INDEX schedule_run_attempts_recovery_pending"
+            )),
+            "{details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.contains("SCAN schedule_run_attempts")),
+            "{details:?}"
+        );
+
+        let (rows, steps) = crate::sqlite_steps::count_sqlite_steps(
+            &mut store,
+            async |store| store.0.connection_mut().await,
+            ScheduleAttemptStore::accepted_without_terminal,
+        )
+        .await
+        .unwrap();
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 2);
+        for (index, id) in ids.iter().enumerate() {
+            assert!(rows.iter().any(|row| row.run_id == *id
+                && row.attempt == attempt
+                && row.accepted_at == now
+                && row.acknowledged == (index == 0)));
+        }
+        costs.push(steps);
+
+        for id in &ids {
+            store
+                .record_outcome(id, attempt, &finished, now)
+                .await
+                .unwrap();
+        }
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM schedule_run_attempts WHERE recovery_pending = 1",
+        )
+        .fetch_one(store.0.connection_mut().await.unwrap())
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+        store.close().await.unwrap();
+    }
+    eprintln!("recovery VM steps with 100/5000 terminal rows: {costs:?}");
+    assert!(
+        costs[0] > 0 && costs[1] > 0 && costs[1] < 2 * costs[0],
+        "{costs:?}"
+    );
 }
 
 #[tokio::test]
@@ -159,7 +271,7 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
            (X'deadbeef', 0, '[]', 0, 1, '2030-01-01T12:00:01.000000000Z', '2030-01-01T12:00:01.000000000Z'),
            (CAST(X'ff' AS TEXT), 0, '[]', 0, 1, '2030-01-01T12:00:01.000000000Z', '2030-01-01T12:00:01.000000000Z')",
     )
-    .execute(&mut store.0.connection)
+    .execute(store.0.connection_mut().await.unwrap())
     .await
     .unwrap();
     let mut ids = Vec::new();
@@ -222,7 +334,7 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
          WHERE pending_delivery = 1 AND rowid > 10
          ORDER BY rowid ASC LIMIT 1",
     )
-    .fetch_all(&mut store.0.connection)
+    .fetch_all(store.0.connection_mut().await.unwrap())
     .await
     .unwrap()
     .into_iter()
@@ -234,5 +346,37 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
             .any(|detail| detail.contains("schedule_run_attempts_pending")
                 && detail.contains("rowid>?")),
         "expected partial index + rowid range seek, got {details:?}"
+    );
+}
+
+#[tokio::test]
+async fn full_disk_does_not_consume_a_schedule_claim() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ScheduleAttemptStore::open(&root.path().join(crate::MACHINE_LOCAL_DATABASE))
+        .await
+        .unwrap();
+    let now = "2030-01-01T12:00:00Z".parse().unwrap();
+    let id = run();
+    store
+        .0
+        .force_full_on("INSERT ON schedule_run_attempts")
+        .await;
+    assert!(
+        matches!(store.admit_and_claim(&id,StartAttempt::AT_MARK,now).await, Err(super::ScheduleAttemptStoreError::Storage(sqlx::Error::Database(error))) if error.code().as_deref() == Some("13"))
+    );
+    store.0.release_full_disk().await;
+    assert_eq!(
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, now)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
+    );
+    assert_ne!(
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, now)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Execute
     );
 }

@@ -4,7 +4,20 @@ use crate::{
     AcpRequestPayloads, OwnerApprovalBindings, approval_cancel_drain::OwnerCancelDrainExecutor,
     owner_wire::OwnerAcpWire, provider_prompt_content::acp_blocks_from_prompt_content,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct ProviderSessionSlot {
+    current: Option<String>,
+    pending_reset: Option<(switchboard_harness_contracts::SessionGeneration, String)>,
+}
+type SharedProviderSession = Arc<Mutex<ProviderSessionSlot>>;
+fn session_slot(session: &SharedProviderSession) -> std::sync::MutexGuard<'_, ProviderSessionSlot> {
+    session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 use switchboard_harness_contracts::{
     CancelDrainStart, CancelDrainWait, DispatchAuthorization, DispatchResult, HandOverRefusal,
     HarnessBinding, HarnessContent, ProviderSettingKind, ReplyAdmission, ReservedWorkReply,
@@ -19,7 +32,7 @@ pub use lifecycle::OwnerAcpProvider;
 
 pub struct OwnerAcpBinding<Port: AcpRequestPayloads> {
     wire: Arc<OwnerAcpWire>,
-    provider_session: Arc<OnceLock<String>>,
+    provider_session: SharedProviderSession,
     cancel_drains: OwnerCancelDrainExecutor<Port>,
     tasks: TaskTracker,
 }
@@ -34,7 +47,10 @@ impl<Port: AcpRequestPayloads> OwnerAcpBinding<Port> {
     ) -> Self {
         Self::with_session_slot(
             wire,
-            Arc::new(OnceLock::from(provider_session)),
+            Arc::new(Mutex::new(ProviderSessionSlot {
+                current: Some(provider_session),
+                pending_reset: None,
+            })),
             approvals,
             tasks,
         )
@@ -42,7 +58,7 @@ impl<Port: AcpRequestPayloads> OwnerAcpBinding<Port> {
 
     fn with_session_slot(
         wire: Arc<OwnerAcpWire>,
-        provider_session: Arc<OnceLock<String>>,
+        provider_session: SharedProviderSession,
         approvals: OwnerApprovalBindings<Port>,
         tasks: TaskTracker,
     ) -> Self {
@@ -54,9 +70,10 @@ impl<Port: AcpRequestPayloads> OwnerAcpBinding<Port> {
         }
     }
 
-    fn session(&self) -> Result<&String, WorkOfferRefusal> {
-        self.provider_session
-            .get()
+    fn session(&self) -> Result<String, WorkOfferRefusal> {
+        session_slot(&self.provider_session)
+            .current
+            .clone()
             .ok_or(WorkOfferRefusal::RouteUnavailable)
     }
 }
@@ -72,7 +89,7 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
         self.wire.offer_work_prompt(
             authorization,
             turn,
-            self.session()?.clone(),
+            self.session()?,
             acp_blocks_from_prompt_content(content.blocks()),
             matches!(content, HarnessContent::Compaction(_)),
             reply,
@@ -88,7 +105,7 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
     ) -> Result<(), WorkOfferRefusal> {
         self.wire.offer_work_steer(
             authorization,
-            self.session()?.clone(),
+            self.session()?,
             acp_blocks_from_prompt_content(content.blocks()),
             idle,
             reply,
@@ -102,13 +119,8 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
         wanted: SettingValueId,
         reply: ReservedWorkReply,
     ) -> Result<SettingOffer, WorkOfferRefusal> {
-        self.wire.offer_work_setting(
-            authorization,
-            self.session()?.clone(),
-            kind,
-            wanted.0,
-            reply,
-        )
+        self.wire
+            .offer_work_setting(authorization, self.session()?, kind, wanted.0, reply)
     }
 
     fn hand_over(
@@ -135,11 +147,11 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
         reserve_reply: &mut dyn FnMut() -> ReplyAdmission<WorkReply>,
         retired: RunRetirement,
     ) -> CancelDrainStart {
-        let Some(session) = self.provider_session.get() else {
+        let Some(session) = session_slot(&self.provider_session).current.clone() else {
             return CancelDrainStart::AlreadyDrained;
         };
         self.cancel_drains
-            .begin_work(session, authorization, reserve_reply, &self.tasks, retired)
+            .begin_work(&session, authorization, reserve_reply, &self.tasks, retired)
     }
 
     fn send_cancel(
@@ -147,13 +159,13 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
         authorization: DispatchAuthorization,
         wait: CancelDrainWait,
     ) -> DispatchResult {
-        let Some(session) = self.provider_session.get() else {
+        let Some(session) = session_slot(&self.provider_session).current.clone() else {
             return DispatchResult::DefinitelyUnsent(authorization);
         };
         let drain = self.cancel_drains.take_report(&authorization, wait);
         crate::approval_cancel_drain::send_after_drain(
             &self.wire,
-            session.clone(),
+            session,
             authorization,
             drain,
         )
