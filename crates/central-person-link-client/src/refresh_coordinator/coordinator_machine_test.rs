@@ -318,6 +318,7 @@ fn generated_histories_match_the_contract() {
     let mut reach = ReachTracker::new(&[
         "next flight told to wait for a late call",
         "late call ended while idle",
+        "late call ended under its own flight",
         "late call ended under the next flight",
         "late call ended while draining",
         "flight ended with its call running",
@@ -335,6 +336,7 @@ fn generated_histories_match_the_contract() {
         };
         let mut facts = Facts::new();
         let mut finished_on_time = None;
+        let mut flight_that_called = None;
         let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(40));
         for fresh in 1..=u64::from(steps) {
             let known_call = facts.running_call.or(facts.late_call);
@@ -364,6 +366,9 @@ fn generated_histories_match_the_contract() {
             let went_idle =
                 matches!(&answer, Answer::Took(effects) if effects.contains(&Effect::NotifyIdle));
             let late_ended = before.late_call.is_some() && facts.late_call.is_none();
+            if facts.running_call.is_some() && before.running_call.is_none() {
+                flight_that_called = facts.flight;
+            }
             match (event, &answer) {
                 (Event::AdmitOrJoinFlight { .. }, Answer::AdmissionClosed) => {
                     reach.mark("admission refused by a drain");
@@ -388,10 +393,12 @@ fn generated_histories_match_the_contract() {
                 (Event::BlockingOpFinished { .. }, _) if late_ended => {
                     if !before.admission_open {
                         reach.mark("late call ended while draining");
-                    } else if before.flight.is_some() {
-                        reach.mark("late call ended under the next flight");
-                    } else {
+                    } else if before.flight.is_none() {
                         reach.mark("late call ended while idle");
+                    } else if before.flight == flight_that_called {
+                        reach.mark("late call ended under its own flight");
+                    } else {
+                        reach.mark("late call ended under the next flight");
                     }
                     if went_idle {
                         reach.mark("drain idle because a late call ended last");

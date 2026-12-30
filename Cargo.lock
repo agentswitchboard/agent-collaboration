@@ -1065,6 +1065,7 @@ dependencies = [
  "reqwest-websocket",
  "ring",
  "router-clock",
+ "runtime-primitives",
  "rustls",
  "security-framework",
  "serde",

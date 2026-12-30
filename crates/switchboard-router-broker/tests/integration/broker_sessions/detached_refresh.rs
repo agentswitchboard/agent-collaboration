@@ -5,7 +5,7 @@ use super::{
     private_root, read_secret_frame, write_control,
 };
 use central_person_link_client::{
-    FleetTarget, PersonLinkClient,
+    FleetCredentialError, FleetCredentialStore, FleetTarget, PersonLinkClient,
     test_support::{
         fixture_authority::{
             ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, INITIAL_SECONDS, IssuerKey,
@@ -14,7 +14,12 @@ use central_person_link_client::{
     },
 };
 use router_clock::{ManualClock, RuntimeClock};
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 use switchboard_machine_core_store::DaemonPeerGenerationStore;
 use switchboard_router_broker::{
     BrokerRole,
@@ -30,9 +35,11 @@ use switchboard_router_broker::{
 use tempfile::TempDir;
 use tokio::{
     net::{TcpListener, UnixStream},
+    sync::Notify,
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 const CENTRAL: &str = "https://central.example.invalid";
 
@@ -54,11 +61,19 @@ struct GatewayBroker {
 
 impl GatewayBroker {
     async fn start() -> Self {
+        let login = FixtureCredential::new();
+        Self::start_saving_through(login.clone(), login).await
+    }
+
+    /// The person client reads and saves `login` through `store`.
+    async fn start_saving_through(
+        store: Arc<dyn FleetCredentialStore>,
+        login: Arc<FixtureCredential>,
+    ) -> Self {
         let root = private_root();
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
         ));
-        let login = FixtureCredential::new();
         let (listener, certificate) =
             TestTlsListener::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
         let origin = format!("https://{}", listener.tcp.local_addr().unwrap());
@@ -92,17 +107,17 @@ impl GatewayBroker {
         )
         .unwrap();
         let person_link =
-            PersonLinkClient::with_trusted_root(target, login.clone(), clock.clone(), certificate)
+            PersonLinkClient::with_trusted_root(target, store, clock.clone(), certificate).unwrap();
+        let peer_generations =
+            DaemonPeerGenerationStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
+                .await
                 .unwrap();
-        let store = DaemonPeerGenerationStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
-            .await
-            .unwrap();
         let registry = Arc::new(
             DaemonPeerRegistry::new(
                 MACHINE.parse().unwrap(),
                 ORG.parse().unwrap(),
                 clock.clone(),
-                Box::new(store),
+                Box::new(peer_generations),
             )
             .unwrap(),
         );
@@ -257,6 +272,78 @@ async fn shutdown_waits_for_the_running_refresh_to_save_its_successor() {
         () = gateway.clock.not_due_check_now(drain_deadline) => {}
     }
     gate.release.notify_one();
+    (&mut gateway.broker).await.unwrap().unwrap();
+
+    gateway.assert_successor_saved_after_one_refresh();
+    gateway.signin_task.abort();
+}
+
+/// The fixture login, whose save of a new login blocks like a hung Keychain.
+struct HungSuccessorSave {
+    login: Arc<FixtureCredential>,
+    started: Notify,
+    released: Mutex<mpsc::Receiver<()>>,
+}
+
+impl FleetCredentialStore for HungSuccessorSave {
+    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError> {
+        self.login.load()
+    }
+
+    fn compare_and_save(
+        &self,
+        expected: Option<&[u8]>,
+        replacement: &[u8],
+    ) -> Result<(), FleetCredentialError> {
+        let incoming: serde_json::Value =
+            serde_json::from_slice(replacement).map_err(|_| FleetCredentialError::Save)?;
+        if incoming.get("state").and_then(serde_json::Value::as_str) == Some("ready") {
+            self.started.notify_one();
+            // A test that fails first drops the sender, which also ends this wait.
+            let _ = self
+                .released
+                .lock()
+                .map_err(|_| FleetCredentialError::Save)?
+                .recv();
+        }
+        self.login.compare_and_save(expected, replacement)
+    }
+
+    fn refresh_lock_path(&self) -> &Path {
+        self.login.refresh_lock_path()
+    }
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_save_that_already_outlived_its_refresh() {
+    let login = FixtureCredential::new();
+    let (release, released) = mpsc::channel();
+    let store = Arc::new(HungSuccessorSave {
+        login: login.clone(),
+        started: Notify::new(),
+        released: Mutex::new(released),
+    });
+    let mut gateway = GatewayBroker::start_saving_through(store.clone(), login).await;
+    let refresh_deadline = gateway.clock.monotonic_now().after(seconds(30));
+    let _socket = gateway.ask().await;
+    store.started.notified().await;
+    gateway.clock.advance(seconds(30)).unwrap();
+    // The refresh gives up on the save and ends in the poll that drops its last wait.
+    for wait in gateway.clock.wait_registrations_since(0) {
+        if wait.deadline == refresh_deadline {
+            gateway.clock.wait_until_dropped(wait.id).await;
+        }
+    }
+
+    let drain_deadline = gateway.clock.monotonic_now().after(seconds(30));
+    gateway.shutdown.cancel();
+    tokio::select! {
+        biased;
+        stopped = &mut gateway.broker => panic!("stopped with a save running: {stopped:?}"),
+        () = gateway.clock.not_due_check_now(drain_deadline) => {}
+    }
+    assert_eq!(gateway.login.document()["state"], "loginRequired");
+    release.send(()).unwrap();
     (&mut gateway.broker).await.unwrap().unwrap();
 
     gateway.assert_successor_saved_after_one_refresh();

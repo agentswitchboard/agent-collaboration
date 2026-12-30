@@ -1,9 +1,16 @@
 //! Forces the orderings that a caller of the client cannot arrange from outside.
 
-use std::{pin::pin, sync::mpsc, task::Poll};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, Waker},
+};
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use router_clock::ManualClock;
+use runtime_primitives::{Clock, SyncTime};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -83,16 +90,68 @@ async fn outcome(
         .unwrap()
 }
 
+/// Ends a wait at its deadline only once the held call has really finished and settled. The
+/// timeout has then won, but it is recorded after the finish.
+struct CallFinishesInsideTimeout {
+    clock: Arc<ManualClock>,
+    shared: Arc<CoordinatorShared>,
+    release: Mutex<Option<mpsc::Sender<()>>>,
+    timeout_won: AtomicBool,
+}
+
+impl Clock for CallFinishesInsideTimeout {
+    fn now(&self) -> SyncTime {
+        self.clock.now()
+    }
+}
+
+impl RuntimeClock for CallFinishesInsideTimeout {
+    fn utc_now(&self) -> DateTime<Utc> {
+        self.clock.utc_now()
+    }
+
+    fn monotonic_now(&self) -> ClockInstant {
+        self.clock.monotonic_now()
+    }
+
+    fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.clock.sleep_until(deadline).await;
+            // From here to the return is one poll. The bounded call was polled before this
+            // wait and was still running, so the timeout is what the flight sees next.
+            let release = self.release.lock().unwrap().take().unwrap();
+            release.send(()).unwrap();
+            wait_for_state(&self.shared, |state| {
+                matches!(
+                    state,
+                    State::Saving {
+                        save_op_id: None,
+                        late_blocking_op: None,
+                        ..
+                    }
+                )
+            });
+            self.timeout_won.store(true, Ordering::SeqCst);
+        })
+    }
+}
+
 #[tokio::test]
 async fn a_call_that_finishes_as_its_timeout_fires_keeps_its_answer_and_is_not_late() {
     let coordinator = RefreshCoordinator::new();
     let clock = manual_clock();
-    let runtime_clock: Arc<dyn RuntimeClock> = clock.clone();
     let lock = refresh_lock(&clock).await;
     let guard = lock.guard.clone();
     let (call, started, release) = held_call();
+    let racing = Arc::new(CallFinishesInsideTimeout {
+        clock: clock.clone(),
+        shared: coordinator.shared.clone(),
+        release: Mutex::new(Some(release)),
+        timeout_won: AtomicBool::new(false),
+    });
+    let racing_clock: Arc<dyn RuntimeClock> = racing.clone();
     let admission =
-        coordinator.admit_or_join(&runtime_clock, AccessDemand::Usable, |flight| async move {
+        coordinator.admit_or_join(&racing_clock, AccessDemand::Usable, |flight| async move {
             let answered = flight
                 .run_keychain_step(KeychainStep::SaveSuccessor, &guard, call)
                 .await;
@@ -100,31 +159,23 @@ async fn a_call_that_finishes_as_its_timeout_fires_keeps_its_answer_and_is_not_l
             Err(ANSWERED)
         });
     started.await.unwrap();
-
-    // The call's thread has recorded its finish but has not yet handed back its answer.
-    {
-        let mut cell = coordinator.shared.lock();
-        let State::Saving {
-            save_op_id: Some(op_id),
-            ..
-        } = cell.state
-        else {
-            panic!("the save is not running");
-        };
-        let finished = coordinator
-            .shared
-            .apply(&mut cell, Event::BlockingOpFinished { op_id });
-        assert_eq!(finished, Some(Vec::new()));
-    }
-    // This runtime has one thread, so the flight meets its timeout during these yields.
     clock.advance(DETACHED_REFRESH_BUDGET).unwrap();
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
-    release.send(()).unwrap();
 
     assert_eq!(outcome(admission, &clock).await, ANSWERED);
+    assert!(racing.timeout_won.load(Ordering::SeqCst));
     assert_eq!(state(&coordinator.shared), idle_with(None));
+
+    // The clock never moves again: a call wrongly held as late would block this flight.
+    let runtime_clock: Arc<dyn RuntimeClock> = clock.clone();
+    let next = coordinator.admit_or_join(
+        &runtime_clock,
+        AccessDemand::Usable,
+        |mut flight| async move {
+            flight.wait_for_late_keychain_call().await?;
+            Err(FLEW)
+        },
+    );
+    assert_eq!(outcome(next, &clock).await, FLEW);
 }
 
 /// Leaves the coordinator idle with one save that timed out and still runs.
@@ -215,25 +266,28 @@ async fn a_refused_tokens_replacement_is_not_answered_by_a_refresh_for_any_usabl
 }
 
 #[tokio::test]
-async fn a_flight_admitted_before_the_drain_is_waited_for_and_admission_stays_closed() {
+async fn a_drain_that_begins_inside_an_admission_waits_for_that_flight_and_admits_no_other() {
     let coordinator = RefreshCoordinator::new();
     let clock = manual_clock();
     let runtime_clock: Arc<dyn RuntimeClock> = clock.clone();
+    let deadline = after_every_flight(&clock);
     let (finish, finishes) = oneshot::channel::<()>();
-    let admission = coordinator.admit_or_join(&runtime_clock, AccessDemand::Usable, |_| async {
-        finishes.await.unwrap();
-        Err(FLEW)
-    });
+    let mut poll_context = Context::from_waker(Waker::noop());
+    let mut drained = Box::pin(coordinator.drain(clock.as_ref(), deadline));
 
-    let mut drained = pin!(coordinator.drain(clock.as_ref(), after_every_flight(&clock)));
-    let first_poll = std::future::poll_fn(|cx| Poll::Ready(drained.as_mut().poll(cx))).await;
-    assert_eq!(first_poll, Poll::Pending);
-    assert!(matches!(
-        coordinator.admit_or_join(&runtime_clock, AccessDemand::Usable, |_| async {
+    let admission = coordinator.admit_or_join(&runtime_clock, AccessDemand::Usable, |_| {
+        // This flight is admitted, but its task does not exist yet.
+        assert_eq!(drained.as_mut().poll(&mut poll_context), Poll::Pending);
+        let refused = coordinator.admit_or_join(&runtime_clock, AccessDemand::Usable, |_| async {
             Err(ANSWERED)
-        }),
-        Err(PersonLinkError::ConnectionState)
-    ));
+        });
+        assert!(matches!(refused, Err(PersonLinkError::ConnectionState)));
+        async {
+            finishes.await.unwrap();
+            Err(FLEW)
+        }
+    });
+    assert_eq!(drained.as_mut().poll(&mut poll_context), Poll::Pending);
     finish.send(()).unwrap();
 
     assert!(drained.await);

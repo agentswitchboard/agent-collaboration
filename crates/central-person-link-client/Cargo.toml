@@ -61,6 +61,7 @@ fleet-runtime = { workspace = true, features = ["test-support"] }
 outbound-tls-peer-test-support.workspace = true
 reach-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
+runtime-primitives.workspace = true
 switchboard-outbound-tls.workspace = true
 tempfile = "3.27.0"
 tokio-util.workspace = true
