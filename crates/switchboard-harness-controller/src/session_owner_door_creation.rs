@@ -588,18 +588,9 @@ impl SessionOwnerPorts for ProvisionalCreate {
     }
 }
 
-fn take<T>(value: &Mutex<Option<T>>) -> Option<T> {
-    value
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-}
+#[path = "lifecycle/creation_slots.rs"]
+mod creation_slots;
+use creation_slots::{save, take};
 
-fn save<T>(value: &Mutex<Option<T>>, result: Option<T>) {
-    *value
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = result;
-}
-
-#[path = "session_creation_setup.rs"]
+#[path = "lifecycle/session_creation_setup.rs"]
 mod session_creation_setup;

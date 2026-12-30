@@ -2,6 +2,8 @@
 
 use provider_session_machines::{ProviderSettingKind, harness_lifecycle::AUTO_PERMISSION_MODE};
 
+#[path = "settings/restore_projection.rs"]
+mod restore_projection;
 use super::ExternalProviderSupervisor;
 use crate::provider_operation_settlement::effective_settings;
 use collaboration_contracts::{
@@ -362,22 +364,22 @@ pub(crate) async fn apply(
                     || s.projection.settings != snapshot.projection.settings
             };
             let hub = &supervisor.inner.owner_hub;
-            if snapshot.last_restore.is_some() {
-                let Ok(mut watch) = hub.attach_or_prepare_live(board.clone()).await else { return None; };
-                if hub.live_state(board).await == Some(session_event_model::SessionState::Unloaded) {
-                    tokio::select! {
-                        update = snapshots.changed() => if update.is_err() { return last.take(); },
-                        _ = watch.receiver.recv() => {}
-                    }
-                    continue;
+            let projected = async {
+                if snapshot.last_restore.is_some() {
+                    let activation = restore_projection::await_restore_projection(hub, board);
+                    router_clock::timeout_at(clock, deadline, activation)
+                        .await
+                        .ok()??;
                 }
-            }
+                let remaining = deadline.saturating_duration_since(clock.monotonic_now());
+                Some(hub.wait_for_settings(board, expected, remaining).await)
+            };
             let confirmed = tokio::select! {
                 update = snapshots.wait_for(changed) => {
                     if update.is_err() { return last.take(); }
                     continue;
                 }
-                confirmed = supervisor.inner.owner_hub.wait_for_applied_settings(board, expected) => confirmed,
+                confirmed = projected => confirmed?,
             };
             let current = snapshots.borrow();
             if changed(&current) {
@@ -583,7 +585,7 @@ pub fn failure(
     }
 }
 
-#[path = "setting_commands.rs"]
+#[path = "settings/setting_commands.rs"]
 mod setting_commands;
 
 test_visible! {

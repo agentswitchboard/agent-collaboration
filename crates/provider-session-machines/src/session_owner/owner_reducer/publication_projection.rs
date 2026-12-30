@@ -197,7 +197,7 @@ impl OwnerTransition {
             observed: self.next.ports.observed.clone(),
             accepted: Some(AcceptedRunSettings {
                 catalogue,
-                router_auto_requested: self.next.ports.router_auto_requested,
+                router_auto_requested: self.next.ports.router_auto.is_requested(),
             }),
         }]);
         Ok(())

@@ -527,7 +527,7 @@ async fn reading_the_inbox_searches_its_index_at_every_size() {
     }
 }
 
-#[path = "inbox_board_notice_cost_test.rs"]
+#[path = "notices/inbox_board_notice_cost_test.rs"]
 mod board_cost;
-#[path = "inbox_close_query_plan_test.rs"]
+#[path = "notices/inbox_close_query_plan_test.rs"]
 mod close;

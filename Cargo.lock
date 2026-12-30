@@ -7349,6 +7349,7 @@ dependencies = [
  "serde_json",
  "sqlite-storage-maintenance",
  "sqlx",
+ "state-machine-core",
  "switchboard-credentials-store",
  "switchboard-session-store-contracts",
  "tempfile",

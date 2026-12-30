@@ -550,7 +550,7 @@ fn turn_ended(
     Ok((next, effects))
 }
 
-#[path = "cell_transitions.rs"]
+#[path = "session_cell/cell_transitions.rs"]
 mod cell_transitions;
 pub use cell_transitions::SessionCellMachine;
 

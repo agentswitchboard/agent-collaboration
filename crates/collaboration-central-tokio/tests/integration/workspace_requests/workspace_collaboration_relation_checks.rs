@@ -553,5 +553,5 @@ pub(super) async fn verify_shared_thread_link_and_reference_notices_admitted_and
     pair.close().await;
 }
 
-#[path = "private_relation_notices.rs"]
+#[path = "private_notices/private_relation_notices.rs"]
 mod private_relation_notices;

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{ConformanceResult as Result, signin_fixtures::OWNER};
 
-#[path = "session_reopen_checks.rs"]
+#[path = "sessions/session_reopen_checks.rs"]
 mod session_reopen_checks;
 use session_reopen_checks::{check_reopened_session, full_scenario_snapshot, thread_member_rows};
 

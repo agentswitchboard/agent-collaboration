@@ -390,7 +390,7 @@ async fn faulted_multi_session_pass_matches_healthy_only_same_mark_baseline() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-#[path = "board_notice_stalled_port.rs"]
+#[path = "notices/board_notice_stalled_port.rs"]
 mod stalled_port;
 use stalled_port::SlowReadyStalledOfferPort;
 

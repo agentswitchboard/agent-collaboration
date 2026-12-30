@@ -202,7 +202,7 @@ impl PromptRecordingHold {
     }
 }
 
-#[path = "dispatch_refusal.rs"]
+#[path = "lifecycle/dispatch_refusal.rs"]
 mod dispatch_refusal;
 pub use dispatch_refusal::*;
 

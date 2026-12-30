@@ -413,7 +413,7 @@ impl ReadConnection {
     }
 }
 
-#[path = "read_connection_follow.rs"]
+#[path = "sessions/read_connection_follow.rs"]
 mod follow;
 
 #[path = "read_connection_ports.rs"]

@@ -48,7 +48,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-#[path = "person_management_replies.rs"]
+#[path = "person/person_management_replies.rs"]
 mod management;
 
 fn person_calls() -> [PersonCall; 23] {

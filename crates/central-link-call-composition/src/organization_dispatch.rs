@@ -57,10 +57,10 @@ mod organization_session_apply;
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
 
-#[path = "person_automation_dispatch.rs"]
+#[path = "person/person_automation_dispatch.rs"]
 mod person_automation_dispatch;
 
-#[path = "person_session_control.rs"]
+#[path = "person/person_session_control.rs"]
 mod person_session_control;
 
 #[path = "saved_session_dispatch.rs"]
@@ -595,14 +595,6 @@ where
         )
     }
 }
-
-fn session_reply<Reply>(
-    outcome: Result<SessionCallOutcome<Reply>, SessionServiceError>,
-) -> Result<Reply, SessionApplyFailure> {
-    match outcome? {
-        SessionCallOutcome::Answered(reply) => Ok(reply),
-        SessionCallOutcome::Revoked => Err(SessionApplyFailure::Terminal(
-            SessionApplyFault::InconsistentEnrollment,
-        )),
-    }
-}
+#[path = "sessions/session_result.rs"]
+mod session_result;
+use session_result::session_reply;

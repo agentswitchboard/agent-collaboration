@@ -13,6 +13,7 @@ test-support = ["sqlite-storage-maintenance/test-support", "dep:tempfile"]
 workspace = true
 
 [dependencies]
+state-machine-core.workspace = true
 tempfile = { workspace = true, optional = true }
 chrono.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }

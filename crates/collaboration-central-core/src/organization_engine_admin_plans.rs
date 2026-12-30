@@ -82,7 +82,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .execution
             .statement_host()
             .read(central_storage::Statement {
-                sql: include_str!("retired_wake_presence.sql"),
+                sql: include_str!("retention/retired_wake_presence.sql"),
                 args: vec![],
             })
             .await?;

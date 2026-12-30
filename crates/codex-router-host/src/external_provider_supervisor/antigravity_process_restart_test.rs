@@ -471,7 +471,7 @@ async fn stop_managed_host(stage: &str) {
     store.close().await.unwrap();
 }
 
-#[path = "antigravity_cache_pruning_test.rs"]
+#[path = "antigravity/antigravity_cache_pruning_test.rs"]
 mod antigravity_cache_pruning_test;
 
 #[test]

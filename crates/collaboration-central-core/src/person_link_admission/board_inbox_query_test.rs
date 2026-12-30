@@ -1,6 +1,6 @@
 use super::super::decode_inbox_post;
 use super::*;
-#[path = "board_inbox_upgrade_test.rs"]
+#[path = "board/board_inbox_upgrade_test.rs"]
 mod upgrade;
 use fleet_runtime_ports::{stored_values::string, workspace_decode_error::corrupt};
 

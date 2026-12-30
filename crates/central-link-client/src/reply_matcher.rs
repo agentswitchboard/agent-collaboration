@@ -242,5 +242,5 @@ impl WorkspaceSuccess {
 }
 
 #[cfg(test)]
-#[path = "reply_matcher_test.rs"]
+#[path = "replies/reply_matcher_test.rs"]
 mod tests;

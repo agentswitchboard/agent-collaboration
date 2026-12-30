@@ -413,5 +413,5 @@ mod load_cases;
 #[path = "session_read_reader_http_tests.rs"]
 mod reader_cases;
 
-#[path = "session_read_listener_test.rs"]
+#[path = "sessions/session_read_listener_test.rs"]
 mod session_read_listener_test;

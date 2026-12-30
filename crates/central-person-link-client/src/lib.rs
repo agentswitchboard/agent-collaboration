@@ -1,6 +1,7 @@
 //! A person's reusable, authenticated connection to Central.
 
 pub mod approvals;
+#[path = "person/automation.rs"]
 pub mod automation;
 pub mod bots;
 pub mod collaborations;
@@ -10,6 +11,7 @@ mod error;
 mod fleet_target;
 pub mod machines;
 pub mod memberships;
+#[path = "person/work_log.rs"]
 pub mod work_log;
 pub mod workspaces;
 

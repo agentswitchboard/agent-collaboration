@@ -509,5 +509,5 @@ pub async fn run_starting_schedule_recovery_fencing(
     ))
     .await
 }
-#[path = "starting_reattachment.rs"]
+#[path = "sessions/starting_reattachment.rs"]
 mod continued;

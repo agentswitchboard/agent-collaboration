@@ -7,9 +7,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
-#[path = "mac_vocabulary_downgrade_v8.rs"]
+#[path = "vocabulary/mac_vocabulary_downgrade_v8.rs"]
 mod below_eight;
-#[path = "mac_vocabulary_downgrade_v9.rs"]
+#[path = "vocabulary/mac_vocabulary_downgrade_v9.rs"]
 mod below_nine;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;

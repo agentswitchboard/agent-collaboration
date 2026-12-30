@@ -19,12 +19,12 @@ mod archived_session;
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_next_registration_receipt_for_test(&mut self) {
-        self.registration_receipt_fault = true;
+        self.registration_faults.receipt = true;
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next_registration_save_for_test(&mut self) {
-        self.registration_save_fault = true;
+        self.registration_faults.save = true;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -462,7 +462,7 @@ impl ProviderOperationStore {
         now_ms: i64,
     ) -> Result<(), ProviderOperationStoreError> {
         #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.registration_save_fault) {
+        if std::mem::take(&mut self.registration_faults.save) {
             return Err(ProviderOperationStoreError::Database(
                 sqlx::Error::Protocol(
                     "fixture refused the registration save before writing".to_owned(),
@@ -499,7 +499,7 @@ impl ProviderOperationStore {
             return Err(ProviderOperationStoreError::TransitionConflict);
         }
         #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.registration_receipt_fault) {
+        if std::mem::take(&mut self.registration_faults.receipt) {
             return Err(ProviderOperationStoreError::Database(
                 sqlx::Error::Protocol(
                     "fixture discarded the registration commit receipt".to_owned(),

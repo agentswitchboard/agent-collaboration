@@ -555,6 +555,6 @@ pub fn finished(id: &str, place: u64, text: &str) -> SessionLogEventPayload {
     }
 }
 
-#[path = "follow_frames.rs"]
+#[path = "follow/follow_frames.rs"]
 mod follow_frames;
 pub use follow_frames::*;

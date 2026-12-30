@@ -1,7 +1,10 @@
 //! Read organization data over an admitted person link.
 
+#[path = "person_link_rpc/approvals/approval_decoding.rs"]
 mod approval_decoding;
+#[path = "person_link_rpc/person/person_automation.rs"]
 mod person_automation;
+#[path = "person_link_rpc/person/work_log_deletion.rs"]
 mod work_log_deletion;
 pub use person_automation::{
     PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
@@ -26,6 +29,7 @@ mod person_approvals_typescript_tests;
 #[cfg(test)]
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
 mod person_link_wire_export_test;
+#[path = "person_link_rpc/person/person_session_control.rs"]
 mod person_session_control;
 pub use person_session_control::{
     PersonCloseSessionRpc, PersonReopenSessionRpc, PersonSessionControlReply, PersonSessionTarget,

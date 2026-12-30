@@ -443,5 +443,5 @@ async fn detached_events(
     items
 }
 
-#[path = "live_session_reattach.rs"]
+#[path = "session_fixtures/live_session_reattach.rs"]
 mod live_session_reattach;

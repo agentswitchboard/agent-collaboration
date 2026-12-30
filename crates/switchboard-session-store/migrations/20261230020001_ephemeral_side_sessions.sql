@@ -1,3 +1,11 @@
+-- /btw uses ephemeral_side_forks for one-shot harness cleanup. It has no Central
+-- registration, owner lease or follow stream. Answer or startup cleanup deletes it.
+-- D232 /side registers a hidden Central session with a UUIDv7 owner lease, private
+-- workspace binding and ten-minute unfollowed lifetime. Keeping survives restart.
+-- Kept and disposed rows retain request receipts for idempotent replay.
+-- The provider identity cannot reference provider_session_records by foreign key.
+-- reserve_side_binding hides the child before register_opening creates its provider
+-- record so a crash cannot expose it in ordinary inventory.
 CREATE TABLE ephemeral_side_sessions (
     side_session_id TEXT PRIMARY KEY NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
@@ -25,7 +33,7 @@ CREATE INDEX ephemeral_side_sessions_by_parent
 CREATE TABLE ephemeral_side_requests (
     request_id TEXT PRIMARY KEY NOT NULL,
     owner_person_id TEXT NOT NULL,
-    side_session_id TEXT,
+    side_session_id TEXT REFERENCES ephemeral_side_sessions(side_session_id),
     action TEXT NOT NULL,
     outcome_json TEXT NOT NULL,
     created_at TEXT NOT NULL,

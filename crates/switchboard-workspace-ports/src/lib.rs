@@ -4,6 +4,7 @@
 pub mod backlog_write_tools;
 pub mod dependency_write_tools;
 pub mod inbox_tools;
+#[path = "board/initiative_write_tools.rs"]
 pub mod initiative_write_tools;
 pub mod link_tool_result;
 pub mod outgoing_write_tools;

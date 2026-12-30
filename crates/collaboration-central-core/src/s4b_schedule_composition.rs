@@ -593,6 +593,6 @@ impl ReconnectSchedules {
     }
 }
 
-#[path = "s4b_schedule_grant.rs"]
+#[path = "schedules/s4b_schedule_grant.rs"]
 mod grant;
 pub use grant::{PendingScheduleLaunch, ScheduleGrantIssuer};

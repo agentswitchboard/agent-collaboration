@@ -281,7 +281,7 @@ impl OwnerTransition {
             .and_then(|c| c.setting_value(setting.kind))
             .unwrap_or(reported);
         if confirmed && let Some(requested) = mode_request {
-            self.next.ports.router_auto_requested = requested;
+            self.next.ports.router_auto = requested.into();
         }
         if confirmed && setting.kind == ProviderSettingKind::Fast {
             self.cell_move(SessionCellEvent::KeepFastOff(
@@ -535,5 +535,5 @@ impl OwnerTransition {
     }
 }
 
-#[path = "setting_replies.rs"]
+#[path = "settings/setting_replies.rs"]
 mod setting_replies;

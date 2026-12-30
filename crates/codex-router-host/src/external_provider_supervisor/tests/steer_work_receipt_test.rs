@@ -402,5 +402,5 @@ fn assert_named_steer_refusal(
     );
 }
 
-#[path = "named_steer_receipt_test.rs"]
+#[path = "daily_commands/named_steer_receipt_test.rs"]
 mod named_steer_receipt_test;

@@ -94,12 +94,20 @@ impl Case<'_> {
             Scenario::SideQuestion { .. } => {
                 assert!(Box::pin(inline_question::check(self)).await.is_ok())
             }
-            Scenario::SideKeep | Scenario::SideDispose => {
-                Box::pin(side_session::check(
-                    self,
-                    matches!(scenario, Scenario::SideKeep),
-                ))
-                .await
+            Scenario::SideKeep => Box::pin(side_session::check(self, true)).await,
+            Scenario::SideDispose => {
+                let deleted = UnixListener::bind(self.path.with_extension("sock")).unwrap();
+                // Disposal returns after the store commit. Observe the asynchronous peer cleanup too.
+                tokio::join!(Box::pin(side_session::check(self, false)), async {
+                    drop(deleted.accept().await.unwrap().0);
+                });
+                let frames = fixture::frames(self.path);
+                let deletions: Vec<_> = frames
+                    .iter()
+                    .filter(|f| f["method"] == "session/delete")
+                    .collect();
+                assert_eq!(deletions.len(), 1);
+                assert_eq!(deletions[0]["params"]["sessionId"], "child-session");
             }
             Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
@@ -472,5 +480,5 @@ pub(super) async fn pinned_parent(
 #[path = "daily_inline_question.rs"]
 mod inline_question;
 
-#[path = "daily_side_session.rs"]
+#[path = "daily_commands/daily_side_session.rs"]
 mod side_session;

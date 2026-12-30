@@ -515,5 +515,5 @@ impl V10Stack {
         }
     }
 }
-#[path = "stack_runtime.rs"]
+#[path = "session_fixtures/stack_runtime.rs"]
 mod stack_runtime;

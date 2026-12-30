@@ -46,37 +46,14 @@ use std::{
 };
 use tokio::sync::Mutex;
 use workspace_alarm_owner::WorkspaceAlarmOwner;
-#[path = "workspace_host_calls.rs"]
+#[path = "workspace/workspace_host_calls.rs"]
 mod calls;
 use workspace_model::central_mail::{CentralMailRequest, CentralMailResult};
 use workspace_model::{WorkspaceId, WorkspaceReply, WorkspaceRequest};
 
-impl CentralStore for ObjectStorage {
-    async fn run_batch(&self, batch: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
-        ObjectStorage::run_batch(self, batch).await
-    }
-    async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
-        ObjectStorage::read(self, statement).await
-    }
-    async fn read_timed_due_entries(
-        &self,
-        query: fleet_runtime_ports::DueListQuery,
-    ) -> Result<Vec<fleet_runtime_ports::DueEntry>, StoreFailure> {
-        ObjectStorage::read_timed_due_entries(self, query).await
-    }
+#[path = "workspace/object_storage.rs"]
+mod object_storage;
 
-    async fn engine_alarm_inputs(&self) -> Result<central_storage::EngineAlarmTimes, StoreFailure> {
-        ObjectStorage::engine_alarm_inputs(self).await
-    }
-
-    async fn published_alarm(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, StoreFailure> {
-        ObjectStorage::published_alarm(self)
-    }
-
-    fn alarm_waits_for_publication(&self) -> bool {
-        ObjectStorage::alarm_waits_for_publication(self)
-    }
-}
 #[derive(Clone)]
 struct ClockHandle(Arc<dyn RuntimeClock>);
 impl Clock for ClockHandle {

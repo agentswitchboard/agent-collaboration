@@ -95,7 +95,9 @@ pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
 #[cfg(test)]
 use cli_context::default_router_root_from_environment;
 mod cli_argument_parsing;
+#[path = "shutdown/serve_shutdown.rs"]
 mod serve_shutdown;
+#[path = "setup/setup_command.rs"]
 mod setup_command;
 pub(crate) use cli_argument_parsing::ArgumentParser;
 use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};

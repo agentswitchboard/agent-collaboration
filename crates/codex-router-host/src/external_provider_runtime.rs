@@ -594,5 +594,5 @@ pub(crate) mod acp_scripted_fixture;
 mod approval_dispatch_tests;
 
 #[cfg(test)]
-#[path = "provider_runtime_controls_test.rs"]
+#[path = "settings/provider_runtime_controls_test.rs"]
 mod provider_runtime_controls_test;

@@ -135,9 +135,9 @@ async fn settings_fixture(session_id: &str, setter: Setter<'_>) -> SettingsFixtu
     fixture
 }
 
-#[path = "provider_fast_evidence_test.rs"]
+#[path = "settings/provider_fast_evidence_test.rs"]
 mod fast_evidence;
-#[path = "provider_mode_persistence_test.rs"]
+#[path = "settings/provider_mode_persistence_test.rs"]
 mod mode_persistence;
 
 struct StoredSession {
@@ -486,6 +486,6 @@ async fn set_returns_unavailable_when_owner_hub_wait_expires_and_later_readback_
         .expect("supervisor shutdown");
 }
 
-#[path = "provider_settings_order_test.rs"]
+#[path = "settings/provider_settings_order_test.rs"]
 mod provider_settings_order_test;
 use provider_settings_order_test::mode_change;

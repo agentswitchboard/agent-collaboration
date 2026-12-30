@@ -514,5 +514,5 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
 }
 
 /// Lets the driver take one outcome and give the disk its turn.
-#[path = "schedule_resume_order_test.rs"]
+#[path = "schedules/schedule_resume_order_test.rs"]
 mod resume_order;

@@ -287,7 +287,7 @@ fn late_setting_readback_keeps_the_previously_published_catalogue() {
     );
 }
 
-#[path = "owner_retirement_test.rs"]
+#[path = "lifecycle/owner_retirement_test.rs"]
 mod owner_retirement_test;
 
 #[test]

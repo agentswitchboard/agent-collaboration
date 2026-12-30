@@ -472,5 +472,5 @@ pub(super) fn link_text(row: &ExternalLink) -> String {
 }
 
 #[cfg(test)]
-#[path = "link_answers_items_test.rs"]
+#[path = "board/link_answers_items_test.rs"]
 mod tests;

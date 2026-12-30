@@ -25,7 +25,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
@@ -81,7 +81,8 @@ async fn seed_private_root(root: &Path) -> TestResult<u64> {
             .await?;
     let secret_root = root.join("secrets");
     let secrets = open_encrypted_credential_store(&secret_root)?;
-    let last_success = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    // Keep the healthy fixture inside the validity window of the bundle seeded below.
+    let last_success = 3_999_999_000_u64;
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(codex_router_state::provider_proxy_database_path(root));
     let mut seed_connection = sqlx::SqliteConnection::connect_with(&options).await?;

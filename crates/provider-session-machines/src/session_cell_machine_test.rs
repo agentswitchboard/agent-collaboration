@@ -433,8 +433,8 @@ fn any_interleaving_keeps_one_in_flight_and_no_send_after_close(case: hegel::Tes
     }
 }
 
-#[path = "cell_queue_test.rs"]
+#[path = "session_cell/cell_queue_test.rs"]
 mod cell_queue_test;
 
-#[path = "cell_settings_test.rs"]
+#[path = "session_cell/cell_settings_test.rs"]
 mod cell_settings_test;

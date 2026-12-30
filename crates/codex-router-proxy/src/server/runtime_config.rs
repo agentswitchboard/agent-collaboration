@@ -551,7 +551,7 @@ impl LoopbackRouterRuntime {
     }
 }
 
-#[path = "session_maintenance.rs"]
+#[path = "serving/session_maintenance.rs"]
 mod session_maintenance;
 use session_maintenance::offer_session_maintenance;
 
@@ -559,5 +559,5 @@ use session_maintenance::offer_session_maintenance;
 #[path = "runtime_config_test.rs"]
 mod tests;
 
-#[path = "runtime_serving.rs"]
+#[path = "serving/runtime_serving.rs"]
 mod serving;

@@ -589,5 +589,5 @@ pub async fn run_live_delivery_on_already_connected_b(
     )
     .await
 }
-#[path = "live_schedule_and_notice.rs"]
+#[path = "schedules/live_schedule_and_notice.rs"]
 mod continued;

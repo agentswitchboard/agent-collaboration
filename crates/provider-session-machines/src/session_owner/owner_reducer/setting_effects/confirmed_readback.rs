@@ -35,7 +35,7 @@ impl OwnerTransition {
             },
         )?;
         if let Some(requested) = mode_request {
-            self.next.ports.router_auto_requested = requested;
+            self.next.ports.router_auto = requested.into();
         }
         self.next.ports.last_confirmed_catalogue = Some(Arc::clone(&catalogue));
         let observed_fast = catalogue.fast_observed();
@@ -54,6 +54,12 @@ impl OwnerTransition {
                 },
             ));
             self.wait_for_setting(setting, SettingWait::Store);
+        } else {
+            self.reply_setting(setting, RemoteEffect::Applied, false);
+        }
+        Ok(())
+    }
+
     pub(super) fn finish_model_with_fast(
         &mut self,
         model: OwnerSetting,

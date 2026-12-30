@@ -473,7 +473,7 @@ fn write_request(stdout: &mut impl Write, view: &RequestView) -> std::io::Result
     Ok(())
 }
 
-#[path = "approval_questions.rs"]
+#[path = "approvals/approval_questions.rs"]
 mod approval_questions;
 use approval_questions::write_question_field;
 

@@ -14,15 +14,20 @@ mod machine_revocation;
 mod mcp_person_calls;
 mod organization_workspaces;
 mod owner_decision;
+#[path = "person_link_admission/person/person_automation.rs"]
 mod person_automation;
 mod person_session_list;
 mod replies;
+#[path = "person_link_admission/sessions/session_control.rs"]
 mod session_control;
 mod session_create;
 mod session_reattachment;
+#[path = "person_link_admission/person/socket_admission.rs"]
 mod socket_admission;
+#[path = "person_link_admission/person/ticket_issuance.rs"]
 mod ticket_issuance;
 mod ticket_signing_keys;
+#[path = "person_link_admission/person/work_log_deletion.rs"]
 mod work_log_deletion;
 pub use person_automation::AdmittedPersonAutomation;
 mod workspace_content;

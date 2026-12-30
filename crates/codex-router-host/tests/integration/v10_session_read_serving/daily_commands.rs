@@ -482,5 +482,5 @@ async fn restored_cursor_repopulates_start_options_and_distinguishes_commands() 
     stack.stop().await;
 }
 
-#[path = "daily_attachment_and_mode.rs"]
+#[path = "session_fixtures/daily_attachment_and_mode.rs"]
 mod daily_attachment_and_mode;

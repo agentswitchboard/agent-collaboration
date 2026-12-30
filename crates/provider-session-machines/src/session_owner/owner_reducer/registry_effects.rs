@@ -106,7 +106,7 @@ impl OwnerTransition {
                 };
                 self.next.ports.unattributed_running = false;
                 self.accept_catalogue(facts.catalogue, None)?;
-                self.next.ports.router_auto_requested = facts.router_auto_requested;
+                self.next.ports.router_auto = facts.router_auto_requested.into();
                 self.next.ports.mode_reason = facts.mode_reason;
                 self.cell_move(SessionCellEvent::KeepFastOff(facts.keep_fast_off))?;
                 if let Some(failed) = facts.failed_setting {

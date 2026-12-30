@@ -479,6 +479,7 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
             .last()
             .unwrap()
             .version,
+        20261230020001
     );
     let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
     assert_eq!(

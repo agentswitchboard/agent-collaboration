@@ -1916,7 +1916,7 @@
       "removals": [
         {
           "site": "expired page cutoff",
-          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
+          "file": "crates/fleet-approvals/src/approvals/approval_visible_page.rs",
           "find": "    {\n        return Err(corrupt(\"approval_requests.expired_page\"));\n    }",
           "replace": "    {\n    }",
           "package": "fleet-approvals",
@@ -1926,7 +1926,7 @@
         },
         {
           "site": "visible page limit",
-          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
+          "file": "crates/fleet-approvals/src/approvals/approval_visible_page.rs",
           "find": "    if result.rows.len() > limit {\n        return Err(corrupt(\"approval_requests.selection_limit\"));\n    }\n",
           "replace": "",
           "package": "fleet-approvals",
@@ -1936,7 +1936,7 @@
         },
         {
           "site": "visible page past cutoff",
-          "file": "crates/fleet-approvals/src/approval_visible_page.rs",
+          "file": "crates/fleet-approvals/src/approvals/approval_visible_page.rs",
           "find": "            ApprovalVisibility::PastCutoff(_) => {\n                return Err(corrupt(\"approval_requests.visible_page\"));\n            }",
           "replace": "            ApprovalVisibility::PastCutoff(_) => {}",
           "package": "fleet-approvals",

@@ -321,5 +321,5 @@ fn permission_differences(
 }
 
 #[cfg(test)]
-#[path = "acp_session_setup_test.rs"]
+#[path = "acp/acp_session_setup_test.rs"]
 mod tests;

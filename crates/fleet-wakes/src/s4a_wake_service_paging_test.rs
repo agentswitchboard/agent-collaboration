@@ -150,7 +150,7 @@ async fn retired_page_cost(rows: u16, after: Option<DeliveryId>) -> usize {
         .execute(&mut connection).await.unwrap();
     let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(concat!(
         "EXPLAIN QUERY PLAN ",
-        include_str!("queries/s4a_list_retired_deliveries.sql")
+        include_str!("queries/wakes/s4a_list_retired_deliveries.sql")
     ))
     .bind(after.as_ref().map_or("", DeliveryId::as_str))
     .bind(3_i64)

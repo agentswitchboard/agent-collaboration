@@ -21,7 +21,7 @@ mod owner_recording_wait;
 mod owner_steer_property;
 #[path = "session_owner/owner_typed_item_test.rs"]
 mod owner_typed_item;
-#[path = "session_owner/setting_order_test.rs"]
+#[path = "session_owner/settings/setting_order_test.rs"]
 mod setting_order;
 
 pub(super) fn uuid(number: u64) -> Uuid {
@@ -273,7 +273,7 @@ pub(super) fn end_turn(
     )
 }
 
-#[path = "owner_prompt_line_test.rs"]
+#[path = "session_cell/owner_prompt_line_test.rs"]
 mod owner_prompt_line_test;
 
 fn publication_for(generation: SessionGeneration, effects: &[OwnerEffect]) -> Option<BatchId> {

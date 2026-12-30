@@ -489,5 +489,5 @@ const fn member_role_name(role: MemberRole) -> &'static str {
 mod tests;
 
 #[cfg(test)]
-#[path = "thread_authority_test.rs"]
+#[path = "board/thread_authority_test.rs"]
 mod authority_tests;

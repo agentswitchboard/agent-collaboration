@@ -2,7 +2,7 @@
 // Test-only module: clippy's test allowances (clippy.toml) apply to its helpers.
 #![cfg(test)]
 use super::engine_admin_support::*;
-#[path = "wake_delivery_health.rs"]
+#[path = "wakes/wake_delivery_health.rs"]
 mod wake_delivery_health;
 use super::support::text;
 use collaboration_central_core::EngineAttemptAction;

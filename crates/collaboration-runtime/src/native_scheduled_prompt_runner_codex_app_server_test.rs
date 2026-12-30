@@ -23,17 +23,9 @@ const APPROVAL: &str = "item/commandExecution/requestApproval";
 const RESOLVED: &str = "serverRequest/resolved";
 const GRACE: Duration = Duration::from_secs(60);
 
-struct AlwaysNotOwned;
-impl ScheduledPromptTier for AlwaysNotOwned {
-    fn try_execute<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: &'a dyn ScheduledPromptOutcomes,
-    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
-        Box::pin(std::future::ready(ScheduledPromptTierOutcome::NotOwned))
-    }
-}
+#[path = "scheduled_prompts/unowned_tier.rs"]
+mod unowned_tier;
+use unowned_tier::AlwaysNotOwned;
 
 #[derive(Default)]
 struct Mock {

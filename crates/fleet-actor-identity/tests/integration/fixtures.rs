@@ -1,7 +1,7 @@
 pub use super::session_requests::{answered_register, delegate, presented, register, registered};
 use super::statement_observer::{ObservedRead, ObservedReads, StatementObserver};
 
-#[path = "session_store_template.rs"]
+#[path = "fixtures/session_store_template.rs"]
 mod session_store_template;
 #[path = "fixture_transaction_calls.rs"]
 mod transaction_calls;

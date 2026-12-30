@@ -54,7 +54,7 @@ enum AdmittedCreator {
     AdmissionApproval(Box<UsableAdmissionApproval>),
 }
 
-#[path = "registration_creator.rs"]
+#[path = "registration/registration_creator.rs"]
 mod registration_creator;
 
 struct GrantStart<'a> {

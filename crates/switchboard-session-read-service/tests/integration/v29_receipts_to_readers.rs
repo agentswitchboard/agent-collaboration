@@ -532,5 +532,5 @@ async fn a_handed_back_prompt_waits_again_for_every_reader() {
     }
 }
 
-#[path = "legacy_receipts.rs"]
+#[path = "follow/legacy_receipts.rs"]
 mod legacy_receipts;

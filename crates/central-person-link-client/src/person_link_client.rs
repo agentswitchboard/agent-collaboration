@@ -29,6 +29,7 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call},
 };
 
+#[path = "person_link_client/person/automation_calls.rs"]
 mod automation_calls;
 mod bot_calls;
 mod collaboration_calls;
@@ -36,11 +37,13 @@ mod engine_calls;
 mod machine_calls;
 mod membership_calls;
 mod owner_decision_calls;
+#[path = "person_link_client/sessions/session_control_calls.rs"]
 mod session_control_calls;
 mod session_create_calls;
 mod session_list_calls;
 mod socket_opening;
 mod ticket_authority_subscription;
+#[path = "person_link_client/person/work_log_calls.rs"]
 mod work_log_calls;
 
 pub use bot_calls::WorkspaceBotOutcome;

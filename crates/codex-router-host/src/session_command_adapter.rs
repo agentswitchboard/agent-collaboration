@@ -201,7 +201,7 @@ fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
         .is_none_or(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
 }
 
-#[path = "side_session_adapter.rs"]
+#[path = "side_sessions/side_session_adapter.rs"]
 mod side_adapter;
 
 impl CommandAgentPort for HostSessionCommandAdapter {

@@ -229,17 +229,19 @@ impl InboxStore {
     pub async fn scan_board_notice_targets(
         &mut self,
     ) -> Result<StoreScan<Vec<BoardNoticeTargetRow>>, InboxStoreError> {
-        Ok(waiting_headers(&mut self.store.connection, i64::MAX)
-            .await?
-            .map_healthy(|rows| {
-                rows.into_iter()
-                    .map(|(header, target)| BoardNoticeTargetRow {
-                        created_at_ms: header.created_at,
-                        message_id: header.message_id,
-                        target,
-                    })
-                    .collect()
-            }))
+        Ok(
+            waiting_headers(self.store.connection_mut().await?, i64::MAX)
+                .await?
+                .map_healthy(|rows| {
+                    rows.into_iter()
+                        .map(|(header, target)| BoardNoticeTargetRow {
+                            created_at_ms: header.created_at,
+                            message_id: header.message_id,
+                            target,
+                        })
+                        .collect()
+                }),
+        )
     }
 
     /// Load only a ready recipient's notices, retaining arrival order across the primary-key seeks.
@@ -249,7 +251,7 @@ impl InboxStore {
     ) -> Result<StoreScan<Vec<BoardNoticeHandoffRow>>, InboxStoreError> {
         let keys = serde_json::to_string(ids)?;
         let mut rows = indexed_inbox_rows!(board_notice_ids, keys)
-            .fetch_all(&mut self.store.connection)
+            .fetch_all(self.store.connection_mut().await?)
             .await?;
         rows.sort_unstable_by(|a, b| {
             (a.created_at, &a.message_id).cmp(&(b.created_at, &b.message_id))

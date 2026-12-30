@@ -418,5 +418,5 @@ async fn a_running_tools_output_keeps_its_newest_16_kib_for_attached_and_late_re
     }
 }
 
-#[path = "live_text_cadence.rs"]
+#[path = "follow/live_text_cadence.rs"]
 mod live_text_cadence;

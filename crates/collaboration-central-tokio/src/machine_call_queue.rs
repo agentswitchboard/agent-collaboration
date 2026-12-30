@@ -590,5 +590,5 @@ impl Drop for PendingMacCall {
 #[path = "machine_call_queue_test.rs"]
 mod tests;
 
-#[path = "schedule_call_queue.rs"]
+#[path = "schedules/schedule_call_queue.rs"]
 mod schedule_call_queue;

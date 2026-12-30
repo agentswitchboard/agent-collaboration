@@ -543,5 +543,5 @@ fn map_subject_discard_outcome<State, Error>(
 #[path = "attempt_administration_test.rs"]
 mod tests;
 
-#[path = "retired_attempt_page.rs"]
+#[path = "retention/retired_attempt_page.rs"]
 mod retired_attempt_page;

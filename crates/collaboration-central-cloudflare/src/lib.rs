@@ -45,6 +45,7 @@ mod worker_clock;
 #[cfg(not(feature = "link"))]
 mod worker_ticket_custody;
 #[cfg(not(feature = "link"))]
+#[path = "observability/worker_tracing.rs"]
 mod worker_tracing;
 #[cfg(not(feature = "link"))]
 mod workspace_approval_transactions;

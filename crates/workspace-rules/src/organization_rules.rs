@@ -341,5 +341,5 @@ pub(crate) fn require_area(
 #[path = "organization_rules_test.rs"]
 mod tests;
 
-#[path = "initiative_order.rs"]
+#[path = "board/initiative_order.rs"]
 mod initiative_order;

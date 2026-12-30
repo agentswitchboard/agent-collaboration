@@ -521,5 +521,5 @@ async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_b
     );
 }
 
-#[path = "schedule_shutdown_admission_test.rs"]
+#[path = "schedules/schedule_shutdown_admission_test.rs"]
 mod shutdown_admission;

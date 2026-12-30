@@ -39,6 +39,13 @@ mod schema;
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub(crate) struct RegistrationWriteFaults {
+    pub(crate) save: bool,
+    pub(crate) receipt: bool,
+}
+
 pub struct ProviderOperationStore {
     connection: Option<SqliteConnection>,
     reconnect_options: sqlx::sqlite::SqliteConnectOptions,
@@ -63,9 +70,7 @@ pub struct ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     terminal_write_fault: Option<OperationId>,
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) registration_receipt_fault: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) registration_save_fault: bool,
+    pub(crate) registration_faults: RegistrationWriteFaults,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) registration_reopen_fault: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
@@ -159,9 +164,7 @@ impl ProviderOperationStore {
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
             #[cfg(any(test, feature = "test-support"))]
-            registration_receipt_fault: false,
-            #[cfg(any(test, feature = "test-support"))]
-            registration_save_fault: false,
+            registration_faults: RegistrationWriteFaults::default(),
             #[cfg(any(test, feature = "test-support"))]
             registration_reopen_fault: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -243,8 +246,10 @@ impl ProviderOperationStore {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn binding_cost_connection(&mut self) -> &mut sqlx::SqliteConnection {
-        &mut self.connection
+    pub async fn binding_cost_connection(
+        &mut self,
+    ) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
+        self.connection_mut().await
     }
 
     pub(crate) fn note_binding_write(&self, id: &str) {
@@ -444,67 +449,8 @@ impl ProviderOperationStore {
     }
 }
 
-impl ProviderOperationStore {
-    pub async fn account_profile_pin(
-        &mut self,
-        target: &SessionRef,
-    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
-        account_profile_pin::read_pin(self.connection_mut().await?, PinAddress::Provider(target))
-            .await
-    }
-
-    pub async fn account_profile_pin_by_central_session(
-        &mut self,
-        central_session_id: uuid::Uuid,
-    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
-        account_profile_pin::read_pin(
-            self.connection_mut().await?,
-            PinAddress::Central(central_session_id),
-        )
-        .await
-    }
-
-    pub async fn pin_account_profile_if_absent(
-        &mut self,
-        target: &SessionRef,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        self.pin_once(PinAddress::Provider(target), profile_id)
-            .await
-    }
-
-    pub async fn pin_account_profile_by_central_session_if_absent(
-        &mut self,
-        central_session_id: uuid::Uuid,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        self.pin_once(PinAddress::Central(central_session_id), profile_id)
-            .await
-    }
-
-    async fn pin_once(
-        &mut self,
-        address: PinAddress<'_>,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        match address {
-            PinAddress::Provider(target) => {
-                self.note_binding_write(&String::from(target.session_id.clone()))
-            }
-            PinAddress::Central(id) => {
-                let central = id.to_string();
-                if let Some(session) = sqlx::query_scalar!("SELECT target_session_id FROM provider_session_records WHERE central_session_id = ?", central)
-                    .fetch_optional(&mut self.connection).await? {
-                    self.note_binding_write(&session);
-                }
-            }
-        }
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
-        let winner = account_profile_pin::pin_once(&mut transaction, address, profile_id).await?;
-        transaction.commit().await?;
-        Ok(winner)
-    }
-}
+#[path = "profiles/profile_pins.rs"]
+mod profile_pins;
 
 #[path = "provider_operation_transitions.rs"]
 mod transitions;

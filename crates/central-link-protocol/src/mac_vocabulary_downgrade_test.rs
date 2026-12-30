@@ -528,7 +528,7 @@ fn downgrade_step_below_one_translates_nested_applied_wake_operation_failure() {
     }
 }
 
-#[path = "mac_vocabulary_coverage_test.rs"]
+#[path = "vocabulary/mac_vocabulary_coverage_test.rs"]
 mod coverage;
 #[test]
 fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
@@ -545,5 +545,5 @@ fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
     }
 }
 
-#[path = "mac_vocabulary_schedule_samples_test.rs"]
+#[path = "vocabulary/mac_vocabulary_schedule_samples_test.rs"]
 mod schedule_samples;

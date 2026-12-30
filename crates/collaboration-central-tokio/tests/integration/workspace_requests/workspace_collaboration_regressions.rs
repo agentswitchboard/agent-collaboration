@@ -285,7 +285,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
 
 /// Finding 3 (Tokio): CP2 & CP3 block `WorkLogEntry` and `Project` notices even when they carry an
 /// invited `thread_id` (and even when mixed into a batch alongside a valid invited-thread `Post`).
-#[path = "private_item_notices.rs"]
+#[path = "private_notices/private_item_notices.rs"]
 mod private_item_notices;
 pub(super) use private_item_notices::verify_cp2_and_cp3_private_items_with_invited_thread_id;
 /// Finding 2 (Tokio): With 252 queued rows (row 1 blocked by CP3 + 251 eligible rows),

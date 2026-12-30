@@ -566,5 +566,5 @@ pub(crate) fn read_failure(error: sqlx::Error) -> StoreFailure {
     }
 }
 
-#[path = "s4b_schedule_persistence.rs"]
+#[path = "schedules/s4b_schedule_persistence.rs"]
 mod persistence;

@@ -90,6 +90,7 @@ mod provider_restore_failure;
 mod provider_session_settings;
 mod provider_setting_application;
 mod provider_settings_catalog_codec;
+#[path = "settings/provider_settings_ingress.rs"]
 mod provider_settings_ingress;
 mod provider_transport_diagnostics;
 mod provider_update_kind;

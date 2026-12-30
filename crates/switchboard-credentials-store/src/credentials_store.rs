@@ -263,8 +263,10 @@ impl CredentialsStore {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn binding_cost_connection(&mut self) -> &mut sqlx::SqliteConnection {
-        &mut self.connection
+    pub async fn binding_cost_connection(
+        &mut self,
+    ) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
+        self.connection_mut().await
     }
 
     pub async fn close(self) -> Result<(), CredentialsStoreError> {

@@ -9,7 +9,7 @@
 //! The parity walk exercises scoping, projected titles, literal filtering
 //! and byte-limited paging across revocation. The unreadable-row walk
 //! checks both person and machine views of the same stored sessions.
-#[path = "person_session_control.rs"]
+#[path = "person/person_session_control.rs"]
 mod person_session_control;
 #[path = "unreadable_session_lists.rs"]
 pub mod unreadable_session_lists;
@@ -386,7 +386,7 @@ pub(super) async fn register_titled(
     .await
 }
 
-#[path = "side_visibility.rs"]
+#[path = "side_sessions/side_visibility.rs"]
 mod side_visibility;
 
 #[expect(
@@ -553,7 +553,7 @@ async fn list_page(
     Ok((envelope.body, wire))
 }
 
-#[path = "session_list_order.rs"]
+#[path = "sessions/session_list_order.rs"]
 mod session_list_order;
 use session_list_order::mix_registration_times;
 

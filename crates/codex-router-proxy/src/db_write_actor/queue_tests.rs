@@ -229,7 +229,7 @@ async fn quota_observation_queue_overflow_records_degraded_without_sensitive_lab
     actor.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn queued_provider_quota_write_records_nonzero_queue_lag_before_processing() {
     let repository = Arc::new(BlockingDbWriteRepository::default());
     let actor = DbWriteActor::start(repository.clone(), 2);
@@ -259,28 +259,17 @@ async fn queued_provider_quota_write_records_nonzero_queue_lag_before_processing
         )),
         DbWriteEnqueueResult::Enqueued
     );
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    tokio::time::advance(std::time::Duration::from_millis(2)).await;
     repository.release.notify_waiters();
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if actor
-                .last_queue_lag_event()
-                .is_some_and(|event| event.lag_millis() >= 1)
-            {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_elapsed| panic!("queued write should emit non-zero queue lag"));
+    actor.quota_barrier_for_test().await.unwrap();
 
     let event = actor
         .last_queue_lag_event()
         .unwrap_or_else(|| panic!("queue lag event should be recorded"));
     assert_eq!(event.queue_name(), "provider_quota_exhaustion");
     assert_eq!(event.route_band(), "responses");
+    assert_eq!(event.lag_millis(), 2);
 
     actor.shutdown().await;
 }

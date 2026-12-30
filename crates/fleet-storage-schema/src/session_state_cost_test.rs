@@ -8,7 +8,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-
 const MACHINE: &str = "019f0000-0000-7000-8010-000000000010";
 const OTHER_MAC: &str = "019f0000-0000-7000-8010-000000000011";
 const ENROLLMENT: &str = "019f0000-0000-7000-8010-000000000012";
@@ -184,7 +183,8 @@ macro_rules! statement {
         Statement {
             name: $name,
             sql: include_str!(concat!(
-                "../../fleet-actor-identity/src/queries/",
+                env!("CARGO_MANIFEST_DIR"),
+                "/../fleet-actor-identity/src/queries/",
                 $name,
                 ".sql"
             )),
@@ -553,7 +553,7 @@ impl Workload {
     }
 }
 
-#[path = "session_metadata_cost_test.rs"]
+#[path = "sessions/session_metadata_cost_test.rs"]
 mod session_metadata;
 
 async fn measure_work(rows: i64, history_machine: &str) -> Counts {
@@ -596,5 +596,5 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
     }
 }
 
-#[path = "ephemeral_visibility_test.rs"]
+#[path = "upgrades/ephemeral_visibility_test.rs"]
 mod ephemeral_visibility;

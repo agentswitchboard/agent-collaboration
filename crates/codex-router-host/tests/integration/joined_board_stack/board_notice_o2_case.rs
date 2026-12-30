@@ -144,7 +144,7 @@ impl ManagedNoticePort for O2NoticePort {
     }
 }
 
-#[path = "board_notice_o2_case_journey.rs"]
+#[path = "notices/board_notice_o2_case_journey.rs"]
 mod fixture;
 use fixture::{corrupt_mac_inbox_row, notice_mark_report, seed_local_board_notice};
 

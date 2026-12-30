@@ -5,6 +5,7 @@ mod collaborations;
 mod engine;
 mod machines;
 mod person_connection;
+#[path = "person/person_management.rs"]
 mod person_management;
 #[cfg(test)]
 mod real_central_fixture_test;

@@ -314,25 +314,27 @@ where
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let _ = sqlx::query_file_as!(
             StoredRetiredDelivery,
-            "src/queries/s4a_list_retired_deliveries.sql",
+            "src/queries/wakes/s4a_list_retired_deliveries.sql",
             after.to_owned(),
             fetch
         );
-        query::<Transaction::Database>(include_str!("queries/s4a_list_retired_deliveries.sql"))
-            .bind(after.to_owned())
-            .bind(fetch)
-            .try_map(|row| {
-                let delivery_id = row.try_get("delivery_id")?;
-                let view = match StoredRetiredDelivery::from_row(&row) {
-                    Ok(stored) => stored.view(),
-                    Err(error @ sqlx_core::Error::ColumnDecode { .. }) => Err(read_failure(error)),
-                    Err(error) => return Err(error),
-                };
-                Ok(RetiredDeliveryRow { delivery_id, view })
-            })
-            .fetch_all(self.tx.executor())
-            .await
-            .map_err(read_failure)
+        query::<Transaction::Database>(include_str!(
+            "queries/wakes/s4a_list_retired_deliveries.sql"
+        ))
+        .bind(after.to_owned())
+        .bind(fetch)
+        .try_map(|row| {
+            let delivery_id = row.try_get("delivery_id")?;
+            let view = match StoredRetiredDelivery::from_row(&row) {
+                Ok(stored) => stored.view(),
+                Err(error @ sqlx_core::Error::ColumnDecode { .. }) => Err(read_failure(error)),
+                Err(error) => return Err(error),
+            };
+            Ok(RetiredDeliveryRow { delivery_id, view })
+        })
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(read_failure)
     }
 
     pub(crate) async fn insert_delivery(

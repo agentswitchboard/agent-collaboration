@@ -556,5 +556,5 @@ pub(super) fn current_unix_seconds() -> Result<u64, std::time::SystemTimeError> 
         .map(|duration| duration.as_secs())
 }
 
-#[path = "websocket_dispatch.rs"]
+#[path = "serving/websocket_dispatch.rs"]
 mod websocket_dispatch;

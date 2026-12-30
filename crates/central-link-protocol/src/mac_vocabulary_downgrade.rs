@@ -6,7 +6,7 @@
 
 #[path = "mac_vocabulary_downgrade_v5.rs"]
 mod below_five;
-#[path = "mac_vocabulary_downgrade_v7.rs"]
+#[path = "vocabulary/mac_vocabulary_downgrade_v7.rs"]
 mod below_seven;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
 mod below_still_waiting;
@@ -494,6 +494,6 @@ fn downgrade_wake_error_code_v0(code: WakeErrorCode) -> Option<WakeErrorCode> {
     }
 }
 
-#[path = "mac_vocabulary_schedule_v0.rs"]
+#[path = "vocabulary/mac_vocabulary_schedule_v0.rs"]
 mod schedule_v0;
 use schedule_v0::downgrade_schedule_result_v0;

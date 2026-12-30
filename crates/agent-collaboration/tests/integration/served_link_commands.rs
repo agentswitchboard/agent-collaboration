@@ -509,5 +509,5 @@ async fn cli_workspace_list_sends_the_directory_list_with_no_workspace() {
     .await;
 }
 
-#[path = "served_board_reads.rs"]
+#[path = "board/served_board_reads.rs"]
 mod board_reads;

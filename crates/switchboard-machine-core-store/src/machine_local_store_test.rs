@@ -45,7 +45,7 @@ async fn assert_current_migrations_without_secrets(store: &mut MachineLocalStore
             .unwrap();
     assert_eq!(
         (migration_count, last_migration),
-        (19, Some(20261229000001))
+        (19, Some(20261230120000))
     );
     let caller_index: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_info('outbox_items_by_caller') ORDER BY seqno",

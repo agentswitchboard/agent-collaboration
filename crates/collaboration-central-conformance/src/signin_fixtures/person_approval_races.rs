@@ -5,7 +5,7 @@ mod owner_decision_case;
 pub use owner_decision_case::{
     OwnerDecisionRaceStep, check_record_owner_decision, propose_owner_decision_for_cli,
 };
-#[path = "work_log_deletion.rs"]
+#[path = "person/work_log_deletion.rs"]
 mod work_log_deletion;
 pub use work_log_deletion::check_work_log_deletion;
 

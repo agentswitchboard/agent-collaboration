@@ -483,7 +483,7 @@ async fn recovery_refuses_foreign_enrollment_and_unsettled_or_ended_managed_crea
     ));
 }
 
-#[path = "managed_creator_recovery_test.rs"]
+#[path = "registration/managed_creator_recovery_test.rs"]
 mod managed_creator;
 
 #[tokio::test]

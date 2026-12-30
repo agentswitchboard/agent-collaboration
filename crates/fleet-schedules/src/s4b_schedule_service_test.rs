@@ -586,11 +586,11 @@ mod recovery;
 #[path = "s4b_schedule_catch_up_test.rs"]
 mod catch_up;
 
-#[path = "s4b_parity_test.rs"]
+#[path = "schedules/s4b_parity_test.rs"]
 mod parity;
 
-#[path = "s4b_schedule_cost_test.rs"]
+#[path = "schedules/s4b_schedule_cost_test.rs"]
 mod schedule_cost;
 
-#[path = "s4b_fresh_launch_test.rs"]
+#[path = "schedules/s4b_fresh_launch_test.rs"]
 mod fresh_launch;

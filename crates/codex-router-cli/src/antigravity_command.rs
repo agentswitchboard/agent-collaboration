@@ -316,5 +316,5 @@ async fn execute(
 }
 
 #[cfg(test)]
-#[path = "antigravity_command_test.rs"]
+#[path = "antigravity/antigravity_command_test.rs"]
 mod tests;

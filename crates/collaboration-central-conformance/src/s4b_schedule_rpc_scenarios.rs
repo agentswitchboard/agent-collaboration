@@ -361,6 +361,6 @@ pub use run_scenarios::{
     unique_schedule_socket_finishes,
 };
 
-#[path = "s4b_fresh_grant_scenarios.rs"]
+#[path = "schedules/s4b_fresh_grant_scenarios.rs"]
 mod fresh_grants;
 pub use fresh_grants::fresh_session_grants;

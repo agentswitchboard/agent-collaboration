@@ -534,9 +534,7 @@ async fn restore_approved_mode(
         binding,
         script.launch(),
         store,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
         clock,
     )
     .await

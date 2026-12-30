@@ -12,6 +12,7 @@ pub use session_close_reopen::*;
 mod session_admission_detail;
 mod session_ended_since;
 mod session_lifecycle;
+#[path = "sessions/session_metadata.rs"]
 mod session_metadata;
 mod session_reattachment;
 mod session_reply_context;

@@ -41,7 +41,7 @@ async fn filled_store_preserves_originals_and_hides_child_until_same_id_keep() {
     sqlx::migrate::Migrator::with_migrations(
         sqlx::migrate!("./migrations")
             .iter()
-            .filter(|m| m.version <= 20261228000002)
+            .filter(|m| m.version <= 20261230000001)
             .cloned()
             .collect(),
     )
@@ -275,5 +275,40 @@ async fn rejection_replays_only_for_its_owner_and_cannot_be_replaced() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn receipts_require_an_existing_session_unless_the_request_was_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("receipts.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let open = opening().unwrap();
+    let denied = SideReceipt::KeepRefused(KeepRejection::WrongLease);
+    store
+        .record_side_rejection(&open.owner, &open.request, &denied, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .side_receipt(&open.owner, &open.request)
+            .await
+            .unwrap(),
+        Some((denied, None))
+    );
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    let error=sqlx::query("INSERT INTO ephemeral_side_requests VALUES (?, ?, ?, 'dispose', '{}','2026-12-30','2026-12-30')")
+.bind("019abcde-f001-7a23-8b45-6789abcdef29").bind(open.owner.as_str()).bind(open.id.as_str()).execute(&mut db).await.unwrap_err();
+    assert!(
+        error
+            .as_database_error()
+            .unwrap()
+            .is_foreign_key_violation()
     );
 }

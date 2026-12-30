@@ -41,7 +41,7 @@ use switchboard_session_registration::{
 #[path = "remote_harness_composition.rs"]
 mod remote_harness_composition;
 
-#[path = "message_service_handles.rs"]
+#[path = "messages/message_service_handles.rs"]
 mod message_service_handles;
 pub(super) use crate::provider_schedule_delivery::schedule_executor;
 pub(super) use message_service_handles::{HostMessageInventory, HostMessageServices};

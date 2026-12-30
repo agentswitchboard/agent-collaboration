@@ -214,6 +214,7 @@ pub use organization_roster_http::{
 };
 pub mod org_kek_fence;
 mod owner_decision_application;
+#[path = "retention/retained_owner_proposal.rs"]
 mod retained_owner_proposal;
 pub mod ticket_authority_feed;
 mod ticket_authority_runtime;

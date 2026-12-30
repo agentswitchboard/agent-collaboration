@@ -3,7 +3,7 @@
 //! Applies a due schedule or run and returns the start to send after commit.
 
 use crate::s4b_due_entries::projected_run_due;
-#[path = "s4b_dispatch_attachment.rs"]
+#[path = "schedules/s4b_dispatch_attachment.rs"]
 mod attachment;
 #[path = "s4b_schedule_predecessor.rs"]
 mod predecessor;

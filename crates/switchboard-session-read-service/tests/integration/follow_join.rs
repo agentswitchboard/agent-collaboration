@@ -569,5 +569,5 @@ fn joins_match_the_file_through_delayed_publication_and_uncertain_saves() {
 #[path = "follow_history.rs"]
 mod history;
 
-#[path = "recorded_follow.rs"]
+#[path = "follow/recorded_follow.rs"]
 mod recorded_follow;

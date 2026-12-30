@@ -582,5 +582,5 @@ pub(super) async fn assert_stale_generation(owner: &SessionOwnerAddress) {
     ));
 }
 
-#[path = "owner_settlement_recovery_test.rs"]
+#[path = "registration/owner_settlement_recovery_test.rs"]
 mod owner_settlement_recovery_test;

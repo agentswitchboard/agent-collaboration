@@ -530,5 +530,5 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     );
 }
 
-#[path = "schedule_failed_ack_test.rs"]
+#[path = "schedules/schedule_failed_ack_test.rs"]
 mod failed_ack;

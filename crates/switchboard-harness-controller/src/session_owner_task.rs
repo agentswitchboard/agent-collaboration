@@ -573,5 +573,5 @@ mod tests;
 #[path = "session_owner_carrier_test.rs"]
 mod carrier_tests;
 
-#[path = "owner_mailbox_loop.rs"]
+#[path = "lifecycle/owner_mailbox_loop.rs"]
 mod owner_mailbox_loop;

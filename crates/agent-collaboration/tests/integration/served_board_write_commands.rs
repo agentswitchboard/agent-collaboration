@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::served_link_commands::{ITEM, WORKSPACE, assert_command_contract};
 
-#[path = "served_initiative_writes.rs"]
+#[path = "board/served_initiative_writes.rs"]
 mod initiative_writes;
 
 const REQUEST: &str = "019a0000-0000-7000-8000-0000000000a9";

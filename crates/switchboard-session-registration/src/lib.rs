@@ -66,6 +66,7 @@ mod remote_prompt_state;
 mod remote_session_caller;
 mod remote_session_ops;
 pub mod remote_session_runtime;
+#[path = "schedules/scheduled_child.rs"]
 pub mod scheduled_child;
 mod session_approval_status;
 mod session_close_recovery;
@@ -81,6 +82,7 @@ mod session_title_lanes;
 mod session_title_producer;
 mod session_title_projection;
 mod session_title_settlement;
+#[path = "side_sessions/side_lifecycle.rs"]
 mod side_lifecycle;
 mod wake_link_refusal;
 mod wake_session_proof;
@@ -560,41 +562,8 @@ fn replacement_for(
         && attachment.enrollment_id.as_str() != enrollment.enrollment_id.as_str()
 }
 
-fn credential_matches_binding(
-    credential: &switchboard_credentials_store::StoredSessionCredential,
-    target: &SessionRef,
-    attachment: &ProviderRegistrationAttachment,
-    binding: &ProviderSessionBinding,
-) -> bool {
-    credential.central_session_id == binding.central_session_id
-        && attachment_matches_credential(credential, target, attachment)
-}
-
-fn attachment_matches_credential(
-    credential: &switchboard_credentials_store::StoredSessionCredential,
-    target: &SessionRef,
-    attachment: &ProviderRegistrationAttachment,
-) -> bool {
-    credential.attachment_generation >= 1
-        && credential.endpoint_service_id == String::from(target.endpoint.service_id.clone())
-        && credential.endpoint_id == String::from(target.endpoint.endpoint_id.clone())
-        && credential.machine_id == attachment.machine_id
-        && credential.organization_id == attachment.organization_id.as_str()
-        && credential.enrollment_id == attachment.enrollment_id.as_str()
-        && credential.workspace_id == attachment.workspace_id
-        && credential.agent_session_id.as_str() == String::from(target.session_id.clone())
-}
-
-fn secret_context(
-    target: &SessionRef,
-    attachment: &ProviderRegistrationAttachment,
-    central_id: &CentralSessionId,
-) -> Result<SessionSecretContext, RegistrationFailure> {
-    SessionSecretContext::new(
-        attachment.machine_id.as_str(),
-        attachment.enrollment_id.as_str(),
-        &String::from(target.session_id.clone()),
-        central_id.as_str(),
-    )
-    .map_err(|_| RegistrationFailure::Store)
-}
+#[path = "registration/credential_binding.rs"]
+mod credential_binding;
+use credential_binding::{
+    attachment_matches_credential, credential_matches_binding, secret_context,
+};

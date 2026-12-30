@@ -81,7 +81,7 @@ impl OwnerTransition {
         // the fresh opening catalogue, never the previous run's positions.
         self.next.ports.settings_catalogue = None;
         self.next.ports.last_confirmed_catalogue = None;
-        self.next.ports.router_auto_requested = false;
+        self.next.ports.router_auto = false.into();
         self.next.ports.mode_reason = None;
         self.next.ports.admitted_inputs.clear();
         self.next.ports.replay.clear();
@@ -197,7 +197,7 @@ impl OwnerTransition {
         }
         self.next.ports.replay_completeness = replay;
         self.accept_catalogue(Arc::clone(&catalogue), None)?;
-        self.next.ports.router_auto_requested = router_auto_requested;
+        self.next.ports.router_auto = router_auto_requested.into();
         self.next.ports.fast_reapply = fast_on.map(|application| OwnerSetting {
             change: RunAttempt {
                 generation: run.generation,
@@ -515,7 +515,7 @@ impl OwnerTransition {
     fn activate_restore(&mut self, run: RunAttempt<LoadAttempt>, via: RestoreVia) -> OwnerResult {
         let accepted = AcceptedRunSettings {
             catalogue: self.restore_catalogue()?,
-            router_auto_requested: self.next.ports.router_auto_requested,
+            router_auto_requested: self.next.ports.router_auto.is_requested(),
         };
         self.next.restore = Some(PendingRestore::Activating { run, via });
         self.effects
@@ -559,5 +559,5 @@ impl OwnerTransition {
     }
 }
 
-#[path = "run_retirement.rs"]
+#[path = "lifecycle/run_retirement.rs"]
 mod run_retirement;

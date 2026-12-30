@@ -506,7 +506,7 @@ async fn read_visible_approval(
     }
 }
 
-#[path = "approval_visible_page.rs"]
+#[path = "approvals/approval_visible_page.rs"]
 mod visible_page;
 use visible_page::read_visible_page;
 

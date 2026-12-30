@@ -205,5 +205,5 @@ impl WorkspaceRows {
 }
 
 #[cfg(test)]
-#[path = "workspace_row_codec_test.rs"]
+#[path = "codec/workspace_row_codec_test.rs"]
 mod tests;

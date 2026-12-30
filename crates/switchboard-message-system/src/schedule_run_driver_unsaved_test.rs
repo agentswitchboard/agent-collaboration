@@ -472,5 +472,5 @@ impl tracing::field::Visit for NamedInTheLog {
     fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }
 
-#[path = "schedule_unsaved_outcomes_test.rs"]
+#[path = "schedules/schedule_unsaved_outcomes_test.rs"]
 mod unsaved_outcomes;

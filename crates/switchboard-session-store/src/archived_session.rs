@@ -128,8 +128,8 @@ impl ProviderOperationStore {
     pub async fn list_archived_sessions(
         &mut self,
     ) -> Result<Vec<ArchivedSession>, ProviderOperationStoreError> {
-        let rows = sqlx::query_file!("src/queries/archived_sessions.sql")
-            .fetch_all(&mut self.connection)
+        let rows = sqlx::query_file!("src/queries/archives/archived_sessions.sql")
+            .fetch_all(self.connection_mut().await?)
             .await?;
         let mut archives = Vec::new();
         for row in rows {
@@ -195,5 +195,5 @@ impl ProviderOperationStore {
 }
 
 #[cfg(test)]
-#[path = "archived_session_test.rs"]
+#[path = "archives/archived_session_test.rs"]
 mod tests;
