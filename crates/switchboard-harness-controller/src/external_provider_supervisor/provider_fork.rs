@@ -12,6 +12,12 @@ impl ExternalProviderSupervisor {
         mut record: ProviderSessionRecord,
     ) -> Option<ProviderSessionRecord> {
         let provider = self.provider_kind_for(&record.target.endpoint)?;
+        if provider == collaboration_protocol::ProviderKind::Codex {
+            record
+                .resume
+                .requested_mode
+                .get_or_insert_with(|| "default".to_owned());
+        }
         let mode = record.resume.requested_mode.as_deref()?;
         if collaboration_contracts::is_full_access_mode(provider, mode) {
             record.resume.requested_mode = Some("auto".to_owned());

@@ -34,13 +34,17 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         if self.native.is_some() {
             return;
         }
+        let Some(client_id) = &pending.client_id else {
+            self.settle_unknown();
+            return;
+        };
         let id = history
             .items
             .iter()
             .find(|row| {
                 row.pointer("/item/type").unwrap_or(&Value::Null) == "userMessage"
                     && row.pointer("/item/clientId").and_then(Value::as_str)
-                        == Some(pending.client_id.as_str())
+                        == Some(client_id.as_str())
             })
             .and_then(|row| row["turnId"].as_str());
         if let Some(id) = id {
@@ -86,6 +90,48 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         let thread = self.held.session.0.clone();
         let link = &mut self.held.connection;
         match work {
+            Work::SetSetting {
+                auth,
+                kind,
+                value,
+                reply,
+            } => {
+                let observation = self.held.settings.apply(kind, value);
+                reply.send(WorkReply::Dispatch(DispatchResult::SettingFinished {
+                    authorization: auth,
+                    observation,
+                }));
+            }
+            Work::Compact { auth, turn, reply } => {
+                if self.turn != TurnState::Idle || self.prompt.is_some() {
+                    reply.send(WorkReply::Dispatch(DispatchResult::PromptFinished {
+                        authorization: auth,
+                        outcome: WireOutcome::Refused,
+                    }));
+                    return Ok(());
+                }
+                // The RPC only acknowledges the request. The next turn/started supplies its id.
+                let pending = PendingPrompt {
+                    auth,
+                    turn,
+                    reply,
+                    client_id: None,
+                    response: String::new(),
+                };
+                match link
+                    .request::<vendor_protocol::codex::ThreadCompactStartParams>(
+                        json!({"threadId":thread}),
+                    )
+                    .await
+                {
+                    Ok(_) => self.prompt = Some(pending),
+                    Err(Failure::Refused(..)) => pending.settle(WireOutcome::Refused),
+                    Err(error) => {
+                        pending.settle(WireOutcome::Unknown);
+                        return Err(error);
+                    }
+                }
+            }
             Work::Interrupt(turn) => {
                 if (self.prompt.as_ref().is_some_and(|p| p.turn == turn)
                     || (self.turn == TurnState::PairedClientTurn
@@ -113,7 +159,11 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 input,
                 reply,
             } => {
-                if self.turn != TurnState::Idle || self.prompt.is_some() {
+                if self.turn != TurnState::Idle
+                    || self.prompt.is_some()
+                    || (!self.held.settings.accepts_images()
+                        && input.iter().any(|item| item["type"] == "image"))
+                {
                     reply.send(WorkReply::Dispatch(DispatchResult::PromptFinished {
                         authorization: auth,
                         outcome: WireOutcome::Refused,
@@ -124,14 +174,14 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 self.prompt = Some(PendingPrompt {
                     turn,
                     auth,
-                    client_id: client_id.clone(),
+                    client_id: Some(client_id.clone()),
                     reply,
                     response: String::new(),
                 });
                 match link
-                    .request::<TurnStartParams>(
+                    .request::<TurnStartParams>(self.held.settings.turn_parameters(
                         json!({"threadId":thread,"input":input,"clientUserMessageId":client_id}),
-                    )
+                    )?)
                     .await
                 {
                     Ok(result) => {

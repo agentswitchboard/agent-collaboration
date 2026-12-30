@@ -1,15 +1,14 @@
 //! Offers remain revocable until the caller's final question under the writer lock.
 use super::{Binding, lock};
 use crate::session::work_frame::{InputKind, Work};
-use serde_json::json;
 use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{
     ApprovalLease, ApprovalLeaseBinding, ApprovalLeaseRefusalReason, AuthorizationTarget,
     BeforeOfferApprovalLeaseRefusal, CancelDrainStart, CancelDrainWait, DispatchAuthorization,
     DispatchResult, ExactTurn, HandOverRefusal, HarnessBinding, HarnessContent,
-    ObservedTurnApprovalLeaseRefusal, PromptContent, ProviderSettingKind, ReplyAdmission,
-    ReservedWorkReply, RunRetirement, SettingOffer, SettingValueId, SteerIdlePolicy,
-    TakeBackRefusal, TurnId, WorkOfferRefusal, WorkReply,
+    ObservedTurnApprovalLeaseRefusal, ProviderSettingKind, ReplyAdmission, ReservedWorkReply,
+    RunRetirement, SettingOffer, SettingValueId, SteerIdlePolicy, TakeBackRefusal, TurnId,
+    WorkOfferRefusal, WorkReply,
 };
 use switchboard_harness_shared_mechanics::run_ledger::{
     HandOverCheck, HandOverCommit, OfferRefusal,
@@ -50,33 +49,38 @@ impl<P: HarnessRequestPayloads> Binding<P> {
         content: HarnessContent<'_>,
         reply: ReservedWorkReply,
     ) -> Result<(), WorkOfferRefusal> {
-        let HarnessContent::Input(blocks) = content else {
-            return Err(WorkOfferRefusal::PreparationFailed);
-        };
-        let input = blocks
-            .iter()
-            .map(|block| {
-                let text = match block {
-                    PromptContent::Text { text } => text.as_str().to_owned(),
-                    PromptContent::ResourceLink { uri, name, .. } => {
-                        format!("{} ({})", name.as_str(), uri.as_str())
-                    }
-                    _ => return Err(WorkOfferRefusal::PreparationFailed),
-                };
-                Ok(json!({"type":"text","text":text,"text_elements":[]}))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if input.is_empty() {
-            return Err(WorkOfferRefusal::PreparationFailed);
-        }
         let new_turn = matches!(kind, InputKind::Prompt).then_some(turn);
-        let frame = Work::Input {
-            auth: auth.clone(),
-            turn,
-            kind,
-            input,
-            reply,
+        let frame = match content {
+            HarnessContent::Input(blocks) => {
+                let paths = lock(&self.route)
+                    .active
+                    .as_ref()
+                    .map(|active| active.skills.clone())
+                    .ok_or(WorkOfferRefusal::RouteUnavailable)?;
+                let input = crate::session::prompt::encode_input(blocks, &lock(&paths))?;
+                Work::Input {
+                    auth: auth.clone(),
+                    turn,
+                    kind,
+                    input,
+                    reply,
+                }
+            }
+            HarnessContent::Compaction(_) if new_turn.is_some() => Work::Compact {
+                auth: auth.clone(),
+                turn,
+                reply,
+            },
+            HarnessContent::Compaction(_) => return Err(WorkOfferRefusal::PreparationFailed),
         };
+        self.record_offer(auth, new_turn, frame)
+    }
+    fn record_offer(
+        &self,
+        auth: DispatchAuthorization,
+        new_turn: Option<TurnId>,
+        frame: Work,
+    ) -> Result<(), WorkOfferRefusal> {
         lock(&self.route)
             .ledger
             .offer(auth, new_turn, frame)
@@ -160,12 +164,19 @@ impl<P: HarnessRequestPayloads> HarnessBinding for Binding<P> {
     }
     fn offer_setting(
         &self,
-        _: DispatchAuthorization,
-        _: ProviderSettingKind,
-        _: SettingValueId,
-        _: ReservedWorkReply,
+        auth: DispatchAuthorization,
+        kind: ProviderSettingKind,
+        value: SettingValueId,
+        reply: ReservedWorkReply,
     ) -> Result<SettingOffer, WorkOfferRefusal> {
-        Err(WorkOfferRefusal::SettingSetterUnavailable)
+        let frame = Work::SetSetting {
+            auth: auth.clone(),
+            kind,
+            value,
+            reply,
+        };
+        self.record_offer(auth, None, frame)?;
+        Ok(SettingOffer::Offered)
     }
     fn hand_over(
         &self,

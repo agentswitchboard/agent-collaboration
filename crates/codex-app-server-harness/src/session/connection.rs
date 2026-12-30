@@ -3,15 +3,8 @@ use crate::server_lookup::{ByteStream, CodexServer, CodexServerRequest, Connecti
 use futures_util::{SinkExt, StreamExt};
 use router_clock::ClockInstant;
 use serde_json::{Value, json};
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::Arc,
-    time::Duration,
-};
-use switchboard_harness_contracts::{
-    HarnessSessionId, LifecycleRefusal, OpenSetup, ProviderConfigOption, ProviderConfigValue,
-    ProviderSettingChoice, ProviderSettingKind, ProviderSettingsCatalogRecord,
-};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use switchboard_harness_contracts::{HarnessSessionId, LifecycleRefusal, OpenSetup};
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
@@ -92,7 +85,7 @@ pub(crate) struct Connection {
     pending_bytes: usize,
     pub skipped_notifications: usize,
 }
-const LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const LIMIT: usize = 8 * 1024 * 1024;
 impl Connection {
     pub async fn open(
         inputs: Arc<ConnectionInputs>,
@@ -287,7 +280,7 @@ impl Connection {
         &mut self,
         id: &HarnessSessionId,
         mut params: Value,
-    ) -> Result<(), Failure> {
+    ) -> Result<Value, Failure> {
         let fields = params.as_object_mut().ok_or(Failure::Invalid)?;
         fields.insert("threadId".into(), json!(id.0));
         fields.insert("excludeTurns".into(), json!(true));
@@ -295,7 +288,7 @@ impl Connection {
             Ok(result)
                 if result.pointer("/thread/id").and_then(Value::as_str) == Some(id.0.as_str()) =>
             {
-                Ok(())
+                Ok(result)
             }
             Ok(_) => Err(Failure::Invalid),
             Err(Failure::Refused(-32600, hint)) => {
@@ -325,59 +318,5 @@ impl Connection {
             }
             Err(error) => Err(error),
         }
-    }
-    pub async fn catalogue(&mut self) -> Result<ProviderSettingsCatalogRecord, Failure> {
-        let mut choices = Vec::new();
-        let mut selected = None;
-        let mut cursor = Value::Null;
-        let mut seen = HashSet::new();
-        let mut bytes = 0usize;
-        loop {
-            let page = self
-                .request::<codex::ModelListParams>(json!({"limit":50,"cursor":cursor}))
-                .await?;
-            bytes = bytes.saturating_add(page.to_string().len());
-            if bytes > LIMIT || seen.len() >= 64 {
-                return Err(Failure::Invalid);
-            }
-            for model in page
-                .get("data")
-                .unwrap_or(&Value::Null)
-                .as_array()
-                .ok_or(Failure::Invalid)?
-            {
-                if choices.len() >= 3200 {
-                    return Err(Failure::Invalid);
-                }
-                let value = model["id"].as_str().ok_or(Failure::Invalid)?.to_owned();
-                if model["isDefault"] == true {
-                    selected = Some(value.clone())
-                }
-                choices.push(ProviderSettingChoice {
-                    label: model["displayName"].as_str().unwrap_or(&value).to_owned(),
-                    value,
-                });
-            }
-            cursor = page.get("nextCursor").unwrap_or(&Value::Null).clone();
-            if cursor.is_null() {
-                break;
-            }
-            if cursor.as_str().is_none_or(|token| token.len() > 4096)
-                || !seen.insert(cursor.clone())
-            {
-                return Err(Failure::Invalid);
-            }
-        }
-        let current = selected.ok_or(Failure::Invalid)?;
-        Ok(ProviderSettingsCatalogRecord {
-            config_options: vec![ProviderConfigOption {
-                id: "model".into(),
-                name: "Model".into(),
-                category: Some(ProviderSettingKind::Model),
-                current_value: ProviderConfigValue::Select(current),
-                choices,
-            }],
-            ..Default::default()
-        })
     }
 }

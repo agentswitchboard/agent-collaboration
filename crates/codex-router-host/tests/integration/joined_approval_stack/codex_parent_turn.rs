@@ -191,6 +191,17 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
         peer.read().await.expect("read Codex frame")["method"],
         "initialized"
     );
+    peer.answer("model/list",json!({"data":[{"id":"fixture","model":"fixture","description":"Fixture","hidden":false,
+         "displayName":"Fixture","isDefault":true,
+        "inputModalities":["text","image"],"defaultReasoningEffort":"low",
+        "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Low"},
+                                      {"reasoningEffort":"high","description":"High"}]}],"nextCursor":null})).await.expect("answer Codex model list");
+    peer.answer(
+        "collaborationMode/list",
+        json!({"data":[{"mode":"default","name":"Default"},{"mode":"plan","name":"Plan"}]}),
+    )
+    .await
+    .expect("answer Codex collaboration modes");
     peer.answer("thread/resume", json!({"thread":{"id":THREAD}}))
         .await
         .expect("answer Codex frame");
@@ -217,6 +228,9 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
     peer.answer("account/read", json!({"account":null}))
         .await
         .expect("answer Codex frame");
+    peer.answer("skills/list", json!({"data":[]}))
+        .await
+        .expect("answer Codex skill discovery");
     binding.set_scope(TurnMembership::Provisional {
         run: run.generation,
         turn: stack.turn,

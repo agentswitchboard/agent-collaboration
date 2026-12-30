@@ -52,12 +52,12 @@ async fn authenticated_open_and_repair_use_session_http_headers_without_a_comman
         peer.fence().await;
         drop(peer);
         rig.advance_reconnect().await;
-        let mut repaired = rig.accept().await;
+        let mut repaired = rig.accept_socket().await;
         let params = repaired
             .answer("thread/resume", json!({"thread":{"id":thread()}}))
             .await;
         assert_eq!(params["config"]["mcp_servers"], expected);
-        repaired.history(vec![active()], vec![]).await;
+        repaired.repair_history(vec![active()], vec![]).await;
         repaired.fence().await;
         rig.finish().await;
     }
@@ -374,9 +374,9 @@ async fn decision_handed_over_during_repair_waits_for_a_late_matching_request() 
     rig.advance_reconnect().await;
     // The replacement WebSocket cannot handshake until the scripted peer accepts it.
     rig.approve(wait.clone());
-    let mut next = rig.accept().await;
+    let mut next = rig.accept_socket().await;
     next.resume().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     rig.clock
         .advance(std::time::Duration::from_secs(10))

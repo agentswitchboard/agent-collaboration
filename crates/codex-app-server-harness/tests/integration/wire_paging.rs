@@ -82,7 +82,8 @@ pub(super) async fn recover_newest_turn(cap: Cap, salt: u8) {
     assert!(client.is_string());
     walk(&mut next, cap, true, client, salt).await;
     walk(&mut next, cap, false, client, salt).await;
-    // The final page still has a cursor. Any extra RPC fails this marker.
+    // The final page still has a cursor. The next request must switch to skill discovery.
+    next.empty_skills().await;
     next.fence().await;
     next.send(completion()).await;
     assert!(matches!(primary.await.unwrap(), WorkReply::Dispatch(
@@ -116,6 +117,7 @@ async fn missing_client_id_in_a_truncated_running_turn_reports_the_gap_and_allow
     drop(peer);
     let mut next = rig.reconnect().await;
     send_truncated_active_turn(&mut next, client).await;
+    next.empty_skills().await;
     next.fence().await;
     assert!(matches!(
         primary.await.unwrap(),

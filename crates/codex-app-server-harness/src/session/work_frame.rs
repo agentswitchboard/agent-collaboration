@@ -1,7 +1,8 @@
 //! Owned frame retained by the run ledger until the hand-over commits.
 use serde_json::Value;
 use switchboard_harness_contracts::{
-    DispatchAuthorization, ReservedWorkReply, SteerIdlePolicy, TurnId,
+    DispatchAuthorization, ProviderSettingKind, ReservedWorkReply, SettingValueId, SteerIdlePolicy,
+    TurnId,
 };
 
 pub(crate) enum Work {
@@ -10,6 +11,17 @@ pub(crate) enum Work {
         turn: TurnId,
         kind: InputKind,
         input: Vec<Value>,
+        reply: ReservedWorkReply,
+    },
+    SetSetting {
+        auth: DispatchAuthorization,
+        kind: ProviderSettingKind,
+        value: SettingValueId,
+        reply: ReservedWorkReply,
+    },
+    Compact {
+        auth: DispatchAuthorization,
+        turn: TurnId,
         reply: ReservedWorkReply,
     },
     Interrupt(TurnId),

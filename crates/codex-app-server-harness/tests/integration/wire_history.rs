@@ -150,7 +150,7 @@ async fn drive(actions: Vec<Action>, counts: &mut ActionCounts) {
                 if wait.is_some() {
                     peer.send(ask.clone()).await;
                 }
-                peer.history(vec![active()], vec![]).await;
+                peer.repair_history(vec![active()], vec![]).await;
             }
             Action::Resolve => {
                 peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":ask["id"]}})).await;
@@ -358,7 +358,7 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     drop(peer);
     let mut next = rig.reconnect().await;
     next.send(request.clone()).await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
     reach.open_cuts += 1;
@@ -367,7 +367,7 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     next.cut_during_reply().await;
     reach.lost_writes += 1;
     let mut next = rig.reconnect().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     rig.clock
         .advance(Duration::from_millis(2001 + u64::from(salt)))
@@ -392,7 +392,7 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     // A peer resolved this unanswered request offline. No historical notification.
     drop(next);
     let mut next = rig.reconnect().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     assert!(rig.ended.try_recv().is_err());
     rig.clock
@@ -406,7 +406,7 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     reach.requests += 1;
     drop(next);
     let mut next = rig.reconnect().await;
-    next.history(vec![completion()["params"]["turn"].clone()], vec![])
+    next.repair_history(vec![completion()["params"]["turn"].clone()], vec![])
         .await;
     assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, key);
     assert!(matches!(
@@ -558,7 +558,7 @@ async fn slow_receiver_preserves_ready_repeat(salt: u8) {
     let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
     drop(peer);
     let mut next = rig.reconnect().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     let release = rig.hold_next_event();
     next.send(json!({"method":"item/completed","params":{"threadId":thread(),"turnId":native(),"item":{"type":"agentMessage","id":"slow","text":"buffered"}}})).await;

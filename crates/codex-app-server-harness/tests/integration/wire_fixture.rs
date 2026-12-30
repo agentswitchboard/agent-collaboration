@@ -100,15 +100,24 @@ impl SocketConnector for Sockets {
     }
 }
 type EventPause = Arc<std::sync::Mutex<Option<oneshot::Receiver<()>>>>;
-struct Observations(mpsc::UnboundedSender<SessionLifecycleFact>, EventPause);
+struct Observations {
+    ordinary: mpsc::UnboundedSender<SessionLifecycleFact>,
+    skills: mpsc::UnboundedSender<SessionLifecycleFact>,
+    pause: EventPause,
+}
 impl EventPort<SessionLifecycleFact> for Observations {
     fn send<'a>(&'a self, event: SessionLifecycleFact) -> EventSendFuture<'a>
     where
         SessionLifecycleFact: 'a,
     {
         Box::pin(async move {
-            let release = self.1.lock().unwrap().take();
-            self.0.send(event).map_err(|_| EventRefusal::Stopped)?;
+            if matches!(event, LifecycleFact::SkillView { .. }) {
+                return self.skills.send(event).map_err(|_| EventRefusal::Stopped);
+            }
+            let release = self.pause.lock().unwrap().take();
+            self.ordinary
+                .send(event)
+                .map_err(|_| EventRefusal::Stopped)?;
             if let Some(release) = release {
                 release.await.map_err(|_| EventRefusal::Stopped)?;
             }
@@ -151,6 +160,7 @@ pub struct Rig {
     pub clock: Arc<ManualClock>,
     links: mpsc::UnboundedReceiver<DuplexStream>,
     pub observations: mpsc::UnboundedReceiver<SessionLifecycleFact>,
+    pub skills: mpsc::UnboundedReceiver<SessionLifecycleFact>,
     pub admitted: mpsc::UnboundedReceiver<ApprovalAsk>,
     pub ended: mpsc::UnboundedReceiver<MacWaitEnded>,
     harness: Arc<CodexApprovalHarness>,
@@ -305,6 +315,7 @@ impl Rig {
         );
         let binding = provider.bind(owner(), route.child.clone());
         let (_, observations) = mpsc::unbounded_channel();
+        let (_, skills) = mpsc::unbounded_channel();
         Self {
             binding,
             pause: Arc::default(),
@@ -312,6 +323,7 @@ impl Rig {
             clock,
             links,
             observations,
+            skills,
             admitted,
             ended,
             harness,
@@ -322,7 +334,13 @@ impl Rig {
     fn events(&mut self) -> Arc<Observations> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.observations = rx;
-        Arc::new(Observations(tx, self.pause.clone()))
+        let (skills, rx) = mpsc::unbounded_channel();
+        self.skills = rx;
+        Arc::new(Observations {
+            ordinary: tx,
+            skills,
+            pause: self.pause.clone(),
+        })
     }
     pub fn hold_next_event(&self) -> oneshot::Sender<()> {
         let (tx, rx) = oneshot::channel();
@@ -362,14 +380,19 @@ impl Rig {
                 requested: Default::default(),
             }
         };
+        self.submit_open(request).unwrap()
+    }
+    pub fn submit_open(
+        &mut self,
+        request: OpenRequest,
+    ) -> Result<oneshot::Receiver<OpeningFact>, LifecycleRefusal> {
         let events = self.events();
         let (reply, received) = receipt();
         self.binding
-            .open(request, reply, events, Box::pin(std::future::pending()))
-            .unwrap();
-        received
+            .open(request, reply, events, Box::pin(std::future::pending()))?;
+        Ok(received)
     }
-    pub async fn accept(&mut self) -> Peer {
+    pub async fn accept_socket(&mut self) -> Peer {
         let stream = self.links.recv().await.unwrap();
         let mut peer = Peer(tokio_tungstenite::accept_async(stream).await.unwrap());
         peer.answer("initialize", json!({})).await;
@@ -393,7 +416,7 @@ impl Rig {
     }
     pub async fn reconnect(&mut self) -> Peer {
         self.advance_reconnect().await;
-        let mut peer = self.accept().await;
+        let mut peer = self.accept_socket().await;
         peer.resume().await;
         peer
     }
@@ -407,6 +430,7 @@ impl Rig {
     pub async fn activate(&mut self, peer: &mut Peer, setup: ActivationSetup) {
         self.activate_binding(setup);
         peer.answer("account/read", json!({"account":null})).await;
+        peer.empty_skills().await;
     }
     pub fn activate_binding(&mut self, setup: ActivationSetup) {
         let events = self.events();
@@ -441,27 +465,6 @@ impl Rig {
                 )
                 .unwrap(),
         );
-    }
-    pub async fn load_running(&mut self) -> Peer {
-        let opened = self.open(true);
-        let mut peer = self.accept().await;
-        peer.resume().await;
-        peer.history(vec![active()], vec![]).await;
-        let OpeningFact::Restored { run, .. } = opened.await.unwrap() else {
-            panic!("no restore")
-        };
-        self.activate(&mut peer, ActivationSetup::Restored(run))
-            .await;
-        assert!(matches!(
-            self.observations.recv().await,
-            Some(LifecycleFact::ObservedActivity {
-                activity: ObservedRunActivity::Running,
-                ..
-            })
-        ));
-        let observed = self.requested_turn().await;
-        self.observe_as(observed);
-        peer
     }
     pub fn claim_counts(&self) -> (u64, u64) {
         (

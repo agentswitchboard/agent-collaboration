@@ -33,7 +33,7 @@ const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
 
 pub(super) struct PendingPrompt {
     pub(super) turn: TurnId,
-    pub(super) client_id: String,
+    pub(super) client_id: Option<String>,
     pub(super) auth: DispatchAuthorization,
     pub(super) reply: ReservedWorkReply,
     pub(super) response: String,
@@ -207,12 +207,33 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .await
             .map_err(|_| Failure::Lost)
     }
+    async fn refresh_skills(&mut self, reload: bool) -> Result<(), Failure> {
+        let (paths, skills) = crate::session::skills::discover(
+            &mut self.held.connection,
+            &self.held.setup.cwd,
+            reload,
+        )
+        .await;
+        *crate::provider::lock(&self.held.skills) = paths;
+        self.events
+            .send(LifecycleFact::SkillView {
+                run: self.run.generation,
+                view: skills.into(),
+            })
+            .await
+            .map_err(|_| Failure::Lost)
+    }
     async fn receive_frame(
         &mut self,
         frame: Result<(ClockInstant, Value), Failure>,
         owner: &dyn HarnessOwnerEvents<ProviderAuthStatus>,
     ) -> Result<(), Failure> {
         let (received_at, value) = frame?;
+        if value.get("method").and_then(Value::as_str) == Some("skills/changed")
+            && value.get("id").is_none()
+        {
+            return self.refresh_skills(true).await;
+        }
         if value.get("method").and_then(Value::as_str) == Some("account/updated") {
             let _admission = owner.report_connection_auth(auth_status(
                 value.pointer("/params/authMode").unwrap_or(&Value::Null),
@@ -242,7 +263,12 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     return Ok(());
                 }
                 self.materialized = true;
-                if self.turn.advance(TurnEvent::Other) {
+                if self.prompt.as_ref().is_some_and(|p| p.client_id.is_none())
+                    && self.native.is_none()
+                    && self.turn.advance(TurnEvent::Ours)
+                {
+                    self.native = Some(id.into());
+                } else if self.turn.advance(TurnEvent::Other) {
                     self.native = Some(id.into());
                     let turn = TurnId((self.held.connection.inputs.next_id)());
                     self.observed_lease.begin_turn(turn);
@@ -384,7 +410,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             ));
         }
         let initial = std::mem::take(&mut self.held.history);
-        if self.reconcile(initial).await.is_err() {
+        if self.reconcile(initial).await.is_err() || self.refresh_skills(false).await.is_err() {
             self.end_requests(false);
             return;
         }
@@ -447,7 +473,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             if step.is_err() {
                 match self.repair().await {
                     Ok(history) => {
-                        if self.reconcile(history).await.is_ok() {
+                        if self.reconcile(history).await.is_ok()
+                            && self.refresh_skills(true).await.is_ok()
+                        {
                             resumed = true;
                             continue;
                         }

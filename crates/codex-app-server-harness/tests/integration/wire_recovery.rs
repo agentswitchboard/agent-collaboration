@@ -167,7 +167,7 @@ async fn consecutive_steers_settle_before_the_prompt_and_a_lost_answer_is_unknow
         })
     ));
     let mut next = rig.reconnect().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.send(completion()).await;
     assert!(matches!(
         primary.await.unwrap(),
@@ -198,7 +198,7 @@ async fn lost_start_reply_is_correlated_by_client_id_without_retry() {
         } else {
             json!("foreign")
         };
-        next.history(
+        next.repair_history(
             vec![completion()["params"]["turn"].clone()],
             vec![agent(), user(&client)],
         )
@@ -235,7 +235,7 @@ async fn only_unanswered_requests_expire_after_two_seconds_without_a_repeat() {
         }
         drop(peer);
         let mut next = rig.reconnect().await;
-        next.history(vec![active()], vec![]).await;
+        next.repair_history(vec![active()], vec![]).await;
         next.fence().await;
         rig.clock.advance(Duration::from_millis(1999)).unwrap();
         next.fence().await;
@@ -290,7 +290,7 @@ async fn reoffer_received_during_a_steer_counts_even_if_the_rpc_finishes_late() 
     let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
     drop(peer);
     let mut next = rig.reconnect().await;
-    next.history(vec![active()], vec![]).await;
+    next.repair_history(vec![active()], vec![]).await;
     next.fence().await;
     let steer = rig.offer(2, true);
     let request = next.read("turn/steer").await;
@@ -353,7 +353,7 @@ async fn approval_survives_a_cut_and_resolution_either_side_of_the_ending() {
         if !ended_offline {
             next.send(command()).await
         }
-        next.history(vec![header], vec![user(&start["clientUserMessageId"])])
+        next.repair_history(vec![header], vec![user(&start["clientUserMessageId"])])
             .await;
         next.fence().await;
         assert!(rig.admitted.try_recv().is_err());

@@ -1,9 +1,55 @@
-use super::fixture::{Pipe, id, prompt, provider};
+use super::{
+    fixture::{Pipe, id, prompt, provider},
+    wire_fixture::{Peer, Rig},
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::task::TaskTracker;
+
+pub(super) fn models() -> Value {
+    json!({"data":[
+        {"id":"fixture","model":"fixture","description":"Fixture","hidden":false,
+         "displayName":"Fixture","isDefault":true,
+         "inputModalities":["text","image"],"defaultReasoningEffort":"low",
+         "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Low"},
+                                      {"reasoningEffort":"high","description":"High"}]},
+        {"id":"alternative","model":"alternative","description":"Alternative","hidden":false,
+         "displayName":"Alternative","isDefault":false,
+         "inputModalities":["text","image"],"defaultReasoningEffort":"medium",
+         "supportedReasoningEfforts":[{"reasoningEffort":"medium","description":"Medium"}]},
+        {"id":"bare","model":"bare","description":"Bare","hidden":false,
+         "displayName":"Bare","isDefault":false,"inputModalities":["text"],
+         "defaultReasoningEffort":"none","supportedReasoningEfforts":[]}
+    ],"nextCursor":null})
+}
+
+pub(super) fn modes() -> Value {
+    json!({"data":[{"mode":"default","name":"Default"},{"mode":"plan","name":"Plan"}]})
+}
+
+impl Rig {
+    pub async fn accept(&mut self) -> Peer {
+        let mut peer = self.accept_socket().await;
+        let params = peer.answer("model/list", models()).await;
+        assert_eq!(params["limit"], 50);
+        peer.answer("collaborationMode/list", modes()).await;
+        peer
+    }
+}
+
+impl Peer {
+    pub async fn empty_skills(&mut self) {
+        let params = self.answer("skills/list", json!({"data":[]})).await;
+        assert_eq!(params["cwds"], json!(["/fixture"]));
+    }
+
+    pub async fn repair_history(&mut self, turns: Vec<Value>, items: Vec<Value>) {
+        self.history(turns, items).await;
+        self.empty_skills().await;
+    }
+}
 
 #[tokio::test]
 async fn read_only_history_pages_without_resuming_an_external_writer() {
@@ -96,6 +142,9 @@ async fn one_take_one_turn_and_no_grant_to_an_unknown_request() {
         while let Some(frame) = socket.next().await {
             let call: Value = serde_json::from_str(frame.unwrap().to_text().unwrap()).unwrap();
             let result = match call["method"].as_str() {
+                Some("model/list") => models(),
+                Some("collaborationMode/list") => modes(),
+                Some("skills/list") => json!({"data":[]}),
                 Some("account/read") => json!({"account":null,"requiresOpenaiAuth":false}),
                 Some("initialize") => json!({}),
                 Some("initialized") => continue,

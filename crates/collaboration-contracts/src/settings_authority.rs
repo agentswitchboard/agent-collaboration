@@ -100,9 +100,8 @@ pub fn is_full_access_mode(provider: ProviderKind, mode: &str) -> bool {
 #[must_use]
 pub const fn full_access_mode(provider: ProviderKind) -> Option<&'static str> {
     match provider {
-        ProviderKind::Codex => Some("danger-full-access"),
         ProviderKind::ClaudeCode => Some("bypassPermissions"),
-        ProviderKind::Cursor | ProviderKind::Antigravity => None,
+        ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::Antigravity => None,
     }
 }
 

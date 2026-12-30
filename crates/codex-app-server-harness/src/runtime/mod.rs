@@ -51,26 +51,9 @@ where
     }
 }
 
-pub fn prepare_prompt(
-    input: session_event_model::ProviderTurnInput,
-) -> Option<session_event_model::PreparedPrompt> {
-    use session_event_model::{PreparedPrompt, PromptContent, ProviderTurnInput};
-    let ProviderTurnInput::Prompt(prompt) = input else {
-        return None;
-    };
-    if prompt.content.is_empty()
-        || !prompt.selected.is_empty()
-        || !prompt.content.iter().all(|block| {
-            matches!(
-                block,
-                PromptContent::Text { .. } | PromptContent::ResourceLink { .. }
-            )
-        })
-    {
-        return None;
-    }
-    Some(PreparedPrompt::plain(prompt.content))
-}
+mod controls;
+pub use crate::session::prompt::{PromptPrepareError, prepare_prompt};
+pub use controls::CodexRuntimeControls;
 
 #[cfg(unix)]
 pub fn native_inputs(

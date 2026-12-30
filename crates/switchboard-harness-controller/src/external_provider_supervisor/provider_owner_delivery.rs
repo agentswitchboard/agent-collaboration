@@ -343,7 +343,7 @@ impl ExternalProviderSupervisor {
                     ConversationOperationFailureKind::UnsupportedCapability,
                     ConversationOperationFailureStage::Admission,
                     ProviderOperationEffect::None,
-                    "This agent cannot queue messages.",
+                    super::provider_owner_operations::QUEUE_UNSUPPORTED,
                     operation,
                     Some(target),
                 )

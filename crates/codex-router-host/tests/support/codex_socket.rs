@@ -74,6 +74,18 @@ impl Peer {
         let call = self.read(method).await;
         self.send(json!({"id":call["id"],"result": result})).await;
     }
+    async fn catalogue(&mut self) {
+        self.answer("model/list",json!({"data":[{"id":"fixture","model":"fixture","description":"Fixture","hidden":false,
+         "displayName":"Fixture","isDefault":true,
+        "inputModalities":["text","image"],"defaultReasoningEffort":"low",
+        "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Low"},
+                                      {"reasoningEffort":"high","description":"High"}]}],"nextCursor":null})).await;
+        self.answer(
+            "collaborationMode/list",
+            json!({"data":[{"mode":"default","name":"Default"},{"mode":"plan","name":"Plan"}]}),
+        )
+        .await;
+    }
     async fn accept(listener: &UnixListener, locked: bool) -> Self {
         let mut peer = Self(
             tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
@@ -82,6 +94,7 @@ impl Peer {
         );
         peer.answer("initialize", json!({})).await;
         peer.read("initialized").await;
+        peer.catalogue().await;
         let resume = peer.read("thread/resume").await;
         assert_eq!(resume["params"]["threadId"], THREAD);
         assert_eq!(resume["params"]["sandbox"], "workspace-write");
@@ -106,6 +119,7 @@ impl Peer {
         peer.answer("thread/items/list",json!({"data":[{"turnId":TURN,"item":{"id":"question","type":"userMessage","content":[{"text":"previous question"}]}}],"nextCursor":null})).await;
         if !locked {
             peer.answer("account/read", json!({"account":null})).await;
+            peer.answer("skills/list", json!({"data":[]})).await;
         }
         peer
     }
@@ -362,11 +376,23 @@ async fn assert_no_queues(host: &Host) {
             .next()
             .is_none()
     );
+    let agent = host
+        .supervisor
+        .client_start_agents()
+        .into_iter()
+        .find(|agent| agent.endpoint.endpoint_id == "codex-local")
+        .unwrap();
+    assert_eq!(
+        agent.catalogue,
+        switchboard_session_payloads::session_client::Catalogue::LastSeen
+    );
+    let model = agent.models.iter().find(|m| m.id == "fixture").unwrap();
+    assert_eq!(model.efforts, ["low", "high"]);
     assert!(
-        host.supervisor
-            .client_start_agents()
+        agent
+            .modes
             .iter()
-            .any(|agent| agent.endpoint.endpoint_id == "codex-local")
+            .any(|m| m.id == "plan" && !m.requires_full_access_approval)
     );
     let snapshots = owner.snapshots();
     let snapshot = snapshots.borrow().clone();
@@ -408,10 +434,13 @@ async fn assert_no_queues(host: &Host) {
                     .await
             }
         };
+        let refusal = result.unwrap_err();
         assert_eq!(
-            result.unwrap_err().kind,
+            refusal.kind,
             ConversationOperationFailureKind::UnsupportedCapability
         );
+        let detail = String::from(refusal.message);
+        assert!(detail.contains("Steer") && detail.contains("wait"));
         assert!(snapshots.borrow().queue.is_empty());
     }
 }

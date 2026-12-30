@@ -103,7 +103,9 @@ impl ObservedLease {
         true
     }
 }
+pub(crate) type LiveSkills = Arc<Mutex<crate::session::skills::SkillPaths>>;
 pub(crate) struct Active {
+    pub(crate) skills: LiveSkills,
     pub(crate) observed_lease: ObservedLease,
     pub(crate) run: TransportRun,
     pub(crate) sender: mpsc::Sender<Work>,
@@ -111,6 +113,8 @@ pub(crate) struct Active {
     pub(crate) settings: AcceptedRunSettings,
 }
 pub(crate) struct HeldThread {
+    pub(crate) skills: LiveSkills,
+    pub(crate) settings: crate::session::catalog::ActiveSettings,
     pub(crate) attempt: OpenAttempt,
     pub(crate) session: HarnessSessionId,
     pub(crate) connection: Connection,
@@ -226,7 +230,7 @@ impl<P: HarnessRequestPayloads> HarnessProvider<SessionHarnessPayloads<P::Contex
                 })
                 .await;
             reply.send(match result {
-                Ok(Ok(record)) => CatalogueFact::Reported(Arc::new(record)),
+                Ok(Ok(record)) => CatalogueFact::Reported(record.record()),
                 _ => CatalogueFact::Unavailable(LifecycleRefusal::CatalogueUnavailable),
             });
         });

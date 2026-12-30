@@ -32,6 +32,11 @@ const committedBindings = join(repository, "crates/vendor-protocol/src/codex/gen
 const legacyBindings = `${committedBindings}.rs`;
 const selectedMethods = [
   "model/list",
+  "collaborationMode/list",
+  "skills/list",
+  "thread/compact/start",
+  "thread/fork",
+  "thread/archive",
   "thread/start",
   "thread/turns/list",
   "thread/items/list",

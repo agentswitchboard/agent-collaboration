@@ -7,59 +7,117 @@ use super::{
     sealed,
 };
 
-// ModelAvailabilityNux through ReadOnlySandboxPolicy in dependency order.
+// ModelAvailabilityNux through ModeKind in dependency order.
 mod model_availability_nux;
 pub use model_availability_nux::*;
 
-// NetworkAccess through TextUserInput in dependency order.
-mod network_access;
-pub use network_access::*;
+// CollaborationModeMask through ThreadSource in dependency order.
+mod collaboration_mode_mask;
+pub use collaboration_mode_mask::*;
 
-// ImageDetail through CommandExecutionStatus in dependency order.
-mod image_detail;
-pub use image_detail::*;
+// ActivePermissionProfile through SubAgentSource in dependency order.
+mod active_permission_profile;
+pub use active_permission_profile::*;
 
-// CommandExecutionThreadItem through SubAgentActivityKind in dependency order.
-mod command_execution_thread_item;
-pub use command_execution_thread_item::*;
+// SessionSource through MisalignmentErrorDetails in dependency order.
+mod session_source;
+pub use session_source::*;
 
-// SubAgentActivityThreadItem through Turn in dependency order.
-mod sub_agent_activity_thread_item;
-pub use sub_agent_activity_thread_item::*;
+// TurnError through MessagePhase in dependency order.
+mod turn_error;
+pub use turn_error::*;
 
-// Thread through SiteMcpConnection in dependency order.
+// AsyncUserInputQuestion through CommandAction in dependency order.
+mod async_user_input_question;
+pub use async_user_input_question::*;
+
+// CommandExecutionSource through McpToolCallStatus in dependency order.
+mod command_execution_source;
+pub use command_execution_source::*;
+
+// McpToolCallThreadItem through CollabAgentToolCallThreadItem in dependency order.
+mod mcp_tool_call_thread_item;
+pub use mcp_tool_call_thread_item::*;
+
+// SubAgentActivityKind through ImageGenerationInputImage in dependency order.
+mod sub_agent_activity_kind;
+pub use sub_agent_activity_kind::*;
+
+// ImageGenerationThreadItem through Turn in dependency order.
+mod image_generation_thread_item;
+pub use image_generation_thread_item::*;
+
+// Thread through ThreadForkResponse in dependency order.
 mod thread;
 pub use thread::*;
 
-// SitePublication through ThreadTurnSearchLink in dependency order.
-mod site_publication;
-pub use site_publication::*;
+// ThreadForkParams through ThreadStartSource in dependency order.
+mod thread_fork_params;
+pub use thread_fork_params::*;
 
-// WebSearchThreadTurnMetadataRecord through LocalShellStatus in dependency order.
-mod web_search_thread_turn_metadata_record;
-pub use web_search_thread_turn_metadata_record::*;
+// ThreadStartResponse through FileEditsThreadTurnMetadataRecord in dependency order.
+mod thread_start_response;
+pub use thread_start_response::*;
 
-// SearchResponsesApiWebSearchAction through TurnsPage in dependency order.
-mod search_responses_api_web_search_action;
-pub use search_responses_api_web_search_action::*;
+// ThreadTurnMetadataResourceActivity through EnvironmentReviewThreadTurnToolCard in dependency order.
+mod thread_turn_metadata_resource_activity;
+pub use thread_turn_metadata_resource_activity::*;
 
-// ThreadResumeResponse through LoginAccountParams in dependency order.
+// CreatedTaskThreadTurnToolCard through AttachmentThreadTurnMetadataRecord in dependency order.
+mod created_task_thread_turn_tool_card;
+pub use created_task_thread_turn_tool_card::*;
+
+// GeneratedImageThreadTurnMetadataRecord through ThreadItemsListResponse in dependency order.
+mod generated_image_thread_turn_metadata_record;
+pub use generated_image_thread_turn_metadata_record::*;
+
+// ThreadItemsListParams through ReasoningItemReasoningSummary in dependency order.
+mod thread_items_list_params;
+pub use thread_items_list_params::*;
+
+// ExecLocalShellAction through FunctionCallOutputResponseItem in dependency order.
+mod exec_local_shell_action;
+pub use exec_local_shell_action::*;
+
+// CustomToolCallResponseItem through TurnsPage in dependency order.
+mod custom_tool_call_response_item;
+pub use custom_tool_call_response_item::*;
+
+// ThreadResumeResponse through TurnStartResponse in dependency order.
 mod thread_resume_response;
 pub use thread_resume_response::*;
 
-// CancelLoginAccountStatus through LogoutAccountParams in dependency order.
+// TurnStartParams through LoginAccountParams in dependency order.
+mod turn_start_params;
+pub use turn_start_params::*;
+
+// CancelLoginAccountStatus through SpendControlUnit in dependency order.
 mod cancel_login_account_status;
 pub use cancel_login_account_status::*;
 
-// CommandExecutionRequestApprovalParams through McpServerElicitationRequestParams in dependency order.
-mod command_execution_request_approval_params;
-pub use command_execution_request_approval_params::*;
+// SpendControlLimitSnapshot through PermissionsRequestApprovalParams in dependency order.
+mod spend_control_limit_snapshot;
+pub use spend_control_limit_snapshot::*;
 
-// ServerRequestResolvedNotification through AccountLoginCompletedNotification in dependency order.
+// ToolRequestUserInputParams through McpServerElicitationRequestParams in dependency order.
+mod tool_request_user_input_params;
+pub use tool_request_user_input_params::*;
+
+// SkillsChangedNotification through AccountLoginCompletedNotification in dependency order.
 mod observation_events;
 pub use observation_events::*;
 
 mod pair_model_list;
+
+mod pair_collaboration_mode_list;
+
+mod pair_skills_list;
+
+mod pair_thread_compact_start;
+
+mod pair_thread_fork;
+
+mod pair_thread_archive;
 
 mod pair_thread_start;
 

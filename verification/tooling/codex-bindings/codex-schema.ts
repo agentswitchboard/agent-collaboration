@@ -206,7 +206,8 @@ function parseField(props: {
     throw new Error(`${path}: unsupported field schema ${JSON.stringify(props.schema)}`);
   const { description, default: defaultValue, ...schema } = metadata.data;
   if (
-    path.endsWith("/SiteReceipt/properties/schedule_suggestion") &&
+    (path.endsWith("/SiteReceipt/properties/schedule_suggestion") ||
+      path.endsWith("/CollaborationModeMask/properties/reasoning_effort")) &&
     z
       .strictObject({
         anyOf: z.tuple([nullableReference, z.strictObject({ type: z.literal("null") })]),
@@ -445,7 +446,16 @@ function parseDefinition(schema: unknown, pointer: string): NamedDefinition {
   }
   if (openObjectSchema.safeParse(shape).success) {
     // Logout acknowledges success with an object. ThreadExtra instead carries arbitrary entries.
-    if (name === "LogoutAccountResponse" || name === "TurnInterruptResponse") {
+    if (
+      [
+        "LogoutAccountResponse",
+        "TurnInterruptResponse",
+        "CollaborationModeListParams",
+        "ThreadArchiveResponse",
+        "ThreadCompactStartResponse",
+        "SkillsChangedNotification",
+      ].includes(name)
+    ) {
       return {
         name,
         description,

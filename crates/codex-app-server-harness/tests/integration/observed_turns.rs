@@ -2,11 +2,26 @@
 use super::{fixture::id, wire_fixture::*};
 use serde_json::json;
 use switchboard_harness_contracts::{
-    ApprovalLeaseRefusalReason, ExactTurn, LifecycleFact, ObservedRunActivity,
-    ObservedTurnApprovalLeaseRefusal, TransportRun, TurnId,
+    ActivationSetup, ApprovalLeaseRefusalReason, ExactTurn, LifecycleFact, ObservedRunActivity,
+    ObservedTurnApprovalLeaseRefusal, OpeningFact, TransportRun, TurnId,
 };
 
 impl Rig {
+    pub async fn load_running(&mut self) -> Peer {
+        let opened = self.open(true);
+        let mut peer = self.accept().await;
+        peer.resume().await;
+        peer.history(vec![active()], vec![]).await;
+        let OpeningFact::Restored { run, .. } = opened.await.unwrap() else {
+            panic!("no restore")
+        };
+        self.activate(&mut peer, ActivationSetup::Restored(run))
+            .await;
+        self.activity(ObservedRunActivity::Running).await;
+        let observed = self.requested_turn().await;
+        self.observe_as(observed);
+        peer
+    }
     pub async fn requested_turn(&mut self) -> TurnId {
         let Some(LifecycleFact::ObservedTurnLeaseRequested { run, turn }) =
             self.observations.recv().await

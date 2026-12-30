@@ -14,6 +14,7 @@ fn session_ref(label: &str) -> SessionRef {
 
 #[test]
 fn codex_requires_authority_for_bypass_and_unknown_modes() {
+    assert_eq!(full_access_mode(ProviderKind::Codex), None);
     for mode in [
         "full-access",
         "danger-full-access",
@@ -22,7 +23,7 @@ fn codex_requires_authority_for_bypass_and_unknown_modes() {
     ] {
         assert!(is_full_access_mode(ProviderKind::Codex, mode));
     }
-    for mode in ["read-only", "workspace-write", "on-request"] {
+    for mode in ["read-only", "workspace-write", "on-request", "default", "plan"] {
         assert!(!is_full_access_mode(ProviderKind::Codex, mode));
     }
 }

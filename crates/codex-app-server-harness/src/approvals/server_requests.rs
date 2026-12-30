@@ -41,7 +41,7 @@ fn method_of(method: &str, params: &Value) -> Option<&'static str> {
         _ => None,
     }
 }
-fn refusal(method: &str) -> Value {
+pub(crate) fn refusal(method: &str) -> Value {
     match method {
         Command::METHOD | FileChange::METHOD => json!({"decision":"decline"}),
         Permissions::METHOD => json!({"permissions":{},"scope":"turn"}),

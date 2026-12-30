@@ -1,5 +1,8 @@
 //! Delay the model catalogue reply or lose it after the request arrived.
-use super::fixture::{provider, receipt};
+use super::{
+    fixture::{provider, receipt},
+    scripted::{models, modes},
+};
 use codex_app_server_harness::{ByteStream, ConnectFuture, SocketConnector};
 use futures_util::{SinkExt, StreamExt};
 use router_clock::ManualClock;
@@ -29,26 +32,49 @@ fn a_delayed_catalogue_is_received_and_a_lost_reply_is_unavailable() {
             .simulation_duration(Duration::from_secs(10))
             .build();
         let (sent, mut observed) = tokio::sync::watch::channel(false);
-        sim.host("server",move ||{let sent=sent.clone();async move{
- let listener=turmoil::net::TcpListener::bind("0.0.0.0:7971").await?;
- let (socket,_)=listener.accept().await?;
- let mut peer=tokio_tungstenite::accept_async(socket).await?;
- while let Some(frame)=peer.next().await{
- let request:Value=serde_json::from_str(frame?.to_text()?)?;
- let result=match request["method"].as_str(){
- Some("initialize")=>json!({}),
- Some("initialized")=>continue,
- Some("model/list")=>{
- if loss{turmoil::partition_oneway("server","client")}else{turmoil::hold("server","client")}
- json!({"data":[{"id":"test","displayName":"Scripted","isDefault":true}],"nextCursor":null})
- }
- _=>panic!("unexpected request")
- };
- peer.send(Message::Text(json!({"id":request["id"],"result":result}).to_string().into())).await?;
- if request["method"]=="model/list"{sent.send_replace(true);return std::future::pending().await}
- }
- Ok(())
- }});
+        sim.host("server", move || {
+            let sent = sent.clone();
+            async move {
+                let listener = turmoil::net::TcpListener::bind("0.0.0.0:7971").await?;
+                let (socket, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(socket).await?;
+                while let Some(frame) = peer.next().await {
+                    let request: Value = serde_json::from_str(frame?.to_text()?)?;
+                    let method = request["method"].as_str();
+                    let result = match method {
+                        Some("initialize") => json!({}),
+                        Some("initialized") => continue,
+                        Some("model/list") => {
+                            if loss {
+                                turmoil::partition_oneway("server", "client");
+                            } else {
+                                turmoil::hold("server", "client");
+                            }
+                            json!({"data":[{
+                                "id":"test","model":"test","description":"Scripted","hidden":false,
+                                "displayName":"Scripted","isDefault":true,"defaultReasoningEffort":"low",
+                                "supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Low"}],
+                                "inputModalities":["text"]
+                            }],"nextCursor":null})
+                        }
+                        Some("collaborationMode/list") => modes(),
+                        _ => panic!("unexpected request"),
+                    };
+                    peer.send(Message::Text(
+                        json!({"id":request["id"],"result":result}).to_string().into(),
+                    )).await?;
+                    if method == Some("model/list") {
+                        sent.send_replace(true);
+                        if loss {
+                            return std::future::pending().await;
+                        }
+                    } else if method == Some("collaborationMode/list") {
+                        return std::future::pending().await;
+                    }
+                }
+                Ok(())
+            }
+        });
         sim.client("client", async move {
             let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
             let tasks = TaskTracker::new();
@@ -116,6 +142,9 @@ fn delayed_approval_survives_transport_loss_on_the_running_turn() {
                     let result = match method {
                         Some("initialize") => json!({}),
                         Some("initialized") => continue,
+                        Some("model/list") if connection == 0 => models(),
+                        Some("collaborationMode/list") if connection == 0 => modes(),
+                        Some("skills/list") => json!({"data":[]}),
                         Some("thread/start") => json!({"thread":{"id":thread()}}),
                         Some("account/read") => json!({"account":null}),
                         Some("turn/start") => {

@@ -153,6 +153,7 @@ async fn restart_reissues_wait_and_each_client_can_win_once_on_the_same_turn() {
         );
         app.answer("initialize", json!({})).await;
         app.read("initialized").await;
+        app.catalogue().await;
         app.answer("thread/resume", json!({"thread":{"id":THREAD}}))
             .await;
         app.send(callback(1)).await;
@@ -164,6 +165,7 @@ async fn restart_reissues_wait_and_each_client_can_win_once_on_the_same_turn() {
         app.answer("thread/items/list", json!({"data":[],"nextCursor":null}))
             .await;
         app.answer("account/read", json!({"account":null})).await;
+        app.answer("skills/list", json!({"data":[]})).await;
         app
     };
     let (restored, mut app) = tokio::join!(restored, wire);

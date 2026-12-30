@@ -4,9 +4,7 @@ use hegel::generators as gs;
 #[test]
 fn drive_and_ownership_gate_every_program_and_load_state() {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{
-        AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner, RouterNotConnected,
-    };
+    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
     let mut flags = std::collections::BTreeMap::new();
     let mut reached = std::collections::BTreeMap::new();
     hegel::Hegel::new(|case| {
@@ -15,7 +13,6 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
         let owner = bits & 2 != 0;
         let loaded = bits & 4 != 0;
         let program_id = (bits >> 3) & 3;
-        let codex = program_id == 3;
         let state = if loaded {
             AgentLoadState::Loaded
         } else {
@@ -32,28 +29,33 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
         let attach = bits & 128 != 0;
         let report = (bits & 256 != 0).then_some(session_event_model::CapabilityReport {
             fork,
+            prompt_content: session_event_model::PromptContentCapabilities {
+                image: attach,
+                ..Default::default()
+            },
             ..Default::default()
         });
         let open = bits & 512 != 0;
-        let has_record = !codex || bits & 1024 != 0;
         let has_catalogue = bits & 2048 != 0;
-        let result = if has_record {
-            actions(
-                driver,
-                owner,
-                ActionFacts {
-                    program,
-                    open,
-                    has_catalogue,
-                    state,
-                    fork: report.as_ref().map(|c| c.fork),
-                    compact: loaded.then_some(compact),
-                    attach: report.as_ref().map(|_| attach),
-                },
-            )
-        } else {
-            ExternalProviderSupervisor::native_codex_capabilities(driver, owner, open).can
-        };
+        let limits = attachment_limits(program, report.as_ref());
+        assert_eq!(
+            limits.measured,
+            matches!(program, AgentProgram::Claude | AgentProgram::Codex)
+                && report.is_some()
+                && attach
+        );
+        let result = actions(
+            driver,
+            owner,
+            ActionFacts {
+                open,
+                has_catalogue,
+                state,
+                fork: report.as_ref().map(|c| c.fork),
+                compact: loaded.then_some(compact),
+                attach: report.as_ref().map(|_| !limits.media_types.is_empty()),
+            },
+        );
         let yes = Yes(Confirmed);
         let drive = if driver { yes } else { No(NotDriver) };
         let own = if driver && !owner {
@@ -74,16 +76,6 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
         };
         let expected = if !driver {
             [drive; 5]
-        } else if codex {
-            let disconnected = No(RouterNotConnected);
-            let restricted = if owner { disconnected } else { own };
-            [
-                restricted,
-                restricted,
-                restricted,
-                disconnected,
-                disconnected,
-            ]
         } else {
             let settings = if !owner {
                 own
@@ -117,14 +109,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
             expected
         );
         *reached
-            .entry((
-                program_id,
-                driver,
-                owner,
-                loaded && has_record,
-                open,
-                has_record,
-            ))
+            .entry((program_id, driver, owner, loaded, open, has_catalogue))
             .or_insert(0u32) += 1;
         for (n, flag) in [fork, compact, attach, report.is_some(), has_catalogue]
             .into_iter()
@@ -136,39 +121,53 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
     .settings(hegel::Settings::new().test_cases(4096).seed(Some(138)))
     .run();
     eprintln!("ticket, load and program combinations {reached:?}");
-    // Four programs with records x 16 combinations plus eight native Codex cases.
-    assert_eq!(reached.len(), 72);
+    // Each program gets every ticket, load, open, and catalogue combination.
+    assert_eq!(reached.len(), 128);
     assert_eq!(flags.len(), 10);
     assert!(flags.into_values().all(|n| n >= 2));
     assert!(reached.into_values().all(|n| n >= 2));
 }
 
 #[test]
-fn native_codex_without_a_provider_row_does_not_offer_a_folder() {
-    let view = ExternalProviderSupervisor::native_codex_capabilities(true, true, true);
-    assert_eq!(view.agent_program, AgentProgram::Codex);
-    assert!(
-        view.models.is_empty()
-            && view.skills.is_empty()
-            && view.commands.is_empty()
-            && view.modes.is_empty()
-    );
-    assert!(view.working_directory.is_none());
-    assert_eq!(
-        view.can.change_settings,
-        ActionAvailability::No(ActionReason::RouterNotConnected)
-    );
-    for action in [
-        view.can.attach,
-        view.can.compact,
-        view.can.fork,
-        view.can.find_files,
-    ] {
-        assert_eq!(
-            action,
-            ActionAvailability::No(ActionReason::RouterNotConnected)
-        );
-    }
+fn codex_choices_use_each_models_efforts_and_safe_modes() {
+    use provider_session_machines::{
+        ModelReasoningEntry, ModelReasoningMetadata, ModelReasoningSelect, ProviderConfigOption,
+        ProviderConfigValue, ProviderSettingChoice,
+    };
+    let choice = |value: &str| ProviderSettingChoice {
+        value: value.to_owned(),
+        label: value.to_uppercase(),
+    };
+    let descriptor = |model: &str, effort: &str| {
+        ModelReasoningEntry::try_new(
+            model.to_owned(),
+            ModelReasoning::Select(
+                ModelReasoningSelect::try_new("effort".into(), vec![choice(effort)], effort.into())
+                    .unwrap(),
+            ),
+        )
+        .unwrap()
+    };
+    let mut catalog = ProviderSettingsCatalog::default();
+    catalog.modes = vec![choice("default"), choice("plan")];
+    catalog.config_options.push(ProviderConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        category: Some(ProviderSettingKind::Model),
+        current_value: ProviderConfigValue::Select("one".into()),
+        choices: vec![choice("one"), choice("two")],
+    });
+    catalog.model_reasoning = ModelReasoningMetadata::Available {
+        per_model_descriptors: vec![descriptor("one", "low"), descriptor("two", "high")],
+    };
+    let (models, modes) = choices(&catalog, Some(collaboration_protocol::ProviderKind::Codex));
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].efforts, ["low"]);
+    assert_eq!(models[1].efforts, ["high"]);
+    assert_eq!(modes.len(), 2);
+    assert_eq!(modes[0].id, "default");
+    assert_eq!(modes[1].id, "plan");
+    assert!(modes.iter().all(|mode| !mode.requires_full_access_approval));
 }
 
 #[test]
@@ -177,6 +176,7 @@ fn attachment_limits_distinguish_router_capacity_from_observed_support() {
         AgentProgram::Claude,
         AgentProgram::Cursor,
         AgentProgram::Antigravity,
+        AgentProgram::Codex,
     ] {
         for image in [false, true] {
             for embedded in [false, true] {
@@ -185,7 +185,10 @@ fn attachment_limits_distinguish_router_capacity_from_observed_support() {
                 report.prompt_content.embedded_context = embedded;
                 let limits = attachment_limits(program, Some(&report));
                 assert_eq!(limits.max_bytes, 10 * 1024 * 1024);
-                assert_eq!(limits.measured, program == AgentProgram::Claude && image);
+                assert_eq!(
+                    limits.measured,
+                    matches!(program, AgentProgram::Claude | AgentProgram::Codex) && image
+                );
                 assert_eq!(limits.max_count, 32);
                 let mut expected = Vec::new();
                 if image {

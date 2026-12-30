@@ -1,5 +1,6 @@
 #![cfg(test)]
 //! Transport and lifecycle observations exercise the public provider.
+mod driving;
 mod fixture;
 mod installed;
 mod observed_turns;
