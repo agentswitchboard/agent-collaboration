@@ -11,7 +11,6 @@ import type {
 import {
   notify,
   notifyConversationReset,
-  Refusal,
   permissionMode,
   effort,
   type Open,
@@ -19,6 +18,12 @@ import {
   type Request,
   type Sdk,
 } from "./wire-schema.ts";
+import { Refusal, sanitizeErrorMessage } from "./bridge-errors.ts";
+
+function usableModel(model: string | undefined): model is string {
+  return Boolean(model && !/^<.*>$/.test(model));
+}
+
 type Message = Extract<Request, { method: "session/prompt" | "session/steer" }>;
 type Ask = Extract<Request, { method: "session/approval_response" }>["params"];
 const blocked = "unauthorized_full_access";
@@ -48,8 +53,7 @@ export class LiveSession {
   private pendingResetTrigger?: string;
   private wake?: () => void;
   private queue: SDKUserMessage[] = [];
-  private active = new Set<string>();
-  private uncredited = new Set<string>();
+  private uncredited = new Map<string, "queued" | "running">();
   private asks = new Set<string>();
   private async *inputs(): AsyncGenerator<SDKUserMessage> {
     while (!this.closed) {
@@ -100,10 +104,13 @@ export class LiveSession {
       options: {
         cwd: p.cwd,
         settingSources: sources,
+        env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
         additionalDirectories: p.additionalDirectories,
         ...(p.kind === "create" ? { sessionId: id } : { resume: id }),
         permissionMode: p.permissionMode,
-        allowDangerouslySkipPermissions: this.authorised,
+        // Claude requires the capability at launch even for later approved elevation.
+        // Only the confirmed permission mode and this.authorised grant access.
+        allowDangerouslySkipPermissions: true,
         model: p.model,
         effort: p.effort === "default" ? undefined : p.effort,
         settings: { deniedMcpServers: p.deniedMcpServers, fastMode: p.fast },
@@ -139,7 +146,15 @@ export class LiveSession {
     }
     if (mode) this.mode = mode;
   }
+  async applyMode(wanted: PermissionMode, approved: boolean): Promise<PermissionMode | undefined> {
+    if (wanted === "bypassPermissions" && !approved) throw new Refusal(blocked);
+    const confirmation = await this.query.setPermissionMode(wanted);
+    this.authorised = wanted === "bypassPermissions" && approved && confirmation?.mode === wanted;
+    this.observeMode(confirmation?.mode);
+    return confirmation?.mode;
+  }
   async read(): Promise<void> {
+    let detail: string | undefined;
     try {
       for await (const event of this.query) {
         if (this.closed) return;
@@ -148,11 +163,21 @@ export class LiveSession {
       }
     } catch (error) {
       if (error instanceof Refusal) return;
+      detail = sanitizeErrorMessage(error);
     }
     if (!this.closed) {
       this.close();
-      notify("ended", { sessionId: this.id });
+      notify("ended", { sessionId: this.id, error: detail });
     }
+  }
+  private finishRunningInputs(): string[] {
+    const finished: string[] = [];
+    for (const [id, phase] of this.uncredited) {
+      if (phase !== "running") continue;
+      this.uncredited.delete(id);
+      finished.push(id);
+    }
+    return finished;
   }
   private observeTranscript(newSessionId: string): void {
     // Only init identifies the transcript Claude actually writes after a reset.
@@ -175,7 +200,7 @@ export class LiveSession {
         switch (event.subtype) {
           case "init":
             this.observeTranscript(event.session_id);
-            this.model = event.model;
+            if (usableModel(event.model)) this.model = event.model;
             this.level = event.effort;
             this.fast = event.fast_mode_state;
             notify("init_observed", {
@@ -187,11 +212,11 @@ export class LiveSession {
             });
             return;
           case "session_state_changed": {
-            const orphanedMessageUuids = event.state === "idle" ? [...this.uncredited] : [];
-            if (event.state === "idle") {
-              this.active.clear();
-              this.uncredited.clear();
+            if (event.state === "running" || event.state === "requires_action") {
+              for (const id of this.uncredited.keys()) this.uncredited.set(id, "running");
             }
+            // An idle following a completed turn can arrive after the next input was queued.
+            const orphanedMessageUuids = event.state === "idle" ? this.finishRunningInputs() : [];
             notify("state_changed", { ...event, sessionId: this.id, orphanedMessageUuids });
             return;
           }
@@ -218,21 +243,20 @@ export class LiveSession {
         }
       }
       case "assistant":
-        if (event.parent_tool_use_id == null) this.model = event.message.model;
+        if (event.parent_tool_use_id == null && usableModel(event.message.model))
+          this.model = event.message.model;
         return "assistant";
       case "result": {
-        const ids =
-          event.user_message_uuids ?? (event.user_message_uuid ? [event.user_message_uuid] : []);
-        for (const id of ids) {
-          this.active.delete(id);
-          this.uncredited.delete(id);
-        }
-        // A background result can arrive after a new foreground prompt was accepted.
-        if (ids.length || !event.origin || event.origin.kind === "human") {
-          if (!ids.length) this.uncredited.clear();
-          if (!event.queued_turn_count) this.active.clear();
-        }
-        const models = Object.keys(event.modelUsage ?? {});
+        const ids = event.user_message_uuids?.length
+          ? event.user_message_uuids
+          : event.user_message_uuid
+            ? [event.user_message_uuid]
+            : [];
+        for (const id of ids) this.uncredited.delete(id);
+        // A late background result carries no credit for the foreground prompt.
+        if (!ids.length && (!event.origin || event.origin.kind === "human"))
+          this.finishRunningInputs();
+        const models = Object.keys(event.modelUsage ?? {}).filter(usableModel);
         if (!this.model && models.length === 1) this.model = models[0];
         return "result";
       }
@@ -249,7 +273,7 @@ export class LiveSession {
   }
   input({ method, params: p }: Message): object {
     const steer = method === "session/steer";
-    const idle = !this.active.size;
+    const idle = !this.uncredited.size;
     if (steer && this.asks.size) return { outcome: "waitsForAnswer" };
     if (steer && idle && !p.allowStartWhenIdle) return { outcome: "needsPrompt" };
     if (!steer && !idle) throw new Refusal("busy");
@@ -266,8 +290,7 @@ export class LiveSession {
         z.string(),
       ])
       .parse(p.messageUuid);
-    this.active.add(uuid);
-    this.uncredited.add(uuid);
+    this.uncredited.set(uuid, "queued");
     this.queue.push({
       type: "user",
       session_id: this.id,
@@ -290,23 +313,17 @@ export class LiveSession {
   async settings(p: Setting): Promise<object> {
     let value: string | undefined;
     switch (p.kind) {
-      case "mode": {
-        const wanted = permissionMode.parse(p.value);
-        if (wanted === "bypassPermissions" && !p.allowDangerouslySkipPermissions)
-          throw new Refusal(blocked);
-        const result = await this.query.setPermissionMode(wanted);
-        this.authorised =
-          wanted === "bypassPermissions" &&
-          p.allowDangerouslySkipPermissions &&
-          result?.mode === wanted;
-        this.observeMode(result?.mode);
-        value = result?.mode;
+      case "mode":
+        value = await this.applyMode(
+          permissionMode.parse(p.value),
+          p.allowDangerouslySkipPermissions,
+        );
         break;
-      }
       case "model":
         await this.query.setModel(z.string().parse(p.value));
         value = (await this.query.getContextUsage({ detail: "summary" })).model;
-        this.model = value;
+        if (usableModel(value)) this.model = value;
+        else value = undefined;
         break;
       case "effort": {
         const wanted = effort.parse(p.value);
@@ -352,7 +369,7 @@ async function modeForOpen(sdk: Sdk, p: Open): Promise<PermissionMode> {
     return permissionMode.parse(p.permissionMode ?? "auto");
   } catch (error) {
     if (error instanceof Refusal) throw error;
-    throw new Refusal("settings_unavailable");
+    throw new Refusal("settings_unavailable", sanitizeErrorMessage(error));
   }
 }
 async function readModel(query: Query): Promise<string> {
@@ -366,8 +383,8 @@ async function restoreBaseModel(session: LiveSession, wanted: string): Promise<s
   if (!offered) throw new Refusal("not_restored");
   try {
     await session.query.setModel(wanted);
-  } catch {
-    throw new Refusal("not_restored");
+  } catch (error) {
+    throw new Refusal("not_restored", sanitizeErrorMessage(error));
   }
   const observed = await readModel(session.query);
   // A resumed query may already be in plan mode. Its context names the
@@ -384,12 +401,10 @@ async function applyOpeningSettings(
 ): Promise<string> {
   const savedModel = p.kind === "create" ? undefined : p.model;
   if (mode === "plan" && savedModel) await restoreBaseModel(session, savedModel);
-  const confirmation = await session.query.setPermissionMode(mode);
-  if (!confirmation?.mode) throw new Refusal("mode_unconfirmed");
-  if (confirmation.mode === "bypassPermissions" && !session.authorised) throw new Refusal(blocked);
-  if (p.kind !== "create" && p.permissionMode !== undefined && confirmation.mode !== mode)
+  const confirmedMode = await session.applyMode(mode, p.allowDangerouslySkipPermissions);
+  if (!confirmedMode) throw new Refusal("mode_unconfirmed");
+  if (p.kind !== "create" && p.permissionMode !== undefined && confirmedMode !== mode)
     throw new Refusal("not_restored");
-  session.mode = confirmation.mode;
   const model =
     savedModel && mode !== "plan"
       ? await restoreBaseModel(session, savedModel)

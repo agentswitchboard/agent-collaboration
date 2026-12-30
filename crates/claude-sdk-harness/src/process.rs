@@ -1,9 +1,11 @@
-use crate::protocol::{BridgeError as Error, Frame, Notification, Reply, Request};
+use crate::protocol::{
+    BridgeError as Error, Frame, Notification, Reply, Request, sanitized_detail, warn_bridge,
+};
 use futures_util::StreamExt;
 use router_clock::RuntimeClock;
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, oneshot},
 };
@@ -44,13 +46,14 @@ fn resolve(frame: Frame, pending: &mut Responses) -> Result<Option<Notification>
         } => {
             let reply = match (ok, result, error) {
                 (true, Some(value), None) => Ok(value),
-                (false, None, Some(e)) => Err(match e.code.as_str() {
-                    "unauthorized_full_access" | "settings_unavailable" => Error::Unauthorized,
-                    "not_restored" => Error::NotRestored,
-                    "sdk_failure" => Error::OutcomeUnknown,
-                    _ => Error::Refused,
-                }),
-                _ => Err(Error::OutcomeUnknown),
+                (false, None, Some(e)) => Err(e.into_error()),
+                _ => {
+                    warn_bridge(
+                        "invalid_response",
+                        "inconsistent response status, result and error",
+                    );
+                    Err(Error::InvalidFrame)
+                }
             };
             let _ = pending.remove(&id).ok_or(Error::InvalidFrame)?.send(reply);
             Ok(None)
@@ -84,12 +87,21 @@ pub(crate) async fn start(
             &SOURCE.len().to_string(),
         ])
         .envs(&launch.environment)
+        .env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| Error::Unavailable)?;
+    let stderr = child.stderr.take().ok_or(Error::Unavailable)?;
+    let stderr_stop = stop.clone();
+    tasks.spawn(async move {
+        stderr_stop.run_until_cancelled(read_stderr(stderr, |line| {
+            let correlation_id = Uuid::now_v7();
+            tracing::warn!(target: "claude_sdk_harness::bridge_stderr", %correlation_id, code = "bridge_stderr", %line, "Claude SDK bridge stderr");
+        })).await;
+    });
     let mut input = child.stdin.take().ok_or(Error::Unavailable)?;
     let mut output = FramedRead::new(
         child.stdout.take().ok_or(Error::Unavailable)?,
@@ -112,22 +124,32 @@ pub(crate) async fn start(
                 tokio::select! {
                     message = outgoing.recv() => {
                         let Some(Outbound(request, reply)) = message else { break };
-                        let Ok(mut line) = serde_json::to_vec(&request) else { break };
+                        let Ok(mut line) = serde_json::to_vec(&request) else {
+                            warn_bridge("invalid_frame", "could not encode bridge request");
+                            break
+                        };
                         line.push(b'\n');
                         pending.insert(request.id, reply);
-                        if input.write_all(&line).await.is_err() {
+                        if let Err(error) = input.write_all(&line).await {
+                            warn_bridge("write_failed", &error.to_string());
                             break;
                         }
                     }
                     line = output.next() => {
-                        let Some(Ok(line)) = line else { break };
-                        let Ok(frame) = serde_json::from_str(&line) else { break };
+                        let Some(Ok(line)) = line else {
+                            warn_bridge("read_failed", "bridge output ended or could not be decoded");
+                            break
+                        };
+                        let Ok(frame) = serde_json::from_str(&line) else {
+                            warn_bridge("invalid_frame", "unrecognized or malformed bridge frame");
+                            break
+                        };
                         match resolve(frame, &mut pending) {
                             Ok(Some(note)) => {
                                 if events.send(note).await.is_err() { break }
                             }
                             Ok(None) => {}
-                            Err(_) => break,
+                            Err(error) => { warn_bridge("invalid_frame", &error.to_string()); break },
                         }
                     }
                 }
@@ -148,3 +170,41 @@ pub(crate) async fn start(
     });
     Ok(())
 }
+
+// Keep draining an oversized line without retaining its tail or splitting it into new records.
+async fn read_stderr(input: impl AsyncRead + Unpin, mut report: impl FnMut(String)) {
+    const LIMIT: usize = 2048;
+    let mut reader = BufReader::new(input);
+    let mut line = Vec::with_capacity(LIMIT);
+    loop {
+        let chunk = match reader.fill_buf().await {
+            Ok([]) => {
+                if !line.is_empty() {
+                    report(sanitized_detail(&String::from_utf8_lossy(&line), LIMIT));
+                }
+                break;
+            }
+            Ok(chunk) => chunk,
+            Err(error) => {
+                warn_bridge("stderr_read", &error.to_string());
+                break;
+            }
+        };
+        for byte in chunk {
+            if *byte == b'\n' {
+                if !line.is_empty() {
+                    report(sanitized_detail(&String::from_utf8_lossy(&line), LIMIT));
+                }
+                line.clear();
+            } else if line.len() < LIMIT {
+                line.push(*byte);
+            }
+        }
+        let consumed = chunk.len();
+        reader.consume(consumed);
+    }
+}
+
+#[cfg(test)]
+#[path = "process_test.rs"]
+mod tests;

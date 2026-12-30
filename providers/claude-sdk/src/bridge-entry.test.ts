@@ -1,67 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
-const frame = z.object({
-  method: z.string().optional(),
-  id: z.string().nullable().optional(),
-  ok: z.boolean().optional(),
-  result: z.record(z.string(), z.unknown()).optional(),
-  params: z.record(z.string(), z.unknown()).optional(),
-  error: z.object({ code: z.string() }).optional(),
-});
-function connect(t: import("node:test").TestContext): {
-  child: ReturnType<typeof start>;
-  read: () => Promise<z.infer<typeof frame>>;
-  events: z.infer<typeof frame>[];
-  rpc: (method: string, params?: object) => Promise<z.infer<typeof frame>>;
-  until: (name: string) => Promise<z.infer<typeof frame>>;
-  uid: () => string;
-} {
-  const start = () =>
-    spawn(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        "await import(process.argv[2])",
-        new URL("../fake-sdk.ts", import.meta.url).href,
-        new URL("../../../crates/claude-sdk-harness/src/claude_sdk_bridge.mjs", import.meta.url)
-          .href,
-      ],
-      { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["pipe", "pipe", "inherit"] },
-    );
-  const child = start();
-  t.after(() => {
-    child.stdin.end();
-    child.kill();
-  });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  let count = 0;
-  const uid = (): string => "01900000-0000-7000-8000-" + String(++count).padStart(12, "0");
-  const read = async (): Promise<z.infer<typeof frame>> =>
-    frame.parse(JSON.parse(z.string().parse((await lines.next()).value)));
-  const events: z.infer<typeof frame>[] = [];
-  async function rpc(method: string, params: object = {}): Promise<z.infer<typeof frame>> {
-    const id = uid();
-    child.stdin.write(JSON.stringify({ type: "request", id, method, params }) + "\n");
-    for (;;) {
-      const f = await read();
-      if (f.id === id) return f;
-      events.push(f);
-    }
-  }
-  async function until(name: string): Promise<z.infer<typeof frame>> {
-    for (;;) {
-      const i = events.findIndex((f) => f.method === "session/" + name);
-      if (i >= 0) return frame.parse(events.splice(i, 1)[0]);
-      events.push(await read());
-    }
-  }
-  return { child, read, events, rpc, until, uid };
-}
+import { connect } from "./bridge-test-client.ts";
 test("conversation reset waits for init, precedes its delivery and deduplicates transcript IDs", async (t) => {
   const { rpc, uid, events, until } = connect(t);
   const sessionId = uid();
@@ -187,7 +127,6 @@ test("real bridge, ordered replay, steering, asks, drift and fork custody", asyn
           parentSessionId: sessionId,
           cwd,
           question,
-          timeoutMs: 5000,
         })
       ).result?.isError,
       question === "fail",
@@ -337,7 +276,7 @@ test("interrupt withdraws an ask and a late approval cannot answer it", async (t
     contentBlocks: [{ type: "text", text: "ask" }],
   });
   const requestId = (await until("approval_request")).params?.requestId;
-  await rpc("session/interrupt", { sessionId, cancelQueued: true });
+  await rpc("session/interrupt", { sessionId });
   assert.equal((await until("ask_withdrawn")).params?.requestId, requestId);
   assert.equal(
     (await rpc("session/approval_response", { requestId, decision: { behavior: "allow" } })).result
@@ -517,4 +456,33 @@ test("steer waits for the foreground tool and the first result credits both inpu
     z.object({ model: z.string() }).parse((await until("assistant")).params?.message).model,
     "sonnet",
   );
+});
+
+test("late idle after result cannot orphan the next queued prompt", async (t) => {
+  const { uid, rpc, until, events } = connect(t);
+  const sessionId = uid();
+  assert.ok((await rpc("session/open", { sessionId, kind: "create", cwd: "/work" })).ok);
+  const send = async (text: string): Promise<string> => {
+    const messageUuid = uid();
+    assert.ok(
+      (
+        await rpc("session/prompt", {
+          sessionId,
+          messageUuid,
+          contentBlocks: [{ type: "text", text }],
+        })
+      ).ok,
+    );
+    return messageUuid;
+  };
+  const first = await send("delay idle");
+  assert.deepEqual((await until("result")).params?.user_message_uuids, [first]);
+  const second = await send("second");
+  assert.deepEqual((await until("result")).params?.user_message_uuids, [second]);
+  const states = events.filter((e) => e.method === "session/state_changed").map((e) => e.params);
+  assert.deepEqual(
+    states.map((s) => s?.state),
+    ["running", "idle", "running"],
+  );
+  assert.deepEqual(states[1]?.orphanedMessageUuids, []);
 });

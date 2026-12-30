@@ -5,42 +5,62 @@ use super::{
     Effect, FastObserved, FastRequest, HarnessSessionId, Held, HeldSession, LifecycleRefusal,
     LifecycleReply, Method, Notice, ObservedSetting, OpenAttempt, OpenCreateRequest, OpenRequest,
     OpeningFact, OpeningFailure, OpeningRow, Owner, OwnerHarnessBinding, PermissionModeReport,
-    Projection, ProviderSettingKind, ProviderSettingsCatalog, ProviderWireFailure,
-    ProviderWireFailureKind, ReplayCompleteness, ReplyAdmission, RequestedProviderSettings,
-    RestoreLoadReadback, RestoreMilestone, RestoreModeOutcome, RestoreOpening,
-    RestoreSettingRefusal, RestoreVia, RestoredMode, RestoredOpening, Route, RunAttempt,
-    RunOpening, RunRetirement, SessionCreatedSetupFact, SessionGeneration, SessionHarnessPayloads,
-    SessionLifecycleFact, SessionLifecyclePort, SessionSettings, SetterWrite, SettingApplication,
-    SettingAttempt, SettingEvidence, SettingFact, SettingValueId, Settings, SetupReport, Slot,
-    TurnMembership, Uuid, Value, json, locked, reader, report,
+    Projection, ProviderSettingKind, ProviderSettingsCatalog, ProviderWireFailureKind,
+    ReplayCompleteness, ReplyAdmission, RequestedProviderSettings, RestoreLoadReadback,
+    RestoreMilestone, RestoreModeOutcome, RestoreOpening, RestoreSettingRefusal, RestoreVia,
+    RestoredMode, RestoredOpening, Route, RunAttempt, RunOpening, RunRetirement,
+    SessionCreatedSetupFact, SessionGeneration, SessionHarnessPayloads, SessionLifecycleFact,
+    SessionLifecyclePort, SessionSettings, SetterWrite, SettingApplication, SettingAttempt,
+    SettingEvidence, SettingFact, SettingValueId, Settings, SetupReport, Slot, TurnMembership,
+    Uuid, Value, json, locked, reader, report,
 };
+use crate::protocol::{warn_bridge, wire_failure};
 use switchboard_harness_shared_mechanics::reply_carrier;
-fn refused() -> OpeningFailure {
-    OpeningFailure::Refused(ProviderWireFailure {
-        kind: ProviderWireFailureKind::RestoreRefused,
-        code: -32001,
-        correlation_id: Uuid::now_v7(),
-    })
+fn full_access_refused(detail: &str) -> OpeningFailure {
+    OpeningFailure::Refused(wire_failure(
+        ProviderWireFailureKind::Recognized {
+            explanation: "full access requires owner approval before opening this session",
+        },
+        -32001,
+        detail,
+    ))
 }
-fn failure(e: BridgeError) -> OpeningFailure {
-    match e {
-        BridgeError::Unauthorized => refused(),
-        BridgeError::NotRestored => OpeningFailure::Refused(ProviderWireFailure {
-            kind: ProviderWireFailureKind::Recognized {
+
+fn failure(error: BridgeError) -> OpeningFailure {
+    use ProviderWireFailureKind as Kind;
+    match error {
+        BridgeError::Unauthorized(detail) => full_access_refused(&detail),
+        BridgeError::SessionNotFound(detail) => {
+            OpeningFailure::Refused(wire_failure(Kind::SessionNotFound, -32004, &detail))
+        }
+        BridgeError::AuthenticationRequired(detail) => {
+            OpeningFailure::Refused(wire_failure(Kind::AuthenticationRequired, -32001, &detail))
+        }
+        BridgeError::SettingsUnavailable(detail) => OpeningFailure::Refused(wire_failure(
+            Kind::Recognized {
+                explanation: "Claude settings could not be loaded, so check machine policy and settings before retrying",
+            },
+            -32003,
+            &detail,
+        )),
+        BridgeError::NotRestored(detail) => OpeningFailure::Refused(wire_failure(
+            Kind::Recognized {
                 explanation: "not_restored: Claude did not apply the saved settings",
             },
-            code: -32002,
-            correlation_id: Uuid::now_v7(),
-        }),
-        BridgeError::Refused => OpeningFailure::ProviderError(ProviderWireFailure {
-            kind: ProviderWireFailureKind::Rejected,
-            code: -32000,
-            correlation_id: Uuid::now_v7(),
-        }),
+            -32002,
+            &detail,
+        )),
+        BridgeError::Refused(detail) => {
+            OpeningFailure::ProviderError(wire_failure(Kind::Rejected, -32000, &detail))
+        }
         BridgeError::Unavailable | BridgeError::NodeUnavailable | BridgeError::Installation => {
+            warn_bridge("open_disconnected", &error.to_string());
             OpeningFailure::Disconnected
         }
-        BridgeError::InvalidFrame | BridgeError::OutcomeUnknown => OpeningFailure::OutcomeUnknown,
+        BridgeError::InvalidFrame | BridgeError::OutcomeUnknown(_) => {
+            warn_bridge("open_unknown", &error.to_string());
+            OpeningFailure::OutcomeUnknown
+        }
     }
 }
 struct Opening {
@@ -195,7 +215,9 @@ impl Owner {
         if o.params.get("permissionMode").and_then(Value::as_str) == Some("bypassPermissions")
             && !o.allowed
         {
-            return Err(refused());
+            return Err(full_access_refused(
+                "unapproved bypassPermissions during session open",
+            ));
         }
         let mut client = ClaudeSdkClient::connect(&self.config.launch, self.config.clock.clone())
             .await
@@ -214,7 +236,12 @@ impl Owner {
                     let note = event.ok_or(OpeningFailure::Disconnected)?;
                     let mode = note.params.get("permissionMode").and_then(Value::as_str);
                     if note.method == Notice::Unauthorized || !o.allowed && mode == Some("bypassPermissions") {
-                        return Err(refused());
+                        return Err(full_access_refused("unapproved bypassPermissions during session open"));
+                    }
+                    if note.method == Notice::Ended {
+                        let detail = note.params.get("error").and_then(Value::as_str).unwrap_or("session ended during opening");
+                        warn_bridge("ended", detail);
+                        return Err(OpeningFailure::Disconnected);
                     }
                     if note.method == Notice::Replay {
                         history.extend(projection.observe(&note));
@@ -232,7 +259,9 @@ impl Owner {
         let settings: Settings =
             serde_json::from_value(data).map_err(|_| OpeningFailure::OutcomeUnknown)?;
         if settings.permission_mode == "bypassPermissions" && !o.allowed {
-            return Err(refused());
+            return Err(full_access_refused(
+                "unapproved bypassPermissions during session open",
+            ));
         }
         let session = HarnessSessionId(settings.session_id.clone());
         let catalogue = settings.catalogue();
@@ -312,6 +341,12 @@ impl<C: Send + 'static> OwnerHarnessBinding<SessionHarnessPayloads<C>>
                 result = owner.establish(opening, events) => result,
             };
             let fact = result.unwrap_or_else(|failure| {
+                if !matches!(
+                    failure,
+                    OpeningFailure::Refused(_) | OpeningFailure::ProviderError(_)
+                ) {
+                    warn_bridge("opening_failure", &format!("{failure:?}"));
+                }
                 let _ = owner.step(attempt, Command::OpenFailed);
                 match attempt {
                     OpenAttempt::Create(attempt) => OpeningFact::CreateFailed {

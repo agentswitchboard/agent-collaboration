@@ -30,6 +30,19 @@ pub struct Settings {
     pub fast_mode_state: Option<String>,
     pub models: Vec<ModelInfo>,
 }
+fn is_model_name(value: &str) -> bool {
+    let name = value.trim();
+    !(name.is_empty() || name.starts_with('<') && name.ends_with('>'))
+}
+fn sole_usage_model(usage: &Value) -> Option<&str> {
+    let mut models = usage
+        .as_object()?
+        .keys()
+        .map(String::as_str)
+        .filter(|name| is_model_name(name));
+    let model = models.next()?;
+    models.next().is_none().then_some(model)
+}
 fn choice(name: &str) -> ProviderSettingChoice {
     ProviderSettingChoice {
         value: name.into(),
@@ -133,15 +146,11 @@ impl Settings {
         } else if n.method == Notice::Assistant && data["parent_tool_use_id"].is_null() {
             data.pointer("/message/model").and_then(Value::as_str)
         } else if n.method == Notice::Result && self.model.is_empty() {
-            data["modelUsage"]
-                .as_object()
-                .filter(|m| m.len() == 1)
-                .and_then(|m| m.keys().next())
-                .map(String::as_str)
+            data.get("modelUsage").and_then(sole_usage_model)
         } else {
             None
         };
-        if let Some(m) = model.filter(|m| !m.is_empty()) {
+        if let Some(m) = model.filter(|m| is_model_name(m)) {
             self.model = m.into();
         }
         if matches!(n.method, Notice::Init | Notice::Compact)
@@ -186,6 +195,9 @@ impl Settings {
         match kind {
             ProviderSettingKind::Mode => self.permission_mode = value.into(),
             ProviderSettingKind::Model => {
+                if !is_model_name(value) {
+                    return SettingObservation::Unknown;
+                }
                 if self.model != value {
                     self.effort = None;
                 }

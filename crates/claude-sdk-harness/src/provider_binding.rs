@@ -34,13 +34,13 @@ use switchboard_harness_contracts::{
     ObservedSetting, ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpenSetup,
     OpeningFact, OpeningFailure, OwnerAddress, OwnerEvidence, OwnerHarnessBinding,
     OwnerIncarnation, PermissionModeReport, PromptCompletion, PromptContent, ProviderSettingKind,
-    ProviderSettingsUpdate, ProviderWireFailure, ProviderWireFailureKind, ReplayCompleteness,
-    ReplyAdmission, RequestedProviderSettings, ReservedWorkReply, RestoreLoadReadback,
-    RestoreModeOutcome, RestoreSettingRefusal, RestoreVia, RestoredMode, RestoredOpening,
-    RunAttempt, RunRetirement, SessionGeneration, SessionObservation, SettingApplication,
-    SettingAttempt, SettingEvidence, SettingFact, SettingObservation, SettingOffer, SettingValueId,
-    SetupReport, SteerIdlePolicy, StopReason, StreamTurn, TakeBackRefusal, TransportRun, TurnId,
-    TurnMembership, WireOutcome, WorkOfferRefusal, WorkReply,
+    ProviderSettingsUpdate, ProviderWireFailureKind, ReplayCompleteness, ReplyAdmission,
+    RequestedProviderSettings, ReservedWorkReply, RestoreLoadReadback, RestoreModeOutcome,
+    RestoreSettingRefusal, RestoreVia, RestoredMode, RestoredOpening, RunAttempt, RunRetirement,
+    SessionGeneration, SessionObservation, SettingApplication, SettingAttempt, SettingEvidence,
+    SettingFact, SettingObservation, SettingOffer, SettingValueId, SetupReport, SteerIdlePolicy,
+    StopReason, StreamTurn, TakeBackRefusal, TransportRun, TurnId, TurnMembership, WireOutcome,
+    WorkOfferRefusal, WorkReply,
 };
 use switchboard_harness_shared_mechanics::{
     cancel_wait::{CancelWaitBegin, CancelWaitTable},
@@ -119,20 +119,17 @@ struct Route {
     pending: BTreeMap<DispatchAuthorization, Work>,
 }
 impl Route {
-    fn settle_pending(&mut self, unauthorized: bool) {
+    fn settle_pending(&mut self, error: BridgeError) {
         while let Some(key) = self.pending.keys().next().cloned() {
-            let failure = if unauthorized {
-                BridgeError::Unauthorized
-            } else {
-                BridgeError::OutcomeUnknown
-            };
-            dispatch::settle(self, key, Err(failure));
+            dispatch::settle(self, key, Err(error.clone()));
         }
     }
 
     fn retire(mut self) {
         self.stop.cancel();
-        self.settle_pending(false);
+        self.settle_pending(BridgeError::OutcomeUnknown(
+            "session retired before completion".into(),
+        ));
     }
 }
 struct Work {

@@ -2,7 +2,8 @@ import { createInterface } from "node:readline";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { answer, openSession, sessions } from "./live-session.ts";
-import { send, notify, request, envelope, Refusal, type Request, type Sdk } from "./wire-schema.ts";
+import { classifyBridgeError, Refusal } from "./bridge-errors.ts";
+import { send, notify, request, envelope, type Request, type Sdk } from "./wire-schema.ts";
 for (const key of ["log", "info", "warn", "debug"] as const) console[key] = console.error;
 const sdkFileUrl = z.url({ protocol: /^file$/ }).parse(process.argv[1]);
 const sdk: Sdk = await import(sdkFileUrl);
@@ -127,13 +128,7 @@ async function handle(line: string): Promise<void> {
     const result = await dispatch(request.parse(data), id);
     send({ type: "response", id, ok: true, result });
   } catch (error) {
-    const code =
-      error instanceof Refusal
-        ? error.message
-        : error instanceof SyntaxError || error instanceof z.ZodError
-          ? "invalid_frame"
-          : "sdk_failure";
-    send({ type: "response", id, ok: false, error: { code, message: code } });
+    send({ type: "response", id, ok: false, error: classifyBridgeError(error) });
   }
 }
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

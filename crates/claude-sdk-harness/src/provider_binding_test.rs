@@ -140,7 +140,7 @@ async fn close_before_hand_over_revokes_and_only_the_exact_readmission_reopens()
         Ok(DispatchResult::DefinitelyUnsent(key))
     );
     assert!(race.outgoing.try_recv().is_err());
-    let _ = reply.send(Err(BridgeError::Refused));
+    let _ = reply.send(Err(BridgeError::Refused("test refusal".into())));
     race.binding.admit_again(RunAttempt {
         generation: race.run.generation,
         attempt: CloseAttempt(Uuid::now_v7()),
@@ -262,4 +262,53 @@ async fn final_authority_loss_does_not_reach_the_writer() {
         Ok(DispatchResult::DefinitelyUnsent(key))
     );
     assert!(race.outgoing.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn setting_refusals_are_distinct_from_lost_replies() {
+    for (error, refused) in [
+        (
+            BridgeError::Unauthorized("owner approval required".into()),
+            true,
+        ),
+        (BridgeError::Refused("unsupported setting".into()), true),
+        (BridgeError::OutcomeUnknown("disconnected".into()), false),
+    ] {
+        let mut race = Race::new();
+        let key = race.key();
+        let (work, mut replies) = reply_carrier::<(), WorkReply>();
+        let reply = work.reserve_inline(()).unwrap();
+        assert_eq!(
+            race.binding.offer_setting(
+                key.clone(),
+                ProviderSettingKind::Mode,
+                SettingValueId("plan".into()),
+                Box::new(reply)
+            ),
+            Ok(SettingOffer::Offered)
+        );
+        assert_eq!(race.hand_over(&key), Ok(DispatchResult::Taken(key.clone())));
+        let Outbound(request, response) = race.outgoing.recv().await.unwrap();
+        assert!(matches!(request.method, Method::SetSetting));
+        response.send(Err(error)).unwrap();
+        reader::settle_reply(
+            &race.binding.owner,
+            race.run,
+            race.completed.recv().await.unwrap(),
+        );
+        let outcome = replies.recv().await.unwrap().process(|(), result| result);
+        let WorkReply::Dispatch(DispatchResult::SettingFinished {
+            authorization,
+            observation,
+        }) = outcome
+        else {
+            panic!("missing setting reply")
+        };
+        assert_eq!(authorization, key);
+        if refused {
+            assert!(matches!(observation, SettingObservation::Refused { .. }));
+        } else {
+            assert!(matches!(observation, SettingObservation::Unknown));
+        }
+    }
 }

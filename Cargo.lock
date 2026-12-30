@@ -1248,9 +1248,11 @@ name = "claude-sdk-harness"
 version = "0.1.281"
 dependencies = [
  "approval-request-protocol",
+ "chrono",
  "collaboration-protocol",
  "futures-util",
  "hegeltest",
+ "jsonschema",
  "provider-session-machines",
  "router-clock",
  "semver",
@@ -1260,6 +1262,7 @@ dependencies = [
  "switchboard-approval-ports",
  "switchboard-harness-contracts",
  "switchboard-harness-shared-mechanics",
+ "switchboard-session-events",
  "switchboard-session-payloads",
  "thiserror 2.0.18",
  "tokio",
@@ -1267,6 +1270,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "workspace-ids",
 ]
 
 [[package]]

@@ -133,17 +133,10 @@ export function query(input: Input): object {
       throw Error("missing session authorization");
     record({ method: "query", sessionId: id, authorization: server.headers.Authorization });
   }
-  const cancelled = Promise.withResolvers<void>();
-  let held: string | undefined;
   let background = false;
   const stream = observe(input.prompt, id);
   async function* messages(): AsyncGenerator<unknown> {
     for await (const message of stream) {
-      if (scenario === "notices" || scenario === "daily") {
-        const content = field(message, "message", "content");
-        if (Array.isArray(content) && field(content[0], "text") === "hold")
-          held = textField(message, "uuid");
-      }
       background =
         scenario === "notices" &&
         arrayField(message, "message", "content").some(
@@ -165,7 +158,6 @@ export function query(input: Input): object {
     const interrupt = session.interrupt;
     session.interrupt = () => {
       record({ method: "interrupt", sessionId: id });
-      cancelled.resolve();
       return interrupt();
     };
   }
@@ -174,20 +166,6 @@ export function query(input: Input): object {
   session[Symbol.asyncIterator] = async function* (): AsyncGenerator<unknown> {
     for await (const event of replies({ [Symbol.asyncIterator]: () => events })) {
       yield event;
-      if (held && field(event, "type") === "stream_event") {
-        // A held SDK query answers a real interruption with the interrupted input ID.
-        await cancelled.promise;
-        yield {
-          type: "result",
-          subtype: "success",
-          result: "",
-          is_error: false,
-          stop_reason: "cancelled",
-          user_message_uuids: [held],
-        };
-        held = undefined;
-        yield state("idle");
-      }
       if (background && field(event, "type") === "system" && field(event, "state") === "idle") {
         await fileAppears(receipt + ".command-ends");
         yield state("running");

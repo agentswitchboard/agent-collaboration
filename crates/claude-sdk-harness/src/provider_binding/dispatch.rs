@@ -2,12 +2,12 @@ use super::{
     BridgeError, CancelDrainStart, CancelDrainWait, CancelReservationRefusal, CancelWaitBegin,
     ClaudeSdkOwnerBinding, DispatchAuthorization, DispatchResult, Drain, HandOverCheck,
     HandOverCommit, HandOverRefusal, HarnessBinding, HarnessContent, MacWaitCause, Method,
-    OfferRefusal, Owner, PromptContent, ProviderSettingKind, ProviderWireFailure,
-    ProviderWireFailureKind, ReplyAdmission, ReservedWorkReply, Route, RunRetirement,
-    SettingObservation, SettingOffer, SettingValueId, State, SteerIdlePolicy, TakeBackRefusal,
-    TurnId, Uuid, Value, WireOutcome, Work, WorkOfferRefusal, WorkReply, json, locked,
+    OfferRefusal, Owner, PromptContent, ProviderSettingKind, ProviderWireFailureKind,
+    ReplyAdmission, ReservedWorkReply, Route, RunRetirement, SettingObservation, SettingOffer,
+    SettingValueId, State, SteerIdlePolicy, TakeBackRefusal, TurnId, Uuid, Value, WireOutcome,
+    Work, WorkOfferRefusal, WorkReply, json, locked,
 };
-use crate::protocol::Reply;
+use crate::protocol::{Reply, wire_failure};
 use crate::session_controls::validate_media;
 use session_event_model::PromptEmbeddedSource;
 use switchboard_harness_contracts::WriterState;
@@ -122,9 +122,27 @@ pub(super) fn settle(route: &mut Route, key: DispatchAuthorization, result: Repl
         return;
     };
     let outcome = if let Some(kind) = work.kind {
-        let observation = result.map_or(SettingObservation::Unknown, |value| {
-            route.settings.confirm(kind, &value)
-        });
+        let observation = match result {
+            Ok(value) => route.settings.confirm(kind, &value),
+            Err(
+                BridgeError::Unauthorized(_)
+                | BridgeError::Refused(_)
+                | BridgeError::NotRestored(_)
+                | BridgeError::SessionNotFound(_)
+                | BridgeError::AuthenticationRequired(_)
+                | BridgeError::SettingsUnavailable(_),
+            ) => SettingObservation::Refused {
+                current: None,
+                catalogue: None,
+            },
+            Err(
+                BridgeError::InvalidFrame
+                | BridgeError::Installation
+                | BridgeError::NodeUnavailable
+                | BridgeError::Unavailable
+                | BridgeError::OutcomeUnknown(_),
+            ) => SettingObservation::Unknown,
+        };
         DispatchResult::SettingFinished {
             authorization: key,
             observation,
@@ -147,17 +165,23 @@ pub(super) fn settle(route: &mut Route, key: DispatchAuthorization, result: Repl
             },
         }
     } else {
+        let (kind, code) = match &result {
+            Err(BridgeError::AuthenticationRequired(_)) => {
+                (ProviderWireFailureKind::AuthenticationRequired, -32001)
+            }
+            Err(BridgeError::SessionNotFound(_)) => {
+                (ProviderWireFailureKind::SessionNotFound, -32004)
+            }
+            // An active query may already have had an effect before it drifted.
+            Err(BridgeError::Unauthorized(_)) => (ProviderWireFailureKind::Rejected, -32001),
+            _ => (ProviderWireFailureKind::Rejected, -32000),
+        };
+        let detail = result
+            .err()
+            .map_or_else(|| "prompt not accepted".to_owned(), |e| e.to_string());
         DispatchResult::PromptFailed {
             authorization: key,
-            failure: ProviderWireFailure {
-                kind: ProviderWireFailureKind::Rejected,
-                code: if matches!(result, Err(BridgeError::Unauthorized)) {
-                    -32001
-                } else {
-                    -32000
-                },
-                correlation_id: Uuid::now_v7(),
-            },
+            failure: wire_failure(kind, code, &detail),
         }
     };
     work.reply.send(WorkReply::Dispatch(outcome));
@@ -245,7 +269,12 @@ impl<C> HarnessBinding for ClaudeSdkOwnerBinding<C> {
         let response = permit.send(frame.method, params);
         route.pending.insert(key.clone(), frame);
         owner.config.tasks.spawn(async move {
-            completion.send(response.await.unwrap_or(Err(BridgeError::OutcomeUnknown)))
+            completion.send(response.await.unwrap_or_else(|_| {
+                crate::protocol::warn_bridge("reply_lost", "bridge dropped its dispatch reply");
+                Err(BridgeError::OutcomeUnknown(
+                    "bridge dropped its reply".into(),
+                ))
+            }))
         });
         Ok(DispatchResult::Taken(key.clone()))
     }
@@ -304,7 +333,7 @@ impl<C> HarnessBinding for ClaudeSdkOwnerBinding<C> {
             && r.writer
                 .submit(
                     Method::Interrupt,
-                    json!({"sessionId":r.settings.session_id,"cancelQueued":true}),
+                    json!({"sessionId":r.settings.session_id}),
                 )
                 .is_ok()
         {

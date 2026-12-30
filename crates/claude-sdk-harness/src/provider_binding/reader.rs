@@ -4,12 +4,15 @@ use super::{
     SessionLifecyclePort, SessionObservation, StopReason, StreamTurn, TransportRun, TurnId, Uuid,
     Value, WireOutcome, WorkReply, dispatch, locked,
 };
-use crate::protocol::{Notification, Reply};
+use crate::protocol::{
+    BridgeError, Notification, Reply, sanitized_detail, warn_bridge, wire_failure,
+};
+use serde::Deserialize;
 use session_event_model::{
     OfferedCommand, ProviderOffers, ProviderSkill, ProviderSkillScope, SkillInvocationName,
     SkillView, TurnOutcome,
 };
-use switchboard_harness_contracts::ObservedRunActivity;
+use switchboard_harness_contracts::{ObservedRunActivity, ProviderWireFailureKind};
 use switchboard_harness_shared_mechanics::CarrierReceiver;
 
 pub(super) fn skills(data: &Value) -> Option<ProviderOffers> {
@@ -64,6 +67,101 @@ pub(super) fn skills(data: &Value) -> Option<ProviderOffers> {
     })
 }
 
+#[derive(Deserialize)]
+struct SdkResult<'a> {
+    is_error: Option<bool>,
+    subtype: Option<&'a str>,
+    stop_reason: Option<&'a str>,
+    terminal_reason: Option<&'a str>,
+    api_error_status: Option<i64>,
+    result: Option<&'a str>,
+    #[serde(borrow)]
+    errors: Option<Vec<&'a str>>,
+}
+
+fn prompt_result(authorization: DispatchAuthorization, data: &Value) -> DispatchResult {
+    let Ok(result) = SdkResult::deserialize(data) else {
+        warn_bridge("invalid_result", "Malformed Claude result fields");
+        return DispatchResult::PromptFinished {
+            authorization,
+            outcome: WireOutcome::Unknown,
+        };
+    };
+    let terminal = result.terminal_reason;
+    let status = result.api_error_status;
+    let rejected = |kind, code, error: &str| {
+        let detail = format!(
+            "terminal_reason={} api_error_status={status:?} errors={}",
+            sanitized_detail(terminal.unwrap_or("unspecified"), 64),
+            sanitized_detail(error, 384),
+        );
+        DispatchResult::PromptFailed {
+            authorization: authorization.clone(),
+            failure: wire_failure(kind, code, &detail),
+        }
+    };
+    // Both interrupt paths report is_error=true even though the turn has ended.
+    let stop_reason = match result.stop_reason {
+        Some("cancelled") => StopReason::Cancelled,
+        _ if matches!(terminal, Some("aborted_streaming" | "aborted_tools")) => {
+            StopReason::Cancelled
+        }
+        _ if status == Some(401) || terminal == Some("authentication_failed") => {
+            return rejected(
+                ProviderWireFailureKind::AuthenticationRequired,
+                -32001,
+                "sign in required",
+            );
+        }
+        _ if status == Some(429) => {
+            return rejected(
+                ProviderWireFailureKind::QuotaExhausted,
+                429,
+                "rate limit exceeded",
+            );
+        }
+        _ if result.subtype == Some("error_max_turns") || terminal == Some("max_turns") => {
+            StopReason::MaxTurnRequests
+        }
+        Some("refusal") => StopReason::Refusal,
+        _ if result.is_error != Some(false)
+            || result.subtype.is_some_and(|s| s.starts_with("error_"))
+            || terminal == Some("api_error")
+            || status.is_some_and(|s| s >= 400) =>
+        {
+            let error = result
+                .errors
+                .iter()
+                .flatten()
+                .copied()
+                .chain(result.result.filter(|_| result.is_error == Some(true)))
+                .find(|text| !text.trim().is_empty());
+            if let Some(error) = error {
+                return rejected(ProviderWireFailureKind::Rejected, -32000, error);
+            }
+            warn_bridge(
+                "outcome_unknown",
+                "No confirmed Claude result or explicit failure",
+            );
+            return DispatchResult::PromptFinished {
+                authorization,
+                outcome: WireOutcome::Unknown,
+            };
+        }
+        Some("max_tokens") => StopReason::MaxTokens,
+        Some("end_turn") | None => StopReason::EndTurn,
+        Some(other) => StopReason::Unknown(other.to_owned()),
+    };
+    DispatchResult::PromptFinished {
+        authorization,
+        outcome: WireOutcome::Confirmed(PromptCompletion {
+            stop_reason,
+            local_cause: None,
+            response: result.result.unwrap_or_default().to_owned(),
+        }),
+    }
+}
+
 fn complete(owner: &Owner, run: TransportRun, data: &Value) {
     let mut state = locked(&owner.state);
     let Some(route) = state.routes.get_mut(&run) else {
@@ -92,27 +190,8 @@ fn complete(owner: &Owner, run: TransportRun, data: &Value) {
     let Some(work) = route.pending.remove(&key) else {
         return;
     };
-    let outcome = if data["is_error"] == true {
-        WireOutcome::Unknown
-    } else {
-        let stop_reason = match data["stop_reason"].as_str() {
-            Some("max_tokens") => StopReason::MaxTokens,
-            Some("refusal") => StopReason::Refusal,
-            Some("cancelled") => StopReason::Cancelled,
-            Some("end_turn") | None => StopReason::EndTurn,
-            Some(s) => StopReason::Unknown(s.into()),
-        };
-        WireOutcome::Confirmed(PromptCompletion {
-            stop_reason,
-            local_cause: None,
-            response: data["result"].as_str().unwrap_or_default().into(),
-        })
-    };
     work.reply
-        .send(WorkReply::Dispatch(DispatchResult::PromptFinished {
-            authorization: key,
-            outcome,
-        }));
+        .send(WorkReply::Dispatch(prompt_result(key, data)));
 }
 fn admit(owner: &Owner, run: TransportRun, n: &Notification) -> bool {
     let state = locked(&owner.state);
@@ -158,7 +237,10 @@ async fn publish(
         let activity = match n.params.get("state").and_then(Value::as_str) {
             Some("idle") => ObservedRunActivity::Idle,
             Some("running" | "requires_action") => ObservedRunActivity::Running,
-            _ => return Ok(()),
+            _ => {
+                warn_bridge("invalid_state", "Missing or unrecognized session activity");
+                return Ok(());
+            }
         };
         if activity == ObservedRunActivity::Idle {
             // A delayed idle must never settle a new prompt dispatched after the previous result.
@@ -320,7 +402,7 @@ pub(super) async fn observe(
             return;
         }
     }
-    let unauthorized = loop {
+    let failure = loop {
         let note = tokio::select! {
             biased;
             event = session.client.next_event() => event,
@@ -330,28 +412,43 @@ pub(super) async fn observe(
                 continue;
             }
         };
-        let Some(n) = note else { break false };
+        let Some(n) = note else {
+            break BridgeError::OutcomeUnknown("notification stream closed".into());
+        };
         if n.method == Notice::Unauthorized {
-            break true;
+            break BridgeError::Unauthorized("full access observed without approval".into());
         }
         if n.method == Notice::Ended {
-            break false;
+            let detail = n
+                .params
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Claude session ended");
+            break BridgeError::OutcomeUnknown(sanitized_detail(detail, 512));
         }
         if n.params.get("sessionId").and_then(Value::as_str)
             != Some(session.settings.session_id.as_str())
         {
+            warn_bridge(
+                "invalid_session",
+                "Notification did not match the live session",
+            );
             continue;
         }
         if matches!(n.method, Notice::Question | Notice::Approval) {
             if !admit(owner, run, &n) {
-                break false;
+                break BridgeError::OutcomeUnknown(
+                    "could not deliver approval request or denial".into(),
+                );
             }
             continue;
         }
         if n.method == Notice::Withdrawn {
-            if let Some(id) = n.params.get("requestId").and_then(Value::as_str)
-                && let Some(attachment) = (owner.config.approvals)()
-            {
+            let Some(id) = n.params.get("requestId").and_then(Value::as_str) else {
+                warn_bridge("invalid_withdrawal", "Missing approval request ID");
+                continue;
+            };
+            if let Some(attachment) = (owner.config.approvals)() {
                 attachment.end(run, Some(id), MacWaitCause::AgentAskWithdrawn);
             }
             continue;
@@ -360,14 +457,20 @@ pub(super) async fn observe(
             .await
             .is_err()
         {
-            break false;
+            break BridgeError::OutcomeUnknown("session event delivery ended".into());
         }
     };
+    let code = if matches!(failure, BridgeError::Unauthorized(_)) {
+        "unauthorized_full_access"
+    } else {
+        "session_ended"
+    };
+    warn_bridge(code, &failure.to_string());
     {
         let mut state = locked(&owner.state);
         state.ledger.retire_run(run);
         if let Some(route) = state.routes.get_mut(&run) {
-            route.settle_pending(unauthorized);
+            route.settle_pending(failure);
         }
     }
     let _ = events
@@ -376,3 +479,7 @@ pub(super) async fn observe(
         })
         .await;
 }
+
+#[cfg(test)]
+#[path = "reader_test.rs"]
+mod tests;

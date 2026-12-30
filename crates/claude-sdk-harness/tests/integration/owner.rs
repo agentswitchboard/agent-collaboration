@@ -213,20 +213,100 @@ impl Fixture {
 }
 #[tokio::test]
 async fn pre_open_failure_is_a_refusal() {
-    for path in ["/unsafe", "/early", "/policy-failed", "/settings-threw"] {
+    for (path, reason) in [
+        ("/unsafe", "full access requires owner approval"),
+        ("/early", "full access requires owner approval"),
+        ("/policy-failed", "Claude settings could not be loaded"),
+        ("/settings-threw", "Claude settings could not be loaded"),
+    ] {
         let mut f = Fixture::new();
-        assert!(matches!(
-            f.open(path).await,
-            OpeningFact::RestoreFailed {
-                failure: OpeningFailure::Refused(ProviderWireFailure {
-                    kind: ProviderWireFailureKind::RestoreRefused,
+        let OpeningFact::RestoreFailed {
+            failure:
+                OpeningFailure::Refused(ProviderWireFailure {
+                    kind: ProviderWireFailureKind::Recognized { explanation },
                     ..
                 }),
-                ..
-            }
-        ));
+            ..
+        } = f.open(path).await
+        else {
+            panic!("unclassified opening failure for {path}")
+        };
+        assert!(explanation.contains(reason), "{path}: {explanation}");
         f.stop().await;
     }
+}
+
+#[tokio::test]
+async fn opening_classifies_missing_transcripts_and_sign_in_errors() {
+    for (path, expected, code) in [
+        (
+            "/missing-session",
+            ProviderWireFailureKind::SessionNotFound,
+            -32004,
+        ),
+        (
+            "/auth-failure",
+            ProviderWireFailureKind::AuthenticationRequired,
+            -32001,
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        let OpeningFact::RestoreFailed {
+            failure: OpeningFailure::Refused(failure),
+            ..
+        } = fixture.open(path).await
+        else {
+            panic!("expected a definite refusal for {path}")
+        };
+        assert_eq!(failure.kind, expected);
+        assert_eq!(failure.code, code);
+        assert!(failure.definitely_no_effect());
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn creating_with_unapproved_full_access_names_the_required_approval() {
+    let mut fixture = Fixture::new();
+    let (reply, result) = channel();
+    fixture
+        .binding
+        .open(
+            OpenRequest::Create {
+                owner: fixture.owner,
+                attempt: CreateAttempt(Uuid::now_v7()),
+                registration: CreateRegistration::Standalone,
+                setup: OpenSetup {
+                    cwd: "/work".into(),
+                    work_roots: Default::default(),
+                    scratch_folder: None,
+                    mcp_session_auth: None,
+                },
+                requested: RequestedProviderSettings {
+                    mode: Some("bypassPermissions".into()),
+                    ..Default::default()
+                },
+            },
+            reply,
+            fixture.events.clone(),
+            live(),
+        )
+        .unwrap();
+    let OpeningFact::CreateFailed {
+        remote: CreationEffect::None,
+        failure:
+            OpeningFailure::Refused(ProviderWireFailure {
+                kind: ProviderWireFailureKind::Recognized { explanation },
+                code: -32001,
+                ..
+            }),
+        ..
+    } = result.await.unwrap()
+    else {
+        panic!("expected full access refusal without remote effect")
+    };
+    assert!(explanation.contains("full access requires owner approval"));
+    fixture.stop().await;
 }
 #[tokio::test]
 async fn post_activation_compromise_never_confirms_no_effect() {
@@ -264,10 +344,7 @@ async fn approval_and_question_submit_once_through_custody() {
         };
         let answer = OfferedOptionId::new(1).unwrap();
         let ending = if text == "ask" {
-            assert!(matches!(
-                ask.offer(),
-                ProviderAskOffer::ProviderApproval { .. }
-            ));
+            assert!(matches!(ask.offer(), ProviderAskOffer::ToolRequest { .. }));
             PrivateEnding::ProviderApproval {
                 ending: HolderEnding::Decided { answer, by },
             }

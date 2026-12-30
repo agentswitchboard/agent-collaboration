@@ -502,7 +502,7 @@ async fn unregistered_tool_and_question_are_denied_by_composed_approval_custody(
             .expect("the SDK must enter the composed custody port");
         assert!(matches!(
             (text, offer),
-            ("ask", ProviderAskOffer::ProviderApproval { .. })
+            ("ask", ProviderAskOffer::ToolRequest { .. })
                 | ("question", ProviderAskOffer::ProviderQuestion { .. })
         ));
         let decision: serde_json::Value = serde_json::from_str(&result).unwrap();
@@ -670,6 +670,9 @@ async fn side_question_removes_the_ephemeral_fork_without_editing_parent_history
     );
     host.supervisor.shutdown().await.unwrap();
 }
+
+#[path = "claude_sdk_outcomes_test.rs"]
+mod outcomes;
 
 #[path = "claude_sdk_attachments_test.rs"]
 mod attachments;

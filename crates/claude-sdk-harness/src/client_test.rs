@@ -26,7 +26,7 @@ async fn side_question_deadline_comes_from_the_explicit_budget() {
     let (writer, mut requests) = Writer::test_channel(clock.clone());
     let call = writer.call_with_timeout(
         Method::SideQuestion,
-        json!({"timeoutMs": 90_000}),
+        json!({"parentSessionId": "parent", "question": "status", "cwd": "/work"}),
         Duration::from_secs(45),
     );
     tokio::pin!(call);
@@ -39,6 +39,6 @@ async fn side_question_deadline_comes_from_the_explicit_budget() {
     clock.advance(Duration::from_secs(1)).unwrap();
     assert!(matches!(
         futures_util::poll!(&mut call),
-        std::task::Poll::Ready(Err(super::BridgeError::OutcomeUnknown))
+        std::task::Poll::Ready(Err(super::BridgeError::OutcomeUnknown(_)))
     ));
 }

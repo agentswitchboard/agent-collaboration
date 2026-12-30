@@ -123,7 +123,7 @@ export const request = z.discriminatedUnion("method", [
   rpc("session/steer", input),
   rpc("session/set_setting", setting),
   rpc("session/close", session),
-  rpc("session/interrupt", session.extend({ cancelQueued: z.boolean().default(false) })),
+  rpc("session/interrupt", session),
   rpc("session/fork", fork),
   rpc("session/delete", saved.partial({ cwd: true })),
   rpc("session/rename", saved.extend({ title: text })),
@@ -132,7 +132,6 @@ export const request = z.discriminatedUnion("method", [
     "session/side_question",
     fork.extend({
       question: text,
-      timeoutMs: z.number().int().positive(),
       pathToClaudeCodeExecutable: text.optional(),
     }),
   ),
@@ -152,4 +151,3 @@ export function notifyConversationReset(params: {
 }): void {
   notify("conversation_reset", params);
 }
-export class Refusal extends Error {}

@@ -150,13 +150,18 @@ impl Controls {
                 .map_or(ForkReply::Lost, |s| {
                     ForkReply::Created(HarnessSessionId(s.into()))
                 }),
-            Err(BridgeError::Refused | BridgeError::Unauthorized | BridgeError::NotRestored) => {
-                ForkReply::Refused
-            }
+            Err(
+                BridgeError::Refused(_)
+                | BridgeError::Unauthorized(_)
+                | BridgeError::NotRestored(_)
+                | BridgeError::SessionNotFound(_)
+                | BridgeError::AuthenticationRequired(_)
+                | BridgeError::SettingsUnavailable(_),
+            ) => ForkReply::Refused,
             Err(
                 BridgeError::Installation | BridgeError::NodeUnavailable | BridgeError::Unavailable,
             ) => ForkReply::NotAsked,
-            Err(BridgeError::InvalidFrame | BridgeError::OutcomeUnknown) => ForkReply::Lost,
+            Err(BridgeError::InvalidFrame | BridgeError::OutcomeUnknown(_)) => ForkReply::Lost,
         }
     }
     pub async fn delete(&self, id: String) -> bool {
@@ -175,7 +180,7 @@ impl Controls {
         else {
             return failed(Failure::ProviderFailed);
         };
-        let params = json!({"parentSessionId":question.opening.parent.0,"cwd":question.opening.setup.cwd,"timeoutMs":question.timeout.as_millis().max(1),"question":question.question});
+        let params = json!({"parentSessionId":question.opening.parent.0,"cwd":question.opening.setup.cwd,"question":question.question});
         // The caller's budget includes connection setup. Keep the interrupt and
         // custody notifications on the same deadline as the requested answer.
         let remaining = deadline.saturating_duration_since(self.clock.monotonic_now());
@@ -194,10 +199,7 @@ impl Controls {
             {
                 interrupted = true;
                 // Do not block fork cleanup on a second response from a stalled child.
-                let _ = writer.submit(
-                    Method::Interrupt,
-                    json!({"sessionId":id,"cancelQueued":true}),
-                );
+                let _ = writer.submit(Method::Interrupt, json!({"sessionId":id}));
             }
             tokio::select! {
             biased;

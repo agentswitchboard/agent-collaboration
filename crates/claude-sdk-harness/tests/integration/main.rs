@@ -95,7 +95,7 @@ async fn load_replay_and_controls() {
     let reply = c
         .call(
             Method::SideQuestion,
-            json!({"parentSessionId":session,"cwd":"/work","question":"hey","timeoutMs":5000}),
+            json!({"parentSessionId":session,"cwd":"/work","question":"hey"}),
         )
         .await
         .unwrap();
@@ -182,7 +182,7 @@ async fn refuses_defaults_and_closes_live_run() {
             json!({"kind":"load","sessionId":session,"cwd":"/unsafe"})
         )
         .await,
-        Err(BridgeError::Unauthorized)
+        Err(BridgeError::Unauthorized(_))
     ));
     for trigger in ["unsafe-init", "unsafe-status"] {
         c.call(
@@ -204,6 +204,7 @@ async fn refuses_defaults_and_closes_live_run() {
     c.shutdown().await
 }
 
+mod m3_examples;
 mod owner;
 
 mod transport_bounds;

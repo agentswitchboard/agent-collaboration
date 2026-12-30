@@ -62,6 +62,6 @@ async fn stalled_initialize_expires_at_thirty_seconds_after_module_delivery() {
     clock.advance(tick).unwrap();
     assert!(matches!(
         futures_util::poll!(&mut connect),
-        Poll::Ready(Err(BridgeError::OutcomeUnknown))
+        Poll::Ready(Err(BridgeError::OutcomeUnknown(_)))
     ));
 }

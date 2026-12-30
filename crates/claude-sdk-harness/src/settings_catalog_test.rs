@@ -67,3 +67,43 @@ fn claude_sdk_capabilities_enable_images_and_embedded_files_without_audio() {
     assert!(report.embedded_context);
     assert!(!report.audio);
 }
+
+#[test]
+fn placeholder_models_leave_the_real_selection_effort_and_fast_options_intact() {
+    let mut settings: Settings = serde_json::from_value(json!({
+        "sessionId":"example","model":"sonnet","permissionMode":"auto","fastModeState":"off",
+        "models":[{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["low","high"],"supportsFastMode":true}]
+    })).unwrap();
+    let before = settings.catalogue().into_record();
+    for name in ["<synthetic>", "<other>"] {
+        let assistant = Notification {
+            method: Notice::Assistant,
+            params: json!({"parent_tool_use_id":null,"message":{"model":name}}),
+        };
+        let result = Notification {
+            method: Notice::Result,
+            params: json!({"is_error":true,"api_error_status":401,"modelUsage":{(name):{}}}),
+        };
+        assert!(!settings.reconcile(&assistant));
+        assert!(!settings.reconcile(&result));
+        assert_eq!(settings.catalogue().into_record(), before);
+        let mut unresolved = settings.clone();
+        unresolved.model.clear();
+        assert!(!unresolved.reconcile(&result));
+        assert!(unresolved.model.is_empty());
+        let mixed = Notification {
+            method: Notice::Result,
+            params: json!({"modelUsage":{(name):{},"haiku":{}}}),
+        };
+        assert!(unresolved.reconcile(&mixed));
+        assert_eq!(unresolved.model, "haiku");
+        assert_eq!(
+            settings.confirm(
+                ProviderSettingKind::Model,
+                &json!({"applied":true,"value":name})
+            ),
+            SettingObservation::Unknown
+        );
+        assert_eq!(settings.catalogue().into_record(), before);
+    }
+}

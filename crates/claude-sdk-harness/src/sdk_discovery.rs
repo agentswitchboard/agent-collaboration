@@ -185,7 +185,7 @@ pub async fn inspect_claude_sdk_for_doctor(
     explicit: Option<PathBuf>,
     search_path: Option<&str>,
     clock: Arc<dyn RuntimeClock>,
-) -> Result<Installation, InspectionFailure> {
+) -> Result<Installation, Box<InspectionFailure>> {
     let mut environment = LaunchEnvironment::default();
     if let Some(path) = search_path {
         environment.values.insert("PATH".into(), path.to_owned());
@@ -198,7 +198,7 @@ async fn inspect_installation(
     explicit: Option<PathBuf>,
     clock: Arc<dyn RuntimeClock>,
     environment: LaunchEnvironment,
-) -> Result<Installation, InspectionFailure> {
+) -> Result<Installation, Box<InspectionFailure>> {
     let mut package = None;
     let mut detected_node = None;
     let deadline = clock.monotonic_now().after(Duration::from_secs(30));
@@ -251,10 +251,15 @@ async fn inspect_installation(
     router_clock::timeout_at(clock.as_ref(), deadline, inspect)
         .await
         .unwrap_or(Err(BridgeError::Unavailable))
-        .map_err(|error| InspectionFailure {
-            error,
-            package,
-            node_version: detected_node,
+        .inspect_err(|error| {
+            crate::protocol::warn_bridge("sdk_discovery", &error.to_string());
+        })
+        .map_err(|error| {
+            Box::new(InspectionFailure {
+                error,
+                package,
+                node_version: detected_node,
+            })
         })
 }
 

@@ -61,6 +61,8 @@ const models: ModelInfo[] = [
 type Options = Pick<
   SdkOptions,
   | "cwd"
+  | "env"
+  | "allowDangerouslySkipPermissions"
   | "sessionId"
   | "resume"
   | "additionalDirectories"
@@ -80,12 +82,95 @@ type View = Pick<
   "commands" | "models" | "account" | "mcp_servers_applied" | "plugins_applied" | "fast_mode_state"
 >;
 type Current = { mode: PermissionMode; model: string; effort: SdkOptions["effort"] };
-function* orphanedTurn(): Generator<
-  Pick<SDKSessionStateChangedMessage, "type" | "subtype" | "state">
-> {
-  for (const state of ["running", "requires_action", "idle"] as const)
-    yield { type: "system", subtype: "session_state_changed", state };
+function* stateEvents(
+  o: Options,
+  ...states: SDKSessionStateChangedMessage["state"][]
+): Generator<Json> {
+  if (
+    process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS !== "1" ||
+    o.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS !== "1"
+  )
+    return;
+  for (const state of states) yield { type: "system", subtype: "session_state_changed", state };
 }
+
+// An interrupt must wake the reader even when the SDK is waiting for another input.
+class TurnInterrupt {
+  private controller = new AbortController();
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  interrupt(): void {
+    this.controller.abort();
+  }
+
+  async *read(stream: AsyncIterable<unknown>): AsyncGenerator<z.infer<typeof input> | null> {
+    const inputs = stream[Symbol.asyncIterator]();
+    let next = inputs.next();
+    for (;;) {
+      const interrupted = Promise.withResolvers<null>();
+      const abort = (): void => interrupted.resolve(null);
+      const signal = this.signal;
+      signal.addEventListener("abort", abort, { once: true });
+      const frame = signal.aborted ? null : await Promise.race([next, interrupted.promise]);
+      signal.removeEventListener("abort", abort);
+      if (frame === null) {
+        this.controller = new AbortController();
+        yield null;
+      } else {
+        if (frame.done) return;
+        yield input.parse(frame.value);
+        next = inputs.next();
+      }
+    }
+  }
+}
+
+function* failedTurn(uuid: string, interrupted: boolean): Generator<Json> {
+  if (!interrupted)
+    yield {
+      type: "assistant",
+      uuid,
+      parent_tool_use_id: null,
+      message: {
+        id: uuid,
+        model: "<synthetic>",
+        content: [{ type: "text", text: "Sign in required" }],
+      },
+    };
+  yield {
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    stop_reason: null,
+    terminal_reason: interrupted ? "aborted_streaming" : "api_error",
+    ...(interrupted ? {} : { api_error_status: 401, modelUsage: { "<synthetic>": {} } }),
+    errors: [interrupted ? "Interrupted" : "Invalid API key"],
+    user_message_uuid: uuid,
+    user_message_uuids: [uuid],
+  };
+}
+
+function sideQuestion(prompt: string, o: Options): object {
+  if (
+    o.permissionMode !== "plan" ||
+    o.maxTurns !== 1 ||
+    o.permissionPrompts !== "none" ||
+    o.persistSession !== false ||
+    Object.keys(o.mcpServers ?? {}).length
+  )
+    throw Error("unsafe fork");
+  return Object.assign(
+    (async function* (): AsyncGenerator<Json> {
+      if (prompt === "fail") throw Error("failed");
+      yield { type: "result", subtype: "success", result: "side answer", is_error: false };
+    })(),
+    { close(): void {} },
+  );
+}
+
 export function query({
   prompt,
   options: o,
@@ -93,23 +178,7 @@ export function query({
   prompt: AsyncIterable<unknown> | string;
   options: Options;
 }): object {
-  if (typeof prompt === "string") {
-    if (
-      o.permissionMode !== "plan" ||
-      o.maxTurns !== 1 ||
-      o.permissionPrompts !== "none" ||
-      o.persistSession !== false ||
-      Object.keys(o.mcpServers ?? {}).length
-    )
-      throw Error("unsafe fork");
-    return Object.assign(
-      (async function* (): AsyncGenerator<Json> {
-        if (prompt === "fail") throw Error("failed");
-        yield { type: "result", subtype: "success", result: "side answer", is_error: false };
-      })(),
-      { close(): void {} },
-    );
-  }
+  if (typeof prompt === "string") return sideQuestion(prompt, o);
   if (
     o.pluginDelivery !== "initialize" ||
     o.mcpServersDelivery !== "initialize" ||
@@ -120,12 +189,18 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
+  if (o.cwd === "/missing-session") throw Error("No conversation found for this session");
+  if (o.cwd === "/auth-failure")
+    throw Error(
+      "401 Unauthorized API key: TOP_SECRET ANTHROPIC_API_KEY=MOCK_A https://user:MOCK_B@example.invalid",
+    );
+  if (o.cwd === "/sdk-failure") throw Error("  SDK failure\n details\0 " + "x".repeat(700));
   let model = o.cwd === "/ignore-model" ? "sonnet" : (o.model ?? "haiku"),
     fast = false,
     mode: PermissionMode = o.cwd === "/before-plan" ? "default" : (o.permissionMode ?? "default"),
     effort = o.effort;
   let baseModelRead = false;
-  const signal = new AbortController();
+  const signal = new TurnInterrupt();
   const init = (): View => ({
     models,
     commands: [],
@@ -154,7 +229,15 @@ export function query({
       },
       setPermissionMode(m: PermissionMode): object {
         if (o.cwd === "/before-plan" && !baseModelRead) throw Error("missing base model readback");
-        mode = o.cwd === "/unsafe-confirmation" ? "bypassPermissions" : m;
+        if (m === "bypassPermissions" && o.allowDangerouslySkipPermissions !== true)
+          throw Error(
+            "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions",
+          );
+        mode =
+          o.cwd === "/unsafe-confirmation" ||
+          (o.cwd === "/unsafe-live-confirmation" && m === "plan")
+            ? "bypassPermissions"
+            : m;
         if (o.cwd === "/auto-unavailable" && m === "auto") mode = "acceptEdits";
         return { mode };
       },
@@ -164,11 +247,11 @@ export function query({
       },
       rewindFiles: (): object => ({ canRewind: true }),
       interrupt: (): object => {
-        signal.abort();
+        signal.interrupt();
         return { still_queued: [] };
       },
       close(): void {
-        signal.abort();
+        signal.interrupt();
       },
     },
   );
@@ -193,19 +276,88 @@ function* openingEvents(current: Current, text: string | undefined, o: Options):
   } else yield init;
 }
 
+function* successfulTurn({
+  uuid,
+  held,
+  result,
+  text,
+  mode,
+}: {
+  uuid: string;
+  held?: string;
+  result: string;
+  text?: string;
+  mode: PermissionMode;
+}): Generator<Json> {
+  if (text === "/compact")
+    yield {
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: { trigger: "manual" },
+    };
+  const answerModel = mode === "plan" ? "claude-sonnet-5-6" : "sonnet";
+  yield {
+    type: "assistant",
+    uuid,
+    user_message_uuid: uuid,
+    message: {
+      id: uuid,
+      model: answerModel,
+      content: [
+        { type: "thinking", thinking: "reason" },
+        { type: "text", text: result },
+        { type: "tool_use", name: "Bash", id: uuid, input: { command: "echo hi" } },
+      ],
+    },
+  };
+  yield {
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: uuid, is_error: false, content: "hi" }],
+    },
+    tool_use_result: { stdout: "hi" },
+  };
+  yield {
+    type: "result",
+    subtype: "success",
+    stop_reason: "end_turn",
+    result,
+    is_error: false,
+    total_cost_usd: 0.02,
+    modelUsage: { [answerModel]: {} },
+    structured_output: { ok: true },
+    usage: { input_tokens: 1, output_tokens: 2 },
+    user_message_uuids: held ? [held, uuid] : [uuid],
+  };
+}
+
 async function* run(
   stream: AsyncIterable<unknown>,
   o: Options,
-  signal: AbortController,
+  signal: TurnInterrupt,
   current: () => Current,
 ): AsyncGenerator<Json> {
   let held: string | undefined;
   if (o.cwd === "/early")
     yield { type: "system", subtype: "init", permissionMode: "bypassPermissions" };
   if (o.cwd === "/reset-at-open") yield { ...initEvent(current(), undefined), session_id: child };
-  for await (const raw of stream) {
+  let delayedIdle = false;
+  for await (const raw of signal.read(stream)) {
+    if (raw === null) {
+      if (held) {
+        yield* failedTurn(held, true);
+        held = undefined;
+        yield* stateEvents(o, "idle");
+      }
+      continue;
+    }
+    if (delayedIdle) {
+      yield* stateEvents(o, "idle");
+      delayedIdle = false;
+    }
+    if (o.cwd === "/stream-error") throw Error("stream dropped\nAuthorization: Bearer CANARY");
     if (!o.canUseTool) throw Error("missing tool callback");
-    const { uuid, message, priority } = input.parse(raw);
+    const { uuid, message, priority } = raw;
     const text =
       typeof message.content === "string"
         ? message.content
@@ -226,9 +378,17 @@ async function* run(
         held = undefined;
       }
     }
-    if (!held) yield* openingEvents(current(), text, o);
+    if (!held) {
+      yield* openingEvents(current(), text, o);
+      yield* stateEvents(o, "running");
+    }
+    if (text === "auth failure") {
+      yield* failedTurn(uuid, false);
+      yield* stateEvents(o, "idle");
+      continue;
+    }
     if (text === "orphan") {
-      yield* orphanedTurn();
+      yield* stateEvents(o, "requires_action", "idle");
       continue;
     }
     yield { type: "stream_event", event: { delta: { type: "text_delta", text: "part" } } };
@@ -247,48 +407,10 @@ async function* run(
     if (text && ["router", "external", "ask", "question"].includes(text)) {
       result = await askHost({ text, uuid, signal, canUseTool: o.canUseTool });
     }
-    if (text === "/compact")
-      yield {
-        type: "system",
-        subtype: "compact_boundary",
-        compact_metadata: { trigger: "manual" },
-      };
-    const answerModel = current().mode === "plan" ? "claude-sonnet-5-6" : "sonnet";
-    yield {
-      type: "assistant",
-      uuid,
-      user_message_uuid: uuid,
-      message: {
-        id: uuid,
-        model: answerModel,
-        content: [
-          { type: "thinking", thinking: "reason" },
-          { type: "text", text: result },
-          { type: "tool_use", name: "Bash", id: uuid, input: { command: "echo hi" } },
-        ],
-      },
-    };
-    yield {
-      type: "user",
-      message: {
-        content: [{ type: "tool_result", tool_use_id: uuid, is_error: false, content: "hi" }],
-      },
-      tool_use_result: { stdout: "hi" },
-    };
-    yield {
-      type: "result",
-      subtype: "success",
-      stop_reason: "end_turn",
-      result,
-      is_error: false,
-      total_cost_usd: 0.02,
-      modelUsage: { [answerModel]: {} },
-      structured_output: { ok: true },
-      usage: { input_tokens: 1, output_tokens: 2 },
-      user_message_uuids: held ? [held, uuid] : [uuid],
-    };
+    yield* successfulTurn({ uuid, held, result, text, mode: current().mode });
     held = undefined;
-    yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    delayedIdle = text === "delay idle";
+    if (!delayedIdle) yield* stateEvents(o, "idle");
   }
 }
 
@@ -300,7 +422,7 @@ async function askHost({
 }: {
   text: string;
   uuid: string;
-  signal: AbortController;
+  signal: TurnInterrupt;
   canUseTool: NonNullable<Options["canUseTool"]>;
 }): Promise<string> {
   const mcp = text === "router" || text === "external";

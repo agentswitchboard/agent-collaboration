@@ -1,7 +1,7 @@
 pub use crate::process::Launch;
 use crate::{
     process::{self, Outbound},
-    protocol::{BridgeError, Method, Notification, Reply, Request},
+    protocol::{BridgeError, Method, Notification, Reply, Request, warn_bridge},
 };
 use router_clock::RuntimeClock;
 use serde_json::{Value, json};
@@ -53,13 +53,17 @@ impl Writer {
     ) -> Result<oneshot::Receiver<Reply>, BridgeError> {
         Ok(self
             .reserve()
-            .map_err(|_| BridgeError::Unavailable)?
+            .map_err(|reason| {
+                warn_bridge("send_unavailable", &format!("{method:?}: {reason:?}"));
+                BridgeError::Unavailable
+            })?
             .send(method, params))
     }
     pub async fn call(&self, method: Method, params: Value) -> Reply {
-        self.submit(method, params)?
-            .await
-            .map_err(|_| BridgeError::OutcomeUnknown)?
+        self.submit(method, params)?.await.map_err(|_| {
+            warn_bridge("reply_lost", &format!("{method:?} closed before replying"));
+            BridgeError::OutcomeUnknown("bridge closed before replying".into())
+        })?
     }
 
     pub(crate) async fn call_with_timeout(
@@ -70,7 +74,13 @@ impl Writer {
     ) -> Reply {
         router_clock::timeout(self.clock.as_ref(), timeout, self.call(method, params))
             .await
-            .map_err(|_| BridgeError::OutcomeUnknown)?
+            .map_err(|_| {
+                warn_bridge(
+                    "reply_timeout",
+                    &format!("{method:?} response deadline expired"),
+                );
+                BridgeError::OutcomeUnknown("bridge response deadline expired".into())
+            })?
     }
 }
 pub struct ClaudeSdkClient {
@@ -91,7 +101,11 @@ impl ClaudeSdkClient {
         let (tx, rx) = mpsc::channel(64);
         // D204: events.send(...).await backpressures the reader without discarding frames.
         let (send, events) = mpsc::channel(256);
-        process::start(launch, clock.clone(), &tasks, stop.clone(), rx, send).await?;
+        process::start(launch, clock.clone(), &tasks, stop.clone(), rx, send)
+            .await
+            .inspect_err(|error| {
+                warn_bridge("launch_failed", &error.to_string());
+            })?;
         tasks.close();
         let client = Self {
             writer: Writer { tx, clock },
