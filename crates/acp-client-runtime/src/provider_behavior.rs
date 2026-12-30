@@ -74,6 +74,14 @@ pub trait ProviderBehavior: Send + Sync {
         &self,
         kind: provider_session_machines::ProviderSettingKind,
     ) -> bool;
+    /// Whether changing this setting affects other sessions on the same agent
+    /// process. Restore leaves shared settings alone and reports any mismatch.
+    fn setting_shared_across_sessions(
+        &self,
+        _kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        false
+    }
     fn model_metadata_source(&self) -> crate::ModelMetadataSource;
     fn decode_model_metadata(
         &self,

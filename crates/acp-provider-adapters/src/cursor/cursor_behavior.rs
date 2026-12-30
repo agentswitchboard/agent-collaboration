@@ -58,6 +58,16 @@ impl ProviderBehavior for CursorAcpBehavior {
         // Cursor's shared model manager lets another Session change model/effort.
         kind == provider_session_machines::ProviderSettingKind::Mode
     }
+    fn setting_shared_across_sessions(
+        &self,
+        kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        matches!(
+            kind,
+            provider_session_machines::ProviderSettingKind::Model
+                | provider_session_machines::ProviderSettingKind::Effort
+        )
+    }
     fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
         acp_client_runtime::ModelMetadataSource::ConnectionRequest {
             method: "cursor/list_available_models",

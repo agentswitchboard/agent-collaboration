@@ -53,11 +53,21 @@ impl OwnerOpenedSession {
         requested_model: Option<String>,
         requested_effort: Option<String>,
     ) -> RestoreSettingPlan {
-        let may_change_catalogue = requested_model.is_some() || requested_effort.is_some();
-        let selection = |value| RestoredSetting {
-            application: SettingApplication(Uuid::now_v7()),
-            value: SettingValueId(value),
+        let selection = |kind, value| {
+            let value = SettingValueId(value);
+            if self.behavior.setting_shared_across_sessions(kind) {
+                RestoredSetting::SharedAcrossSessions { value }
+            } else {
+                RestoredSetting::Reapply {
+                    application: SettingApplication(Uuid::now_v7()),
+                    value,
+                }
+            }
         };
+        let model = requested_model.map(|value| selection(ProviderSettingKind::Model, value));
+        let effort = requested_effort.map(|value| selection(ProviderSettingKind::Effort, value));
+        let may_change_catalogue = matches!(model, Some(RestoredSetting::Reapply { .. }))
+            || matches!(effort, Some(RestoredSetting::Reapply { .. }));
         let current = self.catalog.effective_settings().mode;
         let (mode, accepted_mode_fallback) = if let Some(requested) = requested_mode {
             match plan_permission_mode(
@@ -90,8 +100,8 @@ impl OwnerOpenedSession {
         let fast_off = (self.catalog.fast_observed() == FastObserved::On)
             .then(|| SettingApplication(Uuid::now_v7()));
         RestoreSettingPlan {
-            model: requested_model.map(selection),
-            effort: requested_effort.map(selection),
+            model,
+            effort,
             mode,
             accepted_mode_fallback,
             fast_off,

@@ -36,8 +36,44 @@ enum Answer {
 #[derive(Clone, Copy, PartialEq)]
 enum Opening {
     Load,
+    CursorLoad,
     Resume,
     SlowLoad,
+}
+
+fn initialize_agent(
+    opening: Opening,
+    capabilities: Value,
+) -> (
+    AcpFixtureScript,
+    Arc<dyn acp_client_runtime::ProviderBehavior>,
+) {
+    let script =
+        AcpFixtureScript::new().expect_request("init", "initialize", json!({"protocolVersion":1}));
+    if opening == Opening::CursorLoad {
+        let script = script
+            .respond(
+                "init",
+                json!({
+                    "protocolVersion":1,"agentCapabilities":capabilities,
+                    "authMethods":[{"id":"cursor_login","name":"Cursor Login"}]
+                }),
+            )
+            .expect_request("auth", "authenticate", json!({"methodId":"cursor_login"}))
+            .respond("auth", json!({}))
+            .expect_request("models", "cursor/list_available_models", json!({}))
+            .respond("models", json!({"models":[]}));
+        (script, Arc::new(acp_provider_adapters::CursorAcpBehavior))
+    } else {
+        let script = script.respond(
+            "init",
+            json!({"protocolVersion":1,"agentCapabilities":capabilities}),
+        );
+        (
+            script,
+            Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+        )
+    }
 }
 
 #[expect(
@@ -94,15 +130,12 @@ async fn check_restore(
             "session/resume",
             json!({"sessionCapabilities":{"resume":{}}}),
         ),
-        Opening::Load | Opening::SlowLoad => ("session/load", json!({"loadSession":true})),
+        Opening::Load | Opening::CursorLoad | Opening::SlowLoad => {
+            ("session/load", json!({"loadSession":true}))
+        }
     };
-    let mut script = AcpFixtureScript::new()
-        .expect_request("init", "initialize", json!({"protocolVersion":1}))
-        .respond(
-            "init",
-            json!({"protocolVersion":1,"agentCapabilities":capabilities}),
-        )
-        .expect_request("open", method, session.clone());
+    let (script, behavior) = initialize_agent(opening, capabilities);
+    let mut script = script.expect_request("open", method, session.clone());
     let silent = changes
         .iter()
         .any(|(_, _, reply)| matches!(reply, Answer::Silent));
@@ -135,7 +168,7 @@ async fn check_restore(
         binding.clone(),
         script.launch(),
         Arc::new(tokio::sync::Mutex::new(store)),
-        Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+        behavior,
         clock.clone(),
     )
     .await
@@ -213,6 +246,16 @@ async fn check_restore(
         panic!("restore still pending");
     };
     match opening {
+        Opening::CursorLoad => {
+            let ConversationOperationSettlement::Loaded {
+                effective_settings, ..
+            } = settlement
+            else {
+                panic!("expected loaded session");
+            };
+            assert_eq!(effective_settings.model.as_deref(), Some(expected_model));
+            assert_eq!(effective_settings.effort.as_deref(), Some(expected_effort));
+        }
         Opening::Resume => assert!(matches!(
             settlement,
             ConversationOperationSettlement::Resumed { .. }
@@ -334,6 +377,21 @@ const UNCONFIRMED: &[&str] = &[
     r#"Saved model "saved" was not confirmed by the agent; last observed model was "default"."#,
     r#"Saved effort "low" was not applied because model "saved" could not be restored; last observed effort was "high"."#,
 ];
+
+#[tokio::test]
+async fn shared_settings_provider_skips_model_and_effort_restore_and_emits_notice() {
+    check_restore(Opening::CursorLoad, "saved", "low", &[], "default", "high", &[
+        r#"Saved model "saved" was not restored because this agent shares model across sessions. Continuing with model "default"."#,
+        SKIPPED,
+    ]).await;
+}
+
+#[tokio::test]
+async fn shared_settings_provider_skips_effort_restore_when_model_already_matches() {
+    check_restore(Opening::CursorLoad, "default", "low", &[], "default", "high", &[
+        r#"Saved effort "low" was not restored because this agent shares effort across sessions. Continuing with effort "high"."#,
+    ]).await;
+}
 
 #[tokio::test]
 async fn missing_model_skips_effort_and_leaves_the_session_usable() {

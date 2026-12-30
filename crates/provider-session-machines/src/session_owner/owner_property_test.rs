@@ -310,7 +310,7 @@ impl Mailbox {
 }
 
 fn selection_reply(run: RunAttempt<LoadAttempt>) -> OwnerEvent {
-    let saved = |id| RestoredSetting {
+    let saved = |id| RestoredSetting::Reapply {
         application: SettingApplication(uuid(id)),
         value: SettingValueId("saved".into()),
     };

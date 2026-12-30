@@ -35,15 +35,16 @@ fn start_selection(
     kind: ProviderSettingKind,
 ) -> (RestoreRun, OwnerSetting, OwnerDeadline) {
     let run = open_wire(state, 1);
-    let saved = RestoredSetting {
-        application: SettingApplication(uuid(2)),
+    let application = SettingApplication(uuid(2));
+    let saved = RestoredSetting::Reapply {
+        application,
         value: SettingValueId("requested".into()),
     };
     let model = kind == ProviderSettingKind::Model;
     let setting = OwnerSetting {
         change: RunAttempt {
             generation: run.generation,
-            attempt: saved.application,
+            attempt: application,
         },
         kind,
     };
@@ -84,6 +85,77 @@ fn start_selection(
     assert!(!state.has_pending_deadline(&OwnerDeadline::RestoreWire(run)));
     assert!(state.has_pending_deadline(&deadline));
     (run, setting, deadline)
+}
+
+#[test]
+fn shared_selections_prepare_the_host_with_load_readback_and_no_writes() {
+    use ProviderSettingKind::{Effort, Model};
+    let saved = RestoredSetting::SharedAcrossSessions {
+        value: SettingValueId("requested".into()),
+    };
+    let model_notice = r#"Saved model "requested" was not restored because this agent shares model across sessions. Continuing with model "initial"."#;
+    let dependent_notice = r#"Saved effort "requested" was not applied because model "requested" could not be restored. Continuing with effort "other"."#;
+    let effort_notice = r#"Saved effort "requested" was not restored because this agent shares effort across sessions. Continuing with effort "other"."#;
+    for (model, effort, mismatch, notices) in [
+        (
+            "initial",
+            "other",
+            Some((Model, "initial")),
+            vec![model_notice, dependent_notice],
+        ),
+        (
+            "requested",
+            "other",
+            Some((Effort, "other")),
+            vec![effort_notice],
+        ),
+        ("requested", "requested", None, vec![]),
+    ] {
+        let mut state = fresh();
+        let run = open_wire(&mut state, 1);
+        let mut loaded = catalogue(Model, model);
+        Arc::make_mut(&mut loaded)
+            .config_options
+            .extend(catalogue(Effort, effort).config_options.clone());
+        let effects = apply(
+            &mut state,
+            OwnerEvent::Wire(SessionWireResult::Restore {
+                run,
+                replay: Some(ReplayCompleteness::Complete),
+                outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                    catalogue: loaded.clone(),
+                    router_auto_requested: false,
+                    model: Some(saved.clone()),
+                    effort: Some(saved.clone()),
+                    mode: RestoredMode::Observed,
+                    fast_on: None,
+                    fast_fallback_application: None,
+                }),
+            }),
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, OwnerEffect::Wire(_)))
+        );
+        assert!(state.ports.restore_setting_fences.is_empty());
+        assert!(effects.contains(&OwnerEffect::PrepareHost {
+            run,
+            catalogue: loaded,
+            restore_notices: notices.into_iter().map(String::from).collect(),
+        }));
+        if let Some((kind, actual)) = mismatch {
+            assert_eq!(
+                state.ports.observed[&kind],
+                SettingEvidence {
+                    value: ObservedSetting::Confirmed(SettingValueId(actual.into())),
+                    cause: None,
+                }
+            );
+        }
+        finish_preparation(&mut state, run);
+        assert!(!state.snapshot().settings_block_input);
+    }
 }
 
 #[test]

@@ -184,11 +184,15 @@ pub enum RestoredOpening {
     },
 }
 
-/// A saved selection and the exact write reserved to restore it.
+/// A saved selection and whether restore may write it back on the wire.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RestoredSetting {
-    pub application: SettingApplication,
-    pub value: SettingValueId,
+pub enum RestoredSetting {
+    Reapply {
+        application: SettingApplication,
+        value: SettingValueId,
+    },
+    /// Preserve the agent's process-wide setting and report a mismatch on restore.
+    SharedAcrossSessions { value: SettingValueId },
 }
 
 /// The same projection used to decide restore preparation. The catalogue crosses as data.

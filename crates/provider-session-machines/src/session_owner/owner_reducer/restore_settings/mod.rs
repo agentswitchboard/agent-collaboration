@@ -13,6 +13,7 @@ use std::sync::Arc;
 type RestoreRun = RunAttempt<LoadAttempt>;
 
 enum SelectionFailure {
+    SharedAcrossSessions,
     NotOffered,
     NoAnswer,
     Unconfirmed,
@@ -54,11 +55,23 @@ impl OwnerTransition {
         kind: ProviderSettingKind,
         saved: RestoredSetting,
     ) -> OwnerResult {
-        let RestoredSetting { application, value } = saved;
+        let (value, application) = match saved {
+            RestoredSetting::Reapply { value, application } => (value, Some(application)),
+            RestoredSetting::SharedAcrossSessions { value } => (value, None),
+        };
         let catalogue = self.restore_catalogue()?;
         if selection(&catalogue, kind).as_ref() == Some(&value.0) {
             return self.after_selection(run, via, kind);
         }
+        let Some(application) = application else {
+            return self.selection_failed(
+                run,
+                via,
+                kind,
+                value,
+                SelectionFailure::SharedAcrossSessions,
+            );
+        };
         if catalogue.unavailable_selection(kind, &value.0).is_some()
             || catalogue.config_option(kind).is_none()
         {
@@ -245,14 +258,21 @@ impl OwnerTransition {
         let catalogue = self.restore_catalogue()?;
         let mut actual = selection(&catalogue, kind);
         let (cause, reason) = match failure {
+            SelectionFailure::SharedAcrossSessions => (
+                None,
+                format!(
+                    "was not restored because this agent shares {} across sessions",
+                    kind.as_str()
+                ),
+            ),
             SelectionFailure::NotOffered => (
-                ObservationCause::NotOffered,
+                Some(ObservationCause::NotOffered),
                 "is no longer offered by the agent".to_owned(),
             ),
             SelectionFailure::ReportedOther(value) => {
                 actual = Some(value.0);
                 (
-                    ObservationCause::ReportedOther,
+                    Some(ObservationCause::ReportedOther),
                     "was not applied (agent reported a different setting)".to_owned(),
                 )
             }
@@ -263,20 +283,20 @@ impl OwnerTransition {
                 } else {
                     format!("was rejected by the agent ({detail})")
                 };
-                (ObservationCause::Refused, reason)
+                (Some(ObservationCause::Refused), reason)
             }
             SelectionFailure::NoAnswer => (
-                ObservationCause::NoAnswer,
+                Some(ObservationCause::NoAnswer),
                 "was not confirmed by the agent".to_owned(),
             ),
             SelectionFailure::Unconfirmed => (
-                ObservationCause::Unconfirmed,
+                Some(ObservationCause::Unconfirmed),
                 "was not confirmed by the agent".to_owned(),
             ),
         };
         let uncertain = matches!(
             cause,
-            ObservationCause::NoAnswer | ObservationCause::Unconfirmed
+            Some(ObservationCause::NoAnswer | ObservationCause::Unconfirmed)
         );
         let evidence = if uncertain {
             ObservedSetting::Unknown
@@ -289,7 +309,7 @@ impl OwnerTransition {
             kind,
             SettingEvidence {
                 value: evidence,
-                cause: Some(cause),
+                cause,
             },
         );
         let notices = &mut self.next.ports.restore_notices;
@@ -301,11 +321,14 @@ impl OwnerTransition {
             uncertain,
         ));
         if kind == ProviderSettingKind::Model
-            && let Some(effort) = self.next.ports.restore_effort.take()
+            && let Some(
+                RestoredSetting::Reapply { value, .. }
+                | RestoredSetting::SharedAcrossSessions { value },
+            ) = self.next.ports.restore_effort.take()
         {
             notices.push(notice(
                 ProviderSettingKind::Effort,
-                &effort.value.0,
+                &value.0,
                 &format!(
                     "was not applied because model {:?} could not be restored",
                     requested.0
