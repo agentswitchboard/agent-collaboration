@@ -5,6 +5,7 @@ use super::session_read_composition::{
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_runtime::provider_cache_warm::TerminalClaudeWarmCoordinator;
+use collaboration_runtime::start_guardian_executor;
 use collaboration_service::collaboration_application::message_operations::{
     AdmittedInboxReader, MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence,
     V0MessageAdmission,
@@ -245,18 +246,14 @@ pub(super) async fn start_message_services(
                 .try_into()
                 .map_err(io::Error::other)?,
         };
-        inventories
-            .unmaterialized_threads
+        let threads = &inventories.unmaterialized_threads;
+        threads
             .approvals()
             .attach(endpoint, approvals.codex_attachment.clone())
             .map_err(io::Error::other)?;
-        collaboration_runtime::start_guardian_executor(
-            &inventories.unmaterialized_threads,
-            inventories.native_gate,
-            clock.clone(),
-            inventories.shutdown.clone(),
-        )
-        .map_err(io::Error::other)?;
+        let shutdown = inventories.shutdown.clone();
+        start_guardian_executor(threads, inventories.native_gate, clock.clone(), shutdown)
+            .map_err(io::Error::other)?;
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
     // The notice port reads the credentials store

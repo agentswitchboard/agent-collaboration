@@ -22,6 +22,7 @@ use std::{
 /// Folder under the Router root that holds every scratch scope.
 pub const SCRATCH_DIRECTORY_NAME: &str = "scratch";
 pub const SESSION_TEMP_DIRECTORY_NAME: &str = "t";
+pub const SCRATCH_REMOVAL_PREFIX: &str = ".removing-";
 
 #[must_use]
 pub fn router_session_temp_root(router_root: &Path) -> PathBuf {
@@ -150,6 +151,42 @@ pub fn rename_scope_pair(
     std::fs::rename(folder, hidden)?;
     Ok(detached)
 }
+
+/// Release the scope after both renames. A failed temp deletion must still
+/// leave the sweep free to remove and report the detached scratch folder.
+pub fn remove_scope_pair(
+    lock: ScratchScopeExclusiveLock,
+    folder: &Path,
+    hidden: &Path,
+    report_temp_error: impl FnOnce(io::Error),
+) -> io::Result<()> {
+    let renamed = rename_scope_pair(&lock, folder, hidden);
+    drop(lock);
+    if let Some(temp) = renamed?
+        && let Err(error) = std::fs::remove_dir_all(temp)
+    {
+        report_temp_error(error);
+    }
+    std::fs::remove_dir_all(hidden)
+}
+
+pub fn remove_detached_temp(scratch_root: &Path) -> io::Result<()> {
+    if let Some(root) = checked_temp_root(scratch_root)? {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(SCRATCH_REMOVAL_PREFIX)
+                && entry.file_type()?.is_dir()
+            {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Marker touched whenever a scope is created, opened or closed.
 pub const SCRATCH_LAST_USED_FILE_NAME: &str = ".last-used";
 /// Folder under the scratch root that holds one lock file per scope.

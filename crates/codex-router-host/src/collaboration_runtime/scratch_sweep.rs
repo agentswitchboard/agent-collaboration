@@ -22,8 +22,8 @@
 //! folder's newest change only.
 
 use codex_native_integration::{
-    checked_temp_root, prepare_scratch_scope_used_at, rename_scope_pair, scope_pair_last_change,
-    try_lock_scratch_scope_exclusively,
+    SCRATCH_REMOVAL_PREFIX, prepare_scratch_scope_used_at, remove_detached_temp, remove_scope_pair,
+    scope_pair_last_change, try_lock_scratch_scope_exclusively,
 };
 use collaboration_runtime::OpenScratchScopes;
 use std::{
@@ -43,7 +43,6 @@ pub const SCRATCH_RETRY_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// again at least this often, a day inside the retention period.
 pub const SCRATCH_OPEN_USE_INTERVAL: Duration =
     SCRATCH_UNUSED_RETENTION.saturating_sub(SCRATCH_RETRY_DELAY);
-const REMOVING_PREFIX: &str = ".removing-";
 
 /// The time source the sweep decides and waits by.
 pub trait ScratchSweepClock: Send + Sync {
@@ -152,7 +151,7 @@ pub fn sweep_scratch_scopes(
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if name.starts_with(REMOVING_PREFIX) {
+        if name.starts_with(SCRATCH_REMOVAL_PREFIX) {
             match std::fs::remove_dir_all(&path) {
                 Ok(()) => pass.report.removed.push(name),
                 Err(error) => pass.fail(&name, error),
@@ -166,23 +165,6 @@ pub fn sweep_scratch_scopes(
         pass.judge(scratch_root, &name, &path, open, events);
     }
     pass.finish()
-}
-
-fn remove_detached_temp(scratch_root: &Path) -> io::Result<()> {
-    if let Some(root) = checked_temp_root(scratch_root)? {
-        for entry in std::fs::read_dir(root)? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(REMOVING_PREFIX)
-                && entry.file_type()?.is_dir()
-            {
-                std::fs::remove_dir_all(entry.path())?;
-            }
-        }
-    }
-    Ok(())
 }
 
 struct SweepPass {
@@ -236,22 +218,12 @@ impl SweepPass {
             Err(error) => return self.fail(scope, error),
         }
         events.rechecked(scope);
-        let hidden = match hidden_name(scratch_root, scope) {
-            Ok(hidden) => hidden,
+        let suffix = match collaboration_runtime::new_service_uuid() {
+            Ok(id) => String::from(id),
             Err(error) => return self.fail(scope, error),
         };
-        let renamed = rename_scope_pair(&lock, folder, &hidden);
-        drop(lock);
-        match renamed {
-            Err(error) => return self.fail(scope, error),
-            Ok(Some(temp)) => {
-                if let Err(error) = std::fs::remove_dir_all(temp) {
-                    self.fail(scope, error);
-                }
-            }
-            Ok(None) => {}
-        }
-        match std::fs::remove_dir_all(&hidden) {
+        let hidden = scratch_root.join(format!("{SCRATCH_REMOVAL_PREFIX}{scope}-{suffix}"));
+        match remove_scope_pair(lock, folder, &hidden, |error| self.fail(scope, error)) {
             Ok(()) => self.report.removed.push(scope.to_owned()),
             Err(error) => self.fail(scope, error),
         }
@@ -296,11 +268,6 @@ impl SweepPass {
         self.report.next_pass_at = Some(self.next_pass_at);
         self.report
     }
-}
-
-fn hidden_name(scratch_root: &Path, scope: &str) -> io::Result<PathBuf> {
-    let suffix = String::from(collaboration_runtime::new_service_uuid()?);
-    Ok(scratch_root.join(format!("{REMOVING_PREFIX}{scope}-{suffix}")))
 }
 
 /// Runs a pass now, then one at each next due moment, until `shutdown`.
