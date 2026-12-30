@@ -480,5 +480,5 @@ pub(super) async fn pinned_parent(
 #[path = "daily_inline_question.rs"]
 mod inline_question;
 
-#[path = "daily_commands/daily_side_session.rs"]
+#[path = "daily_commands/daily_side_session_test.rs"]
 mod side_session;

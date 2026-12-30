@@ -19,11 +19,9 @@ pub mod storage_conformance;
 #[cfg(feature = "test-support")]
 pub mod storage_secret_scanner;
 
-pub use fleet_machine_login::link_authority::{
-    ValidatedMachineConnection, recheck_lent_link_authority,
-};
-pub use fleet_machine_login::link_transitions::{
-    MachineTokenRenewalRefusal, RenewedMachineConnection,
+pub use fleet_machine_login::{
+    link_authority::{ValidatedMachineConnection, recheck_lent_link_authority},
+    link_transitions::{MachineTokenRenewalRefusal, RenewedMachineConnection},
 };
 mod machine_connection_admission;
 mod machine_login_plans;
@@ -122,28 +120,25 @@ pub use fleet_mail::{
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::S4aWakeCommand;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::fail_receipt_batch_after_first_step;
 pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_batch_with_wakes,
 };
+#[cfg(feature = "test-support")]
+pub use s4a_wake_composition::{S4aWakeCommand, fail_receipt_batch_after_first_step};
 mod keep_warm_calls;
 mod s4a_wake_session_calls;
 pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};
 mod s4b_schedule_composition;
-pub use fleet_schedules::FreshLaunchFacts;
+pub use fleet_schedules::{AdmittedScheduleRecipient, FreshLaunchFacts};
 #[cfg(feature = "test-support")]
 pub use s4b_schedule_composition::S4bScheduleCommand;
 pub use s4b_schedule_composition::{
-    FailedScheduleStart, ReconnectSchedules, RejectedS4bDue, S4bDueApplied, S4bDueKind,
-    S4bDueRollback, S4bDueWork, S4bScheduleTransactions, ScheduleStartWriteCheck,
+    FailedScheduleStart, PendingScheduleLaunch, ReconnectSchedules, RejectedS4bDue, S4bDueApplied,
+    S4bDueKind, S4bDueRollback, S4bDueWork, S4bScheduleTransactions, ScheduleGrantIssuer,
+    ScheduleStartWriteCheck,
 };
-pub use s4b_schedule_composition::{PendingScheduleLaunch, ScheduleGrantIssuer};
 mod s4b_schedule_session_calls;
-pub use fleet_schedules::AdmittedScheduleRecipient;
 pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
 pub use s4b_schedule_session_calls::{apply_schedule_run_report, apply_session_schedule_command};
 mod workspace_drain;
@@ -188,8 +183,7 @@ pub use organization_signin_port::OrganizationSignInPort;
 mod mcp_portal_http;
 pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 
-#[cfg(test)]
-#[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 mod signin_wire_export_test;
 
 pub mod central_link_gate;

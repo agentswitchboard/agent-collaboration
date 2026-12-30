@@ -46,7 +46,7 @@ mod bounded_fork;
 mod compaction;
 #[path = "daily_driver_fixture.rs"]
 mod daily_driver_fixture;
-#[path = "daily_fault_cases.rs"]
+#[path = "daily_fault_cases_test.rs"]
 mod faults;
 #[path = "daily_fork_reasons.rs"]
 mod fork_reasons;
