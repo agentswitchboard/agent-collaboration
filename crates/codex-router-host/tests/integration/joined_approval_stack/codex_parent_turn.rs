@@ -60,21 +60,26 @@ fn reply<T: Send + 'static>() -> (LifecycleReply<T>, oneshot::Receiver<T>) {
     (Box::new(Reply(tx)), rx)
 }
 struct Peer(WebSocketStream<UnixStream>);
+type WireResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 impl Peer {
-    async fn read(&mut self) -> Value {
-        let msg = self.0.next().await.unwrap().unwrap();
-        serde_json::from_str(msg.to_text().unwrap()).unwrap()
-    }
-    async fn send(&mut self, msg: Value) {
-        self.0
-            .send(Message::Text(msg.to_string().into()))
+    async fn read(&mut self) -> WireResult<Value> {
+        let frame = self
+            .0
+            .next()
             .await
-            .unwrap();
+            .ok_or("app-server socket closed before the expected request")??;
+        Ok(serde_json::from_str(frame.to_text()?)?)
     }
-    async fn answer(&mut self, method: &str, result: Value) {
-        let call = self.read().await;
-        assert_eq!(call["method"], method);
-        self.send(json!({"id":call["id"],"result":result})).await;
+    async fn send(&mut self, msg: Value) -> WireResult<()> {
+        self.0.send(Message::Text(msg.to_string().into())).await?;
+        Ok(())
+    }
+    async fn answer(&mut self, method: &str, result: Value) -> WireResult<()> {
+        let call = self.read().await?;
+        assert_eq!(call.get("method").and_then(Value::as_str), Some(method));
+        let id = call.get("id").ok_or("missing JSON-RPC request id")?;
+        self.send(json!({"id":id,"result":result})).await
     }
 }
 
@@ -179,13 +184,20 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
             .await
             .unwrap(),
     );
-    peer.answer("initialize", json!({})).await;
-    assert_eq!(peer.read().await["method"], "initialized");
+    peer.answer("initialize", json!({}))
+        .await
+        .expect("answer Codex frame");
+    assert_eq!(
+        peer.read().await.expect("read Codex frame")["method"],
+        "initialized"
+    );
     peer.answer("thread/resume", json!({"thread":{"id":THREAD}}))
-        .await;
+        .await
+        .expect("answer Codex frame");
     for method in ["thread/turns/list", "thread/items/list"] {
         peer.answer(method, json!({"data":[],"nextCursor":null}))
-            .await;
+            .await
+            .expect("answer Codex frame");
     }
     assert!(matches!(
         opening.await.unwrap(),
@@ -202,7 +214,9 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
             Box::pin(std::future::pending()),
         )
         .unwrap();
-    peer.answer("account/read", json!({"account":null})).await;
+    peer.answer("account/read", json!({"account":null}))
+        .await
+        .expect("answer Codex frame");
     binding.set_scope(TurnMembership::Provisional {
         run: run.generation,
         turn: stack.turn,
@@ -242,7 +256,8 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
         "turn/start",
         json!({"turn":{"id":TURN,"status":"inProgress","items":[]}}),
     )
-    .await;
+    .await
+    .expect("answer Codex frame");
     let mut previous = None;
     for (callback, expected, operation) in [
         (
@@ -256,7 +271,7 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
             "019f0000-0000-7000-8000-00000000ce29",
         ),
     ] {
-        peer.send(callback).await;
+        peer.send(callback).await.expect("send Codex frame");
         let mut found = None;
         for _ in 0..256 {
             let ListApprovalsForSessionReply::Page { items, .. } =
@@ -288,12 +303,12 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
             decision,
             DecideApprovalAsSessionReply::SavedDecision { .. }
         ));
-        assert_eq!(peer.read().await, expected);
-        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":THREAD,"requestId":expected["id"]}})).await;
+        assert_eq!(peer.read().await.expect("read Codex frame"), expected);
+        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":THREAD,"requestId":expected["id"]}})).await.expect("send Codex frame");
         previous = Some(request);
     }
-    peer.send(json!({"method":"item/completed","params":{"threadId":THREAD,"turnId":TURN,"item":{"type":"agentMessage","id":"final","text":"continued"}}})).await;
-    peer.send(json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":TURN,"status":"completed","items":[]}}})).await;
+    peer.send(json!({"method":"item/completed","params":{"threadId":THREAD,"turnId":TURN,"item":{"type":"agentMessage","id":"final","text":"continued"}}})).await.expect("send Codex frame");
+    peer.send(json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":TURN,"status":"completed","items":[]}}})).await.expect("send Codex frame");
     assert!(
         matches!(finished.await.unwrap(),WorkReply::Dispatch(DispatchResult::PromptFinished{authorization,outcome:WireOutcome::Confirmed(completion)}) if authorization==auth && completion.response=="continued")
     );
