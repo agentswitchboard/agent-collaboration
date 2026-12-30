@@ -1,7 +1,7 @@
 //! Exercise the actual SQLite queue, locked admission and sealed credentials with
 //! Central's answers controlled at the call lane. The Host tests own file custody.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, OnceLock, atomic::Ordering},
     time::Duration,
 };
@@ -19,7 +19,7 @@ use fleet_identity_protocol::{
 };
 use fleet_rpc::Envelope;
 use hegel::generators as gs;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_message_system::{
     SessionAdmissionApprovedPort,
     pending_session_admission_store::{NewPendingSessionAdmission, StoredInteractiveHarness},
@@ -27,7 +27,7 @@ use switchboard_message_system::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ClaimSchedule, Failure, Refusal, Selection, SessionAdmissionPushWake,
+    ClaimSchedule, ClaimTrigger, Failure, Refusal, Selection, SessionAdmissionPushWake,
     is_transient_claim_failure,
 };
 use crate::{
@@ -82,19 +82,19 @@ fn generated_claim_outcomes_keep_only_retryable_work() {
 }
 
 #[tokio::test]
-async fn an_earlier_sweep_leaves_each_new_card_its_full_first_poll_interval() {
+async fn pending_expires_locally_after_ten_minutes_and_new_approval_is_checked_immediately() {
     check_claim(Response::Pending, 0).await;
     check_claim(Response::Approved, 2).await;
 }
 
 #[tokio::test]
-async fn pushed_approval_bypasses_both_poll_gates_but_pending_sibling_waits() {
-    for has_scheduled_poll in [false, true] {
-        check_pushed_claim(has_scheduled_poll).await;
+async fn pushed_approval_checks_only_the_queued_matching_card() {
+    for pruned_locally in [false, true] {
+        check_pushed_claim(pruned_locally).await;
     }
 }
 
-async fn check_pushed_claim(has_scheduled_poll: bool) {
+async fn check_pushed_claim(pruned_locally: bool) {
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
     let credentials = registrar.interactive_sessions();
@@ -154,22 +154,22 @@ async fn check_pushed_claim(has_scheduled_poll: bool) {
     assert_eq!(queue.unexpired(now).await.unwrap().len(), 2);
 
     let mut schedule = ClaimSchedule::default();
-    let first_poll = clock.monotonic_now().after(Duration::from_secs(3));
-    if has_scheduled_poll {
+    let local_expiry = clock.monotonic_now().after(Duration::from_secs(900));
+    if pruned_locally {
         let due = fixture
             .drive(
-                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
+                schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
                 no_central_call,
             )
             .await
             .unwrap();
-        assert_eq!(due, Some(first_poll));
+        assert_eq!(due, Some(local_expiry));
     }
     let wake = SessionAdmissionPushWake::default();
     wake.notify_approved(pushed.approval_id.clone());
     wake.notify_approved(PARENT_ID.parse().unwrap()); // No queued row for this hint.
     let due = fixture.drive(
-        schedule.sweep(queue, &service, clock, false, wake.take_notified_approvals().await),
+        schedule.sweep(queue, &service, clock, ClaimTrigger::Pushed(wake.take_notified_approvals().await)),
         |call| match call {
             CentralCall::SessionActionApproval(call) => {
                 assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id));
@@ -198,7 +198,7 @@ async fn check_pushed_claim(has_scheduled_poll: bool) {
         },
     ).await.unwrap();
     assert_eq!(clock.utc_now(), now);
-    assert_eq!(due, Some(first_poll));
+    assert_eq!(due, Some(local_expiry));
     assert!(
         credentials
             .holds_credential(&pushed.agent_session_id)
@@ -256,6 +256,9 @@ async fn check_claim(response: Response, age: i64) {
         updated_at: now,
         expires_at: now + chrono::Duration::minutes(15),
     };
+    if response == Response::Pending && age == 0 {
+        approval.expires_at = now + chrono::Duration::minutes(10);
+    }
     let mut row = NewPendingSessionAdmission {
         approval_id: approval.approval_id.clone(),
         agent_session_id: agent_session_id.clone(),
@@ -297,23 +300,52 @@ async fn check_claim(response: Response, age: i64) {
         .await
         .unwrap();
     assert_eq!(before.len(), 1);
-    let mut schedule = ClaimSchedule::default();
-    if age < 3 && response != Response::Expired {
-        // Another card's timer can fire before this card has had its first interval.
-        let remaining = Duration::from_secs(u64::try_from(3 - age).unwrap());
-        let due = fixture
+    if response == Response::Pending && age == 0 {
+        // Drive the real task, including the queue signal already pending at registration.
+        // Reading at the original timestamp cannot itself prune the expired card.
+        let expires = clock.monotonic_now().after(Duration::from_secs(600));
+        let mut checks = 0;
+        fixture
             .drive(
-                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
-                no_central_call,
+                async {
+                    tokio::select! {
+                        biased;
+                        () = super::reconcile(&service,None,clock) => panic!("reconciler stopped"),
+                        () = async {
+                            clock.not_due_check_now(expires).await;
+                            clock.advance(Duration::from_secs(600)).unwrap();
+                            while !queue.unexpired(now).await.unwrap().is_empty() {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                },
+                |call| {
+                    checks += 1;
+                    assert_eq!(
+                        clock.utc_now(),
+                        now,
+                        "the expiry timer must never call Central"
+                    );
+                    let CentralCall::SessionActionApproval(call) = call else {
+                        panic!("unexpected admission RPC")
+                    };
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: call.target.clone(),
+                        body: SessionActionApprovalReply::Status {
+                            approval: Box::new(approval.clone()),
+                        },
+                    })
+                },
             )
-            .await
-            .unwrap();
-        assert_eq!(due, Some(clock.monotonic_now().after(remaining)));
-        clock.advance(remaining).unwrap();
+            .await;
+        assert_eq!(checks, 1);
+        return;
     }
+    let mut schedule = ClaimSchedule::default();
     let mut registrations = 0;
     let mut checks = 0;
-    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, false, BTreeSet::new()), |call| match call {
+    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, ClaimTrigger::Queued), |call| match call {
         CentralCall::SessionActionApproval(call) => {
             checks += 1;
             assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &approval.approval_id));
@@ -376,17 +408,31 @@ async fn check_claim(response: Response, age: i64) {
     let after = queue.unexpired(clock.utc_now()).await.unwrap();
     if retry {
         assert_eq!(after, before);
-        let seconds = if age < 120 {
-            3
-        } else if age < 600 {
-            10
-        } else {
-            30
-        };
         assert_eq!(
             deadline,
-            Some(clock.monotonic_now().after(Duration::from_secs(seconds)))
+            Some(clock.monotonic_now().after(Duration::from_secs(900)))
         );
+        clock.advance(Duration::from_secs(600)).unwrap();
+        let expiry = fixture
+            .drive(
+                schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
+                no_central_call,
+            )
+            .await
+            .unwrap();
+        assert_eq!(expiry, deadline);
+        clock.advance(Duration::from_secs(300)).unwrap();
+        assert_eq!(
+            fixture
+                .drive(
+                    schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
+                    no_central_call
+                )
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(queue.unexpired(now).await.unwrap().is_empty());
     } else {
         assert!(after.is_empty());
         assert_eq!(deadline, None);

@@ -1,7 +1,11 @@
 //! Typed session and approval calls through the message system's current generation.
 
-use central_link_protocol::{LinkCallRefusal, MacWorkRpc};
+use crate::machine_change_notice_driver::{KeepWarmPushWake, MachineChangeNoticePort};
+use central_link_protocol::{
+    LinkCallRefusal, MacWorkCall, MacWorkReply, MacWorkRpc, ReconnectCatchUpRpc,
+};
 use router_clock::ClockInstant;
+use std::time::Duration;
 use switchboard_central_link::{
     central_call_lane::{
         CallAdmissionRefusal, CallSettlement, CentralCallHandle, CentralCallSubmission,
@@ -160,9 +164,10 @@ pub(crate) struct WorkCallContext {
     pub(crate) enrollment_store: Option<MachineEnrollmentStore>,
 }
 
-/// Submits one of the nine Mac work RPCs through the current registered link.
+/// Submits typed Mac work through the current registered link.
 #[derive(Clone)]
 pub struct CentralWorkPort {
+    pub(crate) changes: MachineChangeNoticePort,
     inbox: Option<crate::MessageFront>,
     context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
@@ -171,14 +176,122 @@ pub struct CentralWorkPort {
 }
 
 /// A wake means the caller must resample registration, even when several edges coalesced.
+enum RegistrationSource {
+    System {
+        context: watch::Receiver<WorkCallContext>,
+        link: watch::Receiver<LinkStatus>,
+    },
+    Unit(CentralCallHandle),
+}
+
 pub struct RegisteredLinkWatcher {
-    context: watch::Receiver<WorkCallContext>,
-    link: watch::Receiver<LinkStatus>,
+    source: RegistrationSource,
+    last_link: Option<RegisteredWorkLink>,
     lane_changes: Option<watch::Receiver<u64>>,
 }
 
+/// A single recovery walk may read multiple pages, always on the originating link.
+pub struct CatchUpPermit(RegisteredWorkLink);
+
+impl CatchUpPermit {
+    #[must_use]
+    pub fn link(&self) -> &RegisteredWorkLink {
+        &self.0
+    }
+
+    pub(crate) fn for_control(
+        central: &CentralCallHandle,
+        call: &switchboard_central_link::link_lane::IncomingMacCall,
+    ) -> Option<Self> {
+        let central_link_protocol::MacCall::ControlSession(request) = call.request.as_ref() else {
+            return None;
+        };
+        central
+            .registered_work_link()
+            .ok()
+            .filter(|link| {
+                let enrollment = link.enrollment();
+                link.connection() == &call.connection.admitted().connection
+                    && request.target.machine_id == enrollment.machine_id
+                    && request.target.organization_id == enrollment.organization_id
+                    && request.target.enrollment_id == enrollment.enrollment_id
+            })
+            .map(Self)
+    }
+}
+
+pub struct SessionControlPushWake(watch::Receiver<Option<RegisteredWorkLink>>);
+
+impl SessionControlPushWake {
+    pub async fn changed(&mut self) -> Option<CatchUpPermit> {
+        self.0.changed().await.ok()?;
+        self.0.borrow_and_update().clone().map(CatchUpPermit)
+    }
+}
+
 impl RegisteredLinkWatcher {
+    /// A stopping message unit reports its own schedule outcomes until its lane retires.
+    pub(crate) fn for_unit(lane: CentralCallHandle) -> Self {
+        let lane_changes = Some(lane.subscribe_link_changes());
+        let last_link = lane.registered_work_link().ok();
+        Self {
+            source: RegistrationSource::Unit(lane),
+            lane_changes,
+            last_link,
+        }
+    }
+
+    fn current(&self) -> Option<RegisteredWorkLink> {
+        match &self.source {
+            RegistrationSource::Unit(lane) => lane.registered_work_link().ok(),
+            RegistrationSource::System { context, .. } => {
+                context.borrow().lane.as_ref()?.registered_work_link().ok()
+            }
+        }
+    }
+
+    /// Observe the initial registration and each distinct physical replacement once.
+    pub async fn next_reconnect(&mut self) -> Option<CatchUpPermit> {
+        loop {
+            let current = self.current();
+            if let Some(link) = current
+                && self.last_link.as_ref() != Some(&link)
+            {
+                self.last_link = Some(link.clone());
+                return Some(CatchUpPermit(link));
+            }
+            self.changed().await.ok()?;
+        }
+    }
+
+    /// Relay link changes to consumers that only need an invalidation signal.
+    pub async fn forward_reconnects(
+        mut self,
+        sender: watch::Sender<()>,
+        stop: impl Future<Output = ()>,
+    ) {
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => return,
+                permit = self.next_reconnect() => {
+                    if permit.is_none() || sender.send(()).is_err() { return; }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn skip_current(&mut self) {
+        self.last_link = self.current();
+    }
+
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        let RegistrationSource::System { context, link } = &mut self.source else {
+            return match &mut self.lane_changes {
+                Some(changes) => changes.changed().await,
+                None => std::future::pending().await,
+            };
+        };
         tokio::select! {
             biased;
             changed = async {
@@ -192,14 +305,14 @@ impl RegisteredLinkWatcher {
                     self.lane_changes = None;
                 }
             }
-            changed = self.context.changed() => {
+            changed = context.changed() => {
                 changed?;
-                self.lane_changes = self.context.borrow_and_update().lane.as_ref()
+                self.lane_changes = context.borrow_and_update().lane.as_ref()
                     .map(CentralCallHandle::subscribe_link_changes);
             }
-            changed = self.link.changed() => {
+            changed = link.changed() => {
                 changed?;
-                self.link.borrow_and_update();
+                link.borrow_and_update();
             }
         }
         Ok(())
@@ -299,6 +412,7 @@ impl CentralWorkPort {
         link: watch::Receiver<LinkStatus>,
     ) -> Self {
         Self {
+            changes: MachineChangeNoticePort::default(),
             inbox: None,
             context,
             link,
@@ -337,13 +451,76 @@ impl CentralWorkPort {
         )
     }
 
+    #[must_use]
+    pub fn session_control_changes(&self) -> SessionControlPushWake {
+        SessionControlPushWake(self.changes.controls())
+    }
+
+    #[must_use]
+    pub fn keep_warm_changes(&self) -> KeepWarmPushWake {
+        self.changes.keep_warm()
+    }
+
+    pub async fn catch_up<Rpc: ReconnectCatchUpRpc>(
+        &self,
+        permit: &CatchUpPermit,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        budget: Duration,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit(
+            Rpc::recovery_request(target, request),
+            Rpc::take_recovery_reply,
+            CallLimit::Budget(budget),
+            Some(permit.link()),
+        )
+        .await
+    }
+
+    pub async fn call_with_budget<Rpc: MacWorkRpc>(
+        &self,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        budget: Duration,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit(
+            Rpc::work_request(target, request),
+            Rpc::take_work_reply,
+            CallLimit::Budget(budget),
+            None,
+        )
+        .await
+    }
+
+    pub async fn call_on_with_budget<Rpc: MacWorkRpc>(
+        &self,
+        link: &RegisteredWorkLink,
+        target: Rpc::Target,
+        request: Rpc::Request,
+        budget: Duration,
+    ) -> CentralWorkOutcome<Rpc::Reply> {
+        self.submit(
+            Rpc::work_request(target, request),
+            Rpc::take_work_reply,
+            CallLimit::Budget(budget),
+            Some(link),
+        )
+        .await
+    }
+
     pub async fn call<Rpc: MacWorkRpc>(
         &self,
         target: Rpc::Target,
         request: Rpc::Request,
         deadline: ClockInstant,
     ) -> CentralWorkOutcome<Rpc::Reply> {
-        self.submit::<Rpc>(target, request, deadline, None).await
+        self.submit(
+            Rpc::work_request(target, request),
+            Rpc::take_work_reply,
+            CallLimit::Deadline(deadline),
+            None,
+        )
+        .await
     }
 
     /// Samples the admission gate used by Central work, independently of
@@ -376,8 +553,8 @@ impl CentralWorkPort {
             .map(CentralCallHandle::subscribe_link_changes);
         link.borrow_and_update();
         RegisteredLinkWatcher {
-            context,
-            link,
+            source: RegistrationSource::System { context, link },
+            last_link: None,
             lane_changes,
         }
     }
@@ -414,23 +591,35 @@ impl CentralWorkPort {
         request: Rpc::Request,
         deadline: ClockInstant,
     ) -> CentralWorkOutcome<Rpc::Reply> {
-        self.submit::<Rpc>(target, request, deadline, Some(link))
-            .await
+        self.submit(
+            Rpc::work_request(target, request),
+            Rpc::take_work_reply,
+            CallLimit::Deadline(deadline),
+            Some(link),
+        )
+        .await
     }
 
-    async fn submit<Rpc: MacWorkRpc>(
+    async fn submit<Reply>(
         &self,
-        target: Rpc::Target,
-        request: Rpc::Request,
-        deadline: ClockInstant,
+        call: MacWorkCall,
+        decode: fn(MacWorkReply) -> Option<Reply>,
+        limit: CallLimit,
         expected_link: Option<&RegisteredWorkLink>,
-    ) -> CentralWorkOutcome<Rpc::Reply> {
-        let call = Rpc::work_request(target, request);
+    ) -> CentralWorkOutcome<Reply> {
         let receipt = {
             // These borrows pin the supervisor generation and its live link
             // observation across the synchronous admission decision.
             let context = self.context.borrow();
             let link = self.link.borrow();
+            let deadline = match limit {
+                CallLimit::Deadline(at) => at,
+                CallLimit::Budget(duration) => context
+                    .lane
+                    .as_ref()
+                    .and_then(|lane| lane.call_deadline(duration))
+                    .unwrap_or(ClockInstant::ZERO),
+            };
             let submission = match (&context.lane, expected_link) {
                 (Some(lane), Some(expected)) => lane.submit_on(expected, call, deadline),
                 (Some(lane), None) => lane.submit(call, deadline),
@@ -450,8 +639,13 @@ impl CentralWorkPort {
                 }
             }
         };
-        settled::<Rpc>(receipt.resolve().await)
+        settled(receipt.resolve().await, decode)
     }
+}
+
+enum CallLimit {
+    Deadline(ClockInstant),
+    Budget(Duration),
 }
 
 /// One typed call on a link unit's own lane, for the work inside that unit. `CentralWorkPort`
@@ -463,7 +657,9 @@ pub(crate) async fn call_on_own_lane<Rpc: MacWorkRpc>(
     deadline: ClockInstant,
 ) -> CentralWorkOutcome<Rpc::Reply> {
     match lane.submit(Rpc::work_request(target, request), deadline) {
-        CentralCallSubmission::Accepted(receipt) => settled::<Rpc>(receipt.resolve().await),
+        CentralCallSubmission::Accepted(receipt) => {
+            settled(receipt.resolve().await, Rpc::take_work_reply)
+        }
         CentralCallSubmission::NotReached(reason) => CentralWorkOutcome::NotReached(reason),
         CentralCallSubmission::RefusedByLink(gate) => {
             CentralWorkOutcome::RefusedByLink(CentralWorkRefusal::from_gate(gate))
@@ -471,9 +667,12 @@ pub(crate) async fn call_on_own_lane<Rpc: MacWorkRpc>(
     }
 }
 
-fn settled<Rpc: MacWorkRpc>(settlement: CallSettlement) -> CentralWorkOutcome<Rpc::Reply> {
+fn settled<Reply>(
+    settlement: CallSettlement,
+    decode: fn(MacWorkReply) -> Option<Reply>,
+) -> CentralWorkOutcome<Reply> {
     match settlement {
-        CallSettlement::Answered(reply) => match Rpc::take_work_reply(*reply) {
+        CallSettlement::Answered(reply) => match decode(*reply) {
             Some(reply) => CentralWorkOutcome::Answered(reply),
             None => {
                 tracing::error!("verified Central work reply did not match its submitted RPC");

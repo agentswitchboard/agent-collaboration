@@ -376,6 +376,7 @@ async fn project_titles(
             }
             continue;
         };
+        let attempted_link = registration.registered_link().ok();
         let answer = tokio::select! {
             biased;
             () = stopped.cancelled() => return RouterTitlePublishError::ProducerStopped,
@@ -401,7 +402,14 @@ async fn project_titles(
                     Err(RouterTitlePublishError::NotAnswered(not_answered)),
                 );
                 pending = Some(update);
-                if let Err(why) = await_retry(registration, &mut titles, stopped).await {
+                if let Err(why) = await_retry(
+                    &registration.calls,
+                    attempted_link.as_ref(),
+                    &mut titles,
+                    stopped,
+                )
+                .await
+                {
                     return why;
                 }
             }
@@ -410,24 +418,26 @@ async fn project_titles(
 }
 
 /// After an unanswered update, wait for a reason to send again: a newer
-/// title, a new work link, or the call budget passing on the same link.
+/// title or a new work link.
 /// An error when the lane must end instead, saying why.
 async fn await_retry(
-    registration: &ProviderSessionRegistration,
+    calls: &switchboard_message_system::CentralWorkPort,
+    current: Option<&switchboard_message_system::RegisteredWorkLink>,
     titles: &mut watch::Receiver<OfferedTitle>,
     stopped: &CancellationToken,
 ) -> Result<(), RouterTitlePublishError> {
-    let current = registration.registered_link().ok();
-    let retry = registration.clock.monotonic_now().after(CALL_BUDGET);
     tokio::select! {
         biased;
         () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
         newer = newer_title(titles) => newer,
         // `None` or an error: the enrollment ended or the message system stopped.
-        next = registration.calls.next_registered_link(current.as_ref()) => match next {
+        next = calls.next_registered_link(current) => match next {
             Some(Ok(_)) => Ok(()),
             _ => Err(RouterTitlePublishError::LinkGone),
         },
-        () = registration.clock.sleep_until(retry) => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "session_title_producer_test.rs"]
+mod tests;

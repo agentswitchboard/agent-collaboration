@@ -129,15 +129,16 @@ impl WarmInner {
                 // A reply for a model the session no longer runs answers nothing; the model
                 // change already marked the policy stale and queued a refresh for the new one.
                 let cadence = if self.still_runs(&session_id, run, asked_model.as_ref()) {
+                    if cell.managed.epoch() == epoch {
+                        cell.resolved_model = Some(WarmModelFence::Authorized(asked_model));
+                    }
                     Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes)
                 } else {
                     None
                 };
                 drop(state);
                 let now = machine_instant(self.clock.as_ref());
-                let (decision, follow_up) = cell
-                    .managed
-                    .apply_resolved_policy(epoch, now, cadence, true);
+                let (decision, follow_up) = cell.managed.apply_resolved_policy(epoch, now, cadence);
                 match decision {
                     WarmScheduleDecision::IgnoreStale => {}
                     WarmScheduleDecision::Disarm => cell.disarm(),
@@ -166,6 +167,25 @@ impl WarmInner {
         }
     }
 
+    pub(super) fn schedule_cached(
+        self: &Arc<Self>,
+        cell: &mut SessionWarmCell,
+        session_id: &str,
+        epoch: u64,
+        now: provider_session_machines::MonotonicInstant,
+    ) {
+        let (schedule, _) = cell.managed.apply_resolved_policy(epoch, now, None);
+        if let WarmScheduleDecision::Arm { at, kind, epoch } = schedule {
+            self.arm_managed_timer(
+                cell,
+                session_id,
+                epoch,
+                kind,
+                super::warm_history::deadline(at),
+            );
+        }
+    }
+
     fn arm_managed_timer(
         self: &Arc<Self>,
         cell: &mut SessionWarmCell,
@@ -185,6 +205,10 @@ impl WarmInner {
             timer,
             deadline,
         ));
+        #[cfg(test)]
+        {
+            cell.timer_task = Some(task.id());
+        }
         self.record_task(task);
     }
 
@@ -203,7 +227,6 @@ impl WarmInner {
             () = timer.cancelled() => return,
             () = self.clock.sleep_until(deadline) => {}
         }
-        let (resolved, asked_model) = self.fetch_central_policy(&session_id, run, &timer).await;
         let submission = {
             let state = lock(&self.sessions);
             let Some(cell_ref) = state.sessions.get(&session_id).map(Arc::clone) else {
@@ -213,28 +236,27 @@ impl WarmInner {
             if self.stopped.load(Ordering::SeqCst) || timer.is_cancelled() || cell.run != run {
                 return;
             }
-            if !self.still_runs(&session_id, run, asked_model.as_ref()) {
-                // The model changed while this timer's lookup was out; the change disarms
-                // this timer under the cell, so this only holds if that ordering broke.
-                // Never warm on the old model's answer: re-resolve for the current one.
-                drop(state);
-                if let Some((run, epoch, cancel)) = self.invalidate_cached_policy(&mut cell) {
-                    drop(cell);
-                    self.spawn_policy_resolve(session_id, run, epoch, cancel);
-                }
+            let Some(model) = cell.resolved_model.clone() else {
+                return;
+            };
+            if !model.admits(
+                self.models
+                    .model_for_run(&self.endpoint, &session_id, run)
+                    .as_ref(),
+            ) {
                 return;
             }
             cell.timer = None;
-            let cadence =
-                Self::apply_lookup_to_cell(&mut cell, resolved, &state.invalidated_scopes);
             drop(state);
             let now = machine_instant(self.clock.as_ref());
             match kind {
-                WarmTimerKind::PollPolicy => {
-                    match cell.managed.evaluate_poll_timer(epoch, now, cadence, true) {
-                        WarmScheduleDecision::IgnoreStale => {}
-                        WarmScheduleDecision::Disarm => cell.disarm(),
-                        WarmScheduleDecision::Arm { at, kind, epoch } => {
+                WarmTimerKind::FireWarm => {
+                    match cell
+                        .managed
+                        .evaluate_fire_timer(epoch, now, InputId::generate())
+                    {
+                        WarmFireDecision::IgnoreStale | WarmFireDecision::Suppressed => None,
+                        WarmFireDecision::Rearm { at, kind, epoch } => {
                             self.arm_managed_timer(
                                 &mut cell,
                                 &session_id,
@@ -242,53 +264,21 @@ impl WarmInner {
                                 kind,
                                 super::warm_history::deadline(at),
                             );
+                            None
+                        }
+                        WarmFireDecision::SubmitWarm { input } => {
+                            let (attempt_id, fence) = cell.begin_submission(&self.shutdown);
+                            Some((input, attempt_id, fence, model))
                         }
                     }
-                    None
                 }
-                WarmTimerKind::FireWarm => match cell.managed.evaluate_fire_timer(
-                    epoch,
-                    now,
-                    cadence,
-                    InputId::generate(),
-                    true,
-                ) {
-                    WarmFireDecision::IgnoreStale => None,
-                    WarmFireDecision::Suppressed { next_poll } => {
-                        if let Some((poll_at, poll_epoch)) = next_poll {
-                            self.arm_managed_timer(
-                                &mut cell,
-                                &session_id,
-                                poll_epoch,
-                                WarmTimerKind::PollPolicy,
-                                super::warm_history::deadline(poll_at),
-                            );
-                        }
-                        None
-                    }
-                    WarmFireDecision::Rearm { at, kind, epoch } => {
-                        self.arm_managed_timer(
-                            &mut cell,
-                            &session_id,
-                            epoch,
-                            kind,
-                            super::warm_history::deadline(at),
-                        );
-                        None
-                    }
-                    WarmFireDecision::SubmitWarm { input } => {
-                        let (attempt_id, fence) = cell.begin_submission(&self.shutdown);
-                        Some((input, attempt_id, fence))
-                    }
-                },
             }
         };
-        let Some((input_id, attempt_id, fence)) = submission else {
+        let Some((input_id, attempt_id, fence, model)) = submission else {
             return;
         };
         // Central authorized this prompt for the model the lookup asked about; the owner
         // admits it only while it still confirms that model.
-        let model = WarmModelFence::Authorized(asked_model);
         self.submit_warm(&session_id, run, attempt_id, input_id, fence, model)
             .await;
     }

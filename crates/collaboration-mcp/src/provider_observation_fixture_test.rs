@@ -2,7 +2,7 @@
 async fn provider_router(
     directory: &Path,
     sessions: &[&SessionRef],
-    clock: Arc<dyn RuntimeClock>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> (ApplicationFixture, Arc<ProviderSessionEventHub>) {
     let owner: SessionRef = serde_json::from_value(json!({
         "endpoint": {"serviceId": TEST_SERVICE_ID, "endpointId": "codex-local"},

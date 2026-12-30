@@ -37,7 +37,7 @@ use collaboration_protocol::{
 };
 use futures_util::SinkExt as _;
 use reqwest_websocket::{Message, WebSocket};
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use switchboard_coordination_ports::message_tools::AdmittedLocalSession;
 use switchboard_message_system::wake_tool_port::{

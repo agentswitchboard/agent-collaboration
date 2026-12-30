@@ -8,6 +8,10 @@ mod central_work_port;
 mod interpreter;
 pub mod keep_warm_tool_port;
 mod mac_call_demux;
+mod machine_change_notice_driver;
+pub use machine_change_notice_driver::{
+    KeepWarmInvalidation, KeepWarmPushWake, SessionAdmissionApprovedPort,
+};
 mod machine;
 mod message_events;
 mod message_front;
@@ -40,9 +44,9 @@ pub mod test_support;
 
 pub use approval_link::ApprovalLinkBridge;
 pub use central_work_port::{
-    CallEnding, CallNotReached, CentralWorkNextMove, CentralWorkOutcome, CentralWorkPort,
-    CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredLinkWatcher, RegisteredWorkLink,
-    WorkLinkEnrollment,
+    CallEnding, CallNotReached, CatchUpPermit, CentralWorkNextMove, CentralWorkOutcome,
+    CentralWorkPort, CentralWorkRefusal, CentralWorkRefusalStatus, RegisteredLinkWatcher,
+    RegisteredWorkLink, SessionControlPushWake, WorkLinkEnrollment,
 };
 pub use interpreter::{CloseReport, MessageRoots};
 pub use machine::{ObservationPhase, State, Supervisor, SupervisorError};
@@ -54,7 +58,6 @@ pub use protocol::{
     Generation, LeaseStopResult, Metadata, OrganizationId, PairError, ReadId, StopBudgets,
     StopReport, StopResult, StopTarget, UnitPiece,
 };
-pub use session_admission_approved_driver::SessionAdmissionApprovedPort;
 pub use status::{MessageSystemObservation, MessageSystemStatus, message_system_status};
 pub use status_reason::MessageSystemReason;
 pub use teardown::{EnrollmentDuringDrain, QuiesceReason, Quiescing};

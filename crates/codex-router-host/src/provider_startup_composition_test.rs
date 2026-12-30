@@ -241,7 +241,7 @@ async fn unavailable_provider_start_uses_host_timestamp() {
 
 #[tokio::test]
 async fn available_provider_start_and_retirement_use_distinct_host_timestamps() {
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
 

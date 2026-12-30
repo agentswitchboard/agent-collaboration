@@ -110,27 +110,24 @@ async fn a_turn_end_lookup_for_the_previous_model_is_discarded_after_a_model_cha
 }
 
 #[tokio::test]
-async fn a_fire_timer_holding_the_previous_models_answer_sends_nothing_after_a_model_change() {
-    // Arrange: model A is answered at the turn end and at the 5 and 10 minute polls;
-    // the warm timer due at 15 minutes asks for A again and is held there.
-    let resolver = ModelGatedResolver::answering_model_a(3);
+async fn a_model_change_disarms_the_cached_deadline_before_fire() {
+    let resolver = ModelGatedResolver::answering_model_a(1);
     let mut harness = managed_harness(WarmHarness::Cursor, None, resolver.clone());
     confirm_model(&harness, MODEL_A);
     harness.real_turn(SESSION, "turn-1");
     harness.settle().await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         harness.advance(POLL).await;
     }
     assert_eq!(
         resolver.asked(),
-        asked(&[MODEL_A, MODEL_A, MODEL_A, MODEL_A]),
-        "the warm timer's own lookup for model A is out"
+        asked(&[MODEL_A]),
+        "cached policy remains armed without another lookup"
     );
 
-    // Act: the owner confirms model B, then A's enabled answer is released.
+    // Act: the owner confirms model B, invalidating A's cached answer.
     confirm_model(&harness, MODEL_B);
     harness.settle().await;
-    resolver.model_a_answers.add_permits(1);
     harness.settle().await;
     for _ in 0..12 {
         harness.advance(POLL).await;
@@ -139,7 +136,7 @@ async fn a_fire_timer_holding_the_previous_models_answer_sends_nothing_after_a_m
     // Assert: no warm prompt, and only model B is asked about from then on.
     assert!(harness.next_sent().is_none());
     assert_eq!(harness.attempts(), 0);
-    let later = resolver.asked().split_off(4);
+    let later = resolver.asked().split_off(1);
     assert!(!later.is_empty(), "the change resolves again for model B");
     assert!(
         later.iter().all(|model| model.as_deref() == Some(MODEL_B)),

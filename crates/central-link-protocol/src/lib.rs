@@ -69,7 +69,7 @@ pub use mac_call_capabilities::{
 pub use mac_vocabulary::{EgressReader, MAC_VOCABULARY_HEADER, MacVocabulary};
 pub use mac_work_call::{
     MacReplyExpectation, MacReplyMismatch, MacWorkCall, MacWorkReply, MacWorkRpc, NonMacWorkCall,
-    WorkLinkEnrollment,
+    ReconnectCatchUpRpc, WorkLinkEnrollment,
 };
 pub use machine_change_notice_rpc::{
     MachineChangeNoticeReply, MachineChangeNoticeRequest, MachineChangeNoticeRpc,

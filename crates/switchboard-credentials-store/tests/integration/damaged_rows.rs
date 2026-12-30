@@ -77,6 +77,7 @@ async fn damaged_credentials_and_panes_do_not_hide_healthy_neighbors() {
     }
     db.close().await.unwrap();
     let mut store = CredentialsStore::open(&path).await.unwrap();
+    assert!(store.complete_session_credentials().await.is_err());
     let all = store.list_session_credentials().await.unwrap();
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].agent_session_id.as_str(), "chat-4");

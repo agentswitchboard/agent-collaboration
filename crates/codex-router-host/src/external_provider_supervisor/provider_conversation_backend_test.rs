@@ -18,7 +18,7 @@ use collaboration_service::{
     collaboration_application::{CollaborationApplication, ConversationFailure},
 };
 use fleet_identity_protocol::EndedSessionsSince;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::ManualClock;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_machine_enrollment::{
     ConditionalWrite, CredentialStore as _, EnrollmentEnd, EnrollmentMetadata, SecretValue,
@@ -152,16 +152,22 @@ async fn enrolled_host_refuses_unproven_start_then_refuses_offline_and_ended_sta
 
     // This read crosses the same physical writer after the refusal. Its real
     // answer proves the tap was running on a usable, registered connection.
+    let permit = port
+        .subscribe_registered_link()
+        .next_reconnect()
+        .await
+        .unwrap();
+    assert_eq!(permit.link(), &healthy);
     let readback = port
-        .call_on::<EndedSessionsSinceRpc>(
-            &healthy,
+        .catch_up::<EndedSessionsSinceRpc>(
+            &permit,
             healthy.enrollment().organization_id.clone(),
             EndedSessionsSince {
                 since: "2000-01-01T00:00:00.000Z".to_owned().try_into().unwrap(),
                 after: None,
                 limit: Default::default(),
             },
-            clock.monotonic_now().after(Duration::from_secs(5)),
+            Duration::from_secs(5),
         )
         .await;
     assert!(matches!(readback, CentralWorkOutcome::Answered(page) if page.sessions.is_empty()));

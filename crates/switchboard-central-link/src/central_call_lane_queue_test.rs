@@ -14,7 +14,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use futures_util::FutureExt;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 
 use super::super::{AcceptedCentralCall, RegisteredWorkLink};

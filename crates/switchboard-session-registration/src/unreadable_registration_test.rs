@@ -7,7 +7,6 @@ use crate::{
 use central_link_protocol::{CentralCall, CentralCallReply};
 use fleet_identity_protocol::EndedSessionsPage;
 use fleet_rpc::Envelope;
-use router_clock::RuntimeClock as _;
 use sqlx::Connection as _;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
@@ -20,7 +19,6 @@ use switchboard_session_store_contracts::{
 };
 
 const DAMAGED: &str = "damaged-registration";
-const INTERVAL: std::time::Duration = super::super::super::RECONCILE_INTERVAL;
 
 async fn change_binding(fixture: &RegistrationFixture, agent: &str, central: Option<&str>) {
     let mut db = fixture.provider_connection().await;
@@ -83,39 +81,32 @@ async fn reopen_mixed(fixture: &RegistrationFixture) -> ProviderSessionRegistrat
     fixture.open_registrar().await
 }
 
-// A sweep finishes only after its catch-up RPC and the next clock wait.
-// Pump the test lane while the spawned watcher owns that RPC.
-async fn completed_sweep(fixture: &RegistrationFixture) {
-    let deadline = fixture.clock.monotonic_now().after(INTERVAL);
+async fn completed_sweep(
+    fixture: &RegistrationFixture,
+    registrar: &crate::ProviderSessionRegistration,
+) {
     fixture
-        .drive(
-            async {
-                while !fixture.clock.has_not_due_check_now(deadline) {
-                    tokio::task::yield_now().await;
-                }
-            },
-            |call| {
-                if let CentralCall::ListClosedMachineSessions(request) = call {
-                    return CentralCallReply::ListClosedMachineSessions(Envelope {
-                        target: request.target.clone(),
-                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
-                            sessions: vec![],
-                            next: None,
-                        },
-                    });
-                }
-                let CentralCall::EndedSessionsSince(request) = call else {
-                    panic!("startup must not issue an End or Register for either row")
-                };
-                CentralCallReply::EndedSessionsSince(Envelope {
+        .drive(fixture.wait_for_walk(registrar), |call| {
+            if let CentralCall::ListClosedMachineSessions(request) = call {
+                return CentralCallReply::ListClosedMachineSessions(Envelope {
                     target: request.target.clone(),
-                    body: EndedSessionsPage {
-                        sessions: Vec::new(),
+                    body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                        sessions: vec![],
                         next: None,
                     },
-                })
-            },
-        )
+                });
+            }
+            let CentralCall::EndedSessionsSince(request) = call else {
+                panic!("startup must not issue an End or Register for either row")
+            };
+            CentralCallReply::EndedSessionsSince(Envelope {
+                target: request.target.clone(),
+                body: EndedSessionsPage {
+                    sessions: Vec::new(),
+                    next: None,
+                },
+            })
+        })
         .await;
 }
 
@@ -173,7 +164,7 @@ async fn restart_serves_only_the_valid_binding_and_retires_only_its_credential()
     let _capture = capture(&log);
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     let directory = registrar.saved_read_directory_for_test();
     assert_parent_binding(&directory, &fixture, true).await;
     let listed = registrar
@@ -240,17 +231,18 @@ async fn restart_serves_only_the_valid_binding_and_retires_only_its_credential()
 
 #[tokio::test]
 async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
-    let fixture = RegistrationFixture::new().await;
+    let mut fixture = RegistrationFixture::new().await;
     let registrar = reopen_mixed(&fixture).await;
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("sweeps.log");
     let _capture = capture(&log);
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     for _ in 0..2 {
-        fixture.clock.advance(INTERVAL).unwrap();
-        completed_sweep(&fixture).await;
+        fixture.disconnect();
+        fixture.connect();
+        completed_sweep(&fixture, &registrar).await;
     }
     let first = reports(&log);
     assert_eq!(first.len(), 1);
@@ -264,8 +256,9 @@ async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
         ("lead", Some(PARENT_ID)),
     ] {
         change_binding(&fixture, agent, id).await;
-        fixture.clock.advance(INTERVAL).unwrap();
-        completed_sweep(&fixture).await;
+        fixture.disconnect();
+        fixture.connect();
+        completed_sweep(&fixture, &registrar).await;
     }
     run.stop().await;
     let lines = reports(&log);

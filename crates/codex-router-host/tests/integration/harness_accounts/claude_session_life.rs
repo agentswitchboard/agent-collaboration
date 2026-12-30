@@ -9,7 +9,7 @@ use collaboration_protocol::{
     ConversationOperationQueueState, EndpointAvailability, OperationId, ProviderOperationEffect,
     ProviderOperationStage,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 type Target = collaboration_protocol::SessionRef;
 

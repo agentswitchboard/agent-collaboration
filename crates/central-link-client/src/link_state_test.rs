@@ -1,6 +1,7 @@
 use super::*;
 use crate::CallFailure;
 use central_link_protocol::{FrameDirection, MachineLinkCloseCode, decode_text, encode_text};
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use workspace_model::{WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult};
 

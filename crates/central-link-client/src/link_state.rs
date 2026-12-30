@@ -73,6 +73,7 @@ enum ConnectionState {
         expires_at: ClockInstant,
     },
     Welcomed {
+        central_vocabulary: Option<central_link_protocol::MacVocabulary>,
         readiness: Readiness,
         attempt: ConnectionAttempt,
         heartbeat: Heartbeat,
@@ -242,6 +243,16 @@ impl LinkClient {
         *readiness = Readiness::Ready;
         self.retry_delay = INITIAL_RETRY;
         Ok(())
+    }
+
+    #[must_use]
+    pub fn central_vocabulary(&self) -> Option<central_link_protocol::MacVocabulary> {
+        match &self.state {
+            ConnectionState::Welcomed {
+                central_vocabulary, ..
+            } => *central_vocabulary,
+            _ => None,
+        }
     }
 
     fn is_ready(&self) -> bool {
@@ -430,7 +441,7 @@ impl LinkClient {
             machine_id,
             central_time,
             effective_expires_at,
-            central_vocabulary: _,
+            central_vocabulary,
         }) = &frame
         {
             let ConnectionState::AwaitingWelcome { expires_at, .. } = &self.state else {
@@ -449,6 +460,7 @@ impl LinkClient {
                 return Err(ClientError::InvalidWelcome);
             }
             self.state = ConnectionState::Welcomed {
+                central_vocabulary: *central_vocabulary,
                 readiness: Readiness::WaitingForRegistration,
                 attempt: attempt.clone(),
                 heartbeat: Heartbeat::IdleUntil(self.clock.monotonic_now().after(PING_INTERVAL)),

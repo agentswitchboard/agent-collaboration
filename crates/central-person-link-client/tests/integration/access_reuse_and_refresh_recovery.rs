@@ -17,7 +17,7 @@ use central_person_link_client::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
     },
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use tokio::net::TcpListener;
 use workspace_ids::WorkspaceId;
 

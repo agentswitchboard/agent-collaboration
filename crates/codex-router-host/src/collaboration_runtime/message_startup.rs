@@ -375,6 +375,7 @@ pub(super) async fn start_message_services(
         })
     });
     let (session_read, session_commands, broker) = match compose_session_read(SessionReadInputs {
+        registrations: system.central_calls().subscribe_registered_link(),
         enrollment,
         facts: session_read_facts,
         ticket_authority,
@@ -539,7 +540,7 @@ pub(super) async fn start_message_services(
         }));
     let resolver = Arc::new(
         crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
-            KeepWarmRuntimePolicyClient::new(system.central_calls(), clock.clone()),
+            KeepWarmRuntimePolicyClient::new(system.central_calls()),
             provider_store_for_warm
                 .as_ref()
                 .map(Arc::downgrade)

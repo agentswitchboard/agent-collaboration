@@ -15,7 +15,7 @@ use collaboration_central_conformance::session_link_scenarios::{
     SESSION_WORKSPACE, session_records,
 };
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::{Value, json};
 use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_message_system::{

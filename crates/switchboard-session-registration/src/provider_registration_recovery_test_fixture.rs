@@ -329,6 +329,20 @@ impl RegistrationFixture {
             .unwrap();
     }
 
+    // The recovery worker runs on a separate task. Its lane does not wake the
+    // fixture's driver until we deliver the answer, so keep pumping until it settles.
+    pub(super) async fn wait_for_walk(&self, registrar: &ProviderSessionRegistration) {
+        let settled = registrar.walk_finished.notified();
+        tokio::pin!(settled);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut settled => return,
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    }
+
     pub(super) async fn drive<T>(
         &self,
         action: impl Future<Output = T>,

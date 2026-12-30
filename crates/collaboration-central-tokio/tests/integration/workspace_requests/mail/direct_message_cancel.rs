@@ -1,7 +1,7 @@
 //! An unacknowledged direct message settles at its deadline and tells the sender.
 use super::super::{Statement, support::*};
 use central_storage::SqlValue;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Operation, CentralMailRequest,
     CentralMailResult as Result, MessageBody, MessageDelivery, MessageOutcome, MessageSender,

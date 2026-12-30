@@ -10,6 +10,7 @@ use antigravity_account_adapter::{
     AntigravityAccountAdapter, AntigravityClock, AntigravityHomeManager, ClockSleep,
     NativeAntigravityCli,
 };
+use router_clock::ClockNow as _;
 use router_clock::{ManualClock, RuntimeClock};
 use std::{
     os::unix::fs::PermissionsExt,

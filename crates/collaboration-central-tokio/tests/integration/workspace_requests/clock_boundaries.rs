@@ -1,6 +1,7 @@
 //! One injected clock drives UUIDs, signed admission and native alarm execution.
 use super::{engine_v2_support::*, support::*};
 use fleet_contracts::MachineConnectionRefusal;
+use router_clock::ClockNow as _;
 
 use router_clock::{ClockInstant, DriveGuard, GatedClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
@@ -14,7 +15,7 @@ impl Clock for DistinctUtcView {
     }
 }
 
-impl RuntimeClock for DistinctUtcView {
+impl router_clock::ClockNow for DistinctUtcView {
     fn utc_now(&self) -> Time {
         self.0.utc_now() + chrono::Duration::milliseconds(1)
     }
@@ -22,7 +23,9 @@ impl RuntimeClock for DistinctUtcView {
     fn monotonic_now(&self) -> ClockInstant {
         self.0.monotonic_now()
     }
+}
 
+impl RuntimeClock for DistinctUtcView {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.0.sleep_until(deadline)
     }
@@ -133,7 +136,7 @@ impl Clock for FailedDriveClock {
     }
 }
 
-impl RuntimeClock for FailedDriveClock {
+impl router_clock::ClockNow for FailedDriveClock {
     fn utc_now(&self) -> Time {
         self.clock.utc_now()
     }
@@ -141,7 +144,9 @@ impl RuntimeClock for FailedDriveClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for FailedDriveClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.clock.sleep_until(deadline)
     }

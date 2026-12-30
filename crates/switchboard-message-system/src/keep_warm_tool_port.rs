@@ -109,14 +109,7 @@ impl KeepWarmCoordinator {
         model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-        resolve_for_session_with_link(
-            &self.link,
-            self.clock.as_ref(),
-            registered,
-            (session_id, model),
-            budget,
-        )
-        .await
+        resolve_for_session_with_link(&self.link, registered, (session_id, model), budget).await
     }
 }
 
@@ -125,13 +118,31 @@ impl KeepWarmCoordinator {
 #[derive(Clone)]
 pub struct KeepWarmRuntimePolicyClient {
     link: CentralWorkPort,
-    clock: Arc<dyn RuntimeClock>,
 }
 
 impl KeepWarmRuntimePolicyClient {
     #[must_use]
-    pub fn new(link: CentralWorkPort, clock: Arc<dyn RuntimeClock>) -> Self {
-        Self { link, clock }
+    pub fn new(link: CentralWorkPort) -> Self {
+        Self { link }
+    }
+
+    pub fn changes(&self) -> futures_util::stream::BoxStream<'static, crate::KeepWarmInvalidation> {
+        let mut registrations = self.link.subscribe_registered_link();
+        registrations.skip_current();
+        let pushes = self.link.keep_warm_changes();
+        Box::pin(futures_util::stream::unfold(
+            (registrations, pushes),
+            |(mut registrations, mut pushes)| async move {
+                let change = tokio::select! {
+                    permit = registrations.next_reconnect() => {
+                        permit?;
+                        crate::KeepWarmInvalidation::default()
+                    }
+                    change = pushes.changed() => change?,
+                };
+                Some((change, (registrations, pushes)))
+            },
+        ))
     }
 
     #[must_use]
@@ -154,31 +165,22 @@ impl KeepWarmRuntimePolicyClient {
         model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-        resolve_for_session_with_link(
-            &self.link,
-            self.clock.as_ref(),
-            registered,
-            (session_id, model),
-            budget,
-        )
-        .await
+        resolve_for_session_with_link(&self.link, registered, (session_id, model), budget).await
     }
 }
 
 async fn resolve_for_session_with_link(
     link: &CentralWorkPort,
-    clock: &dyn RuntimeClock,
     registered: &RegisteredWorkLink,
     (session_id, model): (CentralSessionId, Option<KeepWarmModelWire>),
     budget: Duration,
 ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-    let deadline = clock.monotonic_now().after(budget);
     let outcome = link
-        .call_on::<KeepWarmCommandRpc>(
+        .call_on_with_budget::<KeepWarmCommandRpc>(
             registered,
             registered.enrollment().organization_id.clone(),
             KeepWarmCallRequest::ResolveForRegisteredSession { session_id, model },
-            deadline,
+            budget,
         )
         .await;
     match keep_warm_reply(outcome, false)? {

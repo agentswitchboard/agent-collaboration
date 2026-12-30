@@ -7,7 +7,7 @@ use central_link_client::{ClientAction, LinkClient, LinkFault, LinkStatus as Cli
 use central_link_protocol::{DataFrame, LinkFrame};
 use futures_util::FutureExt;
 use hyper_util::client::legacy::connect::HttpConnector;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use tokio::sync::watch;
 use workspace_ids::MachineId;
 

@@ -9,7 +9,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use central_link_client::{LinkLaneDisposition, ValidatedDeliveryOffer};
 use central_link_protocol::{DeliveryMessage, DirectOfferBody};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::Clock;
 use switchboard_machine_core_store::{DirectHandoff, InboxDecision, InboxStore, MachineLocalStore};
 use switchboard_message_custody::inbox_read::{AdmittedLocalSession, InboxRead};

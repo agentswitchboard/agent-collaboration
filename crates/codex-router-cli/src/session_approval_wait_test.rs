@@ -2,6 +2,7 @@
 //! the approval only within one absolute deadline on its injected clock:
 //! however long each read or pause takes, no read starts after it, and a
 //! still pending approval is refused there.
+use router_clock::ClockNow as _;
 use std::time::Duration;
 
 use codex_router_host::{

@@ -27,7 +27,15 @@ use workspace_model::s4a_wake_wire::{
 use crate::{CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
 const WAKE_COMMAND_BUDGET: Duration = Duration::from_secs(25);
-const WAKE_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+async fn wait_for_reconnect(registrations: &mut Option<crate::RegisteredLinkWatcher>) {
+    if let Some(changes) = registrations
+        && changes.next_reconnect().await.is_some()
+    {
+        return;
+    }
+    std::future::pending().await
+}
 
 /// The proof Central issued for exactly the admitted local session.
 pub struct LocalSessionCentralProof {
@@ -69,6 +77,12 @@ type WorkCall<'call, Reply> =
     Pin<Box<dyn Future<Output = CentralWorkOutcome<Reply>> + Send + 'call>>;
 
 trait WakeWorkLink: Send + Sync {
+    fn subscribe(
+        &self,
+    ) -> (
+        crate::machine_change_notice_driver::WakePushWake,
+        Option<crate::RegisteredLinkWatcher>,
+    );
     fn is_connected(&self) -> bool;
     fn command(
         &self,
@@ -85,6 +99,17 @@ trait WakeWorkLink: Send + Sync {
 }
 
 impl WakeWorkLink for CentralWorkPort {
+    fn subscribe(
+        &self,
+    ) -> (
+        crate::machine_change_notice_driver::WakePushWake,
+        Option<crate::RegisteredLinkWatcher>,
+    ) {
+        let mut registrations = self.subscribe_registered_link();
+        registrations.skip_current();
+        (self.changes.wake_changes(), Some(registrations))
+    }
+
     fn is_connected(&self) -> bool {
         self.is_connected()
     }
@@ -198,6 +223,7 @@ impl WakeCoordinationPort for WakeCoordinator {
             let timeout = Duration::from_secs(u64::from(wait.timeout.get()));
             let overall_deadline = self.clock.monotonic_now().after(timeout);
             let proof = self.required_proof(caller).await?;
+            let (mut pushes, mut registrations) = self.link.subscribe();
             let mut last_cursor = wait.after_cursor;
             let mut observed_timeout = false;
             let mut central_cutoff: Option<CentralCutoff> = None;
@@ -270,12 +296,11 @@ impl WakeCoordinationPort for WakeCoordinator {
                             });
                         }
                         last_cursor = Some(next_cursor);
-                        let next_poll = self
-                            .clock
-                            .monotonic_now()
-                            .after(WAKE_WAIT_POLL_INTERVAL)
-                            .min(overall_deadline);
-                        self.clock.sleep_until(next_poll).await;
+                        tokio::select! {
+                            () = self.clock.sleep_until(overall_deadline) => {},
+                            () = pushes.changed(&wait.wake_id) => {},
+                            () = wait_for_reconnect(&mut registrations) => {},
+                        }
                     }
                 }
             }

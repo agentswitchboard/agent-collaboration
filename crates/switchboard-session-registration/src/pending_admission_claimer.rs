@@ -1,20 +1,17 @@
 //! Retry bearer protection and claim approved interactive sessions independently.
 //! A queued row identifies work to check. Only Central can authorize registration.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_message_system::{
-    MessageSystemObservation, MessageSystemStatus, SessionAdmissionApprovedPort,
-    pending_session_admission_store::PendingSessionAdmissionRow,
+    SessionAdmissionApprovedPort, pending_session_admission_store::PendingSessionAdmissionRow,
 };
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 use workspace_ids::SessionApprovalId;
 
 use crate::{
@@ -26,8 +23,7 @@ use crate::{
 };
 
 const FIRST_RELOAD: Duration = Duration::from_secs(2);
-const FIRST_POLL: Duration = Duration::from_secs(3);
-const MAX_DELAY: Duration = Duration::from_secs(30);
+const MAX_RELOAD_DELAY: Duration = Duration::from_secs(30);
 const MAX_PUSHED_APPROVALS: usize = 256;
 
 #[cfg(test)]
@@ -38,12 +34,18 @@ mod tests;
 /// SQLite and Central remain the owners of pending work and approval.
 #[derive(Default)]
 pub struct SessionAdmissionPushWake {
-    approvals: Mutex<BTreeSet<SessionApprovalId>>,
+    approvals: Mutex<AdmissionHints>,
     changed: Notify,
 }
 
+#[derive(Default)]
+struct AdmissionHints {
+    all: bool,
+    ids: BTreeSet<SessionApprovalId>,
+}
+
 impl SessionAdmissionPushWake {
-    async fn take_notified_approvals(&self) -> BTreeSet<SessionApprovalId> {
+    async fn take_notified_approvals(&self) -> AdmissionHints {
         self.changed.notified().await;
         std::mem::take(
             &mut *self
@@ -60,19 +62,14 @@ impl SessionAdmissionApprovedPort for SessionAdmissionPushWake {
             .approvals
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // The durable poller still checks any hint dropped during a burst.
-        if approvals.len() < MAX_PUSHED_APPROVALS && approvals.insert(approval_id) {
-            drop(approvals);
-            self.changed.notify_one();
+        // Overflow coalesces to one durable queue walk. Never lose an approval.
+        if approvals.ids.len() >= MAX_PUSHED_APPROVALS {
+            approvals.all = true;
+        } else {
+            approvals.ids.insert(approval_id);
         }
-    }
-}
-
-fn poll_delay(created: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
-    match (now - created).num_seconds() {
-        ..120 => FIRST_POLL,
-        120..600 => Duration::from_secs(10),
-        _ => MAX_DELAY,
+        drop(approvals);
+        self.changed.notify_one();
     }
 }
 
@@ -186,9 +183,16 @@ impl InteractiveSessionAdmissionService {
     }
 }
 
+enum ClaimTrigger {
+    Reconnected,
+    Queued,
+    Pushed(AdmissionHints),
+    LocalExpiry,
+}
+
 #[derive(Default)]
 struct ClaimSchedule {
-    due: BTreeMap<Uuid, ClockInstant>,
+    known: BTreeSet<SessionApprovalId>,
 }
 
 impl ClaimSchedule {
@@ -196,55 +200,47 @@ impl ClaimSchedule {
         &mut self,
         queue: &PendingAdmissionQueue,
         admission: &InteractiveSessionAdmissionService,
-        clock: &dyn RuntimeClock,
-        immediate_reconnect: bool,
-        immediate_approvals: BTreeSet<SessionApprovalId>,
+        clock: &dyn router_clock::ClockNow,
+        trigger: ClaimTrigger,
     ) -> Result<Option<ClockInstant>, ()> {
         let rows = queue.unexpired(clock.utc_now()).await?;
-        let mut next = BTreeMap::new();
+        let mut next = BTreeSet::new();
+        let mut expiry = None;
         for row in rows {
-            let id = row.pending_admission_id;
-            if !immediate_approvals.contains(&row.approval_id) {
-                if let Some(&deadline) = self.due.get(&id) {
-                    if deadline > clock.monotonic_now() {
-                        next.insert(id, deadline);
-                        continue;
-                    }
-                } else if !immediate_reconnect {
-                    // Another card's poll or push can bring this sweep forward.
-                    // Central already reported Pending when this card was raised.
-                    let age = (clock.utc_now() - row.created_at)
-                        .to_std()
-                        .unwrap_or_default();
-                    if age < FIRST_POLL {
-                        next.insert(id, clock.monotonic_now().after(FIRST_POLL - age));
-                        continue;
-                    }
+            let claim = match &trigger {
+                ClaimTrigger::Reconnected => true,
+                ClaimTrigger::Queued => !self.known.contains(&row.approval_id),
+                ClaimTrigger::Pushed(hints) => hints.all || hints.ids.contains(&row.approval_id),
+                ClaimTrigger::LocalExpiry => false,
+            };
+            if claim {
+                let keep = match admission.claim_pending_admission(&row).await {
+                    Ok(ClaimDisposition::Retry) => true,
+                    Ok(ClaimDisposition::Remove) => false,
+                    Err(error) => is_transient_claim_failure(&error),
+                };
+                if !keep {
+                    queue.remove(&row.approval_id).await?;
+                    continue;
                 }
             }
-            let retry = match admission.claim_pending_admission(&row).await {
-                Ok(ClaimDisposition::Retry) => true,
-                Ok(ClaimDisposition::Remove) => false,
-                Err(error) => is_transient_claim_failure(&error),
-            };
-            if retry {
-                let now = clock.utc_now();
-                let delay = poll_delay(row.created_at, now)
-                    .min((row.expires_at - now).to_std().unwrap_or_default());
-                next.insert(id, clock.monotonic_now().after(delay));
-            } else {
-                queue.remove(&row.approval_id).await?;
+            if claim || self.known.contains(&row.approval_id) {
+                next.insert(row.approval_id);
             }
+            let at = clock.monotonic_now().after(
+                (row.expires_at - clock.utc_now())
+                    .to_std()
+                    .unwrap_or_default(),
+            );
+            expiry = Some(expiry.map_or(at, |prior: ClockInstant| prior.min(at)));
         }
-        self.due = next;
-        Ok(self.due.values().copied().min())
+        self.known = next;
+        Ok(expiry)
     }
 }
 
-/// Run as a Host-owned task. A disconnected link pauses claims, but local bearer
-/// protection can recover even while the link is down.
+/// Run as a Host-owned task. Local custody and expiry remain live while offline.
 pub async fn run_interactive_admission_reconciler(
-    mut status: watch::Receiver<MessageSystemObservation>,
     admission: Arc<InteractiveSessionAdmissionService>,
     push_wake: Option<Arc<SessionAdmissionPushWake>>,
     clock: Arc<dyn RuntimeClock>,
@@ -254,16 +250,19 @@ pub async fn run_interactive_admission_reconciler(
         biased;
         () = shutdown.cancelled() => {}
         () = admission.retired.cancelled() => {}
-        () = reconcile(&mut status, &admission, push_wake.as_deref(), clock.as_ref()) => {
-            // The Host owns task lifetime even after the status publisher retires.
-            shutdown.cancelled().await;
-        }
+        () = reconcile(&admission, push_wake.as_deref(), clock.as_ref()) => {}
     }
     Ok(())
 }
 
+async fn local_deadline(clock: &dyn RuntimeClock, deadline: Option<ClockInstant>) {
+    match deadline {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn reconcile(
-    status: &mut watch::Receiver<MessageSystemObservation>,
     admission: &InteractiveSessionAdmissionService,
     push_wake: Option<&SessionAdmissionPushWake>,
     clock: &dyn RuntimeClock,
@@ -271,90 +270,64 @@ async fn reconcile(
     let Some(credentials) = admission.credentials.get() else {
         return;
     };
-    let mut connected = false;
+    let mut registrations = credentials.calls.subscribe_registered_link();
     let mut schedule = ClaimSchedule::default();
-    let mut immediate_approvals = BTreeSet::new();
-    let mut claim_due = None;
+    let mut expiry = Some(clock.monotonic_now());
     let mut reload_delay = FIRST_RELOAD;
     let mut reload_due =
         (!admission.proofs_open()).then(|| clock.monotonic_now().after(reload_delay));
     loop {
-        let online = status.borrow_and_update().status == MessageSystemStatus::Connected;
-        let reconnect = online && !connected;
-        connected = online;
-        if reconnect {
-            schedule.due.clear();
-            claim_due = Some(clock.monotonic_now());
-            reload_delay = FIRST_RELOAD;
-        } else if !online {
-            claim_due = None;
-        }
-        // Re-adopt files on every connection, including when the startup reload
-        // marked all credentials but could not yet see an active enrollment.
-        if reconnect
-            || (!admission.proofs_open()
-                && reload_due.is_some_and(|at| at <= clock.monotonic_now()))
-        {
+        let trigger = tokio::select! {
+            biased;
+            permit = registrations.next_reconnect() => {
+                if permit.is_none() {return;}
+                reload_delay = FIRST_RELOAD;
+                ClaimTrigger::Reconnected
+            }
+            () = credentials.reload_wake.notified(), if !admission.proofs_open() => {
+                reload_due = Some(clock.monotonic_now());
+                continue;
+            }
+            () = local_deadline(clock, reload_due) => {
+                if admission.reload_bearers().await.is_err() {
+                    tracing::warn!("interactive session bearer reload failed");
+                }
+                reload_delay = (reload_delay * 2).min(MAX_RELOAD_DELAY);
+                reload_due = (!admission.proofs_open()).then(||clock.monotonic_now().after(reload_delay));
+                continue;
+            }
+            () = async {
+                if let Some(queue) = &admission.pending {queue.changed.notified().await;}
+                else {std::future::pending::<()>().await;}
+            } => ClaimTrigger::Queued,
+            approvals = async {
+                if let Some(wake) = push_wake {wake.take_notified_approvals().await}
+                else {std::future::pending().await}
+            } => ClaimTrigger::Pushed(approvals),
+            () = local_deadline(clock,expiry) => ClaimTrigger::LocalExpiry,
+        };
+        if matches!(trigger, ClaimTrigger::Reconnected) {
             if admission.reload_bearers().await.is_err() {
                 tracing::warn!("interactive session bearer reload failed");
             }
-            if !admission.proofs_open() {
-                if !reconnect {
-                    reload_delay = (reload_delay * 2).min(MAX_DELAY);
-                }
-                reload_due = Some(clock.monotonic_now().after(reload_delay));
-            }
+            reload_due =
+                (!admission.proofs_open()).then(|| clock.monotonic_now().after(reload_delay));
         }
-        if admission.proofs_open() {
-            reload_due = None;
-        }
-        if claim_due.is_some_and(|at| at <= clock.monotonic_now()) {
-            // A hint is used once, even if its approval no longer has a queued row.
-            let approvals = std::mem::take(&mut immediate_approvals);
-            claim_due = match &admission.pending {
-                None => None,
-                Some(queue) => schedule
-                    .sweep(queue, admission, clock, reconnect, approvals)
-                    .await
-                    .unwrap_or_else(|()| {
-                        tracing::warn!("could not reconcile stored pending session admissions");
-                        Some(clock.monotonic_now().after(FIRST_POLL))
-                    }),
+        expiry = if let Some(queue) = &admission.pending {
+            let trigger = if credentials.calls.registered_link().is_ok() {
+                trigger
+            } else {
+                ClaimTrigger::LocalExpiry
             };
-        }
-        let deadline = reload_due.into_iter().chain(claim_due).min();
-        tokio::select! {
-            () = credentials.reload_wake.notified(), if !admission.proofs_open() => {
-                reload_due = Some(clock.monotonic_now());
-            }
-            changed = status.changed() => if changed.is_err() { return; },
-            () = async {
-                if let Some(queue) = &admission.pending {
-                    queue.changed.notified().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if online => {
-                let first_due = clock.monotonic_now().after(FIRST_POLL);
-                claim_due = Some(claim_due.map_or(first_due, |existing| existing.min(first_due)));
-            }
-            approvals = async {
-                if let Some(push_wake) = push_wake {
-                    push_wake.take_notified_approvals().await
-                } else {
-                    std::future::pending().await
-                }
-            }, if online => {
-                immediate_approvals = approvals;
-                claim_due = Some(clock.monotonic_now());
-            }
-            () = async {
-                if let Some(at) = deadline {
-                    clock.sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
-        }
+            schedule
+                .sweep(queue, admission, clock, trigger)
+                .await
+                .unwrap_or_else(|()| {
+                    tracing::warn!("could not reconcile stored pending session admissions");
+                    Some(clock.monotonic_now().after(MAX_RELOAD_DELAY))
+                })
+        } else {
+            None
+        };
     }
 }

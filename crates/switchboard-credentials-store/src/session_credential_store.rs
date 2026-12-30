@@ -444,10 +444,29 @@ impl CredentialsStore {
     pub async fn list_session_credentials(
         &mut self,
     ) -> Result<Vec<StoredSessionCredential>, SessionCredentialStoreError> {
-        let rows = sqlx::query(LIST_CREDENTIALS)
+        Ok(readable_credentials(self.session_credential_rows().await?))
+    }
+
+    /// Restoring bearer protection requires an inventory of every stored session.
+    /// A partial display list cannot establish that every session was protected.
+    pub async fn complete_session_credentials(
+        &mut self,
+    ) -> Result<Vec<StoredSessionCredential>, SessionCredentialStoreError> {
+        let rows = self.session_credential_rows().await?;
+        let expected = rows.len();
+        let credentials = readable_credentials(rows);
+        if credentials.len() != expected {
+            return Err(SessionCredentialStoreError::InvalidRecord);
+        }
+        Ok(credentials)
+    }
+
+    async fn session_credential_rows(
+        &mut self,
+    ) -> Result<Vec<SqliteRow>, SessionCredentialStoreError> {
+        Ok(sqlx::query(LIST_CREDENTIALS)
             .fetch_all(&mut self.connection)
-            .await?;
-        Ok(readable_credentials(rows))
+            .await?)
     }
 
     pub async fn delete_session_credential(

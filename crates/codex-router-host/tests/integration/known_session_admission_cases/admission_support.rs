@@ -34,7 +34,7 @@ use collaboration_protocol::{
 };
 use reqwest::Client;
 use reqwest_websocket::WebSocket;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 use runtime_primitives::SyncTime;
 use serde_json::{Value, json};
 use switchboard_message_custody::{

@@ -4,7 +4,7 @@ use crate::{
     OutboxRequestStatus, OutboxScope, OutboxStorage, OutboxStoreError, OutboxWriteOutcome,
     OutboxWriteTarget, UnansweredOutboxClaim,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{collections::BTreeSet, time::Duration};
 
 const FIFTEEN_MINUTES_MS: i64 = 15 * 60 * 1_000;

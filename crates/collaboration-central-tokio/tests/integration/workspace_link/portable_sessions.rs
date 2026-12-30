@@ -42,7 +42,7 @@ use collaboration_central_tokio::test_support::{
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::{HeldPause, PausePoint};
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use workspace_ids::WorkspaceId;
 

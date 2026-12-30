@@ -7,10 +7,11 @@ use switchboard_machine_core_store::{
 
 use super::{
     CustodyRequestStatus, CustodyTaskEvent, DataFrame, Duration, FlushJitter, FrameKind, LinkFrame,
-    MachineLocalStore, NetworkCustody, OutboxReceipt, PostText, RuntimeClock, SendMessageRequest,
+    MachineLocalStore, NetworkCustody, OutboxReceipt, PostText, SendMessageRequest,
     next_mark_after, queued_message, request_id, run_link_case, shared_time_at, wake_for_mark,
 };
 use crate::simulated_link::packet_flight::decode_segment;
+use router_clock::ClockNow;
 
 #[test]
 fn an_untouched_first_batch_at_the_write_cutoff_ends_not_sent() {

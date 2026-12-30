@@ -102,6 +102,7 @@ pub(crate) struct Interpreter<Discovery, Refresh, Driver, Store> {
     pub(crate) inputs: MessageInputs,
     pub(crate) front: FrontPublication,
     pub(crate) status: watch::Sender<MessageSystemObservation>,
+    machine_changes: crate::machine_change_notice_driver::MachineChangeNoticePort,
     work_context: watch::Sender<WorkCallContext>,
     pub(crate) events: mpsc::UnboundedSender<Event>,
     pub(crate) queue: mpsc::UnboundedReceiver<Event>,
@@ -142,6 +143,7 @@ where
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
+            machine_changes: central_calls.changes.clone(),
             link: None,
             inputs,
             front,
@@ -570,6 +572,7 @@ where
             approval_link: self.inputs.events.approval_link.clone(),
             remote_create_executor: self.inputs.events.remote_create_executor.clone(),
             approval_notice_delivery: self.inputs.events.approval_notice_delivery.clone(),
+            machine_changes: self.machine_changes.clone(),
             session_admission_approved: self.inputs.events.session_admission_approved.clone(),
             outbox_store: self.inputs.events.outbox_store.clone(),
             ticket_authority: self.inputs.events.ticket_authority.clone(),

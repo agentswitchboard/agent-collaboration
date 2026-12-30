@@ -16,7 +16,7 @@ use collaboration_protocol::{
     SessionRef,
 };
 use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::{
     CloseReport, MessageSystemStatus,
@@ -40,7 +40,7 @@ mod wire_tap;
 use wire_tap::start_reconnecting_register_wire_tap;
 pub(in crate::external_provider_supervisor::provider_conversation_backend) use wire_tap::{
     RegisterReplyHold, start_cut_before_register_wire_tap, start_dropped_end_reconnect_wire_tap,
-    start_register_wire_tap,
+    start_register_wire_tap, startup_recovery_tap,
 };
 
 #[tokio::test]

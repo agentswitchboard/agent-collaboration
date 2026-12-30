@@ -12,7 +12,7 @@ use central_link_protocol::{
     approval_rpc::DeliverEndingReply, decode_text, encode_text,
 };
 use futures_util::{SinkExt, StreamExt};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use switchboard_central_link::link_lane::LinkLaneHandle;
 use tokio::net::TcpStream;

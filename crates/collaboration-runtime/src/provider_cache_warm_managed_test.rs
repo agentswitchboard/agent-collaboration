@@ -1,6 +1,6 @@
 //! Managed Central-policy runtime tests: stale invalidation on disconnect, scope-filtered
 //! notices, cancel-aware lookup permits, attempt-correlated submission settlement, and
-//! bounded cross-Mac remote polling.
+//! cross-Mac policy invalidation.
 use super::{
     Arc, AtomicBool, AtomicUsize, BTreeMap, CLAUDE_DEFAULT_POLICY_CADENCE, CancellationToken,
     Duration, Harness, InputId, ManualClock, Ordering, PolicyWarmCadence, ProviderCacheWarmRuntime,
@@ -17,6 +17,7 @@ use tokio::sync::{Notify, oneshot};
 mod model_fence_tests;
 
 struct ScriptedPolicyResolver {
+    changes: tokio::sync::watch::Sender<()>,
     policy: StdMutex<Option<Option<PolicyWarmCadence>>>,
     scopes: StdMutex<StdHashMap<String, WarmSessionScope>>,
     observed_calls: StdMutex<Vec<(String, WarmHarness)>>,
@@ -25,6 +26,7 @@ struct ScriptedPolicyResolver {
 impl ScriptedPolicyResolver {
     fn new(initial: Option<Option<PolicyWarmCadence>>) -> Arc<Self> {
         Arc::new(Self {
+            changes: tokio::sync::watch::channel(()).0,
             policy: StdMutex::new(initial),
             scopes: StdMutex::new(StdHashMap::new()),
             observed_calls: StdMutex::new(Vec::new()),
@@ -45,6 +47,16 @@ impl ScriptedPolicyResolver {
 }
 
 impl WarmPolicyResolver for ScriptedPolicyResolver {
+    fn changes(&self) -> Option<futures_util::stream::BoxStream<'static, Option<WarmChangeScope>>> {
+        Some(Box::pin(futures_util::stream::unfold(
+            self.changes.subscribe(),
+            |mut rx| async move {
+                rx.changed().await.ok()?;
+                Some((None, rx))
+            },
+        )))
+    }
+
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,
@@ -107,6 +119,25 @@ fn scope(central_id: &str, machine_id: &str) -> WarmSessionScope {
         machine_id: machine_id.to_owned(),
         central_session_id: central_id.to_owned(),
     }
+}
+
+#[tokio::test]
+async fn ten_idle_minutes_fire_twice_without_another_policy_read() {
+    let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(4, 2))));
+    let mut harness = managed_harness(WarmHarness::Claude, None, resolver.clone());
+    harness.real_turn("session-claude", "real");
+    harness.settle().await;
+    assert_eq!(resolver.calls().len(), 1);
+    for turn in ["warm-1", "warm-2"] {
+        harness.advance(Duration::from_secs(240)).await;
+        let (_, input) = harness.next_sent().expect("local warm deadline");
+        harness.warm_turn("session-claude", turn, &input);
+        harness.settle().await;
+    }
+    harness.advance(Duration::from_secs(120)).await;
+    assert_eq!(harness.attempts(), 2);
+    assert_eq!(resolver.calls().len(), 1);
+    harness.warm.shutdown().await;
 }
 
 #[tokio::test]
@@ -461,6 +492,8 @@ async fn remote_cross_mac_enable_arms_idle_cursor_session_without_local_hook() {
     harness.settle().await;
 
     resolver.set(Some(Some(cadence(10, 2))));
+    resolver.changes.send_replace(());
+    harness.settle().await;
     harness.advance(Duration::from_secs(5 * 60)).await;
     assert!(harness.next_sent().is_none());
 
@@ -478,16 +511,21 @@ async fn mid_idle_central_disable_and_cadence_increase_are_respected_at_fire_tim
 
     harness.advance(Duration::from_secs(2 * 60)).await;
     resolver.set(Some(None));
+    resolver.changes.send_replace(());
+    harness.settle().await;
     harness.advance(Duration::from_secs(2 * 60)).await;
     assert!(harness.next_sent().is_none());
     assert_eq!(harness.attempts(), 0);
 
     // Next real turn with cadence increase mid-idle from 4m -> 10m.
-    resolver.set(Some(Some(cadence(4, 2))));
     harness.real_turn("session-claude", "turn-2");
+    resolver.set(Some(Some(cadence(4, 2))));
+    resolver.changes.send_replace(());
     harness.settle().await;
     harness.advance(Duration::from_secs(2 * 60)).await;
     resolver.set(Some(Some(cadence(10, 2))));
+    resolver.changes.send_replace(());
+    harness.settle().await;
     harness.advance(Duration::from_secs(2 * 60)).await;
     assert!(harness.next_sent().is_none(), "increased cadence re-arms");
     harness.advance(Duration::from_secs(5 * 60)).await;
@@ -529,7 +567,7 @@ mod concurrency_tests;
 
 #[tokio::test]
 async fn restored_policy_counts_the_two_hours_before_clock_origin() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     for (age, delay, expected) in [(7200, 3599, 1), (7200, 3600, 0), (10801, 0, 0)] {
         let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(55, 3))));
         let harness = managed_harness(WarmHarness::Claude, None, resolver);

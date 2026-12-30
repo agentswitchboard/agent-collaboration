@@ -136,6 +136,8 @@ pub struct ProviderSessionRegistration {
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
     session_controls: session_control_lanes::SessionControlLanes,
+    #[cfg(test)]
+    walk_finished: Arc<tokio::sync::Notify>,
     sync_walk_lock: Arc<Mutex<()>>,
     pub(crate) prompt_waiters: Arc<Mutex<remote_prompt_state::CallerPromptWaiters>>,
     /// Running title lanes; a lane is retired when its registration ends.
@@ -274,6 +276,8 @@ impl ProviderSessionRegistration {
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
             session_controls: session_control_lanes::SessionControlLanes::default(),
+            #[cfg(test)]
+            walk_finished: Arc::default(),
             sync_walk_lock: Arc::default(),
             prompt_waiters: Arc::default(),
             title_lanes: session_title_lanes::TitleLanes::default(),

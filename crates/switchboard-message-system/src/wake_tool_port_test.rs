@@ -3,7 +3,7 @@
 
 use std::{collections::VecDeque, future::pending, sync::Mutex, task::Poll};
 
-use router_clock::ManualClock;
+use router_clock::{ClockNow as _, ManualClock};
 use runtime_primitives::SyncTime;
 use switchboard_coordination_ports::wake_tools::{
     FirstFireCursor, OperationId, SessionRef, WakeId,
@@ -67,6 +67,7 @@ type WaitCall = (
 
 #[derive(Default)]
 struct Script {
+    changes: crate::machine_change_notice_driver::MachineChangeNoticePort,
     commands: Mutex<VecDeque<CentralWorkOutcome<WakeCommandReply>>>,
     observed_commands: Mutex<Vec<CommandCall>>,
     waits: Mutex<VecDeque<FirstFireResult>>,
@@ -75,6 +76,14 @@ struct Script {
 }
 
 impl WakeWorkLink for Arc<Script> {
+    fn subscribe(
+        &self,
+    ) -> (
+        crate::machine_change_notice_driver::WakePushWake,
+        Option<crate::RegisteredLinkWatcher>,
+    ) {
+        (self.changes.wake_changes(), None)
+    }
     fn is_connected(&self) -> bool {
         true
     }
@@ -282,7 +291,7 @@ async fn an_unregistered_session_cannot_submit_a_wake_call() {
 }
 
 #[tokio::test]
-async fn first_fire_repolls_only_after_the_interval_and_continues_from_centrals_cursor() {
+async fn first_fire_requires_matching_push_and_continues_from_centrals_cursor() {
     let (coordinator, link, clock) = fixture();
     let caller = session();
     let next = cursor("first-observation");
@@ -302,21 +311,25 @@ async fn first_fire_repolls_only_after_the_interval_and_continues_from_centrals_
         &caller,
         FirstFireWait {
             after_cursor: Some(first.clone()),
-            ..wait_for(12)
+            ..wait_for(900)
         },
     );
     assert!(poll_once(&mut wait).is_pending());
-    clock.advance(Duration::from_secs(4)).unwrap();
+    clock.advance(Duration::from_secs(599)).unwrap();
     assert!(poll_once(&mut wait).is_pending());
     assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
     clock.advance(Duration::from_secs(1)).unwrap();
-    assert_eq!(wait.await, Ok(fired));
+    link.changes.wake_changed(OCCURRENCE.parse().unwrap());
+    assert!(poll_once(&mut wait).is_pending());
+    assert_eq!(link.observed_waits.lock().unwrap().len(), 1);
+    link.changes.wake_changed(wake_id());
+    assert_eq!(poll_once(&mut wait), Poll::Ready(Ok(fired)));
 
     let observed = link.observed_waits.lock().unwrap();
     assert_eq!(observed.len(), 2);
     assert_eq!(observed[0].1.input.after_cursor.as_ref(), Some(&first));
     assert_eq!(observed[1].1.input.after_cursor.as_ref(), Some(&next));
-    for (target, call, deadline) in observed.iter() {
+    for (index, (target, call, deadline)) in observed.iter().enumerate() {
         assert_eq!(target, &organization());
         assert_eq!(
             call.session_id,
@@ -324,8 +337,11 @@ async fn first_fire_repolls_only_after_the_interval_and_continues_from_centrals_
         );
         assert_eq!(call.input.wait_id, operation_id());
         assert_eq!(call.input.wake_id, wake_id());
-        assert_eq!(call.input.timeout_seconds.get(), 12);
-        assert_eq!(*deadline, ClockInstant::ZERO.after(Duration::from_secs(12)));
+        assert_eq!(call.input.timeout_seconds.get(), 900);
+        assert_eq!(
+            *deadline,
+            ClockInstant::ZERO.after(Duration::from_secs(if index == 0 { 25 } else { 625 }))
+        );
     }
 }
 

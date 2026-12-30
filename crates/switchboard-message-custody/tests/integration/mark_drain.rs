@@ -6,7 +6,7 @@
     reason = "A malformed fixture or missing result fails the behavior it was set up to prove."
 )]
 
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use runtime_primitives::SyncTime;
 use std::{sync::Arc, time::Duration};
 use switchboard_machine_core_store::{OutboxCancellation, OutboxQueuedWrite, OutboxStorage};

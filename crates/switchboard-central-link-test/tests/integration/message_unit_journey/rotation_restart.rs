@@ -210,10 +210,11 @@ async fn restart_during_rotation(close_while_busy: bool) {
     observed_reads.recv().await.unwrap();
     assert_eq!(generations.load(Ordering::SeqCst), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let StoredEnrollment::Active(before) = store.read().await.unwrap() else {
-        panic!("lost enrollment")
-    };
-    assert_eq!(before.generation.get(), 1);
+    assert!(
+        matches!(store.read().await.unwrap(), StoredEnrollment::Active(before)
+            if before.generation.get() == 1),
+        "the original enrollment must remain active while the write is blocked"
+    );
     if close_while_busy {
         assert_eq!(system.close().await, CloseReport::Closed);
         assert!(
@@ -226,11 +227,12 @@ async fn restart_during_rotation(close_while_busy: bool) {
         clock.advance(Duration::from_secs(3)).unwrap();
         writes.recv().await.unwrap();
         observe_status(&mut status, Status::Connected).await;
-        let StoredEnrollment::Active(saved) = store.read().await.unwrap() else {
-            panic!("lost rotation")
-        };
-        assert_eq!(saved.generation.get(), 2);
-        assert!(saved.credential.refresh_token.expose_secret() == "fixture-rotated-refresh");
+        assert!(
+            matches!(store.read().await.unwrap(), StoredEnrollment::Active(saved)
+                if saved.generation.get() == 2
+                    && saved.credential.refresh_token.expose_secret() == "fixture-rotated-refresh"),
+            "the replacement must contain the rotated credential at generation two"
+        );
         assert_eq!(system.close().await, CloseReport::Closed);
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);

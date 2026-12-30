@@ -455,6 +455,15 @@ impl CentralCallHandle {
         }
     }
 
+    #[must_use]
+    pub fn call_deadline(&self, budget: std::time::Duration) -> Option<ClockInstant> {
+        self.0
+            .lock()
+            .clock
+            .as_ref()
+            .map(|clock| clock.monotonic_now().after(budget))
+    }
+
     pub fn submit(&self, request: MacWorkCall, deadline: ClockInstant) -> CentralCallSubmission {
         self.submit_work(request, deadline, None, true)
     }

@@ -31,7 +31,7 @@ use collaboration_runtime::provider_cache_warm::{
 use provider_session_machines::{
     cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -372,11 +372,7 @@ impl CacheWarmHistory {
             .expect("stagger warm deadline");
         self.prompt(target, false).await;
         self.clock
-            .not_due_check_now(
-                self.clock.monotonic_now().after(EVERY.min(
-                    provider_session_machines::cache_warm_policy::REMOTE_POLICY_POLL_INTERVAL,
-                )),
-            )
+            .not_due_check_now(self.clock.monotonic_now().after(EVERY))
             .await;
     }
 

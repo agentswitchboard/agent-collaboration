@@ -1,5 +1,6 @@
 //! Shared helpers for the joined Host helper-turn-ended notice integration tests.
 
+use router_clock::ClockNow as _;
 use std::path::Path;
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;

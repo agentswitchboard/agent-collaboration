@@ -52,7 +52,9 @@ impl MacCallDemuxFeeders {
         match kind {
             Some(MacCallKind::DeliverEnding) => self.approvals.as_ref(),
             Some(MacCallKind::ApprovalNotice) => self.approval_notices.as_ref(),
-            Some(MacCallKind::SessionAdmissionApproved) => self.session_admission_approved.as_ref(),
+            Some(MacCallKind::SessionAdmissionApproved | MacCallKind::MachineChangeNotice) => {
+                self.session_admission_approved.as_ref()
+            }
             Some(MacCallKind::StartScheduleRun) => self.schedules.as_ref(),
             Some(
                 MacCallKind::CreateSession
@@ -62,7 +64,7 @@ impl MacCallDemuxFeeders {
                 | MacCallKind::ReadPromptPart
                 | MacCallKind::DeliverRemotePromptOutcome,
             ) => self.remote_create.as_ref(),
-            Some(MacCallKind::MachineChangeNotice) | None => None,
+            None => None,
         }
     }
 }

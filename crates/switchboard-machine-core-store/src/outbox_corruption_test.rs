@@ -649,7 +649,7 @@ async fn ordered_claim_reports_corruption_even_for_an_excluded_id() {
     let mut database = open(&directory).await;
     let clock =
         router_clock::ManualClock::new(chrono::DateTime::from_timestamp_millis(MARK).unwrap());
-    let now = router_clock::RuntimeClock::utc_now(&clock).timestamp_millis();
+    let now = router_clock::ClockNow::utc_now(&clock).timestamp_millis();
     let damaged = item(456, "damaged and excluded", now);
     let excluded = item(457, "healthy and excluded", now);
     let eligible = item(458, "healthy and eligible", now);

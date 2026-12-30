@@ -9,7 +9,7 @@ use super::engine_alarm::{driver_settled, due_batch_at};
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, StatementBatch,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 fn at(start: Time, minutes: i64, seconds: i64) -> Time {
     start + chrono::Duration::minutes(minutes) + chrono::Duration::seconds(seconds)

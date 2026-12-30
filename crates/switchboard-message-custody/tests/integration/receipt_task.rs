@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::{sync::Arc, time::Duration};
 
 use central_link_protocol::ReceiptResult;

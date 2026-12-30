@@ -5,6 +5,7 @@ use super::*;
 use crate::{ClaudeCredentialSource, launch_spec::build_launch_spec, test_fixtures::manual_clock};
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
+use router_clock::ClockNow as _;
 use std::path::PathBuf;
 
 const SESSIONS: usize = 3;

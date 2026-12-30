@@ -50,7 +50,7 @@ async fn delivery_status_uses_the_old_read_only_for_an_unsupported_call_with_tim
         message_wait_rpc::MessageStatusDetailReply, wake_rpc::SessionSecret,
     };
     use futures_util::FutureExt;
-    use router_clock::{ManualClock, RuntimeClock};
+    use router_clock::{ClockNow, ManualClock};
     use std::{cell::Cell, sync::Arc, time::Duration};
     use switchboard_central_link::central_call_lane::CentralCallHandle;
     use switchboard_message_custody::{

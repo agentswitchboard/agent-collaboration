@@ -173,7 +173,7 @@ fn no_lane_termination_reports_not_reached_after_a_first_byte(case: TestCase) {
 #[tokio::test]
 async fn partial_write_loses_the_answer_at_the_shorter_admission_deadline() {
     use central_link_client::{ImmediateRequestCommand, LinkLaneDisposition};
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
 
     let fixture = HeartbeatFixture::new();
     let mut transport = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;

@@ -9,6 +9,7 @@
     reason = "A rig that cannot start or read its own stores must fail its test."
 )]
 
+use router_clock::ClockNow as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

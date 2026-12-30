@@ -367,7 +367,7 @@ impl RestartFixture {
 pub(super) async fn wait_for_clock_wait(
     clock: &ManualClock,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let now = clock.monotonic_now();

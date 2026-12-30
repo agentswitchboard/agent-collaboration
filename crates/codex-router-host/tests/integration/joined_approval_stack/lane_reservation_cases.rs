@@ -14,7 +14,7 @@ use approval_request_protocol::{
 use central_link_protocol::{
     CentralCall, CentralCallReply, MacWorkRpc as _, session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use serde_json::json;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,

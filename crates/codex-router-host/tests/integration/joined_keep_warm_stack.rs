@@ -16,7 +16,7 @@ use std::{
 };
 
 use armed_session_timer::{
-    ArmedSessionTimer, WarmRuntimeSlot, armed_timer_at, deadline_after, forward_change, next_poll,
+    ArmedSessionTimer, WarmRuntimeSlot, armed_timer_at, deadline_after, forward_change,
 };
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
@@ -29,7 +29,7 @@ use collaboration_service::{
         keep_warm_operations::KeepWarmOperations, message_operations::V0MessageAdmission,
     },
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use switchboard_central_link::DialAddress;
 use switchboard_coordination_ports::keep_warm_tools::{
     EffectiveKeepWarmView, HarnessKind, KeepWarmClearArguments, KeepWarmClearOutput,
@@ -395,7 +395,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     //     runs on the journey's one clock; the 4 minute warm deadline sits inside the
     //     5 minute poll window, so one 4 minute step crosses it.
     let mut armed = ArmedSessionTimer::start(
-        KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone()),
+        KeepWarmRuntimePolicyClient::new(mac.system.central_calls()),
         Arc::clone(&clock),
         central_id.clone(),
         &registered_harness,
@@ -415,7 +415,6 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     let warm_deadline = deadline_after(&clock, warm_every);
     let armed_on = armed_timer_at(&clock, checkpoint, warm_deadline).await;
     let notices_before_toggle = notices.lock().unwrap().len();
-    let checkpoint = clock.wait_checkpoint();
 
     //     The caller turns its own keep-warm off without the owner: Central pauses the
     //     inherited machine cadence and reports it; the hook invalidates its own cells.
@@ -475,19 +474,13 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         caller_notices[..],
         "the toggle notifies exactly the caller's own session"
     );
-    // The notice drops the armed warm timer, and re-resolves at once: paused, with a
-    // policy poll in its place.
+    // The committed toggle cancels the old deadline.
     clock.wait_until_dropped(armed_on).await;
     assert_eq!(
         armed.next_answer().await,
         Ok(KeepWarmPolicyWire::Disabled {})
     );
-    let poll_deadline = next_poll(&clock);
-    armed_timer_at(&clock, checkpoint, poll_deadline).await;
-    // 4 minutes pass, crossing the dropped warm deadline but not the poll: the
-    // runtime sees the new time, asks Central nothing, and sends no warm prompt.
     clock.advance(warm_every).unwrap();
-    clock.not_due_check_now(poll_deadline).await;
     assert!(clock.monotonic_now() >= warm_deadline);
     assert!(
         armed.asked_nothing_more(),
@@ -521,17 +514,16 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         "turning on notifies the caller's own session again"
     );
     // Turning back on re-resolves the restored 4m/3h cadence and re-arms the warm
-    // prompt, already due: it re-verifies with Central and is sent once.
-    assert_eq!(armed.next_answer().await, Ok(machine_cadence));
+    // prompt, already due.
     assert_eq!(armed.next_answer().await, Ok(machine_cadence));
     let Some(warm_input) = armed.prompts.recv().await else {
         panic!("toggle-on sends the due warm prompt");
     };
-    // The warm turn runs and ends; the runtime settles by re-resolving and arming the
+    // The warm turn runs and ends; the runtime uses the cached policy and arms the
     // next warm prompt a full cadence out. Only then is the send count final.
     let after_warm_turn = clock.wait_checkpoint();
     armed.end_warm_turn(warm_input);
-    assert_eq!(armed.next_answer().await, Ok(machine_cadence));
+    assert!(armed.asked_nothing_more());
     armed_timer_at(&clock, after_warm_turn, deadline_after(&clock, warm_every)).await;
     assert!(
         armed.prompts.try_recv().is_err(),

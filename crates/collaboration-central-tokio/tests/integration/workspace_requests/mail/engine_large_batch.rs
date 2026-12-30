@@ -4,7 +4,7 @@ use super::engine_event_support::*;
 use super::engine_probe_support::*;
 use central_storage::SqlValue;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 /// Instance `index` is due 40 ms after the one before it, from 10:04:10, so all
 /// are due by the first batch at 10:05:00 and the earliest-first order is known.

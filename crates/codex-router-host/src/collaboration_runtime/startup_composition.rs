@@ -507,10 +507,9 @@ impl CollaborationRuntime {
         for app_server in provider_app_servers {
             tasks.spawn(app_server.run(shutdown.clone()));
         }
-        if let (Some(system), Some(admission)) = (&message_system, &interactive_admission) {
+        if let (Some(_), Some(admission)) = (&message_system, &interactive_admission) {
             tasks.spawn(
                 switchboard_session_registration::run_interactive_admission_reconciler(
-                    system.status(),
                     std::sync::Arc::clone(admission),
                     message_services.session_admission_push_wake,
                     worker_clock.clone(),

@@ -11,7 +11,7 @@ use codex_router_secret_store::{
     data_key_custody::{DataKeyCreation, KeyDurability, PooledCredentialDataKey},
     model::SecretStoreError,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use std::{path::Path, sync::Arc};
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore as _, EnrollmentBinding,

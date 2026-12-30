@@ -88,6 +88,7 @@ impl CommandCore {
         };
         self.step(CommandStep::TitleFlushed);
         self.publish_title(&admitted.log_key).await;
+        self.unpublished_title.notify_one();
         CommandEnding::Renamed {
             event_number: numbers.last().copied().unwrap_or_default(),
             title: title.to_owned(),

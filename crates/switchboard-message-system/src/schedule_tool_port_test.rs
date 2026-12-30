@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
+use router_clock::ClockNow as _;
 use switchboard_coordination_ports::schedule_tools::OperationId;
 
 #[test]

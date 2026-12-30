@@ -377,7 +377,6 @@ pub(crate) async fn deliver_pending_list(
 
 const REPORT_RETRIES: usize = 4;
 const REPORT_BUDGET: Duration = Duration::from_secs(10);
-const REPORT_BACKOFF: Duration = Duration::from_secs(1);
 
 pub(crate) trait OutboundDelivery: Send + Sync {
     /// Returns `true` ONLY when Central definitively disposed of the report.
@@ -389,7 +388,6 @@ pub(crate) struct Reporter {
     pub(crate) central: CentralCallHandle,
     /// Reports queue here for their share of the lane, which refuses a call when it is full.
     pub(crate) places: Arc<Semaphore>,
-    pub(crate) clock: Arc<dyn RuntimeClock>,
     pub(crate) target: ScheduleRunTarget,
     pub(crate) run_id: ScheduleRunId,
     pub(crate) attempt: StartAttempt,
@@ -407,7 +405,12 @@ impl OutboundDelivery for Reporter {
                 let Ok(place) = self.places.acquire().await else {
                     return false;
                 };
-                let deadline = self.clock.monotonic_now().after(REPORT_BUDGET);
+                let Some(deadline) = self.central.call_deadline(REPORT_BUDGET) else {
+                    return false;
+                };
+                let Ok(link) = self.central.registered_work_link() else {
+                    return false;
+                };
                 let response = call_on_own_lane::<ReportScheduleRunOutcomeRpc>(
                     &self.central,
                     self.target.organization_id.clone(),
@@ -422,9 +425,9 @@ impl OutboundDelivery for Reporter {
                     ReportDisposition::RetryNow if retry == REPORT_RETRIES => return false,
                     ReportDisposition::RetryNow => {}
                 }
-                self.clock
-                    .sleep_until(self.clock.monotonic_now().after(REPORT_BACKOFF))
-                    .await;
+                if self.central.registered_work_link().ok().as_ref() != Some(&link) {
+                    return false;
+                }
             }
             false
         })
@@ -466,12 +469,7 @@ pub(crate) fn classify_report(
         CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::AuthorityLapsed { .. } | LinkCallRefusal::SessionProofNotAccepted,
         ) => ReportDisposition::Defer,
-        CentralWorkOutcome::RefusedByLink(refusal) => match refusal.valid_move() {
-            crate::CentralWorkNextMove::Wait => ReportDisposition::RetryNow,
-            crate::CentralWorkNextMove::EnrollThisMac
-            | crate::CentralWorkNextMove::EnrollThisMacAgain
-            | crate::CentralWorkNextMove::NoneForThisRun => ReportDisposition::Defer,
-        },
+        CentralWorkOutcome::RefusedByLink(_) => ReportDisposition::Defer,
         CentralWorkOutcome::NotReached(CallNotReached::Ended(ending))
         | CentralWorkOutcome::AnswerLost(ending) => match ending {
             CallEnding::Deadline

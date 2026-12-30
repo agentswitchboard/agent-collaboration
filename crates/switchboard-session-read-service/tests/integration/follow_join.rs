@@ -162,7 +162,7 @@ async fn an_older_baseline_replays_the_correction_and_finish_without_stale_open_
 
 #[tokio::test]
 async fn an_item_opened_during_the_join_sends_its_first_text_on_the_batch_tick() {
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     use switchboard_session_read_service::ReadLimits;
 
     let rig = Rig::open().await;

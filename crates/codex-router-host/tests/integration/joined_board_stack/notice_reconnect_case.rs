@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use runtime_primitives::SyncTime;
 use serde_json::json;
 use switchboard_machine_core_store::InboxDecision;

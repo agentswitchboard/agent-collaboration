@@ -27,7 +27,7 @@ impl Clock for NextMarkClock {
     }
 }
 
-impl RuntimeClock for NextMarkClock {
+impl router_clock::ClockNow for NextMarkClock {
     fn utc_now(&self) -> DateTime<Utc> {
         self.source.utc_now()
     }
@@ -35,7 +35,9 @@ impl RuntimeClock for NextMarkClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.source.monotonic_now()
     }
+}
 
+impl RuntimeClock for NextMarkClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         let sleeping = self.source.sleep_until(deadline);
         if deadline != self.watched_mark {

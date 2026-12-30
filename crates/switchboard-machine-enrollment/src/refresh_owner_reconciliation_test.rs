@@ -412,7 +412,7 @@ async fn retired_rotation_does_not_restore_a_replaced_enrollment_after_caller_ab
     let caller = owner.clone();
     let lease = tokio::spawn(async move { caller.lease(AccessRequest::Usable).await });
     for seconds in [1, 2, 4, 8] {
-        use router_clock::RuntimeClock;
+        use router_clock::ClockNow;
         let delay = std::time::Duration::from_secs(seconds);
         fixture
             .clock

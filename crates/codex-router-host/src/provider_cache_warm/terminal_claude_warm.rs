@@ -33,6 +33,18 @@ struct TerminalPolicy {
 }
 
 impl TerminalKeepWarmPolicyPort for TerminalPolicy {
+    fn changes(
+        &self,
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Option<collaboration_runtime::provider_cache_warm::WarmChangeScope>,
+    > {
+        use collaboration_runtime::provider_cache_warm::WarmPolicyResolver as _;
+        self.resolver
+            .changes()
+            .unwrap_or_else(|| Box::pin(futures_util::stream::pending()))
+    }
+
     fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>> {
         Box::pin(async move {
             self.resolver

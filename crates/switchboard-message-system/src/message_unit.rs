@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
 use crate::{
+    SessionAdmissionApprovedPort,
     approval_link::ApprovalLinkBridge,
     approval_notice_driver::{ApprovalNoticeDeliveryPort, NoticeGate, run_approval_notice_calls},
     mac_call_demux::{MacCallDemuxFeeders, run_mac_call_demux},
@@ -8,9 +9,7 @@ use crate::{
     schedule_attempt_book::BoundedAttemptStore,
     schedule_run_driver::run_schedule_calls,
     schedule_run_port::ScheduleRunExecutionPort,
-    session_admission_approved_driver::{
-        SessionAdmissionApprovedPort, run_session_admission_approved_calls,
-    },
+    session_admission_approved_driver::run_session_admission_approved_calls,
 };
 use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
 
@@ -67,6 +66,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
+    pub(crate) machine_changes: crate::machine_change_notice_driver::MachineChangeNoticePort,
     pub(crate) session_admission_approved: Option<Arc<dyn SessionAdmissionApprovedPort>>,
     pub(crate) ticket_authority: Arc<dyn TicketAuthoritySink>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
@@ -190,6 +190,7 @@ impl MessageUnit {
             remote_create_executor,
             approval_notice_delivery,
             session_admission_approved,
+            machine_changes,
             ticket_authority,
             link_status,
         } = inputs;
@@ -265,6 +266,7 @@ impl MessageUnit {
         }
         if session_admission_approved.is_some() {
             handled_kinds.push(MacCallKind::SessionAdmissionApproved);
+            handled_kinds.push(MacCallKind::MachineChangeNotice);
         }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
@@ -384,8 +386,11 @@ impl MessageUnit {
         let (admission_approved_feeder, admission_approved_calls) =
             if session_admission_approved.is_some() {
                 let (feeder, handle) = mac_call_channel(
-                    HandledMacCalls::try_from(vec![MacCallKind::SessionAdmissionApproved])
-                        .unwrap_or_default(),
+                    HandledMacCalls::try_from(vec![
+                        MacCallKind::SessionAdmissionApproved,
+                        MacCallKind::MachineChangeNotice,
+                    ])
+                    .unwrap_or_default(),
                 );
                 (Some(feeder), Some(handle))
             } else {
@@ -430,6 +435,7 @@ impl MessageUnit {
                     calls,
                     central_calls.clone(),
                     port,
+                    machine_changes,
                     admission_approved_shutdown,
                 )
             });
@@ -468,6 +474,7 @@ impl MessageUnit {
                     run_remote_create_calls(
                         calls,
                         remote_create_target,
+                        central_calls.clone(),
                         executor,
                         remote_create_shutdown,
                     )

@@ -3,6 +3,7 @@
 //! disk and a recording peer writer.
 
 use super::*;
+use router_clock::ClockNow as _;
 use std::time::Duration;
 
 use crate::push_delivery_test_support::{

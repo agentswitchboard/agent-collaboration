@@ -42,6 +42,16 @@ pub struct DuplicateMacCallKind {
 }
 
 impl HandledMacCalls {
+    /// An older Central rejects the entire announcement if any kind is unknown.
+    #[must_use]
+    pub fn for_central(&self, vocabulary: Option<crate::MacVocabulary>) -> Self {
+        let mut announced = self.clone();
+        if vocabulary.is_none_or(|v| v < crate::MacVocabulary::V6) {
+            announced.0.remove(&MacCallKind::MachineChangeNotice);
+        }
+        announced
+    }
+
     #[must_use]
     pub fn contains(&self, call_kind: MacCallKind) -> bool {
         self.0.contains(&call_kind)

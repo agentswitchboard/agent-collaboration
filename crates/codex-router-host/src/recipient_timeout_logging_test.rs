@@ -11,7 +11,7 @@ use super::{
     UnmaterializedThreadHolder, managed_inventory, provider_record_for_session, session_id,
     terminal_inventory,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use std::{
     sync::{
         Arc, Mutex as StdMutex,

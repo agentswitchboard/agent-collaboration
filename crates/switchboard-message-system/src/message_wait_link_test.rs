@@ -4,6 +4,7 @@ use central_link_protocol::{
     wake_rpc::{SessionSecret, WakeSessionCall},
 };
 use futures_util::FutureExt;
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::time::Duration;
 

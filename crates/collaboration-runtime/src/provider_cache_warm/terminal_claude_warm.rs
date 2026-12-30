@@ -14,7 +14,6 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const WARM_IN_FLIGHT_SETTLE_GRACE: Duration = Duration::from_secs(30);
-const REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalPeerStatus {
@@ -49,6 +48,9 @@ pub trait TerminalClaudePeerPort: Send + Sync {
 }
 
 pub trait TerminalKeepWarmPolicyPort: Send + Sync {
+    fn changes(&self) -> futures_util::stream::BoxStream<'static, Option<super::WarmChangeScope>> {
+        Box::pin(futures_util::stream::pending())
+    }
     fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>>;
 }
 
@@ -60,6 +62,7 @@ struct SubmittedWarm {
 
 struct TerminalActivity {
     started_at: i64,
+    cached: Option<Option<PolicyWarmCadence>>,
     busy: bool,
     warm_in_flight: Option<SubmittedWarm>,
     cell: CacheWarmPolicyCell,
@@ -70,6 +73,7 @@ impl TerminalActivity {
     fn new(started_at: i64) -> Self {
         Self {
             started_at,
+            cached: None,
             busy: false,
             warm_in_flight: None,
             cell: CacheWarmPolicyCell::new(None),
@@ -120,30 +124,27 @@ impl TerminalActivity {
         if self.busy || self.warm_in_flight.is_some() || self.next.is_none_or(|due| now < due) {
             return None;
         }
-        self.next = Some(now.after(REFRESH));
+        self.next = None;
         let mut cadence = policy?;
         cadence.keep_warm_for = cadence.keep_warm_for.min(WINDOW);
         let resolved = Some(Some(cadence));
-        let (schedule, _) =
-            self.cell
-                .apply_resolved_policy(self.cell.epoch(), now, resolved, false);
+        let (schedule, _) = self
+            .cell
+            .apply_resolved_policy(self.cell.epoch(), now, resolved);
         let WarmScheduleDecision::Arm { at, epoch, .. } = schedule else {
             self.next = None;
             return None;
         };
         if now < at {
-            self.next = Some(at.min(now.after(REFRESH)));
+            self.next = Some(at);
             return None;
         }
         let input = InputId::generate();
-        match self
-            .cell
-            .evaluate_fire_timer(epoch, now, resolved, input, false)
-        {
+        match self.cell.evaluate_fire_timer(epoch, now, input) {
             WarmFireDecision::SubmitWarm { input } => Some(input),
             WarmFireDecision::IgnoreStale
             | WarmFireDecision::Rearm { .. }
-            | WarmFireDecision::Suppressed { .. } => None,
+            | WarmFireDecision::Suppressed => None,
         }
     }
 }
@@ -174,13 +175,28 @@ impl TerminalClaudeWarmCoordinator {
             biased;
             () = stop.cancelled() => {},
             () = async {
+                use futures_util::StreamExt as _;
+                let mut changes = self.resolver.changes();
                 loop {
                     self.scan().await;
-                    self.clock.sleep_for(Duration::from_secs(1)).await;
+                    tokio::select! {
+                        () = self.clock.sleep_for(Duration::from_secs(1)) => {}
+                        Some(_) = changes.next() => {
+                            self.invalidate_policy();
+                        }
+                    }
                 }
             } => {}
         }
         Ok(())
+    }
+
+    fn invalidate_policy(&mut self) {
+        let now = machine_instant(self.clock.as_ref());
+        for state in self.sessions.values_mut() {
+            state.cached = None;
+            state.next = Some(now);
+        }
     }
 
     async fn scan(&mut self) {
@@ -210,7 +226,14 @@ impl TerminalClaudeWarmCoordinator {
                 && state.warm_in_flight.is_none()
                 && state.next.is_some_and(|due| now >= due)
             {
-                let policy = self.resolver.terminal_policy(key.clone()).await;
+                let policy = match state.cached {
+                    Some(cached) => cached,
+                    None => {
+                        let policy = self.resolver.terminal_policy(key.clone()).await;
+                        state.cached = Some(policy);
+                        policy
+                    }
+                };
                 if policy.is_none() {
                     tracing::debug!(
                         event = "keep_warm_refused",
@@ -242,6 +265,10 @@ impl TerminalClaudeWarmCoordinator {
             }
             TerminalWarmWriteOutcome::Busy | TerminalWarmWriteOutcome::Unavailable => {
                 state.cell.warm_refused(&input);
+                state.next = state
+                    .cached
+                    .flatten()
+                    .map(|policy| machine_instant(self.clock.as_ref()).after(policy.every));
                 tracing::debug!(event = "keep_warm_refused", session = %key, reason = "terminal unavailable or busy");
             }
         }

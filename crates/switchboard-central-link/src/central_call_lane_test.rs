@@ -6,7 +6,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use futures_util::FutureExt;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 
 use super::{

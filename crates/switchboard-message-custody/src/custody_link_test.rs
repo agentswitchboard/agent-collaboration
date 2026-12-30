@@ -14,6 +14,7 @@ use central_link_client::{
     WriteBatchCommand, WriteBatchDisposition,
 };
 use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, RequestScope, decode_text};
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::{
     future::Future,

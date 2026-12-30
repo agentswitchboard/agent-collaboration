@@ -160,7 +160,9 @@ where
         writes: &WireWriteFence,
     ) -> Result<bool, Interrupted> {
         let frame = DataFrame::MacCapabilities(MacCapabilities {
-            handled_calls: admitted_lane.handled_mac_calls().clone(),
+            handled_calls: admitted_lane
+                .handled_mac_calls()
+                .for_central(self.client.central_vocabulary()),
         });
         let flushed = self
             .write_socket_control(frame, socket, control, admitted_lane, writes)

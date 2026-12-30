@@ -10,7 +10,7 @@ use central_link_protocol::{
     DataFrame, FrameDirection, LinkFrame, MachineLinkCloseCode, decode_text,
 };
 use futures_util::{Sink, Stream};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::CloseFrame};
 

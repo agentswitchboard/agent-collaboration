@@ -1,5 +1,5 @@
 use super::{
-    Arc, BoxFuture, Duration, PolicyWarmCadence, REFRESH, TerminalClaudePeerPort,
+    Arc, BoxFuture, Duration, PolicyWarmCadence, TerminalClaudePeerPort,
     TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort, TerminalPeerSnapshot,
     TerminalPeerStatus, TerminalWarmWriteOutcome, WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT,
     WINDOW,
@@ -17,6 +17,7 @@ const SECOND: Duration = Duration::from_secs(1);
 struct Terminal {
     peer: Mutex<Option<TerminalPeerSnapshot>>,
     enabled: AtomicBool,
+    reads: AtomicUsize,
     writes: AtomicUsize,
 }
 
@@ -41,6 +42,7 @@ impl TerminalClaudePeerPort for Terminal {
 impl TerminalKeepWarmPolicyPort for Terminal {
     fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>> {
         assert_eq!(session_id, SESSION);
+        self.reads.fetch_add(1, Ordering::SeqCst);
         let cadence = PolicyWarmCadence {
             every: EVERY,
             keep_warm_for: WINDOW * 2,
@@ -68,6 +70,7 @@ impl Fixture {
                 status_updated_at: Some(0),
             })),
             enabled: AtomicBool::new(enabled),
+            reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
         });
         let mut coordinator =
@@ -140,6 +143,7 @@ async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
     assert!(!fixture.in_flight());
     fixture.poll(EVERY, Idle, 240).await;
     assert_eq!(fixture.writes(), 2);
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -149,7 +153,12 @@ async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes()
     fixture.poll(EVERY, Idle, 0).await;
     assert_eq!(fixture.writes(), 0);
     fixture.terminal.enabled.store(true, Ordering::SeqCst);
-    fixture.poll(REFRESH, Idle, 0).await;
+    fixture.poll(Duration::from_secs(60), Idle, 0).await;
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.writes(), 0);
+    fixture.coordinator.invalidate_policy();
+    fixture.poll(Duration::ZERO, Idle, 0).await;
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.writes(), 1);
     fixture.poll(SECOND, Busy, 301).await;
     fixture.poll(EVERY, Busy, 301).await;

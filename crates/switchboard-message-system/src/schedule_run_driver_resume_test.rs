@@ -303,7 +303,7 @@ async fn run_schedule_calls_never_deadlocks_when_report_task_holds_store_mutex()
     let (stop_tx, stop_rx) = watch::channel(false);
     let (outbound, mut received) = wire(None);
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         executor(),
         clock.clone(),
@@ -457,7 +457,7 @@ async fn seed_accepted(path: &std::path::Path, start: &StartScheduleRun, at: Tim
 }
 
 #[tokio::test]
-async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
+async fn deferred_report_waits_for_reconnect_instead_of_tight_looping() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
     let start = scheduled_start(81);
@@ -478,8 +478,10 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
         hold_acceptance: tokio::sync::Mutex::new(None),
         acknowledge: false,
     }));
+    let (reconnected, mut notices) = mpsc::unbounded_channel::<()>();
+    let reconnects = futures_util::stream::poll_fn(move |cx| notices.poll_recv(cx));
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), reconnects),
         this_mac,
         executor(),
         clock.clone(),
@@ -494,10 +496,15 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
     }
     assert!(
         attempts_rx.try_recv().is_err(),
-        "deferred report must NOT tight-loop before REPORT_RESUME_BACKOFF"
+        "deferred report must NOT tight-loop before reconnect"
     );
 
-    clock.advance(REPORT_RESUME_BACKOFF).unwrap();
+    clock.advance(Duration::from_secs(600)).unwrap();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(attempts_rx.try_recv().is_err());
+    reconnected.send(()).unwrap();
     assert!(attempts_rx.recv().await.is_some());
     for _ in 0..8 {
         tokio::task::yield_now().await;

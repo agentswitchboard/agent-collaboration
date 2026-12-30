@@ -1,4 +1,5 @@
 use super::*;
+use router_clock::ClockNow as _;
 
 #[tokio::test]
 async fn reaper_loss_cannot_confirm_join_while_a_real_child_holds_the_owner() {

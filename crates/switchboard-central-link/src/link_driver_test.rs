@@ -4,7 +4,7 @@ use central_link_client::{ClientAction, ConnectionAttempt, EnrollmentEnd, LinkCl
 use central_link_protocol::{DataFrame, LinkFrame};
 use futures_util::{FutureExt, sink::unfold};
 use hyper_util::client::legacy::connect::HttpConnector;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use workspace_ids::MachineId;

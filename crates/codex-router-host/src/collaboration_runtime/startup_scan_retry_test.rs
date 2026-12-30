@@ -2,7 +2,7 @@
 
 use super::{ProofFixture, ProviderRegistrationState, provider_session};
 use collaboration_protocol::{ConversationCreateRequest, OperationId};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::Connection;
 use std::time::Duration;
 

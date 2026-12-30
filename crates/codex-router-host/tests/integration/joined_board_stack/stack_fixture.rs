@@ -32,7 +32,7 @@ use collaboration_service::{
         message_operations::{MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission},
     },
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use switchboard_central_link::DialAddress;
 use switchboard_machine_core_store::{InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore};

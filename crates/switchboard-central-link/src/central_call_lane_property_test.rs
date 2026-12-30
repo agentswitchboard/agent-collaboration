@@ -18,7 +18,7 @@ use central_link_protocol::{
 };
 use futures_util::FutureExt;
 use hegel::generators as gs;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 
 use super::super::{

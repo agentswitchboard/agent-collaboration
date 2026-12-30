@@ -19,7 +19,7 @@ use collaboration_central_conformance::{
 };
 use fleet_contracts::MachineTokenDecision;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use workspace_ids::PersonId;
 

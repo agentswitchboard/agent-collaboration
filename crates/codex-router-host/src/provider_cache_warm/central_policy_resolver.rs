@@ -114,6 +114,28 @@ fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<PolicyWarmCadence> {
 }
 
 impl WarmPolicyResolver for CentralKeepWarmPolicyResolver {
+    fn changes(
+        &self,
+    ) -> Option<
+        futures_util::stream::BoxStream<
+            'static,
+            Option<collaboration_runtime::provider_cache_warm::WarmChangeScope>,
+        >,
+    > {
+        use collaboration_runtime::provider_cache_warm::WarmChangeScope;
+        use futures_util::StreamExt as _;
+        Some(Box::pin(self.client.changes().map(|change| {
+            change
+                .session_id
+                .map(|id| WarmChangeScope::Session(id.as_str().to_owned()))
+                .or_else(|| {
+                    change
+                        .workspace_id
+                        .map(|id| WarmChangeScope::Workspace(id.as_str().to_owned()))
+                })
+        })))
+    }
+
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,

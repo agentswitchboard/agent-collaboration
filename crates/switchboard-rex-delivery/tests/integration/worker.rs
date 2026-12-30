@@ -1,5 +1,5 @@
 use hegel::generators as gs;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{future::Future, sync::Arc, time::Duration};
 use switchboard_message_custody::fallback_nudge::{
     FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload as Payload,

@@ -48,7 +48,7 @@ use fleet_identity_protocol::{
     ReattachSessionReply, SessionTitle,
 };
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::{Value, json};
 use switchboard_message_system::{
     CloseReport,

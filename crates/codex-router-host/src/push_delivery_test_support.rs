@@ -12,7 +12,7 @@ use std::{
 use claude_code_peer_messaging::{
     ClaudeCodeSessionRegistry, PeerSessionRecord, PeerSocketUnsentCause, PeerSocketWriteOutcome,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_coordination_ports::{
     message_tools::AdmittedLocalSession,

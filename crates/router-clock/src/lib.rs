@@ -53,9 +53,23 @@ impl std::ops::AddAssign<Duration> for ClockInstant {
 }
 
 /// UTC and elapsed time have distinct meanings but one injected owner.
-pub trait RuntimeClock: Clock {
+///
+/// ```compile_fail,E0599
+/// fn no_delay(now: &dyn router_clock::ClockNow) {
+///     now.sleep_for(std::time::Duration::ZERO);
+/// }
+/// ```
+/// ```compile_fail,E0599
+/// fn no_deadline(now: &dyn router_clock::ClockNow) {
+///     now.sleep_until(now.monotonic_now());
+/// }
+/// ```
+pub trait ClockNow: Clock {
     fn utc_now(&self) -> DateTime<Utc>;
     fn monotonic_now(&self) -> ClockInstant;
+}
+
+pub trait RuntimeClock: ClockNow {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 
     /// Test support can observe a wait on this object without exposing its concrete clock.

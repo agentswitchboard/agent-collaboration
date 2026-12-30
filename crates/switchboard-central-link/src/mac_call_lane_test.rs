@@ -19,7 +19,7 @@ use central_link_protocol::{
         RegisterRunReply,
     },
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 use workspace_ids::{MachineId, RouterRunId};
 
