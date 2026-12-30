@@ -36,6 +36,8 @@ mod approval_decision_log_cases;
 #[cfg(test)]
 mod approval_lease_cost;
 #[cfg(test)]
+mod approval_lease_guards;
+#[cfg(test)]
 mod approval_lease_history;
 #[cfg(test)]
 mod approval_lease_upgrade;
