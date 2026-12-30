@@ -3,6 +3,31 @@ use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 
 #[test]
+fn launch_rejects_skill_roots_from_another_home() {
+    use switchboard_account_contracts::{DoorEpoch, LaunchMode};
+    let home = ProfileHomeSpec {
+        profile_id: AccountProfileId::new_v7(1, [4; 10]),
+        kind: ProfileHomeKind::ManagedIsolated,
+        root_dir: "/active".into(),
+        socket_path: "/active.sock".into(),
+    };
+    let mut launch = crate::build_launch_spec(
+        Path::new("codex"),
+        &home,
+        DoorEpoch::initial().next().unwrap(),
+        LaunchMode::Create,
+        false,
+    );
+    assert_eq!(
+        launch.read_only_skill_roots,
+        [Path::new("/active/skills"), Path::new("/active/plugins")]
+    );
+    assert!(launch.matches_home_spec(&home));
+    launch.read_only_skill_roots.push("/other/plugins".into());
+    assert!(!launch.matches_home_spec(&home));
+}
+
+#[test]
 fn socket_length_counts_bytes_including_multibyte_roots() {
     let id = AccountProfileId::new_v7(1, [4; 10]);
     let root = "é".repeat(39);

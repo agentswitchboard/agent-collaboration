@@ -3,6 +3,22 @@ use std::time::Duration;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[test]
+fn preparing_a_scope_creates_a_short_private_temp_directory_and_rejects_aliases() {
+    let root = scratch_root();
+    let scratch = root.path().join("scratch/abc");
+    let temp = root.path().join("t/ddaf35a19361");
+    prepare_scratch_scope(&scratch).unwrap();
+    let metadata = std::fs::symlink_metadata(&temp).unwrap();
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::rename(&temp, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &temp).unwrap();
+    assert!(prepare_scratch_scope(&scratch).is_err());
+}
+
 fn scratch_root() -> tempfile::TempDir {
     tempfile::tempdir().expect("scratch root")
 }

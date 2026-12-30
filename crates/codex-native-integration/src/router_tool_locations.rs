@@ -4,13 +4,17 @@
 //! Locations are relative to the host's home. A grant covers only its own subtree, so a
 //! sandboxed first install cannot create a missing parent; the Host creates missing
 //! locations at startup instead.
-use std::path::Path;
+use std::{
+    io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
 
 /// Locations `workspace-write` sessions may write: caches, content stores and the
 /// toolchain homes package managers and build systems install into. These are shared
 /// tool state: a write here can affect later runs in other sessions and the owner's
 /// own builds, which matches what `workspace-write` already allows through source.
-pub const WORKSPACE_TOOL_LOCATIONS: [&str; 21] = [
+pub const WORKSPACE_TOOL_LOCATIONS: [&str; 23] = [
     // Platform and XDG caches: SwiftPM, Xcode, clang modules, Go builds, Homebrew, pip, uv.
     "Library/Caches",
     ".cache",
@@ -19,6 +23,8 @@ pub const WORKSPACE_TOOL_LOCATIONS: [&str; 21] = [
     ".local/share/pnpm",
     ".local/state/pnpm",
     ".pnpm-store",
+    ".pnpm-state",
+    ".local/state/nextest",
     ".npm",
     ".yarn",
     ".bun/install/cache",
@@ -46,12 +52,16 @@ pub const WORKSPACE_TOOL_LOCATIONS: [&str; 21] = [
 /// from them (`~/.cargo/bin/cargo` dispatches into `~/.rustup/toolchains`, pnpm's `npm`
 /// into `~/Library/pnpm/global`), and these agents read untrusted content. Cached
 /// sources and build products remain writable; poisoning them is a residual risk.
-pub const RESTRICTED_TOOL_LOCATIONS: [&str; 20] = [
+pub const RESTRICTED_TOOL_LOCATIONS: [&str; 24] = [
     "Library/Caches",
     ".cache/uv",
+    ".cache/clang",
+    ".cache/nodejs-compile-cache",
     "Library/pnpm/store",
     ".local/share/pnpm/store",
     ".pnpm-store",
+    ".pnpm-state",
+    ".local/state/nextest",
     ".npm/_cacache",
     ".npm/_logs",
     ".yarn/berry/cache",
@@ -93,7 +103,7 @@ fn host_creates(location: &str) -> bool {
 /// these could run code in the owner's next unsandboxed shell or build. pnpm 10 and
 /// earlier link global bins into the `Library/pnpm` root itself, which stays writable
 /// for `workspace-write`. Native does not report these exceptions back.
-pub const READ_ONLY_INSIDE_TOOL_LOCATIONS: [&str; 24] = [
+pub const READ_ONLY_INSIDE_TOOL_LOCATIONS: [&str; 27] = [
     "Library/pnpm/bin",
     ".local/share/mise/shims",
     ".yarn/bin",
@@ -103,6 +113,9 @@ pub const READ_ONLY_INSIDE_TOOL_LOCATIONS: [&str; 24] = [
     "Library/Caches/ms-playwright",
     "Library/Caches/bazelisk",
     ".cache/uv/environments-v2",
+    "Library/Caches/uv/environments-v2",
+    "Library/Caches/mbx/shims",
+    "Library/Caches/mbx/cargo-install",
     ".cargo/bin",
     ".cargo/env",
     ".cargo/env.fish",
@@ -128,10 +141,22 @@ pub const READ_ONLY_INSIDE_TOOL_LOCATIONS: [&str; 24] = [
 /// whose parent did not exist. A location that cannot be created is logged and left
 /// to its tool; it must not stop the Host.
 pub async fn prepare_router_tool_locations(home: &Path) {
+    prepare_router_tool_locations_with_tmp(
+        home,
+        Path::new(SYSTEM_TMP_ROOT),
+        current_effective_uid(),
+    )
+    .await;
+}
+
+pub async fn prepare_router_tool_locations_with_tmp(home: &Path, tmp_root: &Path, uid: u32) {
+    let restricted = restricted_uid_tool_locations(uid);
     let directories = WORKSPACE_TOOL_LOCATIONS
         .iter()
         .chain(RESTRICTED_TOOL_LOCATIONS.iter())
-        .filter(|location| host_creates(location));
+        .filter(|location| host_creates(location))
+        .copied()
+        .chain(restricted.iter().map(String::as_str));
     for location in directories {
         let path = home.join(location);
         if let Err(error) = tokio::fs::create_dir_all(&path).await {
@@ -142,78 +167,89 @@ pub async fn prepare_router_tool_locations(home: &Path) {
             );
         }
     }
+    verified_pnpm_lock_directories(tmp_root, uid).await;
+}
+
+#[cfg(target_os = "macos")]
+pub const SYSTEM_TMP_ROOT: &str = "/private/tmp";
+#[cfg(not(target_os = "macos"))]
+pub const SYSTEM_TMP_ROOT: &str = "/tmp";
+
+pub fn current_effective_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+pub fn restricted_uid_tool_locations(uid: u32) -> [String; 1] {
+    [format!(".cache/tsx-{uid}")]
+}
+
+pub const PNPM_LOCK_DIRECTORY_PREFIXES: [&str; 4] = [
+    "pnpm-store-operation-locks",
+    "pnpm-dir-locks",
+    "pnpm-verify-deps-install-locks",
+    "pnpm-modules-swaps",
+];
+
+pub fn pnpm_lock_directories(tmp_root: &Path, uid: u32) -> Vec<PathBuf> {
+    PNPM_LOCK_DIRECTORY_PREFIXES
+        .iter()
+        .map(|prefix| tmp_root.join(format!("{prefix}-{uid}")))
+        .collect()
+}
+
+// Open without following links so permission repairs apply to the inspected directory.
+fn prepare_lock_directory(path: &Path, uid: u32) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    if let Err(error) = std::fs::DirBuilder::new().mode(0o700).create(path)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let folder = std::fs::File::from(open(
+        path,
+        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = folder.metadata()?;
+    if metadata.uid() != uid {
+        return Err(io::Error::other("foreign pnpm lock directory"));
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    let current = std::fs::symlink_metadata(path)?;
+    if !current.is_dir()
+        || current.dev() != metadata.dev()
+        || current.ino() != metadata.ino()
+        || current.uid() != uid
+        || current.mode() & 0o7777 != 0o700
+    {
+        return Err(io::Error::other("unsafe pnpm lock directory"));
+    }
+    Ok(())
+}
+
+pub async fn verified_pnpm_lock_directories(tmp_root: &Path, uid: u32) -> Vec<PathBuf> {
+    let paths = pnpm_lock_directories(tmp_root, uid);
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter(|path| {
+                if let Err(error) = prepare_lock_directory(path, uid) {
+                    tracing::warn!(location=%path.display(),%error,"pnpm lock directory withheld");
+                    return false;
+                }
+                true
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error,"pnpm lock verification unavailable");
+        Vec::new()
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn missing_directories_and_parents_are_created_but_cargo_files_are_not() {
-        // Arrange: an empty home, so every location and parent (`.bun`, `go`, `.local`) is absent.
-        let temp_root = tempfile::tempdir().unwrap();
-        let home = temp_root.path().to_owned();
-        std::fs::create_dir_all(&home).unwrap();
-
-        // Act
-        prepare_router_tool_locations(&home).await;
-
-        // Assert
-        for location in WORKSPACE_TOOL_LOCATIONS
-            .iter()
-            .chain(RESTRICTED_TOOL_LOCATIONS.iter())
-            .filter(|location| host_creates(location))
-        {
-            assert!(home.join(location).is_dir(), "{location} was not created");
-        }
-        // Assert: creating uv's legacy folder would redirect the owner's uv.
-        for location in GRANT_ONLY_TOOL_LOCATIONS {
-            assert!(
-                !home.join(location).exists(),
-                "{location} must never be created"
-            );
-        }
-        for file in TOOL_LOCATION_FILES {
-            assert!(
-                !home.join(file).exists(),
-                "{file} must stay for Cargo to create"
-            );
-        }
-    }
-
-    #[test]
-    fn restricted_locations_exclude_toolchain_homes_and_executable_caches() {
-        // Assert: executed caches inside granted caches are carved out read-only.
-        for executed in [
-            "Library/Caches/pnpm/dlx",
-            "Library/Caches/ms-playwright",
-            "Library/Caches/bazelisk",
-            ".cache/uv/environments-v2",
-        ] {
-            assert!(
-                READ_ONLY_INSIDE_TOOL_LOCATIONS.contains(&executed),
-                "{executed}"
-            );
-        }
-        // Assert: nothing an unsandboxed command executes from is writable to write-restricted.
-        for executed in [
-            ".rustup",
-            ".cargo",
-            ".cargo/bin",
-            "Library/pnpm",
-            "Library/pnpm/global",
-            ".npm",
-            ".npm/_npx",
-            ".cache",
-            ".cache/pre-commit",
-            ".local/share/mise",
-            ".gradle",
-            ".m2",
-        ] {
-            assert!(
-                !RESTRICTED_TOOL_LOCATIONS.contains(&executed),
-                "{executed} must stay read-only for write-restricted"
-            );
-        }
-    }
-}
+#[path = "router_tool_locations_test.rs"]
+mod tests;

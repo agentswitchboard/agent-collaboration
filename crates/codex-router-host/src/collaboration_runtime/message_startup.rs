@@ -141,7 +141,7 @@ pub(super) async fn start_message_services(
             codex: Arc::new(CodexSessionInventory::new(
                 inventories.codex_home,
                 inventories.unmaterialized_threads.clone(),
-                inventories.native_gate,
+                inventories.native_gate.clone(),
             )),
             managed_providers: Arc::new(
                 ManagedProviderSessionInventory::new(
@@ -250,6 +250,13 @@ pub(super) async fn start_message_services(
             .approvals()
             .attach(endpoint, approvals.codex_attachment.clone())
             .map_err(io::Error::other)?;
+        collaboration_runtime::start_guardian_executor(
+            &inventories.unmaterialized_threads,
+            inventories.native_gate,
+            clock.clone(),
+            inventories.shutdown.clone(),
+        )
+        .map_err(io::Error::other)?;
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
     // The notice port reads the credentials store

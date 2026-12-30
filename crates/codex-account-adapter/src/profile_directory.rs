@@ -21,6 +21,13 @@ pub struct ProfileHomeSpec {
     pub socket_path: PathBuf,
 }
 
+impl ProfileHomeSpec {
+    #[must_use]
+    pub fn read_only_skill_roots(&self) -> Vec<PathBuf> {
+        vec![self.root_dir.join("skills"), self.root_dir.join("plugins")]
+    }
+}
+
 #[derive(Clone)]
 pub struct CodexHomeManager {
     state_root: PathBuf,

@@ -453,6 +453,9 @@ impl Attempt<'_> {
             {
                 object.remove("id");
             }
+            if CodexTurn::observe_guardian_review(reader.as_mut(), &msg) {
+                continue;
+            }
             let event = if !self.schemas.validates_server_message(&msg) {
                 Event::InvalidServerMessage
             } else if msg.pointer("/params/threadId").and_then(Value::as_str) != Some(self.thread) {

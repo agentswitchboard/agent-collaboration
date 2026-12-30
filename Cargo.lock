@@ -1331,6 +1331,7 @@ dependencies = [
  "futures-util",
  "jsonschema",
  "message-board",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

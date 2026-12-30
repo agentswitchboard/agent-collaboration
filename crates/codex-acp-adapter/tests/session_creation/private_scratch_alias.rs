@@ -75,7 +75,16 @@ fn independent_native_write_roots(
     reported_scratch: &Path,
 ) -> FixtureResult<Vec<String>> {
     // Independent policy fixture: do not derive the response from emitted config.
+    let tsx = format!(
+        ".cache/tsx-{}",
+        codex_native_integration::current_effective_uid()
+    );
     let cache_grants = [
+        tsx.as_str(),
+        ".cache/clang",
+        ".cache/nodejs-compile-cache",
+        ".local/state/nextest",
+        ".pnpm-state",
         "Library/Caches",
         ".cache/uv",
         "Library/pnpm/store",

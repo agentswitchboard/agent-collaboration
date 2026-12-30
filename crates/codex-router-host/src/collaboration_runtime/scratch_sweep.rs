@@ -22,7 +22,8 @@
 //! folder's newest change only.
 
 use codex_native_integration::{
-    prepare_scratch_scope_used_at, scratch_scope_last_change, try_lock_scratch_scope_exclusively,
+    checked_temp_root, prepare_scratch_scope_used_at, rename_scope_pair, scope_pair_last_change,
+    try_lock_scratch_scope_exclusively,
 };
 use collaboration_runtime::OpenScratchScopes;
 use std::{
@@ -130,6 +131,9 @@ pub fn sweep_scratch_scopes(
         next_pass_at: now + SCRATCH_OPEN_USE_INTERVAL,
         now,
     };
+    if let Err(error) = remove_detached_temp(scratch_root) {
+        pass.fail("temporary folders", error);
+    }
     let entries = match std::fs::read_dir(scratch_root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return pass.finish(),
@@ -164,6 +168,23 @@ pub fn sweep_scratch_scopes(
     pass.finish()
 }
 
+fn remove_detached_temp(scratch_root: &Path) -> io::Result<()> {
+    if let Some(root) = checked_temp_root(scratch_root)? {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(REMOVING_PREFIX)
+                && entry.file_type()?.is_dir()
+            {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct SweepPass {
     report: ScratchSweepReport,
     next_pass_at: SystemTime,
@@ -183,7 +204,7 @@ impl SweepPass {
             self.keep_open(scope, folder);
             return;
         }
-        let last_change = match scratch_scope_last_change(folder) {
+        let last_change = match scope_pair_last_change(folder) {
             Ok(last_change) => last_change,
             Err(error) => return self.fail(scope, error),
         };
@@ -206,7 +227,7 @@ impl SweepPass {
             self.keep_open(scope, folder);
             return;
         }
-        match scratch_scope_last_change(folder) {
+        match scope_pair_last_change(folder) {
             Ok(last_change) if !self.unused(last_change) => {
                 self.keep_recent(scope, last_change);
                 return;
@@ -219,10 +240,16 @@ impl SweepPass {
             Ok(hidden) => hidden,
             Err(error) => return self.fail(scope, error),
         };
-        let renamed = std::fs::rename(folder, &hidden);
+        let renamed = rename_scope_pair(&lock, folder, &hidden);
         drop(lock);
-        if let Err(error) = renamed {
-            return self.fail(scope, error);
+        match renamed {
+            Err(error) => return self.fail(scope, error),
+            Ok(Some(temp)) => {
+                if let Err(error) = std::fs::remove_dir_all(temp) {
+                    self.fail(scope, error);
+                }
+            }
+            Ok(None) => {}
         }
         match std::fs::remove_dir_all(&hidden) {
             Ok(()) => self.report.removed.push(scope.to_owned()),

@@ -21,6 +21,7 @@ pub struct CodexLaunchSpec {
     lease: Option<LeaseBinding>,
     pub executable: PathBuf,
     pub codex_home: PathBuf,
+    pub read_only_skill_roots: Vec<PathBuf>,
     pub socket_path: PathBuf,
     pub arguments: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
@@ -56,6 +57,7 @@ pub fn build_launch_spec(
         lease: None,
         executable: executable.to_owned(),
         codex_home: home.root_dir.clone(),
+        read_only_skill_roots: home.read_only_skill_roots(),
         socket_path: home.socket_path.clone(),
         arguments,
         environment,
@@ -155,6 +157,7 @@ impl CodexLaunchSpec {
                 .extend(lease.entries.iter().map(|(k, v)| (k.into(), v.into())));
         }
         self.codex_home == expected.root_dir
+            && self.read_only_skill_roots == base.read_only_skill_roots
             && self.socket_path == expected.socket_path
             && self.arguments == base.arguments
             && self.environment == base.environment

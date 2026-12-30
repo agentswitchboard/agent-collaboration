@@ -1,11 +1,14 @@
 use super::*;
 
 const HOME: &str = "/Users/owner";
-const SCRATCH: &str = "/owner/scratch/root";
+const SCRATCH: &str = "/owner/scratch/abc";
+const TEMP: &str = "/owner/t/ddaf35a19361";
 const TEMPORARY_DIRECTORIES: [&str; 2] = ["/private/var/folders/xy/T", "/private/tmp"];
 
 fn host(symlinked_locations: BTreeSet<&'static str>) -> HostLocations {
     HostLocations {
+        extra_writes: Vec::new(),
+        skill_roots: vec![PathBuf::from("/active/skills"), PathBuf::from(SCRATCH)],
         home: PathBuf::from(HOME),
         temporary_directories: TEMPORARY_DIRECTORIES.map(PathBuf::from).to_vec(),
         symlinked_locations,
@@ -78,6 +81,30 @@ fn each_mode_grants_scratch_and_its_own_tool_locations() {
         assert_eq!(config["default_permissions"], name);
         assert_eq!(config[&format!("permissions.{name}.extends")], parent);
         assert_eq!(filesystem(config, name)[SCRATCH], "write");
+        let roots = filesystem(config, name);
+        assert_eq!(roots["/active/skills"], "read");
+        for path in [
+            "Library/Caches/mbx/shims",
+            "Library/Caches/mbx/cargo-install",
+            "Library/Caches/pnpm/dlx",
+            "Library/Caches/ms-playwright",
+            "Library/Caches/bazelisk",
+            ".cache/uv/environments-v2",
+            "Library/Caches/uv/environments-v2",
+        ] {
+            assert_eq!(roots[&format!("{HOME}/{path}")], "read");
+        }
+        for (variable, path) in [
+            ("pnpm_config_cache_dir", "pnpm"),
+            ("BAZELISK_HOME", "bazelisk"),
+            ("UV_CACHE_DIR", "uv"),
+            ("UV_TOOL_DIR", "uv-tools"),
+        ] {
+            assert_eq!(
+                config[&format!("shell_environment_policy.set.{variable}")],
+                format!("{SCRATCH}/.cache/{path}")
+            );
+        }
         // Assert: no proxy switch; both modes keep the root's direct network.
         assert!(!config.contains_key("features.network_proxy.enabled"));
     }
@@ -92,10 +119,8 @@ fn each_mode_grants_scratch_and_its_own_tool_locations() {
     }
 }
 
-/// Oracle: R4 (only the session's scratch folder, not the system $TMPDIR or
-/// /tmp) under workspace-write, and the Lead's TMPDIR decision (push 01a1da9b).
 #[test]
-fn workspace_write_withholds_system_temporary_directories_and_points_tmpdir_at_scratch() {
+fn workspace_write_withholds_system_temporary_directories_and_uses_short_scope_temp() {
     // Arrange
     let workspace = profile(RouterAccess::WorkspaceWrite).native_config();
     let restricted = profile(RouterAccess::WriteRestricted).native_config();
@@ -107,7 +132,9 @@ fn workspace_write_withholds_system_temporary_directories_and_points_tmpdir_at_s
     // Assert: the `:workspace` parent's temporary-directory writes become reads.
     assert_eq!(workspace_filesystem[":tmpdir"], "read");
     assert_eq!(workspace_filesystem[":slash_tmp"], "read");
-    assert_eq!(workspace["shell_environment_policy.set.TMPDIR"], SCRATCH);
+    assert_eq!(workspace["shell_environment_policy.set.TMPDIR"], TEMP);
+    assert_eq!(workspace_filesystem[TEMP], "write");
+    assert_eq!(workspace_filesystem[SCRATCH], "write");
     // Assert: write-restricted keeps its established explicit temporary grants.
     assert!(!restricted_filesystem.contains_key(":tmpdir"));
     assert!(!restricted_filesystem.contains_key(":slash_tmp"));
@@ -178,6 +205,7 @@ fn native_settings_report_each_difference_from_the_requested_profile() {
     let workspace = profile(RouterAccess::WorkspaceWrite);
     let mut granted = under_home(&WORKSPACE_TOOL_LOCATIONS);
     granted.push(SCRATCH.to_owned());
+    granted.push(TEMP.to_owned());
     let mut with_unexpected_root = granted.clone();
     with_unexpected_root.push("/other/write-root".to_owned());
     let mut unsandboxed = native_response("router-workspace-write", &granted, true);

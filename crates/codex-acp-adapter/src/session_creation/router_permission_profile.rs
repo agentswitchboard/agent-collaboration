@@ -7,7 +7,9 @@
 //! themselves live in `router_tool_locations.rs`, shared with the Host that creates them.
 use super::SessionSetupError;
 use codex_native_integration::{
-    READ_ONLY_INSIDE_TOOL_LOCATIONS, RESTRICTED_TOOL_LOCATIONS, WORKSPACE_TOOL_LOCATIONS,
+    READ_ONLY_INSIDE_TOOL_LOCATIONS, RESTRICTED_TOOL_LOCATIONS, SYSTEM_TMP_ROOT,
+    WORKSPACE_TOOL_LOCATIONS, current_effective_uid, prepare_session_temp,
+    restricted_uid_tool_locations, session_temp_dir_for_scratch, verified_pnpm_lock_directories,
 };
 use collaboration_protocol::{PermissionDifference, RouterAccess};
 use serde_json::{Map, Value, json};
@@ -39,14 +41,16 @@ const fn parent_profile(access: RouterAccess) -> &'static str {
 /// beyond what the parent profile already grants.
 pub(crate) struct RouterSessionProfile {
     access: RouterAccess,
-    /// The session's scratch folder as native sees it; also its shell `TMPDIR`.
-    scratch: String,
+    scratch: PathBuf,
+    temp_dir: PathBuf,
     writable_roots: BTreeSet<String>,
     read_only_exceptions: BTreeSet<String>,
 }
 
 /// Host locations a profile's grants are resolved against.
 struct HostLocations {
+    extra_writes: Vec<PathBuf>,
+    skill_roots: Vec<PathBuf>,
     home: PathBuf,
     /// Canonical system temporary directories (`$TMPDIR`, `/tmp`), resolved only for
     /// `write-restricted`, whose `:read-only` parent grants none.
@@ -58,9 +62,11 @@ struct HostLocations {
 
 impl HostLocations {
     /// Reads the host's `HOME` and, for `write-restricted`, its temporary directories,
-    /// as the managed app-server inherits both from this process. Writes nothing: the
-    /// Host creates missing tool locations at startup.
-    async fn resolve(access: RouterAccess) -> Result<Self, SessionSetupError> {
+    /// as the managed app-server inherits both from this process.
+    async fn resolve(
+        access: RouterAccess,
+        explicit_skill_roots: &[PathBuf],
+    ) -> Result<Self, SessionSetupError> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
@@ -91,7 +97,50 @@ impl HostLocations {
                 symlinked_locations.insert(*location);
             }
         }
+        let uid = current_effective_uid();
+        let mut extra_writes = Vec::new();
+        match access {
+            RouterAccess::WorkspaceWrite => {
+                extra_writes =
+                    verified_pnpm_lock_directories(Path::new(SYSTEM_TMP_ROOT), uid).await;
+            }
+            RouterAccess::WriteRestricted => {
+                for path in restricted_uid_tool_locations(uid) {
+                    if !has_symlinked_component(&home, &path).await {
+                        extra_writes.push(home.join(path));
+                    }
+                }
+            }
+        }
+        let codex_home = std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".codex"));
+        let mut skill_roots = Vec::new();
+        for path in [
+            home.join(".agents/skills"),
+            codex_home.join("skills"),
+            codex_home.join("plugins"),
+        ]
+        .iter()
+        .chain(explicit_skill_roots)
+        {
+            if path.is_absolute()
+                && path.to_str().is_some()
+                && tokio::fs::symlink_metadata(path)
+                    .await
+                    .is_ok_and(|meta| meta.is_dir())
+                && tokio::fs::canonicalize(path)
+                    .await
+                    .as_deref()
+                    .is_ok_and(|real| real == path)
+            {
+                skill_roots.push(path.clone());
+            }
+        }
         Ok(Self {
+            extra_writes,
+            skill_roots,
             home,
             temporary_directories,
             symlinked_locations,
@@ -172,13 +221,50 @@ impl RouterSessionProfile {
         cwd: &Path,
         scratch: &Path,
     ) -> Result<Self, SessionSetupError> {
-        let host = HostLocations::resolve(access).await?;
+        Self::for_session_with_skill_roots(access, cwd, scratch, &[]).await
+    }
+
+    pub(crate) async fn for_session_with_skill_roots(
+        access: RouterAccess,
+        cwd: &Path,
+        scratch: &Path,
+        explicit_skill_roots: &[PathBuf],
+    ) -> Result<Self, SessionSetupError> {
+        let host = Box::pin(HostLocations::resolve(access, explicit_skill_roots)).await?;
         let scratch_root = scratch_root_for_native(scratch).await;
+        if access == RouterAccess::WorkspaceWrite
+            && session_temp_dir_for_scratch(&scratch_root).is_some()
+        {
+            let folder = scratch_root.clone();
+            let unavailable = || SessionSetupError::HostLocationsUnavailable {
+                location: "session temporary directory".to_owned(),
+            };
+            if tokio::fs::canonicalize(&folder)
+                .await
+                .map_err(|_| unavailable())?
+                != folder
+            {
+                return Err(unavailable());
+            }
+            tokio::task::spawn_blocking(move || prepare_session_temp(&folder))
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?;
+        }
         Ok(Self::with_host(access, cwd, &scratch_root, &host))
     }
 
     fn with_host(access: RouterAccess, cwd: &Path, scratch: &Path, host: &HostLocations) -> Self {
         let mut writable_roots = BTreeSet::from([scratch.to_string_lossy().into_owned()]);
+        let temp_dir = session_temp_dir_for_scratch(scratch).unwrap_or_else(|| scratch.to_owned());
+        if access == RouterAccess::WorkspaceWrite {
+            writable_roots.insert(temp_dir.to_string_lossy().into_owned());
+        }
+        writable_roots.extend(
+            host.extra_writes
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
         writable_roots.extend(
             tool_locations(access)
                 .iter()
@@ -200,10 +286,18 @@ impl RouterSessionProfile {
         let read_only_exceptions = READ_ONLY_INSIDE_TOOL_LOCATIONS
             .iter()
             .map(|location| host.home.join(location).to_string_lossy().into_owned())
+            .chain(
+                host.skill_roots
+                    .iter()
+                    .filter_map(|path| path.to_str())
+                    .filter(|path| !writable_roots.contains(*path))
+                    .map(str::to_owned),
+            )
             .collect();
         Self {
             access,
-            scratch: scratch.to_string_lossy().into_owned(),
+            scratch: scratch.to_owned(),
+            temp_dir,
             writable_roots,
             read_only_exceptions,
         }
@@ -239,12 +333,20 @@ impl RouterSessionProfile {
             ),
         ]);
         if self.access == RouterAccess::WorkspaceWrite {
-            // Temporary files of git, cargo or pnpm land in the session's own
-            // folder instead of asking. One dotted key leaves the user's own
-            // `set` entries in place.
             config.insert(
                 "shell_environment_policy.set.TMPDIR".to_owned(),
-                json!(self.scratch),
+                json!(self.temp_dir),
+            );
+        }
+        for (variable, cache) in [
+            ("pnpm_config_cache_dir", "pnpm"),
+            ("BAZELISK_HOME", "bazelisk"),
+            ("UV_CACHE_DIR", "uv"),
+            ("UV_TOOL_DIR", "uv-tools"),
+        ] {
+            config.insert(
+                format!("shell_environment_policy.set.{variable}"),
+                json!(self.scratch.join(".cache").join(cache)),
             );
         }
         config
