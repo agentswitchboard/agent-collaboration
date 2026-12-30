@@ -43,10 +43,8 @@ fn picker_search_uses_the_same_complete_persisted_fields_as_loader_search() {
 #[cfg(unix)]
 #[test]
 fn picker_search_preserves_raw_persisted_cwd_for_loader_parity() {
-    let fixture_root = std::env::temp_dir().join(format!(
-        "codex-router-session-picker-search-cwd-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let fixture_root = temp_root.path().to_owned();
     let canonical_checkout = fixture_root.join("canonical-checkout");
     let checkout_alias = fixture_root.join("checkout-alias");
     fs::create_dir_all(&canonical_checkout).expect("create canonical checkout");
@@ -67,7 +65,6 @@ fn picker_search_preserves_raw_persisted_cwd_for_loader_parity() {
     ];
     fs::remove_file(&checkout_alias).expect("remove checkout symlink");
     fs::remove_dir(&canonical_checkout).expect("remove canonical checkout");
-    fs::remove_dir(&fixture_root).expect("remove fixture root");
 
     assert_eq!(actual, expected);
 }

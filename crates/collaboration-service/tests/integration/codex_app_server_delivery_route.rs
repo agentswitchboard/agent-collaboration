@@ -143,12 +143,11 @@ async fn exercise_held_empty_thread() -> Result<(), Box<dyn std::error::Error + 
             Box::pin(async { Ok(json!({"sessions":[]})) })
         }
     }
-    let root_id = uuid::Uuid::now_v7().to_string();
-    let root_suffix = root_id
-        .get(24..)
-        .ok_or("root id must have an ASCII UUID suffix")?;
-    let root = std::env::temp_dir().join(format!("held-{root_suffix}"));
-    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = directory.path().to_owned();
     let scratch_scope = "session-00000000-0000-4000-8000-000000000099";
     let scratch_parent = root.join("scratch");
     std::fs::DirBuilder::new()

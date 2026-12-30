@@ -50,8 +50,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::Barrier;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
     use std::thread;
 
     use codex_router_core::ids::AccountId;
@@ -73,36 +71,22 @@ mod tests {
     use crate::refresh_lease::ManualClock;
     use crate::refresh_lease::RefreshLeaseManager;
 
-    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
     struct TestRoot {
         path: PathBuf,
+        _directory: tempfile::TempDir,
     }
 
     impl TestRoot {
-        fn new(name: &str) -> Self {
-            let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "codex-router-secret-store-{name}-{}-{counter}",
-                std::process::id()
-            ));
-            if path.exists() {
-                remove_dir_all(&path);
+        fn new(_name: &str) -> Self {
+            let directory = tempfile::tempdir().expect("private test directory");
+            Self {
+                path: directory.path().join("root"),
+                _directory: directory,
             }
-
-            Self { path }
         }
 
         fn path(&self) -> &Path {
             &self.path
-        }
-    }
-
-    impl Drop for TestRoot {
-        fn drop(&mut self) {
-            if self.path.exists() {
-                remove_dir_all(&self.path);
-            }
         }
     }
 
@@ -563,15 +547,6 @@ mod tests {
     #[cfg(unix)]
     fn symlink_file(source: &Path, target: &Path) {
         must_ok(std::os::unix::fs::symlink(source, target));
-    }
-
-    fn remove_dir_all(path: &Path) {
-        if let Err(error) = fs::remove_dir_all(path) {
-            panic!(
-                "failed to remove test directory {}: {error}",
-                path.display()
-            );
-        }
     }
 }
 pub mod account_credential_lock;

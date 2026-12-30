@@ -309,7 +309,10 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
             None,
         )
         .await;
-    let host_root = tempfile::tempdir().unwrap();
+    let host_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let release_permission =
         tokio::net::UnixListener::bind(host_root.path().join("ask.sock")).unwrap();
     let host = HostConversationFixture::start_with_launch(

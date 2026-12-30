@@ -33,7 +33,7 @@ pub(crate) fn operator_socket_root() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("")
         .rand_bytes(4)
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap()
 }
 

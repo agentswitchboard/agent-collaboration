@@ -41,7 +41,10 @@ impl ClientHandler for ObservationEvents {
 fn private_directory() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt as _;
     // Unix socket paths are short; the system temporary directory can exceed the limit.
-    let directory = tempfile::tempdir_in("/tmp").expect("private test directory");
+    let directory = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("private test directory");
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private directory permissions");
     directory

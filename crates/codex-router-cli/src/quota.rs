@@ -5,10 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(test)]
-use std::time::SystemTime;
-#[cfg(test)]
-use std::time::UNIX_EPOCH;
 
 use codex_router_auth::live_quota::DEFAULT_CHATGPT_BACKEND_BASE_URL;
 use codex_router_core::ids::AccountId;

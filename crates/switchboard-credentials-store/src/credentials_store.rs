@@ -61,7 +61,11 @@ impl From<PrivateFileError> for CredentialsStoreError {
 }
 
 pub struct CredentialsStore {
-    pub(crate) connection: SqliteConnection,
+    connection: Option<SqliteConnection>,
+    reconnect_options: sqlx::sqlite::SqliteConnectOptions,
+    expected_identity: crate::private_file_guard::FileIdentity,
+    #[cfg(any(test, feature = "test-support"))]
+    page_limit: Option<u32>,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     #[cfg(any(test, feature = "test-support"))]
@@ -98,9 +102,12 @@ impl CredentialsStore {
     pub async fn open_in_directory(directory: &Path) -> Result<Self, CredentialsStoreError> {
         let mut store = Self::open(&directory.join(CREDENTIALS_DATABASE)).await?;
         let legacy_machine_db = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
-        rescue_legacy_machine_identity_into_connection(&mut store.connection, &legacy_machine_db)
-            .await
-            .map_err(CredentialsStoreError::from_legacy_error)?;
+        rescue_legacy_machine_identity_into_connection(
+            store.connection_mut().await?,
+            &legacy_machine_db,
+        )
+        .await
+        .map_err(CredentialsStoreError::from_legacy_error)?;
         Ok(store)
     }
 
@@ -111,9 +118,12 @@ impl CredentialsStore {
     ) -> Result<Self, CredentialsStoreError> {
         let mut store = Self::open_with_clock(&directory.join(CREDENTIALS_DATABASE), clock).await?;
         let legacy_machine_db = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
-        rescue_legacy_machine_identity_into_connection(&mut store.connection, &legacy_machine_db)
-            .await
-            .map_err(CredentialsStoreError::from_legacy_error)?;
+        rescue_legacy_machine_identity_into_connection(
+            store.connection_mut().await?,
+            &legacy_machine_db,
+        )
+        .await
+        .map_err(CredentialsStoreError::from_legacy_error)?;
         Ok(store)
     }
 
@@ -150,7 +160,11 @@ impl CredentialsStore {
             return Err(error.into());
         }
         Ok(Self {
-            connection,
+            connection: Some(connection),
+            reconnect_options: options.create_if_missing(false),
+            expected_identity,
+            #[cfg(any(test, feature = "test-support"))]
+            page_limit: None,
             database_path: path.to_path_buf(),
             commits: CommitSignal::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -181,10 +195,56 @@ impl CredentialsStore {
         &mut self,
         start: TransactionStart,
     ) -> Result<(SignaledTransaction<'_, sqlx::Sqlite>, &CommitSignal), sqlx::Error> {
-        let transaction = self.connection.begin_with(start.statement()).await?;
+        self.ensure_connection().await?;
+        let transaction = self
+            .connection
+            .as_mut()
+            .ok_or(sqlx::Error::PoolClosed)?
+            .begin_with(start.statement())
+            .await?;
         let transaction =
             SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await?;
         Ok((transaction, &self.commits))
+    }
+
+    async fn ensure_connection(&mut self) -> Result<(), sqlx::Error> {
+        if let Some(connection) = self.connection.as_mut() {
+            if !sqlite_storage_maintenance::is_connection_stuck_in_transaction(connection).await? {
+                return Ok(());
+            }
+            if let Some(stale) = self.connection.take() {
+                stale.close().await?;
+            }
+        }
+        verify_post_open_identity(&self.database_path, self.expected_identity)
+            .map_err(|_| sqlx::Error::Protocol("credentials database identity changed".into()))?;
+        let connection = SqliteConnection::connect_with(&self.reconnect_options).await?;
+        if verify_post_open_identity(&self.database_path, self.expected_identity).is_err() {
+            let _ = connection.close().await;
+            return Err(sqlx::Error::Protocol(
+                "credentials database identity changed".into(),
+            ));
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        let connection = {
+            let mut connection = connection;
+            if let Some(limit) = self.page_limit {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA max_page_count = {limit}"
+                )))
+                .execute(&mut connection)
+                .await?;
+            }
+            connection
+        };
+        self.connection = Some(connection);
+        Ok(())
+    }
+
+    pub(crate) async fn connection_mut(&mut self) -> Result<&mut SqliteConnection, sqlx::Error> {
+        self.ensure_connection().await?;
+        self.connection.as_mut().ok_or(sqlx::Error::PoolClosed)
     }
 
     #[must_use]
@@ -193,7 +253,9 @@ impl CredentialsStore {
     }
 
     pub async fn close(self) -> Result<(), CredentialsStoreError> {
-        self.connection.close().await?;
+        if let Some(connection) = self.connection {
+            connection.close().await?;
+        }
         Ok(())
     }
 }

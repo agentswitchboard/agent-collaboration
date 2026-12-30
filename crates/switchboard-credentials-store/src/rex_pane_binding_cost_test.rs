@@ -64,12 +64,12 @@ async fn filled(root: &std::path::Path, chats: u32) -> CredentialsStore {
          FROM ids CROSS JOIN session_credentials WHERE agent_session_id = 'chat-1'",
     )
     .bind(chats)
-    .execute(&mut store.connection)
+    .execute(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     // The table is full at both sizes. Its rows need no chat each: only the work is measured.
     sqlx::raw_sql("PRAGMA foreign_keys = OFF")
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     sqlx::query(
@@ -83,11 +83,11 @@ async fn filled(root: &std::path::Path, chats: u32) -> CredentialsStore {
          FROM ids CROSS JOIN session_credentials WHERE agent_session_id = 'chat-1'",
     )
     .bind(MOST_REX_PANES)
-    .execute(&mut store.connection)
+    .execute(store.connection_mut().await.unwrap())
     .await
     .unwrap();
     sqlx::raw_sql("PRAGMA foreign_keys = ON")
-        .execute(&mut store.connection)
+        .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
     store
@@ -101,7 +101,7 @@ async fn measure(chats: u32, plans: bool) -> Vec<(&'static str, usize)> {
             let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "EXPLAIN QUERY PLAN {statement}"
             )))
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection_mut().await.unwrap())
             .await
             .unwrap();
             for line in plan {
@@ -116,7 +116,9 @@ async fn measure(chats: u32, plans: bool) -> Vec<(&'static str, usize)> {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()
@@ -166,7 +168,9 @@ async fn measure(chats: u32, plans: bool) -> Vec<(&'static str, usize)> {
     );
     done("remove");
     store
-        .connection
+        .connection_mut()
+        .await
+        .unwrap()
         .lock_handle()
         .await
         .unwrap()

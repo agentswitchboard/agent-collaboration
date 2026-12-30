@@ -40,7 +40,10 @@ impl std::io::Write for HeldFlush {
 #[tokio::test]
 async fn event_fence_waits_for_the_real_writer_flush() {
     // Arrange: keep the real journal file, holding only its flush completion.
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let (entered, blocked) = tokio::sync::oneshot::channel();
     let (release, released) = mpsc::channel();
     let journal = FixtureEvents::with_writer(HeldFlush {

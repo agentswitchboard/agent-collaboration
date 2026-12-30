@@ -7,3 +7,6 @@ mod crate_layers;
 mod holder_refusal_cleanup;
 mod module_cycles;
 mod router_launch_boundary;
+
+#[cfg(all(unix, test))]
+mod temporary_roots;

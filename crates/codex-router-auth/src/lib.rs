@@ -20,7 +20,6 @@ pub const fn package_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::env;
     use std::fs;
     use std::io::Read;
     use std::io::Write;
@@ -88,8 +87,6 @@ mod tests {
     mod credential_renewal_http_outcome_tests;
     mod credential_renewal_outcome_tests;
     mod credential_renewal_tests;
-
-    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn reports_package_name() {
@@ -913,47 +910,20 @@ mod tests {
 
     struct AuthTestTempDir {
         path: PathBuf,
+        _directory: tempfile::TempDir,
     }
 
     impl AuthTestTempDir {
-        fn new(name: &str) -> Self {
-            let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!(
-                "codex-router-auth-{name}-{}-{unique}",
-                std::process::id()
-            ));
-            if path.exists() {
-                remove_dir_all(&path);
+        fn new(_name: &str) -> Self {
+            let directory = tempfile::tempdir().expect("private test directory");
+            Self {
+                path: directory.path().to_owned(),
+                _directory: directory,
             }
-            if let Err(error) = fs::create_dir(&path) {
-                panic!(
-                    "failed to create test directory {}: {error}",
-                    path.display()
-                );
-            }
-
-            Self { path }
         }
 
         fn path(&self) -> &Path {
             &self.path
-        }
-    }
-
-    impl Drop for AuthTestTempDir {
-        fn drop(&mut self) {
-            if self.path.exists() {
-                remove_dir_all(&self.path);
-            }
-        }
-    }
-
-    fn remove_dir_all(path: &Path) {
-        if let Err(error) = fs::remove_dir_all(path) {
-            panic!(
-                "failed to remove test directory {}: {error}",
-                path.display()
-            );
         }
     }
 }

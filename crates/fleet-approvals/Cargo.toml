@@ -33,6 +33,7 @@ workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 fleet-approvals = { path = ".", features = ["test-support"] }
 fleet-storage-schema.workspace = true
 sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }

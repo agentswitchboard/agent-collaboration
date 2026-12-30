@@ -1,18 +1,19 @@
 use collaboration_runtime::NativeGenerationGate;
 use collaboration_runtime::NativeRelayListener;
 use futures_util::{SinkExt, StreamExt};
-use std::{os::unix::fs::DirBuilderExt, time::Duration};
+use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn stable_frontend_reconnects_only_to_the_admitted_successor() {
-    let root = std::path::PathBuf::from(format!("/tmp/native-listener-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap_or_else(|e| panic!("directory: {e}"));
+    let private_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap_or_else(|error| panic!("private root: {error}"));
+    let root = private_root.path().to_owned();
     let front = root.join("front.sock");
     let gate = NativeGenerationGate::default();
     let listener =
@@ -80,5 +81,4 @@ async fn stable_frontend_reconnects_only_to_the_admitted_successor() {
         .unwrap_or_else(|e| panic!("join: {e}"))
         .unwrap_or_else(|e| panic!("listener: {e}"));
     assert!(!front.exists());
-    std::fs::remove_dir(root).unwrap_or_else(|e| panic!("cleanup directory: {e}"));
 }

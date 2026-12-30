@@ -12,7 +12,6 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io,
-    os::unix::fs::PermissionsExt,
     pin::Pin,
     sync::{Arc, Mutex},
 };
@@ -64,17 +63,8 @@ impl AcpStoredSessions for DelayedCatalog {
     }
 }
 
-const TEST_SCRATCH: &str =
-    "/tmp/router-acp-tests/scratch/session-00000000-0000-4000-8000-000000000099";
-fn ensure_test_scratch() {
-    use std::os::unix::fs::PermissionsExt;
-    assert!(std::fs::create_dir_all(TEST_SCRATCH).is_ok());
-    assert!(std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).is_ok());
-}
-
 #[tokio::test]
 async fn pending_catalog_does_not_block_connection_routing_or_shutdown() {
-    ensure_test_scratch();
     // Arrange: the catalog cannot complete until explicitly released.
     let entered = tokio_util::sync::CancellationToken::new();
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -149,14 +139,19 @@ impl AcpStoredSessions for FixtureCatalog {
 }
 #[tokio::test]
 async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_fixture() {
-    ensure_test_scratch();
+    let (_scratch_root, scratch) = crate::private_scratch();
     use futures_util::{SinkExt, StreamExt};
-    let socket = std::path::PathBuf::from(format!("/tmp/acp-dispatch-{}.sock", std::process::id()));
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)
         .unwrap_or_else(|error| panic!("backend bind: {error}"));
     let (setup_entered, mut setup_observed) = tokio::sync::mpsc::channel(2);
     let setup_release = Arc::new(tokio::sync::Semaphore::new(0));
     let backend_release = Arc::clone(&setup_release);
+    let expected_scratch = scratch.clone();
     let backend = tokio::spawn(async move {
         let (stream, _) = listener
             .accept()
@@ -206,7 +201,7 @@ async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_
                     request["params"]["config"]["permissions.router-workspace-write.extends"],
                     ":workspace"
                 );
-                let canonical_scratch = std::fs::canonicalize(TEST_SCRATCH)
+                let canonical_scratch = std::fs::canonicalize(&expected_scratch)
                     .unwrap_or_else(|error| panic!("canonical scratch: {error}"))
                     .to_string_lossy()
                     .into_owned();
@@ -275,7 +270,7 @@ async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_
         (
             json!("new"),
             "session/new",
-            json!({"cwd":"/work","mcpServers":[{"name":"notes","command":"/usr/bin/example","args":[],"env":[]}],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
+            json!({"cwd":"/work","mcpServers":[{"name":"notes","command":"/usr/bin/example","args":[],"env":[]}],"_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write","scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,"createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},"approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}}}}),
             "result",
         ),
         (
@@ -418,11 +413,11 @@ fn fixture_schemas() -> Result<Arc<NativePayloadSchemas>, Box<dyn std::error::Er
 async fn detached_create_finishes_and_holds_its_empty_thread()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::{SinkExt, StreamExt};
-    let root = std::env::current_dir()?;
-    let scratch = root.join("tmp/scratch/session-00000000-0000-4000-8000-000000000099");
-    std::fs::create_dir_all(&scratch)?;
-    std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700))?;
-    let socket = std::path::PathBuf::from(format!("tmp/d{:04x}.sock", std::process::id() & 0xffff));
+    let (_scratch_root, scratch) = crate::private_scratch();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")?;
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -534,8 +529,12 @@ async fn detached_create_finishes_and_holds_its_empty_thread()
 async fn closed_create_connection_loads_held_binding_without_native_resume_and_prompts()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::{SinkExt, StreamExt};
-    ensure_test_scratch();
-    let socket = std::env::temp_dir().join(format!("held-acp-{}.sock", std::process::id()));
+    let (_scratch_root, scratch) = crate::private_scratch();
+    let socket_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = socket_root.path().join("acp.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let backend = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -670,7 +669,7 @@ async fn closed_create_connection_loads_held_binding_without_native_resume_and_p
     let created = call(&mut read, &mut write, "new", "session/new", json!({
         "cwd":"/work","mcpServers":[],
         "_meta":{"codexRouter":{"operationId":collaboration_protocol::OperationId::generate(),"model":"gpt-5.6-sol","effort":"medium","access":"workspace-write",
-            "scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":TEST_SCRATCH,
+            "scratchScope":"session-00000000-0000-4000-8000-000000000099","scratchPath":scratch,
             "createdBy":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"},
             "approver":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"creator"}
         }}

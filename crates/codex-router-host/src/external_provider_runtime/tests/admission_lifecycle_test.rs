@@ -50,7 +50,10 @@ async fn initialize_advertises_exact_supported_client_capabilities() {
     // ACP v1 initialization.mdx:28-54 requires protocolVersion and the
     // supported capabilities; omitted capabilities are unsupported (lines
     // 100-115). The Router supports form elicitation through its Question broker.
-    let root = tempfile::tempdir().expect("fixture root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let fixture = acp_scripted_fixture::AcpFixtureScript::new()
         .expect_exact_request(
             "initialize",
@@ -123,7 +126,10 @@ async fn capability_report_uses_initialize_and_session_advertisements() {
     )
     .await
     .expect("fixture initializes");
-    let root = tempfile::tempdir().expect("fixture store directory");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture store directory");
     let store = switchboard_session_store::ProviderOperationStore::open(
         &root.path().join("operations.sqlite"),
     )
@@ -261,7 +267,10 @@ async fn assert_owned_provider_reaped(
 #[cfg(unix)]
 #[tokio::test]
 async fn stdout_eof_after_initialize_retires_live_provider() {
-    let fixture_root = tempfile::tempdir().expect("fixture root");
+    let fixture_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let process_id_path = fixture_root.path().join("provider.pid");
     use std::io::Write as _;
     let control_path = fixture_root.path().join("close-stdout.sock");
@@ -340,7 +349,10 @@ async fn initialize_admission_with_clock(
 #[cfg(unix)]
 #[tokio::test]
 async fn held_initialize_times_out_and_reaps_owned_process() {
-    let fixture_root = tempfile::tempdir().expect("fixture root");
+    let fixture_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let process_id_path = fixture_root.path().join("provider.pid");
     let observed_path = fixture_root.path().join("init.sock");
     let observed = tokio::net::UnixListener::bind(&observed_path).expect("initialize witness");
@@ -403,7 +415,10 @@ async fn held_initialize_times_out_and_reaps_owned_process() {
 #[cfg(unix)]
 #[tokio::test]
 async fn oversized_initialize_frame_is_rejected_and_reaps_owned_process() {
-    let fixture_root = tempfile::tempdir().expect("fixture root");
+    let fixture_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let process_id_path = fixture_root.path().join("provider.pid");
     let observed_path = fixture_root.path().join("init.sock");
     let observed = tokio::net::UnixListener::bind(&observed_path).expect("oversize witness");
@@ -443,7 +458,10 @@ async fn oversized_initialize_frame_is_rejected_and_reaps_owned_process() {
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_admitted_runtime_reaps_owned_process() {
-    let fixture_root = tempfile::tempdir().expect("fixture root");
+    let fixture_root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("fixture root");
     let process_id_path = fixture_root.path().join("provider.pid");
     let runtime = ExternalProviderRuntime::initialize(
         initialization_fixture(1, Some(&process_id_path)),

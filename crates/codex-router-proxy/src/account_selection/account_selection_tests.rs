@@ -26,7 +26,7 @@ use codex_router_selection::reservation::ReservationHandle;
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::env;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;

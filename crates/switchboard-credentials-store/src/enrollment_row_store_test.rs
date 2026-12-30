@@ -38,7 +38,7 @@ impl Fixture {
         .bind(id)
         .bind(CREATED)
         .bind(CREATED)
-        .execute(&mut self.store.connection)
+        .execute(self.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     }
@@ -48,7 +48,7 @@ impl Fixture {
             "SELECT enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
                FROM machine_identity",
         )
-        .fetch_one(&mut self.store.connection)
+        .fetch_one(self.store.connection_mut().await.unwrap())
         .await
         .unwrap()
     }
@@ -60,7 +60,7 @@ impl Fixture {
         .bind(generation)
         .bind(json)
         .bind(sealed)
-        .execute(&mut self.store.connection)
+        .execute(self.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     }
@@ -356,7 +356,7 @@ async fn enrollment_refuses_missing_wrong_or_multiple_machine_rows_without_repai
         ))
     ));
     sqlx::query("DROP INDEX machine_identity_singleton")
-        .execute(&mut fixture.store.connection)
+        .execute(fixture.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     fixture.insert_machine(MACHINE).await;
@@ -368,7 +368,7 @@ async fn enrollment_refuses_missing_wrong_or_multiple_machine_rows_without_repai
     ));
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM machine_identity WHERE enrollment_generation = 0")
-            .fetch_one(&mut fixture.store.connection)
+            .fetch_one(fixture.store.connection_mut().await.unwrap())
             .await
             .unwrap();
     assert_eq!(count, 2);
@@ -418,7 +418,7 @@ async fn ordered_queue_can_take_a_row_snapshot_without_reserving_the_sqlite_writ
         SqliteConnectOptions::new().filename(fixture.root.path().join(CREDENTIALS_DATABASE));
     let mut writer = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::query("PRAGMA busy_timeout = 0")
-        .execute(&mut fixture.store.connection)
+        .execute(fixture.store.connection_mut().await.unwrap())
         .await
         .unwrap();
     let mut transaction = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();

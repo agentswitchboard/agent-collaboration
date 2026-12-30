@@ -34,3 +34,15 @@ mod session_creation;
 mod stable_protocol_schema;
 mod stored_session_listing;
 mod tool_progress_projection;
+
+#[cfg(test)]
+fn private_scratch() -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root
+        .path()
+        .join("scratch/session-00000000-0000-4000-8000-000000000099");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (root, path)
+}

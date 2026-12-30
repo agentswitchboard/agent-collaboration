@@ -463,7 +463,7 @@ async fn a_damaged_row_ahead_of_healthy_notices_is_reported_and_the_healthy_noti
         .bind(serde_json::to_string(&damaged).unwrap())
         .bind(*state)
         .bind(expires_at)
-        .execute(&mut database.connection)
+        .execute(database.connection_mut().await.unwrap())
         .await
         .unwrap();
     }

@@ -92,7 +92,7 @@ impl NativeApprovalStoreFixture {
             clock: StoreClock(AtomicI64::new(attachment.clock_millis)),
             ids: AtomicU64::new(attachment.next_id),
             clock_ids: std::sync::atomic::AtomicBool::new(false),
-            owns_workspace: false,
+            _directory: None,
             armed_crash_cut: std::sync::Mutex::new(None),
         }
     }
@@ -101,8 +101,8 @@ impl NativeApprovalStoreFixture {
     /// identity counter, that applies the command without a cut.
     pub fn fork_control(&self) -> Self {
         let attachment = self.crash_cut_attachment();
-        let workspace = PathBuf::from(format!("{}-control", attachment.workspace.display()));
-        std::fs::create_dir(&workspace).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().to_owned();
         for suffix in ["", "-wal"] {
             let source = PathBuf::from(format!("{}{suffix}", self.database_path().display()));
             if source.exists() {
@@ -115,7 +115,7 @@ impl NativeApprovalStoreFixture {
             clock: StoreClock(AtomicI64::new(attachment.clock_millis)),
             ids: AtomicU64::new(attachment.next_id),
             clock_ids: std::sync::atomic::AtomicBool::new(self.clock_ids.load(Ordering::Relaxed)),
-            owns_workspace: true,
+            _directory: Some(directory),
             armed_crash_cut: std::sync::Mutex::new(None),
         }
     }

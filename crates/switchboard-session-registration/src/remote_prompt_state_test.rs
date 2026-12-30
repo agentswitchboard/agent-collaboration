@@ -271,3 +271,23 @@ fn steering_keeps_the_real_approver_on_immediate_and_repeated_delivery() {
         Ok(Some(ExecutePromptSessionReply::Settled { outcome: push }))
     );
 }
+
+#[test]
+fn undelivered_settlements_survive_until_delivery() {
+    let mut prompts = TargetPrompts::default();
+    for index in 1..=300 {
+        let call = request(index);
+        prompts.start(&call, true);
+        prompts
+            .settle(&call.operation_id, RetainedAnswer::Unknown)
+            .unwrap();
+    }
+    for index in 1..=300 {
+        let id = request(index).operation_id;
+        assert!(prompts.contains(&id));
+        prompts.delivered(&id);
+    }
+    assert_eq!(prompts.settled.len(), 256);
+    assert!(prompts.was_evicted(&request(44).operation_id));
+    assert!(prompts.contains(&request(45).operation_id));
+}

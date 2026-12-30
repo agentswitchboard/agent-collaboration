@@ -43,7 +43,7 @@ async fn store_holding(row: StoredEnrollmentRow) -> (tempfile::TempDir, Credenti
         .expect("write");
     assert_eq!(written, EnrollmentRowWrite::Applied);
     let json: String = sqlx::query_scalar("SELECT enrollment_json FROM machine_identity")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection_mut().await.unwrap())
         .await
         .expect("stored JSON");
     (directory, store, json)
@@ -106,7 +106,7 @@ async fn a_stored_owner_that_is_not_a_canonical_uuidv7_is_corrupt() {
         let damaged = json.replace(OWNER, &invalid);
         sqlx::query("UPDATE machine_identity SET enrollment_json = ?")
             .bind(&damaged)
-            .execute(&mut store.connection)
+            .execute(store.connection_mut().await.unwrap())
             .await
             .expect("damage the stored owner");
         let read = store.read_any_enrollment_metadata().await;

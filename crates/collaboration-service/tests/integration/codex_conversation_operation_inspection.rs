@@ -47,10 +47,8 @@ async fn call(served: &served_api::ServedApi, tool: &str, params: Value) -> Test
 
 #[tokio::test]
 async fn codex_create_operation_is_inspectable_and_reconcilable_through_the_api() -> TestResult {
-    let path = std::env::temp_dir().join(format!(
-        "codex-operation-inspection-{}.sqlite",
-        OperationId::generate().as_str()
-    ));
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("operations.sqlite");
     let store = Arc::new(tokio::sync::Mutex::new(
         ProviderOperationStore::open(&path).await?,
     ));
@@ -164,9 +162,7 @@ async fn codex_create_operation_is_inspectable_and_reconcilable_through_the_api(
     check_eq!(unknown["result"]["reconciliation"], "notReconcilable");
 
     served.stop().await?;
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
+
     Ok(())
 }
 

@@ -38,7 +38,10 @@ async fn send_request(
 #[tokio::test]
 async fn native_user_receipts_confirm_start_and_injected_steer_but_not_refusal() {
     // Arrange: attach to a session; keep its original turn open until interrupt.
-    let root = tempfile::tempdir().expect("socket root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("socket root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private socket directory");
     let socket = root.path().join("provider.sock");
@@ -215,7 +218,10 @@ async fn native_user_receipts_confirm_start_and_injected_steer_but_not_refusal()
 #[tokio::test]
 async fn resync_preserves_two_image_steer_receipts_without_cross_stamping_or_duplicates() {
     // Arrange: attach and start an original turn; only steer completions are deferred.
-    let root = tempfile::tempdir().expect("socket root");
+    let root = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .expect("socket root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private socket directory");
     let socket = root.path().join("provider.sock");
@@ -433,29 +439,24 @@ async fn resync_preserves_two_image_steer_receipts_without_cross_stamping_or_dup
     server.await.expect("server task").expect("server shutdown");
 }
 
-/// The selected overflow policy drops oldest bookkeeping, never input admission.
 #[test]
-fn receipt_capacity_evicts_oldest_and_delivery_frees_capacity_without_cross_stamping() {
-    // Arrange: use a small limit while exercising the production registration policy.
-    let mut receipts = crate::native_user_receipts::NativeUserReceipts::with_capacity(
-        std::num::NonZeroUsize::new(2).expect("nonzero test limit"),
-    );
-    let input_ids: Vec<_> = (0..4)
+fn outstanding_receipts_survive_bursts_and_delivery_prunes_only_the_matching_item() {
+    let mut receipts = crate::native_user_receipts::NativeUserReceipts::default();
+    let input_ids: Vec<_> = (0..141)
         .map(|_| session_event_model::InputId::generate())
         .collect();
     let register = |receipts: &mut crate::native_user_receipts::NativeUserReceipts,
                     index: usize| {
         receipts.register(&json!({"params":{"threadId":"thread","clientUserMessageId":format!("client-{index}")}}), input_ids[index].clone());
     };
-    for index in 0..3 {
+    for index in 0..140 {
         register(&mut receipts, index);
     }
 
-    // Act/Assert: only the oldest record was evicted; newer inputs still correlate.
     let mut oldest = json!({"id":"oldest"});
     receipts.accept("thread", &input_ids[0]);
     receipts.stamp("thread", "oldest", true, &mut oldest, None);
-    assert!(oldest.get("clientId").is_none());
+    assert_eq!(oldest["clientId"], "client-0");
     let mut second = json!({"id":"second"});
     receipts.accept("thread", &input_ids[1]);
     let mut unrelated_update = json!({"id":"earlier-item"});
@@ -476,15 +477,15 @@ fn receipt_capacity_evicts_oldest_and_delivery_frees_capacity_without_cross_stam
     receipts.stamp("thread", "second", true, &mut replay, None);
     assert_eq!(replay["clientId"], "client-1");
 
-    // Successful completion releases a slot, preserving the next older record.
+    // Completing one item preserves the other outstanding inputs.
     receipts.delivered(&json!({"method":"item/completed","params":{"threadId":"thread","item":{"type":"userMessage","id":"second"}}}));
-    register(&mut receipts, 3);
+    register(&mut receipts, 140);
     let mut third = json!({"id":"third"});
     receipts.accept("thread", &input_ids[2]);
     receipts.stamp("thread", "third", true, &mut third, None);
     assert_eq!(
         third["clientId"], "client-2",
-        "delivery freed capacity instead of evicting this input"
+        "delivery must preserve this input"
     );
     let mut delivered_replay = json!({"id":"second"});
     receipts.accept("thread", &input_ids[1]);

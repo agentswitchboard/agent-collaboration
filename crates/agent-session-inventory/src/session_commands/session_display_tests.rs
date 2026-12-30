@@ -86,10 +86,8 @@ fn router_push_header_in_first_user_message_keeps_rename_and_excludes_preview() 
 #[cfg(unix)]
 #[test]
 fn picker_record_normalizes_existing_cwd_before_interactive_matching() {
-    let fixture_root = std::env::temp_dir().join(format!(
-        "codex-router-session-picker-path-normalization-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let fixture_root = temp_root.path().to_owned();
     let canonical_checkout = fixture_root.join("canonical-checkout");
     let checkout_alias = fixture_root.join("checkout-alias");
     fs::create_dir_all(&canonical_checkout).expect("create canonical checkout");
@@ -106,7 +104,6 @@ fn picker_record_normalizes_existing_cwd_before_interactive_matching() {
         .to_string();
     fs::remove_file(&checkout_alias).expect("remove checkout symlink");
     fs::remove_dir(&canonical_checkout).expect("remove canonical checkout");
-    fs::remove_dir(&fixture_root).expect("remove fixture root");
 
     assert_eq!(actual_cwd.as_deref(), Some(expected_cwd.as_str()));
 }
@@ -120,10 +117,8 @@ fn duration_format_uses_now_without_suffix_for_subminute_values() {
 
 #[test]
 fn conversation_preview_applies_cli_snippet_truncation() {
-    let root = std::env::temp_dir().join(format!(
-        "agent-collaboration-preview-truncation-{}",
-        std::process::id()
-    ));
+    let temp_root = tempfile::tempdir().unwrap();
+    let root = temp_root.path().to_owned();
     let codex_home = root.join("codex-home");
     let sessions = codex_home.join("sessions");
     fs::create_dir_all(&sessions).expect("create sessions");
@@ -142,7 +137,6 @@ fn conversation_preview_applies_cli_snippet_truncation() {
 
     assert_eq!(preview.snippets[0].chars().count(), 180);
     assert!(preview.snippets[0].ends_with('…'));
-    fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]

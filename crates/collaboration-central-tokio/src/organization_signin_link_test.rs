@@ -8,7 +8,7 @@ async fn stale_cleanup_preserves_a_file_a_live_listener_and_a_foreign_owner() {
     let directory = tempfile::Builder::new()
         .prefix("")
         .rand_bytes(4)
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let socket = directory.path().join("s");
     let owner = fs::metadata(directory.path()).unwrap().uid();

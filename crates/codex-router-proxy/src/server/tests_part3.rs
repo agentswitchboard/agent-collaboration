@@ -131,7 +131,7 @@ pub(super) async fn hyper_connection_error_still_drains_upgrade_tasks() {
 #[tokio::test]
 pub(super) async fn provider_error_observer_marks_route_band_queue_health_degraded_when_queue_closed()
  {
-    let database_path = test_database_path("provider_error_queue_health_closed");
+    let (_directory, database_path) = test_database_path("provider_error_queue_health_closed");
     let store = AsyncSqliteStateStore::open(&database_path)
         .await
         .unwrap_or_else(|error| panic!("async state store should open: {error}"));
@@ -175,7 +175,7 @@ pub(super) async fn provider_error_observer_marks_route_band_queue_health_degrad
 #[tokio::test]
 pub(super) async fn runtime_writable_state_stores_use_distinct_pools_for_credential_db_write_and_maintenance()
  {
-    let database_path = test_database_path("runtime_writable_store_pool_isolation");
+    let (_directory, database_path) = test_database_path("runtime_writable_store_pool_isolation");
     let stores = super::open_runtime_writable_state_stores(&database_path)
         .await
         .unwrap_or_else(|error| panic!("runtime writable stores should open: {error}"));
@@ -370,12 +370,10 @@ pub(super) async fn wait_for_connection_diagnostic(
     }
 }
 
-pub(super) fn test_database_path(name: &str) -> PathBuf {
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    env::temp_dir().join(format!(
-        "codex-router-proxy-server-{name}-{}-{counter}.sqlite",
-        std::process::id()
-    ))
+pub(super) fn test_database_path(_name: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("state.sqlite");
+    (directory, database)
 }
 
 pub(super) fn lock_test_mutex<'a, T>(mutex: &'a Mutex<T>, label: &str) -> MutexGuard<'a, T> {
