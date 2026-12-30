@@ -45,6 +45,7 @@ pub(crate) fn resume_params(
     let mut params = serde_json::Map::new();
     params.insert("threadId".into(), Value::String(thread.to_owned()));
     if let Some(config) = config {
+        codex_native_integration::set_router_approvals_reviewer(&mut params);
         if let Some(permissions) = config.permissions {
             params.insert("permissions".into(), Value::String(permissions));
         }
