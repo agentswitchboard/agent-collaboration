@@ -170,7 +170,7 @@ async fn measure_provider_work(count: i64) -> [usize; 18] {
     let unsettled = measured();
     assert_eq!(
         store.list_sessions(&target.endpoint).await.unwrap(),
-        [record.clone()]
+        std::slice::from_ref(&record)
     );
     let list = measured();
     // Put the unrelated rows in the closed index under another enrollment.
