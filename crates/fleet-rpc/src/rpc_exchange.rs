@@ -227,6 +227,7 @@ mod tests;
 /// Schedule offers distinguish local saturation from a disconnected machine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScheduleCallFailure {
+    UnsupportedVocabulary,
     CentralBusy,
     Transport(CallFailure),
 }

@@ -41,6 +41,10 @@ const READ_ONLY: &[&str] = &[
     "wake_delivery_list",
     "wake_delivery_show",
     "wake_wait_first_fire",
+    "schedule_show_instruction",
+    "schedule_list_instructions",
+    "schedule_list_instruction_revisions",
+    "schedule_export",
     "schedule_list",
     "schedule_show",
     "schedule_run_show",
@@ -116,6 +120,10 @@ const DESTRUCTIVE_INSIDE: &[&str] = &[
     "wake_cancel",
     "wake_pause",
     "schedule_disable",
+    "schedule_create_instruction",
+    "schedule_update_instruction_template",
+    "schedule_import",
+    "schedule_update_timing",
     "schedule_update_timeout",
     "area_update",
     "area_archive",
@@ -233,7 +241,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 141);
+    assert_eq!(served.len(), 149);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

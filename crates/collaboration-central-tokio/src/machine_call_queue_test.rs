@@ -30,6 +30,7 @@ async fn start_schedule_run_frame_at_stamps_remaining_reply_budget_after_queue_d
         .unwrap();
     let machine_id: MachineId = "019a0000-0000-7000-8000-000000000002".parse().unwrap();
     let start = StartScheduleRun {
+        fresh_launch: None,
         run_id: "019a0000-0000-7000-8000-000000000003"
             .to_owned()
             .try_into()
@@ -96,6 +97,7 @@ async fn start_write_classifies_held_write_past_deadline_as_answer_lost() {
         .unwrap();
     let machine_id: MachineId = "019a0000-0000-7000-8000-000000000002".parse().unwrap();
     let start = StartScheduleRun {
+        fresh_launch: None,
         run_id: "019a0000-0000-7000-8000-000000000005"
             .to_owned()
             .try_into()

@@ -119,6 +119,7 @@ pub(crate) async fn observe_attempt(
 ) {
     let reporter = ObservedReporter {
         session: start.session_id.as_str().to_owned(),
+        child: std::sync::OnceLock::new(),
         context,
         acceptance: std::sync::OnceLock::new(),
         key: (start.run_id.clone(), start.attempt),
@@ -141,6 +142,7 @@ pub(crate) async fn observe_attempt(
 
 struct ObservedReporter<'run> {
     session: String,
+    child: std::sync::OnceLock<String>,
     context: watch::Sender<Option<switchboard_machine_core_store::AcceptedTurnContext>>,
     acceptance: std::sync::OnceLock<ScheduleRunOutcome>,
     key: ReportKey,
@@ -152,11 +154,14 @@ struct ObservedReporter<'run> {
 }
 
 impl ScheduleRunReporter for ObservedReporter<'_> {
+    fn observe_child(&self, session: &str) {
+        let _ = self.child.set(session.to_owned());
+    }
     fn observe_target(&self, endpoint_id: String, turn_id: Option<String>) {
         self.context.send_modify(|slot| {
             let deadline_at_ms = slot.as_ref().map_or(0, |target| target.deadline_at_ms);
             *slot = Some(switchboard_machine_core_store::AcceptedTurnContext {
-                session_id: self.session.clone(),
+                session_id: self.child.get().unwrap_or(&self.session).clone(),
                 endpoint_id,
                 turn_id,
                 deadline_at_ms,

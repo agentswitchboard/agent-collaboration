@@ -71,6 +71,7 @@ pub struct AcceptedTurnContext {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AcceptedAttemptRow {
+    pub run_session_id: Option<workspace_ids::SessionId>,
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
     pub accepted_at: Timestamp,
@@ -142,8 +143,15 @@ impl ScheduleAttemptStore {
                 // Isolate damaged histories as in the pending-delivery scan.
                 continue;
             };
-            if let [ScheduleRunOutcome::TurnAccepted { accepted_at }] = stored.outcomes.as_slice() {
+            if let [
+                ScheduleRunOutcome::TurnAccepted {
+                    run_session_id,
+                    accepted_at,
+                },
+            ] = stored.outcomes.as_slice()
+            {
                 accepted.push(AcceptedAttemptRow {
+                    run_session_id: run_session_id.clone(),
                     run_id,
                     attempt: stored.attempt,
                     accepted_at: *accepted_at,
@@ -459,7 +467,7 @@ fn ordered(outcomes: &[ScheduleRunOutcome]) -> bool {
             | [Outcome::TurnAccepted { .. }]
             | [
                 Outcome::TurnAccepted { .. },
-                Outcome::TurnFinished {} | Outcome::TurnFailed { .. }
+                Outcome::TurnFinished { .. } | Outcome::TurnFailed { .. }
             ]
     )
 }

@@ -61,3 +61,6 @@ pub type NoticeAnswer = Result<
     central_link_protocol::LinkCallRefusal,
 >;
 pub use fleet_approvals::CommittedApprovalNotice;
+
+mod schedule_grants;
+pub use schedule_grants::ScheduleGrants;

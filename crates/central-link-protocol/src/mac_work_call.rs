@@ -320,6 +320,7 @@ impl MacReplyExpectation {
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::PersonListSchedules(_)
             | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonManageSchedule(_)
             | CentralCall::PersonEnableSchedule(_)
             | CentralCall::PersonListRetiredWakes(_)
             | CentralCall::PersonRetryWakeDelivery(_)

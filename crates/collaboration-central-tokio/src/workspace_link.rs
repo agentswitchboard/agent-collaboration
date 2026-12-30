@@ -153,6 +153,13 @@ async fn dispatch_machine_frames(
     }
     #[cfg(feature = "test-support")]
     link_io::hold_welcome(&runtime, fleet_runtime::PausePoint::AfterMachineLinkWelcome).await;
+    if runtime
+        .trigger_reconnect_catch_up(connection.machine_id())
+        .await
+        .is_err()
+    {
+        return;
+    }
     let mut offers = central_link_protocol::SocketDirectMailOffers::default();
     let mut pending = link_welcome::PendingWelcomeDrains::default();
     if !pending

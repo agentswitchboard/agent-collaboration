@@ -38,6 +38,23 @@ pub(crate) struct ScheduleChange {
 
 #[derive(Subcommand, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SchedulesCommand {
+    Export {
+        #[command(flatten)]
+        output: OutputArguments,
+        schedule_id: AutomationId,
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
+    Import {
+        #[command(flatten)]
+        output: OutputArguments,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long,value_parser=parse_target)]
+        target: central_person_link_client::automation::SessionRef,
+        #[arg(long,value_parser=parse_operation_id)]
+        operation_id: Option<OperationId>,
+    },
     /// List a page of schedules in schedule ID order.
     List {
         #[command(flatten)]
@@ -54,6 +71,14 @@ pub(crate) enum SchedulesCommand {
     /// Enable a disabled schedule.
     #[command(visible_alias = "resume")]
     Enable(ScheduleChange),
+    UpdateTiming {
+        #[command(flatten)]
+        change: ScheduleChange,
+        #[arg(long, value_parser=parse_timing)]
+        timing: central_person_link_client::automation::TimingRule,
+        #[arg(long, value_parser=parse_end)]
+        ends_at: central_person_link_client::automation::ScheduleEnd,
+    },
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
@@ -124,15 +149,30 @@ pub(crate) enum ManagementCommand {
     WorkLog(WorkLogCommand),
 }
 
+fn parse_target(input: &str) -> Result<central_person_link_client::automation::SessionRef, String> {
+    serde_json::from_str(input).map_err(|_| "invalid schedule destination".to_owned())
+}
+fn parse_timing(input: &str) -> Result<central_person_link_client::automation::TimingRule, String> {
+    serde_json::from_str(input).map_err(|_| "invalid timing JSON".to_owned())
+}
+fn parse_end(input: &str) -> Result<central_person_link_client::automation::ScheduleEnd, String> {
+    serde_json::from_str(input).map_err(|_| "invalid schedule end JSON".to_owned())
+}
 impl ManagementCommand {
     fn output(&self) -> &OutputArguments {
         match self {
-            Self::Schedules(SchedulesCommand::List { output, .. })
+            Self::Schedules(
+                SchedulesCommand::List { output, .. }
+                | SchedulesCommand::Export { output, .. }
+                | SchedulesCommand::Import { output, .. },
+            )
             | Self::Wakes(WakesCommand::Retired { output, .. })
             | Self::WorkLog(WorkLogCommand::DeleteText { output, .. }) => output,
-            Self::Schedules(SchedulesCommand::Enable(args) | SchedulesCommand::Disable(args)) => {
-                &args.output
-            }
+            Self::Schedules(
+                SchedulesCommand::UpdateTiming { change: args, .. }
+                | SchedulesCommand::Enable(args)
+                | SchedulesCommand::Disable(args),
+            ) => &args.output,
             Self::Wakes(WakesCommand::Retry(args) | WakesCommand::Discard(args)) => &args.output,
         }
     }
@@ -144,9 +184,37 @@ impl ManagementCommand {
     async fn execute(self, client: &PersonLinkClient) -> Result<ManagementReply, PersonLinkError> {
         match self {
             Self::Schedules(command) => match command {
+                SchedulesCommand::Export { schedule_id, .. } => {
+                    client.export_schedule(schedule_id).await
+                }
+                SchedulesCommand::Import {
+                    target,
+                    file,
+                    operation_id,
+                    ..
+                } => {
+                    let jsonl = tokio::fs::read_to_string(file)
+                        .await
+                        .map_err(|_| PersonLinkError::Protocol)?;
+                    client.import_schedule(target, jsonl, operation_id).await
+                }
                 SchedulesCommand::List { after, limit, .. } => {
                     client
                         .list_schedules(after, limit.unwrap_or_default())
+                        .await
+                }
+                SchedulesCommand::UpdateTiming {
+                    change,
+                    timing,
+                    ends_at,
+                } => {
+                    client
+                        .update_schedule_timing(
+                            change.schedule_id,
+                            change.operation_id,
+                            timing,
+                            ends_at,
+                        )
                         .await
                 }
                 SchedulesCommand::Enable(args) => {
@@ -196,7 +264,32 @@ pub(super) async fn run(
     stdout: &mut impl Write,
 ) -> Result<ManagementExit, CentralCommandError> {
     let json = command.output().json;
-    output::write_answer(command.execute(client).await, json, stdout)
+    let export =
+        if let ManagementCommand::Schedules(SchedulesCommand::Export { file, .. }) = &command {
+            Some(file.clone())
+        } else {
+            None
+        };
+    let answer = command.execute(client).await;
+    if let (
+        Some(path),
+        Ok(ManagementReply::Schedule(
+            central_person_link_client::automation::ScheduleResult::Answered(
+                central_person_link_client::automation::ScheduleAnswer::Exported { jsonl, .. },
+            ),
+        )),
+    ) = (export, &answer)
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut out = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .await?;
+        out.write_all(jsonl.as_bytes()).await?;
+        out.flush().await?;
+    }
+    output::write_answer(answer, json, stdout)
 }
 
 #[cfg(test)]

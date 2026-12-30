@@ -286,6 +286,10 @@ impl ScheduleRunState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "ScheduleRunRecordFields")]
 pub struct ScheduleRunRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_session_id: Option<workspace_ids::SessionId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_summary: Option<workspace_model::s4b_schedule_wire::RunSummaryText>,
     pub run_id: ScheduleRunId,
     pub schedule_id: AutomationId,
     /// The instruction as it was when the run was recorded; later edits never reach it.
@@ -305,6 +309,8 @@ pub struct ScheduleRunRecord {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ScheduleRunRecordFields {
+    run_session_id: Option<workspace_ids::SessionId>,
+    run_summary: Option<workspace_model::s4b_schedule_wire::RunSummaryText>,
     run_id: ScheduleRunId,
     schedule_id: AutomationId,
     instruction_text: PostText,
@@ -322,6 +328,8 @@ impl TryFrom<ScheduleRunRecordFields> for ScheduleRunRecord {
     fn try_from(fields: ScheduleRunRecordFields) -> Result<Self, Self::Error> {
         let record = Self {
             run_id: fields.run_id,
+            run_session_id: fields.run_session_id,
+            run_summary: fields.run_summary,
             schedule_id: fields.schedule_id,
             instruction_text: fields.instruction_text,
             target: fields.target,
@@ -350,6 +358,8 @@ impl ScheduleRunRecord {
     ) -> Self {
         Self {
             run_id,
+            run_session_id: None,
+            run_summary: None,
             schedule_id: schedule.schedule_id.clone(),
             instruction_text: schedule.instruction.clone(),
             target: schedule.target.clone(),
@@ -383,6 +393,15 @@ impl ScheduleRunRecord {
 
     /// The rules every stored run keeps; the run machine never writes a record that breaks one.
     pub(crate) fn check(&self) -> Result<(), ScheduleRefusal> {
+        if self.run_summary.is_some() && !matches!(self.state, ScheduleRunState::Finished { .. })
+            || self.run_session_id.is_some()
+                && !matches!(
+                    self.state,
+                    ScheduleRunState::Finished { .. } | ScheduleRunState::Failed { .. }
+                )
+        {
+            return Err(ScheduleRefusal::invalid("runSummary"));
+        }
         let invalid = |field| Err(ScheduleRefusal::invalid(field));
         for (field, time) in [
             ("dueAt", self.due_at),

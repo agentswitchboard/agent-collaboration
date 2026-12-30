@@ -72,7 +72,10 @@ fn accepted() -> Outcome {
     let accepted_at = "2030-01-01T10:00:00Z"
         .parse()
         .unwrap_or_else(|error| panic!("fixture: {error:?}"));
-    Outcome::TurnAccepted { accepted_at }
+    Outcome::TurnAccepted {
+        run_session_id: None,
+        accepted_at,
+    }
 }
 
 fn thread(status: &str) -> Value {
@@ -233,7 +236,7 @@ async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers(
     server.reply(&resume, thread("idle")).await;
     server.accept_turn(&fixture.reports).await;
     server.send(completion("completed")).await;
-    fixture.terminal(task, Outcome::TurnFinished {}).await;
+    fixture.terminal(task, Outcome::finished()).await;
 }
 
 /// "Busy" says that a later try can succeed, so it is not said of a Host without the bridge or
@@ -516,7 +519,7 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
                     .insert("id".into(), Value::Null);
                 server.send(done).await;
                 if status == "completed" {
-                    Outcome::TurnFinished {}
+                    Outcome::finished()
                 } else {
                     failed("The scheduled turn stopped before completing.")
                 }
@@ -538,7 +541,7 @@ async fn loaded_client_resolution_withdraws_the_wait_without_a_late_reply() {
     assert_eq!(&ended, ask.waiting_request());
     peer.decide(&ask, 1);
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
     assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
 }
 
@@ -566,7 +569,7 @@ async fn resolution_of_one_typed_id_never_withdraws_the_other_and_replays_do_not
         json!({"id":"0","result":{"decision":"decline"}})
     );
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
 }
 
 #[tokio::test]
@@ -587,7 +590,7 @@ async fn loaded_wait_survives_the_old_grace_deadline_until_custody_expires_it() 
     peer.expire(&ask);
     server.unanswered("Approval request timed out").await;
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
 }
 
 #[path = "native_held_prompt_test.rs"]

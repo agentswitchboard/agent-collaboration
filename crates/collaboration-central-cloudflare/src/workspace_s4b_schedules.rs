@@ -2,7 +2,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Workerd's transaction loan and live socket transport for schedules.
 
-#[cfg(feature = "test-support")]
 use super::AlarmPolicy;
 use super::workspace_pending_mac_calls::{PendingMacCalls, WrittenMacCall};
 use super::workspace_socket_attachment::{SocketAttachment, socket_open, socket_tag};
@@ -33,14 +32,20 @@ use std::{
 use workspace_ids::MachineId;
 
 pub(super) struct WorkerScheduleTransactions {
+    grants: central_link_call_composition::ScheduleGrants,
     host: Arc<CentralStatements>,
     pending: PendingMacCalls,
     runtime: OnceLock<Weak<OrgRuntime>>,
 }
 
 impl WorkerScheduleTransactions {
-    pub(super) fn new(host: Arc<CentralStatements>, pending: PendingMacCalls) -> Self {
+    pub(super) fn new(
+        grants: central_link_call_composition::ScheduleGrants,
+        host: Arc<CentralStatements>,
+        pending: PendingMacCalls,
+    ) -> Self {
         Self {
+            grants,
             host,
             pending,
             runtime: OnceLock::new(),
@@ -105,11 +110,38 @@ fn is_current_schedule_socket(
 }
 
 impl S4bScheduleTransactions for WorkerScheduleTransactions {
+    fn reconnect(
+        &self,
+        command: collaboration_central_core::ReconnectSchedules,
+    ) -> BoxFuture<'_, Result<(), StoreFailure>> {
+        Box::pin(SendFuture::new(async move {
+            statement_store::write_direct_with_engine_alarm(
+                &self.host.connection,
+                AlarmPolicy::Engine(
+                    self.host.state.storage(),
+                    self.host.clock.clone(),
+                    self.host.direct_write_decider(),
+                ),
+                async move |transaction| {
+                    command
+                        .apply(
+                            &mut statement_store::WorkerExecutorLender::from_storage_executor(
+                                transaction,
+                            ),
+                        )
+                        .await
+                },
+            )
+            .await
+            .map_err(StoreFailure::from)
+        }))
+    }
     fn apply_due(
         &self,
         work: S4bDueWork,
     ) -> BoxFuture<'_, Result<S4bDueApplied, CheckedDueFailure>> {
         let state = self.host.state.clone();
+        let grants = self.grants.clone();
         Box::pin(SendFuture::new(async move {
             match statement_store::write_checked_due(
                 &self.host.connection,
@@ -122,6 +154,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                             transaction,
                         ),
                         &connected,
+                        &grants,
                     )
                     .await
                 },
@@ -240,6 +273,14 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
             let state = &self.host.state;
             let socket = schedule_socket(state, &start.machine_id)
                 .ok_or_else(|| unreachable("no_capable_socket"))?;
+            if start.fresh_launch.is_some()
+                && SocketAttachment::read(&socket)
+                    .ok()
+                    .flatten()
+                    .is_none_or(|s| s.mac_vocabulary.number() < 9)
+            {
+                return Err(fleet_rpc::ScheduleCallFailure::UnsupportedVocabulary);
+            }
             let expectation = expect_start_schedule_run_receipt(organization.clone(), &start);
             let mut request =
                 MacCall::StartScheduleRun(start_schedule_run_envelope(organization.clone(), start));

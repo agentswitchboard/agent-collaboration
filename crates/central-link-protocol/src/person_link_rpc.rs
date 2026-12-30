@@ -6,8 +6,8 @@ mod work_log_deletion;
 pub use person_automation::{
     PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
     PersonListRetiredWakes, PersonListRetiredWakesRpc, PersonListSchedules, PersonListSchedulesRpc,
-    PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc, PersonScheduleChange,
-    PersonWakeDeliveryChange,
+    PersonManageScheduleRpc, PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc,
+    PersonScheduleChange, PersonScheduleManagement, PersonWakeDeliveryChange,
 };
 pub use work_log_deletion::{
     PersonDeleteWorkLogText, PersonDeleteWorkLogTextReply, PersonDeleteWorkLogTextRpc,

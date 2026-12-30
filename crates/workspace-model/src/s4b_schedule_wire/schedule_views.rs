@@ -222,6 +222,8 @@ pub struct RunViewMismatch {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRunSummaryParts {
+    pub run_session_id: Option<SessionId>,
+    pub run_summary: Option<super::RunSummaryText>,
     pub run_id: ScheduleRunId,
     pub schedule_id: AutomationId,
     pub machine_id: MachineId,
@@ -242,6 +244,10 @@ pub struct ScheduleRunSummaryParts {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRunSummaryView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_summary: Option<super::RunSummaryText>,
     run_id: ScheduleRunId,
     schedule_id: AutomationId,
     machine_id: MachineId,
@@ -280,6 +286,15 @@ impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
     type Error = RunViewMismatch;
     fn try_from(parts: ScheduleRunSummaryParts) -> Result<Self, Self::Error> {
         let mismatch = |field| Err(RunViewMismatch { field });
+        if parts.run_summary.is_some() && parts.state != ScheduleRunStateKind::Finished
+            || parts.run_session_id.is_some()
+                && !matches!(
+                    parts.state,
+                    ScheduleRunStateKind::Finished | ScheduleRunStateKind::Failed
+                )
+        {
+            return mismatch("runSummary");
+        }
         let present = [
             parts.started_at.is_some(),
             parts.finished_at.is_some(),
@@ -330,6 +345,8 @@ impl TryFrom<ScheduleRunSummaryParts> for ScheduleRunSummaryView {
         }
         Ok(Self {
             run_id: parts.run_id,
+            run_session_id: parts.run_session_id,
+            run_summary: parts.run_summary,
             schedule_id: parts.schedule_id,
             machine_id: parts.machine_id,
             session_id: parts.session_id,
@@ -353,6 +370,16 @@ impl<'de> Deserialize<'de> for ScheduleRunSummaryView {
 }
 
 impl ScheduleRunSummaryView {
+    pub fn run_session_id(&self) -> Option<&SessionId> {
+        self.run_session_id.as_ref()
+    }
+    pub fn run_summary(&self) -> Option<&super::RunSummaryText> {
+        self.run_summary.as_ref()
+    }
+    pub fn omit_session_details(&mut self) {
+        self.run_summary = None;
+        self.run_session_id = None;
+    }
     #[must_use]
     pub fn run_id(&self) -> &ScheduleRunId {
         &self.run_id

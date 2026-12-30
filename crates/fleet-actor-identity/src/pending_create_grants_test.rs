@@ -320,3 +320,47 @@ fn settlement_verification_requires_commit_and_exact_identity_match() {
     assert!(!guard.verify_settled(&central_id, &machine("02"), &agent_id));
     assert!(!guard.verify_settled(&central_id, &machine("01"), &other_agent_id));
 }
+
+#[test]
+fn asynchronous_admission_keeps_the_original_expiry_and_never_renews_the_proof() {
+    let store = Arc::new(PendingRemoteCreateGrants::new());
+    let grant = SessionCreateGrant::from_bytes(&[0x53; 32]);
+    let binding = PendingCreateGrantBinding {
+        execution: fleet_identity_protocol::SessionStartExecution::new(
+            "01960000-0000-7000-8000-000000000807".to_owned(),
+            "auto".to_owned(),
+            fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+        )
+        .unwrap(),
+        organization_id: org("01"),
+        target_machine_id: machine("01"),
+        target_enrollment_id: enrollment("01"),
+        workspace_id: workspace("01"),
+        agent_program: HarnessKind::Claude,
+        authority: owner(),
+        now: time(0),
+        expires_at: time(super::DEFAULT_REMOTE_CREATE_GRANT_TTL_MS),
+    };
+    store.register(&grant, binding).retain_until_expiry();
+    let offered = store
+        .observe_grant(
+            &grant,
+            &org("01"),
+            &machine("01"),
+            &enrollment("01"),
+            time(59_999),
+        )
+        .unwrap();
+    assert!(offered.reserve(time(60_000)).is_none());
+    assert!(
+        store
+            .observe_grant(
+                &grant,
+                &org("01"),
+                &machine("01"),
+                &enrollment("01"),
+                time(60_000)
+            )
+            .is_none()
+    );
+}

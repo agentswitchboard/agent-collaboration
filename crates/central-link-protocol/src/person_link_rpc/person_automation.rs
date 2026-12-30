@@ -149,6 +149,12 @@ impl Rpc for PersonDisableScheduleRpc {
     type Reply = ScheduleCommandReply;
 }
 
+pub struct PersonManageScheduleRpc;
+impl Rpc for PersonManageScheduleRpc {
+    type Target = OrganizationId;
+    type Request = PersonScheduleManagement;
+    type Reply = ScheduleCommandReply;
+}
 pub struct PersonEnableScheduleRpc;
 impl Rpc for PersonEnableScheduleRpc {
     type Target = OrganizationId;
@@ -175,4 +181,57 @@ impl Rpc for PersonDiscardWakeDeliveryRpc {
     type Target = OrganizationId;
     type Request = PersonWakeDeliveryChange;
     type Reply = WakeCommandReply;
+}
+
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PersonScheduleManagement {
+    Export {
+        schedule_id: AutomationId,
+    },
+    Import {
+        operation_id: OperationId,
+        target: workspace_ids::SessionRef,
+        jsonl: String,
+    },
+    UpdateTiming {
+        operation_id: OperationId,
+        schedule_id: AutomationId,
+        timing: workspace_model::automation_timing::TimingRule,
+        ends_at: workspace_model::s4b_schedule_wire::ScheduleEnd,
+    },
+}
+impl PersonScheduleManagement {
+    pub fn operation(&self) -> ScheduleOperation {
+        match self.clone() {
+            Self::Export { schedule_id } => ScheduleOperation::Export { schedule_id },
+            Self::Import {
+                operation_id,
+                target,
+                jsonl,
+            } => ScheduleOperation::Import {
+                operation_id,
+                target,
+                jsonl,
+            },
+            Self::UpdateTiming {
+                operation_id,
+                schedule_id,
+                timing,
+                ends_at,
+            } => ScheduleOperation::UpdateTiming {
+                operation_id,
+                schedule_id,
+                timing,
+                ends_at,
+            },
+        }
+    }
 }

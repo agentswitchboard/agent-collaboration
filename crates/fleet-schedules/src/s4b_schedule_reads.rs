@@ -32,6 +32,7 @@ where
 {
     pub(crate) async fn read(
         &mut self,
+        now: central_engine_model::EngineTime,
         actor: &ScheduleActor,
         operation: &ScheduleOperation,
     ) -> Result<ScheduleResult, StoreFailure> {
@@ -41,8 +42,15 @@ where
             ScheduleActor::Person { .. } | ScheduleActor::Owner { .. } => None,
         };
         let answer = match operation {
+            Op::ShowInstruction { .. }
+            | Op::ListInstructions { .. }
+            | Op::ListInstructionRevisions { .. }
+            | Op::Export { .. } => return self.read_library(actor, operation, now).await,
+            Op::CreateInstruction { .. }
+            | Op::UpdateInstructionTemplate { .. }
+            | Op::Import { .. } => return Err(corrupt("schedule read")),
             Op::Show { schedule_id } => {
-                let Some(entry) = self
+                let Some(mut entry) = self
                     .repository
                     .schedule_entry(schedule_id)
                     .await?
@@ -50,6 +58,9 @@ where
                 else {
                     return not_found(operation, ScheduleErrorCode::ScheduleNotFound);
                 };
+                self.repository
+                    .freeze_instruction(&mut entry.record)
+                    .await?;
                 ScheduleAnswer::Shown {
                     schedule: Box::new(schedule_summary(&entry.record)?),
                     instruction: entry.record.instruction,
@@ -147,6 +158,7 @@ where
             }
             Op::Create { .. }
             | Op::UpdateInstruction { .. }
+            | Op::UpdateTiming { .. }
             | Op::UpdateTimeout { .. }
             | Op::Disable { .. }
             | Op::Enable { .. } => {

@@ -177,6 +177,7 @@ impl ScheduledPromptRunner {
                     reporter.observe_target(endpoint.clone(), None);
                     reporter
                         .report(ScheduleRunOutcome::TurnAccepted {
+                            run_session_id: None,
                             accepted_at: self.clock.utc_now(),
                         })
                         .await;
@@ -215,15 +216,29 @@ impl ScheduledPromptRunner {
         if !started {
             reporter
                 .report(ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: None,
                     accepted_at: self.clock.utc_now(),
                 })
                 .await;
         }
-        match events.ended(&turn).await {
+        let (outcome, run_summary) = if reporter.captures_summary() {
+            let (end, summary) = events.ended_with_summary(&turn).await;
+            (end, Some(summary))
+        } else {
+            (events.ended(&turn).await, None)
+        };
+        match outcome {
             Some(TurnOutcome::Ended {
                 stop_reason: StopReason::EndTurn,
                 local_cause: None,
-            }) => reporter.report(ScheduleRunOutcome::TurnFinished {}).await,
+            }) => {
+                reporter
+                    .report(ScheduleRunOutcome::TurnFinished {
+                        run_session_id: None,
+                        run_summary,
+                    })
+                    .await
+            }
             Some(TurnOutcome::Ended { .. }) => {
                 report_failed(reporter, "The scheduled turn stopped before completing.").await
             }
@@ -374,9 +389,7 @@ fn submission_evidence(receipt: ScheduledSubmission) -> SubmissionEvidence {
 async fn report_failed(reporter: &dyn ScheduledPromptOutcomes, detail: &'static str) {
     // Report only Router-authored summaries. Provider text can contain private inputs.
     if let Ok(summary) = detail.to_owned().try_into() {
-        reporter
-            .report(ScheduleRunOutcome::TurnFailed { summary })
-            .await;
+        reporter.report(ScheduleRunOutcome::failed(summary)).await;
     }
 }
 

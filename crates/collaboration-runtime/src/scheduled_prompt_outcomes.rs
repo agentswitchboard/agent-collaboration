@@ -3,6 +3,9 @@ use futures_util::future::BoxFuture;
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, StartFailureReason};
 
 pub trait ScheduledPromptOutcomes: Send + Sync {
+    fn captures_summary(&self) -> bool {
+        false
+    }
     /// After this point, silence cannot safely be treated as an unsent prompt.
     fn mark_submission_started(&self) {}
     fn observe_target(&self, _endpoint: String, _turn: Option<String>) {}

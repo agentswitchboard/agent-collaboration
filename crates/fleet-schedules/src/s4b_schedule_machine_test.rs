@@ -451,7 +451,12 @@ fn every_schedule_state_event_pair_matches_the_declared_edges() {
     )
     .unwrap()
     .0;
+    let mut ahead = ongoing.clone();
+    ahead.evaluated_through_at = Some(at("2026-12-02T10:05:00Z"));
+    ahead.next_due_at = Some(at("2026-12-02T10:10:00Z"));
+    ahead.updated_at = at("2026-12-02T10:05:00Z");
     let states = [
+        ahead,
         disabled(&ongoing),
         disabled(&last_mark),
         ongoing,
@@ -459,6 +464,16 @@ fn every_schedule_state_event_pair_matches_the_declared_edges() {
         finished,
     ];
     let events = [
+        ScheduleEvent::UpdateTiming {
+            by: owner(),
+            timing: every(300),
+            ends_at: ScheduleEnd::None {},
+        },
+        ScheduleEvent::UpdateTiming {
+            by: owner(),
+            timing: every(300),
+            ends_at: until("2026-12-02T10:05:00Z"),
+        },
         due("2026-12-02T10:00:00Z"),
         ScheduleEvent::Disable { by: owner() },
         ScheduleEvent::Enable { by: owner() },

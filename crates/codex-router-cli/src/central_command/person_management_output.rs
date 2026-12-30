@@ -133,6 +133,10 @@ impl ManagementReply {
                     operation_id,
                     schedule,
                 }
+                | ScheduleAnswer::TimingUpdated {
+                    operation_id,
+                    schedule,
+                }
                 | ScheduleAnswer::Enabled {
                     operation_id,
                     schedule,
@@ -140,6 +144,18 @@ impl ManagementReply {
             )) => {
                 write_schedule(schedule, stdout)?;
                 writeln!(stdout, "Operation ID: {}", operation_id.as_str())?;
+            }
+            Self::Schedule(ScheduleResult::Answered(ScheduleAnswer::Exported {
+                schedule_id,
+                ..
+            })) => writeln!(stdout, "Exported schedule {schedule_id}.")?,
+            Self::Schedule(ScheduleResult::Answered(ScheduleAnswer::Imported {
+                schedule_ids,
+                ..
+            })) => {
+                for id in schedule_ids {
+                    writeln!(stdout, "Imported disabled schedule {id}.")?;
+                }
             }
             Self::Schedule(ScheduleResult::Failed(error)) => {
                 writeln!(

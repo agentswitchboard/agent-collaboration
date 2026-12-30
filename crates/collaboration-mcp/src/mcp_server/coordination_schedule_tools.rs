@@ -10,18 +10,159 @@ use rmcp::{handler::server::tool::schema_for_type, model::ContentBlock, schemars
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 use switchboard_coordination_ports::schedule_tools::{
-    SCHEDULE_CREATE_DESCRIPTION, SCHEDULE_DISABLE_DESCRIPTION, SCHEDULE_ENABLE_DESCRIPTION,
-    SCHEDULE_LIST_DESCRIPTION, SCHEDULE_RUN_SHOW_DESCRIPTION, SCHEDULE_RUNS_LIST_DESCRIPTION,
-    SCHEDULE_SHOW_DESCRIPTION, SCHEDULE_UPDATE_INSTRUCTION_DESCRIPTION,
-    SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION, ScheduleAnswer, ScheduleChangeArguments,
-    ScheduleCreateArguments, ScheduleListArguments, ScheduleRunShowArguments,
-    ScheduleRunsListArguments, ScheduleShowArguments, ScheduleToolRefusal, ScheduleToolResult,
-    ScheduleUpdateInstructionArguments, ScheduleUpdateTimeoutArguments, SessionId,
-    schedule_answer_text,
+    SCHEDULE_CREATE_DESCRIPTION, SCHEDULE_CREATE_INSTRUCTION_DESCRIPTION,
+    SCHEDULE_DISABLE_DESCRIPTION, SCHEDULE_ENABLE_DESCRIPTION, SCHEDULE_EXPORT_DESCRIPTION,
+    SCHEDULE_IMPORT_DESCRIPTION, SCHEDULE_LIST_DESCRIPTION,
+    SCHEDULE_LIST_INSTRUCTION_REVISIONS_DESCRIPTION, SCHEDULE_LIST_INSTRUCTIONS_DESCRIPTION,
+    SCHEDULE_RUN_SHOW_DESCRIPTION, SCHEDULE_RUNS_LIST_DESCRIPTION, SCHEDULE_SHOW_DESCRIPTION,
+    SCHEDULE_SHOW_INSTRUCTION_DESCRIPTION, SCHEDULE_UPDATE_INSTRUCTION_DESCRIPTION,
+    SCHEDULE_UPDATE_INSTRUCTION_TEMPLATE_DESCRIPTION, SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION,
+    SCHEDULE_UPDATE_TIMING_DESCRIPTION, ScheduleAnswer, ScheduleChangeArguments,
+    ScheduleCreateArguments, ScheduleCreateInstructionArguments, ScheduleExportArguments,
+    ScheduleImportArguments, ScheduleListArguments, ScheduleListInstructionRevisionsArguments,
+    ScheduleListInstructionsArguments, ScheduleRunShowArguments, ScheduleRunsListArguments,
+    ScheduleShowArguments, ScheduleShowInstructionArguments, ScheduleToolRefusal,
+    ScheduleToolResult, ScheduleUpdateInstructionArguments,
+    ScheduleUpdateInstructionTemplateArguments, ScheduleUpdateTimeoutArguments,
+    ScheduleUpdateTimingArguments, SessionId, schedule_answer_text,
 };
 
 #[tool_router(router = schedule_tool_router, vis = "pub(super)")]
 impl CollaborationMcpServer {
+    #[tool(name = "schedule_create_instruction", description = SCHEDULE_CREATE_INSTRUCTION_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_create_instruction(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleCreateInstructionArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.create_instruction(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_update_instruction_template", description = SCHEDULE_UPDATE_INSTRUCTION_TEMPLATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_update_instruction_template(
+        &self,
+        Parameters(input): Parameters<
+            DecodedScheduleInput<ScheduleUpdateInstructionTemplateArguments>,
+        >,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations
+                .update_instruction_template(&caller, arguments)
+                .await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_show_instruction", description = SCHEDULE_SHOW_INSTRUCTION_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_show_instruction(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleShowInstructionArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.show_instruction(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_list_instructions", description = SCHEDULE_LIST_INSTRUCTIONS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_list_instructions(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleListInstructionsArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.list_instructions(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_list_instruction_revisions", description = SCHEDULE_LIST_INSTRUCTION_REVISIONS_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_list_instruction_revisions(
+        &self,
+        Parameters(input): Parameters<
+            DecodedScheduleInput<ScheduleListInstructionRevisionsArguments>,
+        >,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations
+                .list_instruction_revisions(&caller, arguments)
+                .await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_export", description = SCHEDULE_EXPORT_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_export(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleExportArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.export(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
+    #[tool(name = "schedule_import", description = SCHEDULE_IMPORT_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_import(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleImportArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.import(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
+
     #[tool(name = "schedule_create", description = SCHEDULE_CREATE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
     async fn schedule_create(
         &self,
@@ -94,6 +235,23 @@ impl CollaborationMcpServer {
         schedule_result(&result, schedule_answer_text(&result))
     }
 
+    #[tool(name = "schedule_update_timing", description = SCHEDULE_UPDATE_TIMING_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
+    async fn schedule_update_timing(
+        &self,
+        Parameters(input): Parameters<DecodedScheduleInput<ScheduleUpdateTimingArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.schedules();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.update_timing(&caller, arguments).await
+        }
+        .await
+        .into();
+        schedule_result(&result, schedule_answer_text(&result))
+    }
     #[tool(name = "schedule_update_timeout", description = SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<ScheduleToolResult<ScheduleAnswer>>>())]
     async fn schedule_update_timeout(
         &self,

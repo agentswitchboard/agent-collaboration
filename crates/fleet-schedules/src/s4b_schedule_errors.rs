@@ -118,6 +118,7 @@ pub(crate) fn refusal(
 
 fn invalid_field(field: &str) -> Result<Class, StoreFailure> {
     let field = match field {
+        "instruction" => ScheduleFieldName::Instruction,
         "timing" | "nextDueAt" | "anchorAt" | "createdAt" => ScheduleFieldName::Timing,
         "timing.at" => ScheduleFieldName::TimingAt,
         "timing.seconds" => ScheduleFieldName::TimingSeconds,

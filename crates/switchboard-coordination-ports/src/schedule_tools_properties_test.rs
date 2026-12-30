@@ -86,6 +86,11 @@ fn draw_operation(case: &hegel::TestCase) -> ScheduleOperation {
             .unwrap();
     match draw_index(case, 8) {
         0 => ScheduleOperation::Create {
+            instruction_template_id: None,
+            instruction_revision: None,
+            catch_up_on_reconnect: false,
+            run_session_mode: None,
+            fresh_launch: None,
             operation_id,
             target: leaf(target()),
             thread_ownership: if case.draw(gs::booleans()) {
@@ -117,6 +122,8 @@ fn draw_operation(case: &hegel::TestCase) -> ScheduleOperation {
         },
         2 => ScheduleOperation::Show { schedule_id },
         3 => ScheduleOperation::UpdateInstruction {
+            instruction_template_id: None,
+            instruction_revision: None,
             operation_id,
             schedule_id,
             instruction: leaf(json!("later text")),

@@ -293,3 +293,28 @@ fn an_uncertain_create_is_never_answered_with_a_fresh_create() {
     );
     assert!(text.contains("if unsure, ask the owner"), "{text}");
 }
+
+#[test]
+fn fresh_run_list_and_show_name_the_child_and_return_its_summary() {
+    let run = run_view(
+        "finished",
+        &[
+            ("startedAt", json!("2030-01-01T10:00:00Z")),
+            ("finishedAt", json!("2030-01-01T10:15:00Z")),
+            ("runSessionId", json!("child-1")),
+            ("runSummary", json!("Ready to review")),
+        ],
+    );
+    let page = answer_text(
+        json!({"kind":"runsListed","limit":50,"runs":[run],"afterRunId":null,"nextAfterRunId":null}),
+    );
+    let detail =
+        answer_text(json!({"kind":"runShown","run":run,"frozenInstruction":"private instruction"}));
+    for text in [&page, &detail] {
+        assert!(text.contains("child-1"));
+        assert!(text.contains("Ready to review"));
+        assert!(!text.contains("provider/session-1"));
+    }
+    assert!(!page.contains("private instruction"));
+    assert!(detail.contains("private instruction"));
+}

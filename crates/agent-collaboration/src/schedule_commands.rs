@@ -35,6 +35,12 @@ pub fn run_schedule_command(arguments: Vec<OsString>) -> i32 {
         }
         Err(_) => return report_refusal(ScheduleToolRefusal::InvalidArguments, json, 2),
     };
+    let export =
+        if let schedule_command_arguments::ScheduleCommand::Export { file, .. } = &args.operation {
+            Some(file.clone())
+        } else {
+            None
+        };
     let call = match caller().and_then(|caller| args.operation.prepare(Some(caller))) {
         Ok(call) => call,
         Err(refusal) => return report_refusal(refusal, args.json, 2),
@@ -53,6 +59,24 @@ pub fn run_schedule_command(arguments: Vec<OsString>) -> i32 {
         call.execute(&client).await
     });
     match result {
+        Ok(ScheduleToolResult::Returned(ScheduleAnswer::Exported { jsonl, .. }))
+            if export.is_some() =>
+        {
+            let Some(file) = export else { return 5 };
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(file)
+                .and_then(|mut out| out.write_all(jsonl.as_bytes()))
+                .is_err()
+            {
+                return 5;
+            }
+            if args.json {
+                println!("{{\"exported\":true}}");
+            }
+            0
+        }
         Ok(result) => report(&result, args.json, 3),
         Err(_) => report_refusal(ScheduleToolRefusal::TransportUnavailable, args.json, 3),
     }
@@ -81,10 +105,22 @@ impl ScheduleCall {
         client: &CollaborationClient,
     ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
         match self {
+            Self::CreateInstruction(args) => client.schedule_create_instruction(args).await,
+            Self::UpdateInstructionTemplate(args) => {
+                client.schedule_update_instruction_template(args).await
+            }
+            Self::ShowInstruction(args) => client.schedule_show_instruction(args).await,
+            Self::ListInstructions(args) => client.schedule_list_instructions(args).await,
+            Self::ListInstructionRevisions(args) => {
+                client.schedule_list_instruction_revisions(args).await
+            }
+            Self::Export(args) => client.schedule_export(args).await,
+            Self::Import(args) => client.schedule_import(args).await,
             Self::Create(args) => client.schedule_create(args).await,
             Self::List(args) => client.schedule_list(args).await,
             Self::Show(args) => client.schedule_show(args).await,
             Self::UpdateInstruction(args) => client.schedule_update_instruction(args).await,
+            Self::UpdateTiming(args) => client.schedule_update_timing(args).await,
             Self::UpdateTimeout(args) => client.schedule_update_timeout(args).await,
             Self::Disable(args) => client.schedule_disable(args).await,
             Self::Enable(args) => client.schedule_enable(args).await,

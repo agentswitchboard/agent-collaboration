@@ -39,6 +39,10 @@ async fn dispatch_with_sockets(capabilities: [bool; 2], expected: Option<usize>)
         .unwrap()
         .unwrap();
     let transactions = NativeScheduleTransactions {
+        grants: central_link_call_composition::ScheduleGrants::new(
+            organization.clone(),
+            crate::object_storage::session_transaction_owner::fill_session_secret,
+        ),
         storage: Arc::new(ObjectStorage::new(
             fixture.root_path().join("schedule-dispatch.sqlite"),
             Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
@@ -77,6 +81,7 @@ fn check_delivery(
         }
     }
     let start = StartScheduleRun {
+        fresh_launch: None,
         run_id: "019a0000-0000-7000-8000-000000000003"
             .to_owned()
             .try_into()

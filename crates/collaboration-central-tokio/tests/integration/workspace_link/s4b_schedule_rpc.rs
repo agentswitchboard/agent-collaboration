@@ -55,3 +55,24 @@ async fn tokio_schedule_mark_reached_late_starts_once_its_mac_is_back() -> Resul
 async fn tokio_schedule_full_capacity_retries_at_the_next_grid_mark() -> Result<()> {
     super::run(async |fixture| capacity_refusal_retries_on_next_mark(fixture).await).await
 }
+
+#[tokio::test]
+async fn tokio_schedule_fresh_child_spends_only_a_live_parents_grant() -> Result<()> {
+    use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture;
+    use reqwest_websocket::RequestBuilderExt;
+    super::run(async |fixture| {
+        let socket = fixture
+            .link
+            .client()?
+            .get(fixture.link.url(fixture.link.organization_id.as_str()))
+            .bearer_auth(fixture.refresh().await?)
+            .header(central_link_protocol::MAC_VOCABULARY_HEADER, "9")
+            .upgrade()
+            .send()
+            .await?
+            .into_websocket()
+            .await?;
+        fresh_session_grants(fixture, socket).await
+    })
+    .await
+}

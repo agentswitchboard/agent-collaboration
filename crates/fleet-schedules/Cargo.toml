@@ -21,6 +21,7 @@ fleet-timer-policy.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
 chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

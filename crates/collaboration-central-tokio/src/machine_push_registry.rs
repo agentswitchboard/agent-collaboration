@@ -366,6 +366,11 @@ impl MachinePushRegistry {
                     .permits(&address, organization, machine, &socket.enrollment)
             })
             .ok_or(CallFailure::NeverReached)?;
+        if socket.vocabulary.number() < 9
+            && matches!(&request,MacCall::StartScheduleRun(r) if r.body.fresh_launch.is_some())
+        {
+            return Err(fleet_rpc::ScheduleCallFailure::UnsupportedVocabulary);
+        }
         socket
             .calls
             .enqueue_schedule(correlation, deadline, request, address)

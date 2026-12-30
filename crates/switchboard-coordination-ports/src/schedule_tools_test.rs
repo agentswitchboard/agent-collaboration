@@ -64,9 +64,9 @@ fn schedule_view(state: &str, ownership: &str) -> Value {
 
 #[test]
 fn every_schedule_tool_description_states_the_schedule_rules() {
-    assert_eq!(SCHEDULE_TOOLS.len(), 9, "nine operations, one tool each");
+    assert_eq!(SCHEDULE_TOOLS.len(), 17, "one tool per operation");
     let names: BTreeSet<&str> = SCHEDULE_TOOLS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names.len(), 9);
+    assert_eq!(names.len(), 17);
     for (name, description) in SCHEDULE_TOOLS {
         for rule in [
             "UTC 5-minute grid",

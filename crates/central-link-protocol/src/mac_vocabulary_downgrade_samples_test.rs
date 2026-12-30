@@ -50,6 +50,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "updatedAt": ts
     });
     match variant {
+        94..=103 => super::schedule_samples::sample(ids, variant),
         90..=93 => {
             let (label, kind, answer) = match variant {
                 90 => ("v8:retry", "retryDelivery", "deliveryRetryScheduled"),

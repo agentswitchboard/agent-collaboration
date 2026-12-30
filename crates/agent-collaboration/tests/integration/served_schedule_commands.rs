@@ -47,9 +47,17 @@ impl ScheduleCoordinationPort for ScheduleFixture {
                 runs: vec![],
                 next_after_run_id: None,
             }),
-            ScheduleOperation::Create { .. }
+            ScheduleOperation::CreateInstruction { .. }
+            | ScheduleOperation::UpdateInstructionTemplate { .. }
+            | ScheduleOperation::ShowInstruction { .. }
+            | ScheduleOperation::ListInstructions { .. }
+            | ScheduleOperation::ListInstructionRevisions { .. }
+            | ScheduleOperation::Export { .. }
+            | ScheduleOperation::Import { .. }
+            | ScheduleOperation::Create { .. }
             | ScheduleOperation::Show { .. }
             | ScheduleOperation::UpdateInstruction { .. }
+            | ScheduleOperation::UpdateTiming { .. }
             | ScheduleOperation::UpdateTimeout { .. }
             | ScheduleOperation::Disable { .. }
             | ScheduleOperation::Enable { .. }

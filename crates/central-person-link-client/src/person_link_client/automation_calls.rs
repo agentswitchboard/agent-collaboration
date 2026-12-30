@@ -45,6 +45,61 @@ impl PersonLinkClient {
             .await
     }
 
+    pub async fn export_schedule(
+        &self,
+        schedule_id: AutomationId,
+    ) -> Result<ScheduleResult, PersonLinkError> {
+        let request = central_link_protocol::person_link_rpc::PersonScheduleManagement::Export {
+            schedule_id,
+        };
+        let reply = self
+            .call(PersonCall::ManageSchedule(request))
+            .await
+            .map_err(CallFailure::read_error)?;
+        let PersonReply::Schedule(result) = reply else {
+            return Err(PersonLinkError::Protocol);
+        };
+        Ok(*result)
+    }
+    pub async fn import_schedule(
+        &self,
+        target: crate::automation::SessionRef,
+        jsonl: String,
+        operation_id: Option<OperationId>,
+    ) -> Result<ScheduleResult, PersonLinkError> {
+        let operation_id = self.automation_operation_id(operation_id)?;
+        let request = central_link_protocol::person_link_rpc::PersonScheduleManagement::Import {
+            operation_id: operation_id.clone(),
+            target,
+            jsonl,
+        };
+        let reply = self.call(PersonCall::ManageSchedule(request)).await;
+        automation_outcome(operation_id, reply, |answer| match answer {
+            PersonReply::Schedule(result) => Some(*result),
+            _ => None,
+        })
+    }
+    pub async fn update_schedule_timing(
+        &self,
+        schedule_id: AutomationId,
+        operation_id: Option<OperationId>,
+        timing: crate::automation::TimingRule,
+        ends_at: crate::automation::ScheduleEnd,
+    ) -> Result<ScheduleResult, PersonLinkError> {
+        let operation_id = self.automation_operation_id(operation_id)?;
+        let request =
+            central_link_protocol::person_link_rpc::PersonScheduleManagement::UpdateTiming {
+                schedule_id,
+                operation_id: operation_id.clone(),
+                timing,
+                ends_at,
+            };
+        let reply = self.call(PersonCall::ManageSchedule(request)).await;
+        automation_outcome(operation_id, reply, |answer| match answer {
+            PersonReply::Schedule(result) => Some(*result),
+            _ => None,
+        })
+    }
     async fn change_schedule(
         &self,
         schedule_id: AutomationId,

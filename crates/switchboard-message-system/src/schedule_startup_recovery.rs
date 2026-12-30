@@ -35,6 +35,7 @@ impl AttemptDriver {
             self.kept.heard(
                 key.clone(),
                 ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: row.run_session_id.clone(),
                     accepted_at: row.accepted_at,
                 },
             );

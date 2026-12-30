@@ -392,6 +392,7 @@ impl Attempt<'_> {
             reporter.observe_target("codex-local".to_owned(), Some(turn.to_owned()));
             reporter
                 .report(Outcome::TurnAccepted {
+                    run_session_id: None,
                     accepted_at: self.clock.utc_now(),
                 })
                 .await;
@@ -405,10 +406,24 @@ impl Attempt<'_> {
         }
         match observed {
             Ok(()) => {
+                let text = answer.into_text();
                 if let Some(reporter) = self.reporter {
-                    reporter.report(Outcome::TurnFinished {}).await;
+                    let run_summary = reporter.captures_summary().then(|| {
+                        workspace_model::s4b_schedule_wire::RunSummaryText::from_turn(
+                            text.as_ref()
+                                .ok()
+                                .and_then(|t| t.as_ref())
+                                .map_or("", |t| t.as_str()),
+                        )
+                    });
+                    reporter
+                        .report(Outcome::TurnFinished {
+                            run_session_id: None,
+                            run_summary,
+                        })
+                        .await;
                 }
-                Ok(match answer.into_text() {
+                Ok(match text {
                     Ok(text) => ManagedPromptOutcome::Completed(text),
                     Err(reason) => ManagedPromptOutcome::Unavailable(reason),
                 })
@@ -417,7 +432,7 @@ impl Attempt<'_> {
                 if let Some(reporter) = self.reporter
                     && let Ok(summary) = native_failure_summary(kind).to_owned().try_into()
                 {
-                    reporter.report(Outcome::TurnFailed { summary }).await;
+                    reporter.report(Outcome::failed(summary)).await;
                 }
                 Ok(ManagedPromptOutcome::Failed(native_failure_summary(kind)))
             }

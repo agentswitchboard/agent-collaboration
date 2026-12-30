@@ -502,6 +502,7 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         | CentralCallReply::PersonSessionApproval(_)
         | CentralCallReply::PersonListSchedules(_)
         | CentralCallReply::PersonDisableSchedule(_)
+        | CentralCallReply::PersonManageSchedule(_)
         | CentralCallReply::PersonEnableSchedule(_)
         | CentralCallReply::PersonListRetiredWakes(_)
         | CentralCallReply::PersonRetryWakeDelivery(_)

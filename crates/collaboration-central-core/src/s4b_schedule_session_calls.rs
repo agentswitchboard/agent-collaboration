@@ -75,7 +75,10 @@ where
 {
     let report_kind = report.outcome.kind();
     let outcome = match report.outcome {
-        ScheduleRunOutcome::TurnAccepted { accepted_at } => RunOutcome::Accepted { accepted_at },
+        ScheduleRunOutcome::TurnAccepted {
+            run_session_id: _,
+            accepted_at,
+        } => RunOutcome::Accepted { accepted_at },
         ScheduleRunOutcome::StartFailed { reason } => RunOutcome::StartFailed {
             reason: match reason {
                 WireReason::MacOffline => StartFailureReason::MacOffline,
@@ -85,8 +88,32 @@ where
                 WireReason::SessionGone => StartFailureReason::SessionGone,
             },
         },
-        ScheduleRunOutcome::TurnFinished {} => RunOutcome::Finished {},
-        ScheduleRunOutcome::TurnFailed { summary } => RunOutcome::Failed {
+        ScheduleRunOutcome::TurnFinished {
+            run_session_id: None,
+            run_summary: None,
+        } => RunOutcome::Finished {},
+        ScheduleRunOutcome::TurnFinished {
+            run_session_id,
+            run_summary,
+        } => RunOutcome::FinishedWithDetails {
+            run_session_id,
+            run_summary,
+        },
+        ScheduleRunOutcome::TurnFailed {
+            summary,
+            run_session_id: Some(run_session_id),
+        } => RunOutcome::ChildFailed {
+            run_session_id,
+            reason: summary
+                .as_str()
+                .to_owned()
+                .try_into()
+                .map_err(|_| corrupt("run failure summary"))?,
+        },
+        ScheduleRunOutcome::TurnFailed {
+            summary,
+            run_session_id: None,
+        } => RunOutcome::Failed {
             reason: summary
                 .as_str()
                 .to_owned()

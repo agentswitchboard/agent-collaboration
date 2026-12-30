@@ -34,7 +34,13 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     let accepted_at = stack.clock.utc_now();
     assert!(accepted_at >= due);
     stack
-        .report_until_applying(offered, ScheduleRunOutcome::TurnAccepted { accepted_at })
+        .report_until_applying(
+            offered,
+            ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
+                accepted_at,
+            },
+        )
         .await;
     let (running, _) =
         run_in_state(stack, &offered.start.run_id, ScheduleRunStateKind::Running).await;
@@ -45,7 +51,7 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     stack.clock.advance(Duration::from_secs(7)).unwrap();
     let finished_at = stack.clock.utc_now();
     stack
-        .report_until_applying(offered, ScheduleRunOutcome::TurnFinished {})
+        .report_until_applying(offered, ScheduleRunOutcome::finished())
         .await;
     let (finished, frozen) =
         run_in_state(stack, &offered.start.run_id, ScheduleRunStateKind::Finished).await;
@@ -162,6 +168,8 @@ async fn coordination_creates_fires_and_reads_frozen_instructions_in_the_run_log
     let update = stack
         .client
         .schedule_update_instruction(ScheduleUpdateInstructionArguments {
+            instruction_template_id: None,
+            instruction_revision: None,
             caller_session_id: stack.caller(),
             operation_id: None,
             schedule_id: id.clone(),

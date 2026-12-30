@@ -28,16 +28,23 @@ pub use workspace_model::{PostText, Timestamp};
 mod schedule_tool_arguments;
 mod schedule_tool_text;
 pub use schedule_tool_arguments::{
-    ScheduleChange, ScheduleChangeArguments, ScheduleCreateArguments, ScheduleListArguments,
-    ScheduleRunShowArguments, ScheduleRunsListArguments, ScheduleShowArguments,
-    ScheduleUpdateInstructionArguments, ScheduleUpdateTimeoutArguments,
+    ScheduleChange, ScheduleChangeArguments, ScheduleCreateArguments,
+    ScheduleCreateInstructionArguments, ScheduleExportArguments, ScheduleImportArguments,
+    ScheduleListArguments, ScheduleListInstructionRevisionsArguments,
+    ScheduleListInstructionsArguments, ScheduleRunShowArguments, ScheduleRunsListArguments,
+    ScheduleShowArguments, ScheduleShowInstructionArguments, ScheduleUpdateInstructionArguments,
+    ScheduleUpdateInstructionTemplateArguments, ScheduleUpdateTimeoutArguments,
+    ScheduleUpdateTimingArguments,
 };
 pub use schedule_tool_text::{
-    SCHEDULE_CLI_HELP, SCHEDULE_CREATE_DESCRIPTION, SCHEDULE_DISABLE_DESCRIPTION,
-    SCHEDULE_ENABLE_DESCRIPTION, SCHEDULE_LIST_DESCRIPTION, SCHEDULE_RUN_SHOW_DESCRIPTION,
-    SCHEDULE_RUNS_LIST_DESCRIPTION, SCHEDULE_SHOW_DESCRIPTION, SCHEDULE_TOOLS,
-    SCHEDULE_UPDATE_INSTRUCTION_DESCRIPTION, SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION,
-    schedule_answer_text,
+    SCHEDULE_CLI_HELP, SCHEDULE_CREATE_DESCRIPTION, SCHEDULE_CREATE_INSTRUCTION_DESCRIPTION,
+    SCHEDULE_DISABLE_DESCRIPTION, SCHEDULE_ENABLE_DESCRIPTION, SCHEDULE_EXPORT_DESCRIPTION,
+    SCHEDULE_IMPORT_DESCRIPTION, SCHEDULE_LIST_DESCRIPTION,
+    SCHEDULE_LIST_INSTRUCTION_REVISIONS_DESCRIPTION, SCHEDULE_LIST_INSTRUCTIONS_DESCRIPTION,
+    SCHEDULE_RUN_SHOW_DESCRIPTION, SCHEDULE_RUNS_LIST_DESCRIPTION, SCHEDULE_SHOW_DESCRIPTION,
+    SCHEDULE_SHOW_INSTRUCTION_DESCRIPTION, SCHEDULE_TOOLS, SCHEDULE_UPDATE_INSTRUCTION_DESCRIPTION,
+    SCHEDULE_UPDATE_INSTRUCTION_TEMPLATE_DESCRIPTION, SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION,
+    SCHEDULE_UPDATE_TIMING_DESCRIPTION, schedule_answer_text,
 };
 
 /// The application returns one typed outcome or one typed refusal to either transport.
@@ -146,7 +153,7 @@ pub trait ScheduleCoordinationPort: Send + Sync {
         Ok(())
     }
 
-    /// Runs one of the nine schedule and run-log operations and returns Central's answer.
+    /// Runs one of the schedule and run-log operations and returns Central's answer.
     fn run<'call>(
         &'call self,
         caller: &'call AdmittedLocalSession,

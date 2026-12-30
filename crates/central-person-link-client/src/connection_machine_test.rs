@@ -181,6 +181,10 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
             target,
             body: management::schedules(request),
         }),
+        PersonCall::ManageSchedule(request) => super::PersonManageScheduleRpc::reply(Envelope {
+            target,
+            body: management::absent_schedule(&request.operation()),
+        }),
         PersonCall::EnableSchedule(request) => super::PersonEnableScheduleRpc::reply(Envelope {
             target,
             body: management::absent_schedule(&request.enable()),

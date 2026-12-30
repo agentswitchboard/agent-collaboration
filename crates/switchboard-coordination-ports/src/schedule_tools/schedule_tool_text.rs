@@ -58,6 +58,10 @@ pub const SCHEDULE_UPDATE_INSTRUCTION_DESCRIPTION: &str = concat!(
      Its creator, its target session or the owner may change it.",
     schedule_rules!()
 );
+pub const SCHEDULE_UPDATE_TIMING_DESCRIPTION: &str = concat!(
+    "Change future timing and end on the UTC five-minute grid. A disabled schedule stays disabled.",
+    schedule_rules!()
+);
 pub const SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION: &str = concat!(
     "Changes how long later runs may take once their turn is accepted (1 to 604800 seconds). \
      Its creator, its target session or the owner may change it.",
@@ -85,7 +89,57 @@ pub const SCHEDULE_RUN_SHOW_DESCRIPTION: &str = concat!(
 );
 
 /// Every schedule tool's `/mcp/coordination` name and description, in CLI order.
-pub const SCHEDULE_TOOLS: [(&str, &str); 9] = [
+pub const SCHEDULE_CREATE_INSTRUCTION_DESCRIPTION: &str = concat!(
+    "create instruction. Use a reusable schedule instruction and its immutable history.",
+    schedule_rules!()
+);
+pub const SCHEDULE_UPDATE_INSTRUCTION_TEMPLATE_DESCRIPTION: &str = concat!(
+    "update instruction template. Use a reusable schedule instruction and its immutable history.",
+    schedule_rules!()
+);
+pub const SCHEDULE_SHOW_INSTRUCTION_DESCRIPTION: &str = concat!(
+    "show instruction. Use a reusable schedule instruction and its immutable history.",
+    schedule_rules!()
+);
+pub const SCHEDULE_LIST_INSTRUCTIONS_DESCRIPTION: &str = concat!(
+    "list instructions. Use a reusable schedule instruction and its immutable history.",
+    schedule_rules!()
+);
+pub const SCHEDULE_LIST_INSTRUCTION_REVISIONS_DESCRIPTION: &str = concat!(
+    "list instruction revisions. Use a reusable schedule instruction and its immutable history.",
+    schedule_rules!()
+);
+pub const SCHEDULE_EXPORT_DESCRIPTION: &str = concat!(
+    "export. Export disabled JSONL without destination bindings.",
+    schedule_rules!()
+);
+pub const SCHEDULE_IMPORT_DESCRIPTION: &str = concat!(
+    "import. Rebind to a live target, always disabled.",
+    schedule_rules!()
+);
+pub const SCHEDULE_TOOLS: [(&str, &str); 17] = [
+    (
+        "schedule_create_instruction",
+        SCHEDULE_CREATE_INSTRUCTION_DESCRIPTION,
+    ),
+    (
+        "schedule_update_instruction_template",
+        SCHEDULE_UPDATE_INSTRUCTION_TEMPLATE_DESCRIPTION,
+    ),
+    (
+        "schedule_show_instruction",
+        SCHEDULE_SHOW_INSTRUCTION_DESCRIPTION,
+    ),
+    (
+        "schedule_list_instructions",
+        SCHEDULE_LIST_INSTRUCTIONS_DESCRIPTION,
+    ),
+    (
+        "schedule_list_instruction_revisions",
+        SCHEDULE_LIST_INSTRUCTION_REVISIONS_DESCRIPTION,
+    ),
+    ("schedule_export", SCHEDULE_EXPORT_DESCRIPTION),
+    ("schedule_import", SCHEDULE_IMPORT_DESCRIPTION),
     ("schedule_create", SCHEDULE_CREATE_DESCRIPTION),
     ("schedule_list", SCHEDULE_LIST_DESCRIPTION),
     ("schedule_show", SCHEDULE_SHOW_DESCRIPTION),
@@ -97,6 +151,7 @@ pub const SCHEDULE_TOOLS: [(&str, &str); 9] = [
         "schedule_update_timeout",
         SCHEDULE_UPDATE_TIMEOUT_DESCRIPTION,
     ),
+    ("schedule_update_timing", SCHEDULE_UPDATE_TIMING_DESCRIPTION),
     ("schedule_disable", SCHEDULE_DISABLE_DESCRIPTION),
     ("schedule_enable", SCHEDULE_ENABLE_DESCRIPTION),
     ("schedule_runs_list", SCHEDULE_RUNS_LIST_DESCRIPTION),
@@ -104,10 +159,18 @@ pub const SCHEDULE_TOOLS: [(&str, &str); 9] = [
 ];
 
 pub const SCHEDULE_CLI_HELP: &str = concat!(
-    "  schedule create --target PAIR_JSON --thread-ownership ownThread|existingSession --timing JSON --ends-at JSON --instruction TEXT [--run-timeout-seconds N] [--operation-id UUID] [--json]\n",
+    "  schedule create --target PAIR_JSON --thread-ownership ownThread|existingSession --timing JSON --ends-at JSON --instruction TEXT [--run-timeout-seconds N] [--catch-up-on-reconnect] [--instruction-template-id UUID] [--instruction-revision N] [--operation-id UUID] [--json]\n",
     "  schedule list [--state active|disabled|finished] [--target PAIR_JSON] [--creator JSON] [--limit N] [--after-schedule-id UUID] [--json]\n",
     "  schedule show --schedule-id UUID [--json]\n",
     "  schedule update-instruction --schedule-id UUID --instruction TEXT [--operation-id UUID] [--json]\n",
+    "  schedule create-instruction --name NAME --body TEXT [--operation-id UUID] [--json]\n",
+    "  schedule update-instruction-template --instruction-id UUID --body TEXT [--operation-id UUID] [--json]\n",
+    "  schedule show-instruction --instruction-id UUID [--revision N] [--json]\n",
+    "  schedule list-instructions [--after-instruction-id UUID] [--limit N] [--json]\n",
+    "  schedule list-instruction-revisions --instruction-id UUID [--after-revision N] [--limit N] [--json]\n",
+    "  schedule export --schedule-id UUID --file PATH [--json]\n",
+    "  schedule import --file PATH --target PAIR_JSON [--operation-id UUID] [--json]\n",
+    "  schedule update-timing --schedule-id UUID --timing JSON --ends-at JSON [--operation-id UUID] [--json]\n",
     "  schedule update-timeout --schedule-id UUID --run-timeout-seconds N [--operation-id UUID] [--json]\n",
     "  schedule disable|enable --schedule-id UUID [--operation-id UUID] [--json]\n",
     "  schedule runs list [--schedule-id UUID] [--state STATE] [--limit N] [--after-run-id UUID] [--json]\n",
@@ -123,6 +186,15 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
         ScheduleToolResult::Refused(refusal) => return refusal.to_string(),
     };
     match answer {
+        ScheduleAnswer::Exported { jsonl, .. } => jsonl.clone(),
+        ScheduleAnswer::InstructionCreated { .. }
+        | ScheduleAnswer::InstructionRevised { .. }
+        | ScheduleAnswer::InstructionShown { .. }
+        | ScheduleAnswer::InstructionsListed { .. }
+        | ScheduleAnswer::RevisionsListed { .. }
+        | ScheduleAnswer::Imported { .. } => {
+            serde_json::to_string_pretty(answer).unwrap_or_default()
+        }
         ScheduleAnswer::Created {
             operation_id,
             schedule,
@@ -162,6 +234,9 @@ pub fn schedule_answer_text(result: &ScheduleToolResult<ScheduleAnswer>) -> Stri
             "Instruction updated. Later runs send it; runs already recorded keep their text.\n{}",
             schedule_text(schedule)
         ),
+        ScheduleAnswer::TimingUpdated { schedule, .. } => {
+            format!("Timing updated.\n{}", schedule_text(schedule))
+        }
         ScheduleAnswer::TimeoutUpdated { schedule, .. } => format!(
             "Run timeout updated to {} seconds for later runs.\n{}",
             schedule.run_timeout_seconds().seconds(),
@@ -259,7 +334,7 @@ fn run_line(run: &ScheduleRunSummaryView) -> String {
         )),
         Some(format!(
             "session {} on machine {}",
-            run.session_id(),
+            run.run_session_id().unwrap_or_else(|| run.session_id()),
             run.machine_id()
         )),
         Some(format!("due {}", run.due_at().to_rfc3339())),
@@ -275,7 +350,11 @@ fn run_line(run: &ScheduleRunSummaryView) -> String {
     .into_iter()
     .flatten()
     .collect();
-    let line = parts.join(" · ");
+    let mut line = parts.join(" · ");
+    if let Some(summary) = run.run_summary() {
+        line.push('\n');
+        line.push_str(summary.as_str());
+    }
     match run.failure_summary() {
         Some(summary) => format!("{line}\nFailure: {}", summary.as_str()),
         None => line,

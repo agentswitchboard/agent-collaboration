@@ -21,6 +21,7 @@ use fleet_signin::approval_person_commands::ApprovalPersonOperation;
 pub enum PersonAutomationCall {
     ListSchedules(central_link_protocol::person_link_rpc::PersonListSchedules),
     DisableSchedule(central_link_protocol::person_link_rpc::PersonScheduleChange),
+    ManageSchedule(central_link_protocol::person_link_rpc::PersonScheduleManagement),
     EnableSchedule(central_link_protocol::person_link_rpc::PersonScheduleChange),
     ListRetiredWakes(central_link_protocol::person_link_rpc::PersonListRetiredWakes),
     RetryWakeDelivery(central_link_protocol::person_link_rpc::PersonWakeDeliveryChange),
@@ -32,6 +33,7 @@ impl PersonAutomationCall {
     pub fn is_write(&self) -> bool {
         match self {
             Self::ListSchedules(_) | Self::ListRetiredWakes(_) => false,
+            Self::ManageSchedule(request) => request.operation().is_write(),
             Self::DisableSchedule(_)
             | Self::EnableSchedule(_)
             | Self::RetryWakeDelivery(_)

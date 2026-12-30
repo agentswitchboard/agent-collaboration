@@ -67,6 +67,7 @@ mod remote_prompt_state;
 mod remote_session_caller;
 mod remote_session_ops;
 pub mod remote_session_runtime;
+pub mod scheduled_child;
 mod session_approval_status;
 mod session_close_recovery;
 mod session_close_reopen;

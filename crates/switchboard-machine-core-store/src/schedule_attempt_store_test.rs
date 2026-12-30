@@ -23,8 +23,11 @@ async fn recovery_seeks_only_accepted_attempts_across_terminal_history() {
         let path = root.path().join(crate::MACHINE_LOCAL_DATABASE);
         let mut store = ScheduleAttemptStore::open(&path).await.unwrap();
         let now: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-        let accepted = ScheduleRunOutcome::TurnAccepted { accepted_at: now };
-        let finished = ScheduleRunOutcome::TurnFinished {};
+        let accepted = ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
+            accepted_at: now,
+        };
+        let finished = ScheduleRunOutcome::finished();
         let terminal = serde_json::to_string(&[&accepted, &finished]).unwrap();
         let seeded = sqlx::query(
             "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?1)
@@ -135,8 +138,11 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
         ScheduleAttemptClaim::Execute
     );
     let outcomes = [
-        ScheduleRunOutcome::TurnAccepted { accepted_at: now },
-        ScheduleRunOutcome::TurnFinished {},
+        ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
+            accepted_at: now,
+        },
+        ScheduleRunOutcome::finished(),
     ];
     for (index, outcome) in outcomes.iter().enumerate() {
         assert_eq!(
@@ -173,7 +179,7 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
             run_id: id.clone(),
             attempt,
             acknowledged_count: 1,
-            outcomes: vec![ScheduleRunOutcome::TurnFinished {}],
+            outcomes: vec![ScheduleRunOutcome::finished()],
         }]
     );
     store.mark_acknowledged(&id, attempt, 2, now).await.unwrap();
@@ -234,7 +240,7 @@ async fn empty_claims_survive_restart_and_impossible_reports_are_rejected() {
             .record_outcome(
                 &id,
                 StartAttempt::AT_MARK,
-                &ScheduleRunOutcome::TurnFinished {},
+                &ScheduleRunOutcome::finished(),
                 now
             )
             .await,
@@ -288,7 +294,10 @@ async fn pending_scan_isolates_corrupt_rows_and_paginates_past_failing_pages() {
             .record_outcome(
                 &id,
                 StartAttempt::AT_MARK,
-                &ScheduleRunOutcome::TurnAccepted { accepted_at: at },
+                &ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: None,
+                    accepted_at: at,
+                },
                 at,
             )
             .await

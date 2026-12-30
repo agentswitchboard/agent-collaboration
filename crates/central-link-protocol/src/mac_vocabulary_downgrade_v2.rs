@@ -123,6 +123,7 @@ fn downgrade_central_call_result_below_2(
             | CentralCallReply::PersonSessionApproval(_)
             | CentralCallReply::PersonListSchedules(_)
             | CentralCallReply::PersonDisableSchedule(_)
+            | CentralCallReply::PersonManageSchedule(_)
             | CentralCallReply::PersonEnableSchedule(_)
             | CentralCallReply::PersonListRetiredWakes(_)
             | CentralCallReply::PersonRetryWakeDelivery(_)

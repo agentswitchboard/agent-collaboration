@@ -86,7 +86,7 @@ pub struct OrganizationLinkDispatcher<Transactions, Approvals> {
     inputs: ApplyingInputs,
     approvals: ApprovalLinkApplication<Approvals>,
     ending_transport: Arc<dyn crate::ApprovalDeliveryTransport>,
-    pending_create_grants: Arc<PendingRemoteCreateGrants>,
+    pub(crate) pending_create_grants: Arc<PendingRemoteCreateGrants>,
     remote_create_transport: Arc<dyn RemoteCreateMacTransport>,
 }
 
@@ -363,6 +363,7 @@ where
                 | CentralCall::PersonSessionApproval(_)
                 | CentralCall::PersonListSchedules(_)
                 | CentralCall::PersonDisableSchedule(_)
+                | CentralCall::PersonManageSchedule(_)
                 | CentralCall::PersonEnableSchedule(_)
                 | CentralCall::PersonListRetiredWakes(_)
                 | CentralCall::PersonRetryWakeDelivery(_)

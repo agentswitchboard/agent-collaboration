@@ -176,11 +176,55 @@ async fn an_upgrade_keeps_a_late_start_that_waits_for_its_answer_moving() {
     for waits_for_a_later_try in [false, true] {
         // Arrange: 0.1.256 recorded the 10:00 run seven minutes late and last asked for it at
         // 10:15, so it published 10:15:50.001 as the last moment, counted from 10:00.
-        let mut away = CentralAway::with_store(database(&release_0_1_256()).await, DAY).await;
-        let due = away.due;
-        away.fire(due, due + TimeDelta::minutes(7), true)
+        use central_engine_model::Machine;
+        let mut connection = database(&release_0_1_256()).await;
+        super::parity::seed_legacy(&mut connection, 1, "existingSession").await;
+        let due = mark(0);
+        let mut away = CentralAway {
+            connection,
+            due,
+            schedule: operation_id(1).parse().unwrap(),
+            ids: SequenceIds(20),
+        };
+        let mut run = away.latest().await;
+        run.created_at = mark(7);
+        run.updated_at = mark(7);
+        let (starting, effects) = crate::ScheduleRunMachine::transition(
+            &run,
+            crate::ScheduleRunEvent::DispatchAttempt {
+                mac: crate::MacConnection::Connected,
+            },
+            &mut Context {
+                now: mark(7),
+                ids: &mut away.ids,
+            },
+        )
+        .unwrap();
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, crate::ScheduleRunEffect::SendStartToMac(_))),
+            "seven minutes late still started"
+        );
+        ScheduleRepository {
+            tx: &mut Lent(&mut away.connection),
+        }
+        .save_run(
+            None,
+            &crate::ScheduleRunRecord {
+                run_id: operation_id(12).try_into().unwrap(),
+                ..starting
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM automation_schedule_runs WHERE run_id=?")
+            .bind(run.run_id.as_str())
+            .execute(&mut away.connection)
             .await
-            .expect("seven minutes late still started");
+            .unwrap();
         let run = away.latest().await;
         let old_due = due + TimeDelta::milliseconds(950_001);
         let effective = if waits_for_a_later_try {

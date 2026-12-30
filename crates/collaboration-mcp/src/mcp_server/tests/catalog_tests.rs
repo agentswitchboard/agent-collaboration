@@ -137,13 +137,11 @@ fn thread_show_advertises_only_the_current_read_inputs() {
 }
 
 /// The legacy automation tools this build no longer carries.
-const RETIRED_AUTOMATION_TOOLS: [&str; 25] = [
+const RETIRED_AUTOMATION_TOOLS: [&str; 23] = [
     "instruction_create",
     "instruction_update",
     "instruction_show",
     "delivery_show",
-    "schedule_import",
-    "schedule_export",
     "schedule_update",
     "schedule_prepare",
     "run_show",
@@ -254,14 +252,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(tools.len(), 141);
+    assert_eq!(tools.len(), 149);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 141);
+    assert_eq!(names.len(), 149);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -275,6 +273,8 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
         assert_eq!(tool.description.as_deref(), Some(description));
     }
     assert!(names.contains(&"notice_cadence_set"));
+    assert!(names.contains(&"schedule_import"));
+    assert!(names.contains(&"schedule_export"));
     for board_tool in [
         "project_list",
         "deliverable_list",
@@ -432,7 +432,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
         output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
-    assert_eq!(tools.len(), 141);
+    assert_eq!(tools.len(), 149);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

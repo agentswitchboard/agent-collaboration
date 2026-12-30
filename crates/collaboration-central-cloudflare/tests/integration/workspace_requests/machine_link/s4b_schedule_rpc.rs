@@ -126,3 +126,23 @@ async fn workerd_schedule_dispatch_defers_when_two_open_sockets_are_capable() ->
     })
     .await
 }
+
+#[tokio::test]
+async fn workerd_schedule_fresh_child_spends_only_a_live_parents_grant() -> Result<()> {
+    use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture;
+    use reqwest_websocket::RequestBuilderExt;
+    super::run(async |fixture| {
+        let socket = fixture
+            .client
+            .get(fixture.link_url(fixture.organization.as_str()))
+            .bearer_auth(fixture.refresh().await?)
+            .header(central_link_protocol::MAC_VOCABULARY_HEADER, "9")
+            .upgrade()
+            .send()
+            .await?
+            .into_websocket()
+            .await?;
+        fresh_session_grants(fixture, socket).await
+    })
+    .await
+}

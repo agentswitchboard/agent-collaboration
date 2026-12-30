@@ -30,6 +30,7 @@ use workspace_ids::{AutomationId, CentralSessionId, MachineId};
 use crate::s4a_wake_composition::{EngineIds, transaction_now};
 
 pub trait S4bScheduleTransactions: Send + Sync {
+    fn reconnect(&self, work: ReconnectSchedules) -> BoxFuture<'_, Result<(), StoreFailure>>;
     fn apply_due(
         &self,
         work: S4bDueWork,
@@ -128,6 +129,7 @@ impl FailedScheduleStart {
 
 pub(crate) fn wire_start(start: &RunStart) -> Result<StartScheduleRun, StoreFailure> {
     Ok(StartScheduleRun {
+        fresh_launch: None,
         run_id: start
             .run_id
             .as_str()
@@ -283,6 +285,7 @@ pub struct S4bDueWork {
 
 /// One applied S4b due unit, and the run recorded at its occurrence.
 pub struct S4bDueApplied {
+    pub(crate) launch: Option<PendingScheduleLaunch>,
     pub unit: CheckedDueUnit<Box<RejectedS4bDue>>,
     pub recorded_run: bool,
     pub start: Option<RunStart>,
@@ -308,6 +311,7 @@ impl S4bDueRollback {
     pub fn after_rollback(self) -> Result<S4bDueApplied, CheckedDueFailure> {
         match self {
             Self::Rejected(rejected) => Ok(S4bDueApplied {
+                launch: None,
                 unit: CheckedDueUnit::Rejected(rejected),
                 recorded_run: false,
                 start: None,
@@ -339,6 +343,7 @@ fn applied(
     missing_live_attachment: Option<CentralSessionId>,
 ) -> S4bDueApplied {
     S4bDueApplied {
+        launch: None,
         unit,
         recorded_run,
         start,
@@ -368,6 +373,7 @@ impl S4bDueWork {
         self,
         transaction: &mut T,
         machine_connected: &(dyn Fn(&MachineId) -> bool + Sync),
+        grants: &dyn ScheduleGrantIssuer,
     ) -> Result<S4bDueApplied, S4bDueRollback>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -449,16 +455,41 @@ impl S4bDueWork {
                 start,
                 dispatched_attachment,
                 missing_live_attachment,
-            }) => Ok(applied(
-                CheckedDueUnit::Applied {
-                    ready: None,
-                    retired_recipient: None,
-                },
-                recorded_run,
-                start,
-                dispatched_attachment.map(|attachment| *attachment),
-                missing_live_attachment,
-            )),
+            }) => {
+                let launch = if let Some(start) = &start
+                    && let Some(facts) = service
+                        .prepare_fresh_launch(start, dispatched_attachment.as_deref(), &mut context)
+                        .await
+                        .map_err(failed)?
+                {
+                    if fleet_machine_login::read_active_allowance_generation(
+                        transaction,
+                        &start.target.machine_id,
+                        &facts.workspace,
+                    )
+                    .await
+                    .map_err(failed)?
+                    .is_none()
+                    {
+                        return Err(failed(StoreFailure::Unavailable));
+                    }
+                    Some(grants.issue(facts, now).map_err(failed)?)
+                } else {
+                    None
+                };
+                let mut outcome = applied(
+                    CheckedDueUnit::Applied {
+                        ready: None,
+                        retired_recipient: None,
+                    },
+                    recorded_run,
+                    start,
+                    dispatched_attachment.map(|attachment| *attachment),
+                    missing_live_attachment,
+                );
+                outcome.launch = launch;
+                Ok(outcome)
+            }
             // A damaged schedule or run fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {
                 Err(self.rejected(previous, corrupt_class(reason)))
@@ -523,3 +554,45 @@ impl RejectedS4bDue {
         .map_err(CheckedDueFailure::from_store)
     }
 }
+
+pub struct ReconnectSchedules {
+    pub(crate) machine: MachineId,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) ids: Arc<dyn IdSource>,
+}
+impl ReconnectSchedules {
+    pub async fn apply<T: CentralTransaction + Send>(
+        self,
+        tx: &mut T,
+    ) -> Result<
+        fleet_mail::direct_store_writes::DirectWriteOutcome<()>,
+        fleet_mail::direct_store_writes::DirectApplyFailure,
+    >
+    where
+        <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+        String:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<String>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+    {
+        let now = transaction_now(self.clock.as_ref())?;
+        let mut ids = EngineIds(self.ids.as_ref());
+        let mut context = Context { now, ids: &mut ids };
+
+        let dirty = ScheduleService::new(tx)
+            .trigger_reconnect_catch_up(&self.machine, &mut context)
+            .await?;
+        Ok(fleet_mail::direct_store_writes::DirectWriteOutcome {
+            outcome: (),
+            alarm: dirty.then_some(central_storage::EngineAlarmPlan::Recompute),
+        })
+    }
+}
+
+#[path = "s4b_schedule_grant.rs"]
+mod grant;
+pub use grant::{PendingScheduleLaunch, ScheduleGrantIssuer};

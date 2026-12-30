@@ -22,9 +22,10 @@ pub async fn unique_schedule_socket_finishes(
     };
     for outcome in [
         ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
             accepted_at: utc(fixture.now_seconds())?,
         },
-        ScheduleRunOutcome::TurnFinished {},
+        ScheduleRunOutcome::finished(),
     ] {
         if caller.report(&mut capable, &start, outcome).await?
             != (ScheduleRunReportResult::Recorded {})

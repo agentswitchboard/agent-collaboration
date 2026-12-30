@@ -9,6 +9,8 @@
 
 #[path = "mac_vocabulary_downgrade_v8.rs"]
 mod below_eight;
+#[path = "mac_vocabulary_downgrade_v9.rs"]
+mod below_nine;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
@@ -53,7 +55,7 @@ impl MacVocabulary {
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(8);
+    pub const CURRENT: Self = Self(9);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -121,6 +123,11 @@ pub(crate) fn adapt_for_reader<'a>(
     let EgressReader::Mac(vocabulary) = reader else {
         return Ok(Cow::Borrowed(frame));
     };
+    if vocabulary.number() < 9
+        && let LinkFrame::Data(data) = frame
+    {
+        below_nine::check(data, vocabulary.number())?;
+    }
     if vocabulary.number() < 8
         && let LinkFrame::Data(data) = frame
         && let Some(adapted) = below_eight::older_wake_reply(data, vocabulary.number())?

@@ -25,6 +25,7 @@ use super::{NativeTransaction, ObjectStorage};
 use crate::machine_push_registry::MachinePushRegistry;
 
 pub(crate) struct NativeScheduleTransactions {
+    pub(crate) grants: central_link_call_composition::ScheduleGrants,
     pub(crate) storage: Arc<ObjectStorage>,
     pub(crate) registry: MachinePushRegistry,
     pub(crate) organization: OrganizationId,
@@ -32,6 +33,19 @@ pub(crate) struct NativeScheduleTransactions {
 }
 
 impl S4bScheduleTransactions for NativeScheduleTransactions {
+    fn reconnect(
+        &self,
+        command: collaboration_central_core::ReconnectSchedules,
+    ) -> BoxFuture<'_, Result<(), StoreFailure>> {
+        Box::pin(async move {
+            self.storage
+                .write_direct_with_engine_alarm(async move |connection| {
+                    command.apply(&mut NativeTransaction(connection)).await
+                })
+                .await
+                .map_err(StoreFailure::from)
+        })
+    }
     fn apply_due(
         &self,
         work: S4bDueWork,
@@ -43,7 +57,7 @@ impl S4bScheduleTransactions for NativeScheduleTransactions {
             match self
                 .storage
                 .write_checked_due(async move |connection| {
-                    work.apply(&mut NativeTransaction(connection), &connected)
+                    work.apply(&mut NativeTransaction(connection), &connected, &self.grants)
                         .await
                 })
                 .await?

@@ -47,6 +47,39 @@ impl<'hub> TurnObservation<'hub> {
         .await
     }
 
+    /// Only collect assistant messages inside the accepted turn, never thoughts or tool input.
+    pub async fn ended_with_summary(
+        &mut self,
+        turn: &str,
+    ) -> (
+        Option<TurnOutcome>,
+        workspace_model::s4b_schedule_wire::RunSummaryText,
+    ) {
+        use workspace_model::s4b_schedule_wire::RunSummaryText;
+        let mut summary = RunSummaryText::from_turn("");
+        let mut current = true;
+        let result = self
+            .next(|event| {
+                if let SessionEvent::TurnStarted { turn_id, .. } = event {
+                    current = turn_id == turn;
+                }
+                if current
+                    && let SessionEvent::ItemStarted { item } | SessionEvent::ItemUpdated { item } =
+                        event
+                    && matches!(
+                        item.kind,
+                        session_event_model::SessionItemKind::AgentMessage
+                    )
+                    && let Some(text) = &item.text
+                {
+                    summary = RunSummaryText::from_turn(text);
+                }
+                terminal_event(event, turn)
+            })
+            .await;
+        (result, summary)
+    }
+
     pub async fn ended(&mut self, turn: &str) -> Option<TurnOutcome> {
         self.next(|event| terminal_event(event, turn)).await
     }
@@ -83,7 +116,7 @@ impl<'hub> TurnObservation<'hub> {
         Some(())
     }
 
-    async fn next<T>(&mut self, inspect: impl Fn(&SessionEvent) -> Option<T>) -> Option<T> {
+    async fn next<T>(&mut self, mut inspect: impl FnMut(&SessionEvent) -> Option<T>) -> Option<T> {
         use tokio::sync::broadcast::error::RecvError;
         loop {
             let event = match self.replay.pop_front() {

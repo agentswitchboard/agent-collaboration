@@ -41,77 +41,10 @@ use switchboard_session_registration::{
 #[path = "remote_harness_composition.rs"]
 mod remote_harness_composition;
 
-pub(super) struct HostMessageInventory {
-    pub(super) native_prompts: collaboration_runtime::NativeScheduledPromptRunner,
-    pub(super) codex_create_adapter:
-        Option<Arc<super::managed_codex_composition::CodexCreateAdapter>>,
-    pub(super) harness_accounts_v2: bool,
-    pub(super) codex_home: PathBuf,
-    pub(super) registration: super::managed_codex_composition::RegistrationSlot,
-    pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
-    pub(super) native_gate: collaboration_runtime::NativeGenerationGate,
-    pub(super) service_id: collaboration_protocol::UuidIdentity,
-    pub(super) machine_label: collaboration_protocol::MachineLabel,
-    pub(super) provider_store:
-        Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
-    pub(super) schedule_executor: Arc<dyn ScheduleRunExecutionPort>,
-    pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
-    pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
-    pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
-    pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
-    pub(super) antigravity_conversations_directory: Option<PathBuf>,
-    pub(super) codex_bearers: Arc<collaboration_service::CodexSessionBearerCustody>,
-    pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
-    /// The Router's one session-log writer, shared with provider startup.
-    pub(super) session_log: Arc<switchboard_session_events::SessionLogWriter>,
-    /// The owner of approval custody's log effects, drained before the writer stops.
-    pub(super) approval_log_effects: super::approval_startup::ApprovalLogEffects,
-    /// The resolved owner the session read tools answer saved loads for.
-    pub(super) owner_human_id: Option<message_board::HumanId>,
-    /// The hub every provider session publishes to; the command owner asks it for places.
-    pub(super) provider_hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
-    pub(super) provider_delivery: Option<Arc<crate::ProviderAcpDeliveryRoute>>,
-    /// Non-blocking handle and inbox for helper turn-ended notices (T-0286).
-    pub(super) helper_turn_notifier:
-        collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
-    pub(super) helper_turn_inbox:
-        collaboration_runtime::helper_turn_notifier::HelperTurnNotifierInbox,
-    /// Open turns closed by startup repair before any session owner attached.
-    pub(super) repaired_turns: Vec<switchboard_session_events::RepairedTurn>,
-    /// Stops the command owner's title publisher and turn-end watches.
-    pub(super) shutdown: tokio_util::sync::CancellationToken,
-}
-
-/// The services `start_message_services` composes for the collaboration application.
-#[derive(Default)]
-pub(super) struct HostMessageServices {
-    pub(super) account_machine: Option<workspace_ids::MachineId>,
-    pub(super) account_credentials: crate::external_provider_supervisor::NoticeCredentials,
-    pub(super) account_messages:
-        Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
-    pub(super) helper_turn_notifier:
-        Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
-    pub(super) terminal_warm: Option<TerminalClaudeWarmCoordinator>,
-    pub(super) restart_recovery: Option<futures_util::future::BoxFuture<'static, ()>>,
-    pub(super) helper_turn_task: Option<tokio::task::JoinHandle<()>>,
-    pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
-    pub(super) broker: Option<super::broker_composition::BrokerServing>,
-    pub(super) system: Option<MessageSystem>,
-    pub(super) messages: MessageOperations,
-    pub(super) link_tools: LinkToolOperations,
-    pub(super) wakes: WakeOperations,
-    pub(super) schedules: ScheduleOperations,
-    pub(super) keep_warm: KeepWarmOperations,
-    pub(super) approvals: ApprovalOperations,
-    pub(super) interactive_admission: Option<Arc<InteractiveSessionAdmissionService>>,
-    pub(super) session_admission_push_wake: Option<Arc<SessionAdmissionPushWake>>,
-    /// The session read tools, when this Mac is enrolled at Host start (`mac-cutover/DEL-15`).
-    pub(super) session_read: Option<collaboration_mcp::SessionReadServing>,
-    /// The command owner beside them, when managed providers run (`session-stream/DEL-15`).
-    pub(super) session_commands: Option<super::session_command_composition::SessionCommandRuntime>,
-}
-
+#[path = "message_service_handles.rs"]
+mod message_service_handles;
 pub(super) use crate::provider_schedule_delivery::schedule_executor;
+pub(super) use message_service_handles::{HostMessageInventory, HostMessageServices};
 
 pub(super) async fn start_message_services(
     startup: Option<HostMessageStartup>,
@@ -232,7 +165,7 @@ pub(super) async fn start_message_services(
     let session_admission_push_wake = Arc::new(SessionAdmissionPushWake::default());
     let mut events = MessageSystemEvents::new(events, ticket_authority.clone())
         .with_request_session_proofs(proof_provider.clone())
-        .with_schedule_run_executor(inventories.schedule_executor)
+        .with_schedule_run_executor(inventories.schedule_executor.clone())
         .with_session_admission_approved(session_admission_push_wake.clone());
     if let Some(bound) = &broker {
         events = events.with_outbox_store(bound.store.clone());
@@ -306,14 +239,22 @@ pub(super) async fn start_message_services(
                 });
             (endpoint, run)
         });
-        events = events.with_remote_create_executor(
-            crate::ExternalProviderSupervisor::compose_remote_create_executor(
-                inventories.provider_supervisor.clone(),
-                codex,
-                inventories.registration.clone(),
-                Some(Arc::new(operations)),
-            ),
+        let create = crate::ExternalProviderSupervisor::compose_remote_create_executor(
+            inventories.provider_supervisor.clone(),
+            codex,
+            inventories.registration.clone(),
+            Some(Arc::new(operations)),
         );
+        events = events
+            .with_remote_create_executor(create.clone())
+            .with_schedule_run_executor(Arc::new(
+                switchboard_session_registration::scheduled_child::ScheduledChildExecutor {
+                    prompt: inventories.schedule_executor,
+                    create,
+                    registration: inventories.registration.clone(),
+                    service: service_id.clone(),
+                },
+            ));
     }
     // Notices and wakes reach Codex threads and Claude Code terminals whether or not
     // managed providers run; a managed ACP owner, when there is one, is asked first.

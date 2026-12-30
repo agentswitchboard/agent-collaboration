@@ -22,7 +22,7 @@ async fn router_opened_prompts_only_answer_their_own_turn_and_continue() {
             json!({"id":0,"result":{"decision":"accept"}})
         );
         server.send(completion("completed")).await;
-        f.terminal(task, Outcome::TurnFinished {}).await;
+        f.terminal(task, Outcome::finished()).await;
     }
 }
 
@@ -36,7 +36,7 @@ async fn a_sign_in_refresh_during_a_scheduled_turn_is_left_to_the_other_clients(
         .send(json!({"id":5,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}}))
         .await;
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
     assert!(peer.asks.try_recv().is_err());
     assert!(
         !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
@@ -72,7 +72,7 @@ async fn scheduled_observer_does_not_answer_the_original_prompt_owners_request()
     assert_eq!(reply.id, json!(0));
     assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
 }
 
 #[tokio::test]
@@ -137,7 +137,7 @@ async fn held_unavailable_connection_is_finished_and_healthy_rejection_restored(
             retry.await.unwrap();
             assert!(!f.runner.holder.contains(THREAD));
             f.reports
-                .check(2, &[expected, accepted(), Outcome::TurnFinished {}]);
+                .check(2, &[expected, accepted(), Outcome::finished()]);
         }
     }
 }
@@ -289,14 +289,14 @@ async fn restart_reads_the_exact_turn_and_retries_only_until_the_deadline() {
     use router_clock::RuntimeClock as _;
     use std::time::Duration;
     for (first, expected) in [
-        ("completed", Outcome::TurnFinished {}),
+        ("completed", Outcome::finished()),
         ("failed", super::failed("Scheduled Codex turn failed")),
         (
             "absent",
             super::failed("Scheduled Codex turn missing after restart"),
         ),
-        ("inProgress", Outcome::TurnFinished {}),
-        ("disconnect", Outcome::TurnFinished {}),
+        ("inProgress", Outcome::finished()),
+        ("disconnect", Outcome::finished()),
         (
             "expires",
             super::failed("could not verify scheduled Codex turn before deadline after restart"),

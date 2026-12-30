@@ -28,8 +28,9 @@ use central_link_protocol::{
         PersonDeleteWorkLogText, PersonDeleteWorkLogTextReply, PersonDeleteWorkLogTextRpc,
         PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
         PersonListRetiredWakes, PersonListRetiredWakesRpc, PersonListSchedules,
-        PersonListSchedulesRpc, PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc,
-        PersonScheduleChange, PersonWakeDeliveryChange,
+        PersonListSchedulesRpc, PersonManageScheduleRpc, PersonRetiredWakesPage,
+        PersonRetryWakeDeliveryRpc, PersonScheduleChange, PersonScheduleManagement,
+        PersonWakeDeliveryChange,
     },
     schedule_rpc::ScheduleReplyExpectation,
     wake_rpc::WakeReplyExpectation,
@@ -50,6 +51,7 @@ pub(crate) enum PersonCall {
     DeleteWorkLogText(PersonDeleteWorkLogText),
     ListSchedules(PersonListSchedules),
     DisableSchedule(PersonScheduleChange),
+    ManageSchedule(PersonScheduleManagement),
     EnableSchedule(PersonScheduleChange),
     ListRetiredWakes(PersonListRetiredWakes),
     RetryWakeDelivery(PersonWakeDeliveryChange),
@@ -106,6 +108,9 @@ impl PersonCall {
             Self::ListSchedules(body) => PersonListSchedulesRpc::request(Envelope { target, body }),
             Self::DisableSchedule(body) => {
                 PersonDisableScheduleRpc::request(Envelope { target, body })
+            }
+            Self::ManageSchedule(body) => {
+                PersonManageScheduleRpc::request(Envelope { target, body })
             }
             Self::EnableSchedule(body) => {
                 PersonEnableScheduleRpc::request(Envelope { target, body })
@@ -190,6 +195,13 @@ impl PersonCall {
             Self::DisableSchedule(request) => {
                 let answer = take_organization_reply::<PersonDisableScheduleRpc>(target, reply)?;
                 let checked = ScheduleReplyExpectation::from_operation(&request.disable())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::Schedule(Box::new(checked.into_result())))
+            }
+            Self::ManageSchedule(request) => {
+                let answer = take_organization_reply::<PersonManageScheduleRpc>(target, reply)?;
+                let checked = ScheduleReplyExpectation::from_operation(&request.operation())
                     .check(answer)
                     .map_err(|_| PersonLinkError::Protocol)?;
                 Ok(PersonReply::Schedule(Box::new(checked.into_result())))

@@ -345,6 +345,7 @@ impl PersonLinkClient {
                 | PersonCall::ReopenSession(_)
                 | PersonCall::DeleteWorkLogText(_)
                 | PersonCall::DisableSchedule(_)
+                | PersonCall::ManageSchedule(central_link_protocol::person_link_rpc::PersonScheduleManagement::UpdateTiming{..}|central_link_protocol::person_link_rpc::PersonScheduleManagement::Import{..})
                 | PersonCall::EnableSchedule(_)
                 | PersonCall::RetryWakeDelivery(_)
                 | PersonCall::DiscardWakeDelivery(_)

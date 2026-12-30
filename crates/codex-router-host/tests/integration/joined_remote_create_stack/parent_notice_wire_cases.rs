@@ -302,6 +302,11 @@ async fn schedule_parent_at_next_mark(
             session_id: String::from(parent.session_id.clone()).parse().unwrap(),
         });
     let arguments = ScheduleCreateArguments {
+        instruction_template_id: None,
+        instruction_revision: None,
+        catch_up_on_reconnect: false,
+        run_session_mode: None,
+        fresh_launch: None,
         caller_session_id: None,
         operation_id: Some(serde_json::from_value(serde_json::json!(SCHEDULE_OPERATION)).unwrap()),
         target: workspace_ids::SessionRef {

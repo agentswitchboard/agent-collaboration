@@ -28,13 +28,12 @@ mod workspace_remote_create;
 #[path = "workspace_signin_port.rs"]
 mod workspace_signin_port;
 use central_link_call_composition::OrganizationLinkDispatcher;
-use central_link_protocol::{FreshCorrelationId, MacCallAddress, MacLinkRpc};
+
 use central_storage::{
     BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreCall, StoreFailure, StoreReply,
 };
 use collaboration_central_core::{
-    MacCallResult, SignInTrustSettings, TYPED_LINK_CALL_TIMEOUT, WorkspaceCaller, WorkspaceRuntime,
-    finish_mac_call, ticket_key_envelope::KekDocument,
+    SignInTrustSettings, WorkspaceCaller, WorkspaceRuntime, ticket_key_envelope::KekDocument,
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::{ClockIds, FleetRuntime};
@@ -47,7 +46,8 @@ use std::{
 };
 use tokio::sync::Mutex;
 use workspace_alarm_owner::WorkspaceAlarmOwner;
-use workspace_ids::MachineId;
+#[path = "workspace_host_calls.rs"]
+mod calls;
 use workspace_model::central_mail::{CentralMailRequest, CentralMailResult};
 use workspace_model::{WorkspaceId, WorkspaceReply, WorkspaceRequest};
 
@@ -368,8 +368,13 @@ impl TokioWorkspaceHost {
             let organization = organization.clone();
             Arc::new(move |machine| registry.is_connected(&organization, machine))
         })));
+        let grants = central_link_call_composition::ScheduleGrants::new(
+            organization.clone(),
+            fill_session_secret,
+        );
         let central = central.with_s4b_schedule_transactions(Arc::new(
             crate::object_storage::s4b_schedules::NativeScheduleTransactions {
+                grants: grants.clone(),
                 storage: storage.clone(),
                 registry: self.push_registry.clone(),
                 organization: organization.clone(),
@@ -412,6 +417,7 @@ impl TokioWorkspaceHost {
                 Arc::new(crate::native_logging::observe),
             )
             .with_live_changes(changes)
+            .with_schedule_grants(&grants)
             .with_remote_create_transport(Arc::new(
                 workspace_remote_create::NativeRemoteCreateTransport::new(
                     self.push_registry.clone(),
@@ -529,52 +535,6 @@ impl TokioWorkspaceHost {
         self.sign_in
             .as_ref()
             .map(|trust| trust.settings().allowed_web_origin.as_str())
-    }
-
-    /// Route a registered RPC to the current socket for this organization machine.
-    pub async fn call_machine<R: MacLinkRpc>(
-        &self,
-        organization: &OrganizationId,
-        machine: &MachineId,
-        request: Envelope<R::Target, R::Request>,
-    ) -> MacCallResult<R> {
-        let target = request.target.clone();
-        let call = R::request(request);
-        if matches!(
-            call,
-            central_link_protocol::MacCall::DeliverEnding(_)
-                | central_link_protocol::MacCall::ApprovalNotice(_)
-        ) {
-            return Err(CallFailure::NeverReached);
-        }
-        self.call_raw_machine::<R>(organization, machine, &target, call)
-            .await
-    }
-
-    async fn call_raw_machine<R: MacLinkRpc>(
-        &self,
-        organization: &OrganizationId,
-        machine: &MachineId,
-        target: &R::Target,
-        call: central_link_protocol::MacCall,
-    ) -> MacCallResult<R> {
-        if matches!(
-            call,
-            central_link_protocol::MacCall::SessionAdmissionApproved(_)
-        ) {
-            return Err(CallFailure::NeverReached);
-        }
-        let deadline = self.clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
-        let address = MacCallAddress::from(&call);
-        let addressed_organization = address.organization_id().unwrap_or(organization);
-        if addressed_organization != organization || address.machine_id() != machine {
-            return Err(CallFailure::NeverReached);
-        }
-        let correlation = FreshCorrelationId::mint_at(self.clock.now().unix_millis());
-        let pending =
-            self.push_registry
-                .queue_call(organization, correlation, call, address, deadline)?;
-        finish_mac_call::<R>(target, pending.wait(self.clock.as_ref()).await?)
     }
 
     pub(crate) fn after_http_flush(

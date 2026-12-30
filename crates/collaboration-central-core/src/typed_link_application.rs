@@ -109,6 +109,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::PersonListSchedules(_)
             | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonManageSchedule(_)
             | CentralCall::PersonEnableSchedule(_)
             | CentralCall::PersonListRetiredWakes(_)
             | CentralCall::PersonRetryWakeDelivery(_)

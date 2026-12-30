@@ -23,6 +23,7 @@ async fn acknowledged_acp_and_legacy_attempts_without_turn_ids_fail_on_restart()
         adapter
             .recover_accepted_run(
                 AcceptedAttemptRecovery {
+                    run_session_id: None,
                     run_id: "01960000-0000-7000-8000-000000000001"
                         .to_owned()
                         .try_into()
@@ -41,6 +42,7 @@ async fn acknowledged_acp_and_legacy_attempts_without_turn_ids_fail_on_restart()
         assert_eq!(
             capture.0.into_inner().unwrap(),
             vec![ScheduleRunOutcome::TurnFailed {
+                run_session_id: None,
                 summary: "Router restarted while the scheduled turn was running"
                     .to_owned()
                     .try_into()

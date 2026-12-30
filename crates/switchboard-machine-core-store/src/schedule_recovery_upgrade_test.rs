@@ -27,10 +27,13 @@ async fn filled_upgrade_recovers_acknowledged_acceptance_only() {
     .await
     .unwrap();
     let now: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-    let accepted = ScheduleRunOutcome::TurnAccepted { accepted_at: now };
+    let accepted = ScheduleRunOutcome::TurnAccepted {
+        run_session_id: None,
+        accepted_at: now,
+    };
     let histories = [
         vec![accepted.clone()],
-        vec![accepted, ScheduleRunOutcome::TurnFinished {}],
+        vec![accepted, ScheduleRunOutcome::finished()],
     ];
     let ids = [
         "019f0000-0000-7000-8000-000000000001",

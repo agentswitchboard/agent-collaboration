@@ -339,6 +339,7 @@ register_calls! {
     "personSessionApproval" => PersonSessionApproval(PersonSessionApprovalRpc),
     "personListSchedules" => PersonListSchedules(crate::person_link_rpc::PersonListSchedulesRpc),
     "personDisableSchedule" => PersonDisableSchedule(crate::person_link_rpc::PersonDisableScheduleRpc),
+    "personManageSchedule" => PersonManageSchedule(crate::person_link_rpc::PersonManageScheduleRpc),
     "personEnableSchedule" => PersonEnableSchedule(crate::person_link_rpc::PersonEnableScheduleRpc),
     "personListRetiredWakes" => PersonListRetiredWakes(crate::person_link_rpc::PersonListRetiredWakesRpc),
     "personRetryWakeDelivery" => PersonRetryWakeDelivery(crate::person_link_rpc::PersonRetryWakeDeliveryRpc),
@@ -439,6 +440,7 @@ impl CentralCall {
             | Self::PersonSessionApproval(_)
             | Self::PersonListSchedules(_)
             | Self::PersonDisableSchedule(_)
+            | Self::PersonManageSchedule(_)
             | Self::PersonEnableSchedule(_)
             | Self::PersonListRetiredWakes(_)
             | Self::PersonRetryWakeDelivery(_)

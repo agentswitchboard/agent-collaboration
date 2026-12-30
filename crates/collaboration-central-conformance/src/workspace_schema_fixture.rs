@@ -266,6 +266,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "approval_requests",
     "approval_router_runs",
     "automation_events",
+    "automation_instruction_revisions",
+    "automation_instructions",
     "automation_operation_receipts",
     "automation_schedule_runs",
     "automation_schedules",

@@ -1,8 +1,8 @@
 //! Strip delivery causes and map internal faults before older Mac readers decode them.
 use super::{
-    CentralCallReply, DataFrame, MissedReason, ScheduleAnswer, ScheduleResult, TypedCallResult,
-    WakeAnswer, WakeOperationStatus, WakeResult,
+    CentralCallReply, DataFrame, TypedCallResult, WakeAnswer, WakeOperationStatus, WakeResult,
 };
+use workspace_model::s4b_schedule_wire::{MissedReason, ScheduleAnswer, ScheduleResult};
 
 pub(super) fn adapt(frame: &DataFrame, vocabulary: u16) -> Option<DataFrame> {
     let DataFrame::CentralCallReply { result, .. } = frame else {
@@ -81,12 +81,21 @@ fn downgrade_schedule(answer: &mut ScheduleAnswer, vocabulary: u16) {
         | ScheduleAnswer::Listed { .. }
         | ScheduleAnswer::Shown { .. }
         | ScheduleAnswer::InstructionUpdated { .. }
+        | ScheduleAnswer::InstructionCreated { .. }
+        | ScheduleAnswer::InstructionRevised { .. }
+        | ScheduleAnswer::InstructionShown { .. }
+        | ScheduleAnswer::InstructionsListed { .. }
+        | ScheduleAnswer::RevisionsListed { .. }
+        | ScheduleAnswer::Exported { .. }
+        | ScheduleAnswer::Imported { .. }
+        | ScheduleAnswer::TimingUpdated { .. }
         | ScheduleAnswer::TimeoutUpdated { .. }
         | ScheduleAnswer::Disabled { .. }
         | ScheduleAnswer::Enabled { .. } => return,
     };
     for run in runs {
-        if run.missed_reason() == Some(MissedReason::CentralBusy) {
+        run.omit_session_details();
+        if vocabulary < 6 && run.missed_reason() == Some(MissedReason::CentralBusy) {
             *run = run
                 .clone()
                 .map_missed_reason(|_| MissedReason::InternalFault);

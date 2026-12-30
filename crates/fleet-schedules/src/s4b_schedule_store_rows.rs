@@ -94,6 +94,11 @@ pub(crate) struct StoredRunEntry {
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredSchedule {
+    catch_up_on_reconnect: i64,
+    run_session_mode: String,
+    fresh_launch_json: Option<String>,
+    instruction_template_id: Option<String>,
+    instruction_revision: Option<i64>,
     automation_id: String,
     target: String,
     target_machine_id: Option<String>,
@@ -147,7 +152,32 @@ impl StoredSchedule {
         if stored_expiry(ends_at, anchor_at) != self.expires_at {
             return Err(corrupt("expires_at"));
         }
+        use workspace_model::s4b_schedule_wire::RunSessionMode;
         let schedule = ScheduleRecord {
+            catch_up_on_reconnect: match self.catch_up_on_reconnect {
+                0 => false,
+                1 => true,
+                _ => return Err(corrupt("catch_up_on_reconnect")),
+            },
+            run_session_mode: match self.run_session_mode.as_str() {
+                "existing_session" => RunSessionMode::ExistingSession,
+                "own_thread" => RunSessionMode::OwnThread,
+                "fresh_session_per_run" => RunSessionMode::FreshSessionPerRun,
+                _ => return Err(corrupt("run_session_mode")),
+            },
+            fresh_launch: self
+                .fresh_launch_json
+                .as_deref()
+                .map(|v| decode_json(v, "fresh_launch_json"))
+                .transpose()?,
+            instruction_template_id: self
+                .instruction_template_id
+                .map(|v| v.try_into().map_err(|_| corrupt("instruction_template_id")))
+                .transpose()?,
+            instruction_revision: self
+                .instruction_revision
+                .map(|v| v.try_into().map_err(|_| corrupt("instruction_revision")))
+                .transpose()?,
             schedule_id: self
                 .automation_id
                 .try_into()
@@ -192,6 +222,10 @@ impl StoredSchedule {
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredRun {
+    #[sqlx(default)]
+    run_session_id: Option<String>,
+    #[sqlx(default)]
+    run_summary: Option<String>,
     run_id: String,
     schedule_id: String,
     instruction_text: String,
@@ -255,6 +289,14 @@ impl StoredRun {
             }
         };
         let run = ScheduleRunRecord {
+            run_session_id: self
+                .run_session_id
+                .map(|raw| raw.try_into().map_err(|_| corrupt("run_session_id")))
+                .transpose()?,
+            run_summary: self
+                .run_summary
+                .map(|raw| raw.try_into().map_err(|_| corrupt("run_summary")))
+                .transpose()?,
             run_id: self.run_id.try_into().map_err(|_| corrupt("run_id"))?,
             schedule_id: self
                 .schedule_id

@@ -154,6 +154,14 @@ impl CentralObject {
             let _ = self.close_machine_link(&pair.server, 1011, Some("Welcome write failed"));
             return Err(error);
         }
+        if runtime
+            .trigger_reconnect_catch_up(connection.machine_id())
+            .await
+            .is_err()
+        {
+            let _ = self.close_machine_link(&pair.server, 1011, Some("Schedule recovery failed"));
+            return Response::error("schedule recovery unavailable", 503);
+        }
         self.mail_offers.forget(&physical_tag);
         #[cfg(feature = "test-support")]
         super::workspace_machine_link_io::hold_welcome(

@@ -8,10 +8,13 @@ use switchboard_coordination_ports::{
     message_tools::MessageToolRefusal,
     schedule_tools::{
         AdmittedLocalSession, OperationId, ScheduleAnswer, ScheduleChange, ScheduleChangeArguments,
-        ScheduleCoordinationPort, ScheduleCreateArguments, ScheduleListArguments,
+        ScheduleCoordinationPort, ScheduleCreateArguments, ScheduleCreateInstructionArguments,
+        ScheduleExportArguments, ScheduleImportArguments, ScheduleListArguments,
+        ScheduleListInstructionRevisionsArguments, ScheduleListInstructionsArguments,
         ScheduleOperation, ScheduleRunShowArguments, ScheduleRunsListArguments,
-        ScheduleShowArguments, ScheduleToolRefusal, ScheduleUpdateInstructionArguments,
-        ScheduleUpdateTimeoutArguments, SessionId,
+        ScheduleShowArguments, ScheduleShowInstructionArguments, ScheduleToolRefusal,
+        ScheduleUpdateInstructionArguments, ScheduleUpdateInstructionTemplateArguments,
+        ScheduleUpdateTimeoutArguments, ScheduleUpdateTimingArguments, SessionId,
     },
 };
 
@@ -76,6 +79,58 @@ impl ScheduleOperations {
         self.services()?.port.run(caller, operation).await
     }
 
+    pub async fn create_instruction(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleCreateInstructionArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(id)).await
+    }
+    pub async fn update_instruction_template(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleUpdateInstructionTemplateArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(id)).await
+    }
+    pub async fn show_instruction(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleShowInstructionArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+    pub async fn list_instructions(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleListInstructionsArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+    pub async fn list_instruction_revisions(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleListInstructionRevisionsArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+    pub async fn export(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleExportArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        self.run(caller, arguments.into_operation()).await
+    }
+    pub async fn import(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleImportArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(id)).await
+    }
     pub async fn create(
         &self,
         caller: &AdmittedLocalSession,
@@ -112,6 +167,15 @@ impl ScheduleOperations {
             .await
     }
 
+    pub async fn update_timing(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: ScheduleUpdateTimingArguments,
+    ) -> Result<ScheduleAnswer, ScheduleToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(caller, arguments.into_operation(|| operation_id))
+            .await
+    }
     pub async fn update_timeout(
         &self,
         caller: &AdmittedLocalSession,

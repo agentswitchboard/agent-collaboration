@@ -91,9 +91,7 @@ impl ScheduleRunExecutionPort for CompositeScheduleAdapter {
                 .to_owned()
                 .try_into()
             {
-                reporter
-                    .report(ScheduleRunOutcome::TurnFailed { summary })
-                    .await;
+                reporter.report(ScheduleRunOutcome::failed(summary)).await;
             }
         })
     }
@@ -103,6 +101,10 @@ impl ScheduleRunExecutionPort for CompositeScheduleAdapter {
         reporter: &'run dyn ScheduleRunReporter,
     ) -> ScheduleRunFuture<'run> {
         Box::pin(async move {
+            if start.fresh_launch.is_some() {
+                reporter.report(ScheduleRunOutcome::StartFailed{reason:switchboard_coordination_ports::schedule_tools::StartFailureReason::InternalFault}).await;
+                return;
+            }
             self.0
                 .execute(
                     start.session_id.as_str(),
@@ -117,6 +119,9 @@ impl ScheduleRunExecutionPort for CompositeScheduleAdapter {
 struct LinkReporter<'run>(&'run dyn ScheduleRunReporter);
 
 impl ScheduledPromptOutcomes for LinkReporter<'_> {
+    fn captures_summary(&self) -> bool {
+        self.0.captures_summary()
+    }
     fn observe_target(&self, endpoint: String, turn: Option<String>) {
         self.0.observe_target(endpoint, turn);
     }

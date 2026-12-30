@@ -30,7 +30,7 @@ fn schedule_alarm_publication_depends_on_due_row_mutation() {
             .try_into()
             .unwrap(),
         attempt: StartAttempt::AT_MARK,
-        outcome: ScheduleRunOutcome::TurnFinished {},
+        outcome: ScheduleRunOutcome::finished(),
     });
 
     assert!(!read.alarm_publication().publishes_with_commit());

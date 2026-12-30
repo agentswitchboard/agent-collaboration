@@ -134,12 +134,14 @@ mod keep_warm_calls;
 mod s4a_wake_session_calls;
 pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};
 mod s4b_schedule_composition;
+pub use fleet_schedules::FreshLaunchFacts;
 #[cfg(feature = "test-support")]
 pub use s4b_schedule_composition::S4bScheduleCommand;
 pub use s4b_schedule_composition::{
-    FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueKind, S4bDueRollback, S4bDueWork,
-    S4bScheduleTransactions, ScheduleStartWriteCheck,
+    FailedScheduleStart, ReconnectSchedules, RejectedS4bDue, S4bDueApplied, S4bDueKind,
+    S4bDueRollback, S4bDueWork, S4bScheduleTransactions, ScheduleStartWriteCheck,
 };
+pub use s4b_schedule_composition::{PendingScheduleLaunch, ScheduleGrantIssuer};
 mod s4b_schedule_session_calls;
 pub use fleet_schedules::AdmittedScheduleRecipient;
 pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};

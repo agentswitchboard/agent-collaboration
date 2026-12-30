@@ -360,3 +360,7 @@ pub use run_scenarios::{
     overlapping_running_schedule_records_a_miss, rejected_start_retries_at_three_marks,
     unique_schedule_socket_finishes,
 };
+
+#[path = "s4b_fresh_grant_scenarios.rs"]
+mod fresh_grants;
+pub use fresh_grants::fresh_session_grants;

@@ -10,8 +10,8 @@ use central_link_protocol::{
     CentralLinkRpc, CorrelationId, LinkCallRefusal, TypedCallResult,
     person_link_rpc::{
         PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
-        PersonListRetiredWakesRpc, PersonListSchedulesRpc, PersonRetiredWakesPage,
-        PersonRetryWakeDeliveryRpc,
+        PersonListRetiredWakesRpc, PersonListSchedulesRpc, PersonManageScheduleRpc,
+        PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc,
     },
     schedule_rpc::{ScheduleCommandRpc, ScheduleReplyExpectation},
     wake_rpc::WakeReplyExpectation,
@@ -60,6 +60,9 @@ impl From<Call> for OwnerOperation {
             }
             Call::DisableSchedule(request) => {
                 Self::Schedule(request.disable(), PersonDisableScheduleRpc::reply)
+            }
+            Call::ManageSchedule(request) => {
+                Self::Schedule(request.operation(), PersonManageScheduleRpc::reply)
             }
             Call::EnableSchedule(request) => {
                 Self::Schedule(request.enable(), PersonEnableScheduleRpc::reply)

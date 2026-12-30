@@ -275,6 +275,14 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     call: PersonAutomationCall::DisableSchedule(request.body),
                 }
             }
+            CentralCall::PersonManageSchedule(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::ManageSchedule(request.body),
+                }
+            }
             CentralCall::PersonEnableSchedule(request)
                 if &request.target == connection.organization() =>
             {
@@ -472,6 +480,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::PersonSessionApproval(_)
             | CentralCall::PersonListSchedules(_)
             | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonManageSchedule(_)
             | CentralCall::PersonEnableSchedule(_)
             | CentralCall::PersonListRetiredWakes(_)
             | CentralCall::PersonRetryWakeDelivery(_)
