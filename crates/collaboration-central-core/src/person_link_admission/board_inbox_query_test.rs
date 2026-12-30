@@ -1,5 +1,6 @@
+use super::super::decode_inbox_post;
 use super::*;
-use fleet_runtime_ports::workspace_decode_error::corrupt;
+use fleet_runtime_ports::{stored_values::string, workspace_decode_error::corrupt};
 
 #[tokio::test]
 async fn inbox_seeks_marks_active_roles_and_the_post_cursor() {
@@ -200,17 +201,36 @@ async fn inbox_only_includes_roles_held_now_and_resumes_below_the_cursor() {
 }
 
 #[tokio::test]
-async fn inbox_refuses_nonpositive_post_positions() {
+async fn inbox_skips_nonpositive_post_positions_and_reports_one_skip() {
     let mut db = addressed_board().await;
+    let workspace = WORKSPACE.parse().unwrap();
+    let damaged_id = inbox_post(3);
     for position in [0_i64, -1] {
         sqlx::query("UPDATE workspace_posts SET created_position=? WHERE post_id=?")
             .bind(position)
-            .bind(inbox_post(3))
+            .bind(&damaged_id)
             .execute(&mut db)
             .await
             .unwrap();
+        let rows = read_inbox(&mut db, None).await;
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+        let posts = decode_inbox_rows(&mut skipped, &workspace, &rows).unwrap();
         assert_eq!(
-            read_ids(&mut db, None).await,
+            posts
+                .into_iter()
+                .map(|post| post.post_id)
+                .collect::<Vec<_>>(),
+            [5, 4, 2, 1].map(|n| inbox_post(n).parse::<PostId>().unwrap())
+        );
+        assert_eq!(skipped.count(), 1);
+
+        let damaged_row = rows
+            .rows
+            .iter()
+            .find(|row| string(&rows, row, "post_id").unwrap() == damaged_id)
+            .unwrap();
+        assert_eq!(
+            decode_inbox_post(&workspace, &rows, damaged_row).map(|_| ()),
             Err(corrupt("workspace_posts.created_position"))
         );
     }
