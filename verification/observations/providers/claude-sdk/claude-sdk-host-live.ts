@@ -1,6 +1,7 @@
-// Switchboard Claude Native SDK real enrolled Host live verification runner (DEL-11 B2).
-// Exercises all 7 mandatory real-Host live Claude Haiku journeys through
-// target/debug/authenticated-provider-debug-host + target/debug/agent-collaboration.
+// Switchboard Claude Native SDK real enrolled Host live verification runner (DEL-11 B2, R1, R2).
+// Exercises all 10 mandatory real-Host live Claude Haiku journeys through
+// target/debug/authenticated-provider-debug-host, target/debug/codex-router, and
+// target/debug/agent-collaboration.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -18,14 +19,21 @@ import { z } from "zod";
 import { qualifyClaudeSdkPackage } from "../../runtime/runtime-qualification.ts";
 import { newUuidV7 } from "./bridge-client.ts";
 import type { LiveCheckRow } from "./bridge-journeys.ts";
+import {
+  journey10LegacySettingsAndPriorSession,
+  journey7ErrorFidelity,
+  journey8BackgroundAgent,
+  journey9SteerThenCancel,
+  type HostJourneyOps,
+} from "./claude-sdk-host-r1-r2-journeys.ts";
 
 const USAGE = `usage: node verification/observations/providers/claude-sdk/claude-sdk-host-live.ts [options]
 
-Drives real Claude Haiku turns through an isolated enrolled authenticated-provider-debug-host
-(never touching production ~/.codex-router or ports 19741/19742):
+Drives 10 real Claude Haiku journeys through an isolated enrolled authenticated-provider-debug-host
+and isolated codex-router (never touching production ~/.codex-router or ports 19741/19742):
 
   --repo <PATH>      Switchboard harness router checkout root
-  --bin-dir <DIR>    Directory containing signed authenticated-provider-debug-host & agent-collaboration
+  --bin-dir <DIR>    Directory containing signed authenticated-provider-debug-host, codex-router & agent-collaboration
   --sdk-path <PATH>  Pinned @anthropic-ai/claude-agent-sdk (>= 0.3.341)
   --evidence <DIR>   Directory for host-live-report.json and host-live-report.md
   --help, -h         Print usage and exit
@@ -54,6 +62,7 @@ interface CliResult {
 interface HostHarness {
   readonly cliBinary: string;
   readonly hostBinary: string;
+  readonly routerBinary: string;
   readonly sdkPath: string;
   readonly runDir: string;
   readonly pathEnv: string;
@@ -211,6 +220,7 @@ async function stopHost(child: ChildProcess, runDir: string): Promise<number | n
 async function startHost(input: {
   readonly hostBinary: string;
   readonly cliBinary: string;
+  readonly routerBinary: string;
   readonly runDir: string;
   readonly sdkPath: string;
   readonly pathEnv: string;
@@ -256,6 +266,7 @@ async function startHost(input: {
   const tempHarness: HostHarness = {
     cliBinary: input.cliBinary,
     hostBinary: input.hostBinary,
+    routerBinary: input.routerBinary,
     sdkPath: input.sdkPath,
     runDir: input.runDir,
     pathEnv: input.pathEnv,
@@ -698,6 +709,7 @@ async function journey5RestartAndReload(
   const restarted = await startHost({
     hostBinary: harness.hostBinary,
     cliBinary: harness.cliBinary,
+    routerBinary: harness.routerBinary,
     runDir: harness.runDir,
     sdkPath: harness.sdkPath,
     pathEnv: harness.pathEnv,
@@ -778,96 +790,44 @@ function journey6RouterMcpTool(harness: HostHarness, sessionRef: string): LiveCh
   };
 }
 
-function journey7ErrorFidelity(harness: HostHarness): LiveCheckRow {
-  const unregisteredRef = JSON.stringify({
-    endpoint: { serviceId: harness.serviceId, endpointId: "claude-local" },
-    sessionId: newUuidV7(),
-  });
-  const unregRes = runCli(harness, [
-    "conversation",
-    "load",
-    "--target",
-    unregisteredRef,
-    "--cwd",
-    harness.context.workspace,
-    "--access",
-    "workspace-write",
-    "--from",
-    harness.callerRef,
-    "--json",
-  ]);
-  const unregOut = `${unregRes.stdout}\n${unregRes.stderr}`;
-  const unregClear = unregRes.status !== 0 && unregOut.includes('"kind":"notFound"');
+function snapshotSignedBinaries(
+  sourceBinDir: string,
+  binSnapshotDir: string,
+): { readonly hostBinary: string; readonly cliBinary: string; readonly routerBinary: string } {
+  mkdirSync(binSnapshotDir, { recursive: true, mode: 0o700 });
+  const hostBinary = join(binSnapshotDir, "authenticated-provider-debug-host");
+  const cliBinary = join(binSnapshotDir, "agent-collaboration");
+  const routerBinary = join(binSnapshotDir, "codex-router");
+  copyFileSync(join(sourceBinDir, "authenticated-provider-debug-host"), hostBinary);
+  copyFileSync(join(sourceBinDir, "agent-collaboration"), cliBinary);
+  copyFileSync(join(sourceBinDir, "codex-router"), routerBinary);
+  chmodSync(hostBinary, 0o755);
+  chmodSync(cliBinary, 0o755);
+  chmodSync(routerBinary, 0o755);
+  return { hostBinary, cliBinary, routerBinary };
+}
 
-  const created = runCli(harness, [
-    "conversation",
-    "create",
-    "--endpoint",
-    "claude-local",
-    "--mode",
-    "auto",
-    "--model",
-    "haiku",
-    "--access",
-    "workspace-write",
-    "--cwd",
-    harness.context.workspace,
-    "--from",
-    harness.callerRef,
-    "--json",
-  ]);
-  const createdTarget = extractLastJson(created.stdout)?.["target"];
-  if (created.status !== 0 || createdTarget === undefined) {
-    return {
-      id: "j7-b7-error-fidelity-unknown-session",
-      status: "failed",
-      detail: `ephemeral create failed exit=${String(created.status)}`,
-    };
-  }
-  const targetRef = JSON.stringify(createdTarget);
-  runCli(harness, [
-    "conversation",
-    "close",
-    "--target",
-    targetRef,
-    "--from",
-    harness.callerRef,
-    "--json",
-  ]);
-  runCli(harness, [
-    "conversation",
-    "reopen",
-    "--target",
-    targetRef,
-    "--from",
-    harness.callerRef,
-    "--json",
-  ]);
-  const loadMissing = runCli(harness, [
-    "conversation",
-    "load",
-    "--target",
-    targetRef,
-    "--cwd",
-    harness.context.workspace,
-    "--access",
-    "workspace-write",
-    "--from",
-    harness.callerRef,
-    "--json",
-  ]);
-  const combined = `${loadMissing.stdout}\n${loadMissing.stderr}`;
-  const hasClearMessage =
-    /no longer knows|no conversation found|session_not_found|sessionnotfound/iu.test(combined);
-  const isGenericUnknown = combined.includes("outcomeUnknown") || combined.includes("sdk_failure");
-  return {
-    id: "j7-b7-error-fidelity-unknown-session",
-    status:
-      unregClear && loadMissing.status !== 0 && hasClearMessage && !isGenericUnknown
-        ? "passed"
-        : "failed",
-    detail: `unregClear=${String(unregClear)} providerExit=${String(loadMissing.status)} clear=${String(hasClearMessage)} generic=${String(isGenericUnknown)} output=${combined.trim().slice(0, 260)}`,
-  };
+function writeHostLiveReport(
+  evidenceDir: string,
+  sdkVersion: string,
+  rows: readonly LiveCheckRow[],
+): void {
+  mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(evidenceDir, "host-live-report.json"),
+    `${JSON.stringify({ sdkVersion, rows }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  const md = [
+    "# Switchboard Enrolled Host Live Claude Haiku Report (B2, R1, R2, Upgrade)",
+    "",
+    "| Journey | Status | Detail |",
+    "| --- | --- | --- |",
+    ...rows.map((r) => `| \`${r.id}\` | ${r.status} | ${r.detail.replaceAll("|", "\\|")} |`),
+    "",
+  ].join("\n");
+  writeFileSync(join(evidenceDir, "host-live-report.md"), md, { mode: 0o600 });
+  process.stdout.write(md);
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -897,19 +857,36 @@ async function main(argv: readonly string[]): Promise<number> {
   const tag = newUuidV7().slice(0, 8);
   const runDir = join("/tmp", `sb-m5b-host-${tag}`);
   const binSnapshotDir = join("/tmp", `sb-m5b-bins-${tag}`);
-  mkdirSync(binSnapshotDir, { recursive: true, mode: 0o700 });
-  const hostBinary = join(binSnapshotDir, "authenticated-provider-debug-host");
-  const cliBinary = join(binSnapshotDir, "agent-collaboration");
-  copyFileSync(join(sourceBinDir, "authenticated-provider-debug-host"), hostBinary);
-  copyFileSync(join(sourceBinDir, "agent-collaboration"), cliBinary);
-  chmodSync(hostBinary, 0o755);
-  chmodSync(cliBinary, 0o755);
+  const { hostBinary, cliBinary, routerBinary } = snapshotSignedBinaries(
+    sourceBinDir,
+    binSnapshotDir,
+  );
+  const journeyOps: HostJourneyOps<HostHarness> = {
+    runCli,
+    spawnCliAsync,
+    extractLastJson,
+    queryPersistedSessionItems,
+    stopHost,
+    restartHost: (current) =>
+      startHost({
+        hostBinary: current.hostBinary,
+        cliBinary: current.cliBinary,
+        routerBinary: current.routerBinary,
+        runDir: current.runDir,
+        sdkPath: current.sdkPath,
+        pathEnv: current.pathEnv,
+        resume: true,
+        priorPid: current.context.hostPid,
+      }),
+    reapOwnedPaths,
+  };
   const rows: LiveCheckRow[] = [];
   let harness: HostHarness | undefined;
   try {
     harness = await startHost({
       hostBinary,
       cliBinary,
+      routerBinary,
       runDir,
       sdkPath: sdk.packageDirectory,
       pathEnv,
@@ -926,31 +903,21 @@ async function main(argv: readonly string[]): Promise<number> {
       rows.push(j5.row);
       rows.push(journey6RouterMcpTool(harness, j5.sessionRef));
     }
-    rows.push(journey7ErrorFidelity(harness));
+    rows.push(journey7ErrorFidelity(journeyOps, harness));
+    rows.push(await journey8BackgroundAgent(journeyOps, harness));
+    rows.push(await journey9SteerThenCancel(journeyOps, harness));
+    const j10 = await journey10LegacySettingsAndPriorSession(journeyOps, harness);
+    harness = j10.harness;
+    rows.push(j10.row);
   } finally {
     if (harness !== undefined) {
       await stopHost(harness.child, runDir);
     }
     rmSync(runDir, { recursive: true, force: true });
     rmSync(binSnapshotDir, { recursive: true, force: true });
-    mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
-    writeFileSync(
-      join(evidenceDir, "host-live-report.json"),
-      `${JSON.stringify({ sdkVersion: sdk.version, rows }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
-    const md = [
-      "# Switchboard Enrolled Host Live Claude Haiku Report (B2)",
-      "",
-      "| Journey | Status | Detail |",
-      "| --- | --- | --- |",
-      ...rows.map((r) => `| \`${r.id}\` | ${r.status} | ${r.detail.replaceAll("|", "\\|")} |`),
-      "",
-    ].join("\n");
-    writeFileSync(join(evidenceDir, "host-live-report.md"), md, { mode: 0o600 });
-    process.stdout.write(md);
+    writeHostLiveReport(evidenceDir, sdk.version, rows);
   }
-  return rows.length === 7 && rows.every((r) => r.status === "passed") ? 0 : 1;
+  return rows.length === 10 && rows.every((r) => r.status === "passed") ? 0 : 1;
 }
 
 if (import.meta.main) {
