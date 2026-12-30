@@ -174,8 +174,8 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 
 | Job in `release.yml` | When it runs | What to check on failure |
 | --- | --- | --- |
-| Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
-| Prune superseded release caches | Successful main dispatch, including dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
+| Apple Silicon release | Manual dispatch, one macos-15 runner in the `production` environment | For a Class-1 code-only hotfix, dispatch from main with `release_kind=hotfix` and `base_tag=v<base>`. Only normal runs on main save or prune release caches. Verify the release ref, optimized transport and production features. Sign, remove temporary keychains and check identities before packaging. Dry runs retain the formula preview. Publication from main verifies the asset digest, updates the tap, checks the installation and pushes the formula on the same Mac. No production Router restart. |
+| Prune superseded release caches | Successful normal main dispatch, including normal dry runs | Linux removes only older main Darwin arm64 release entries. An ambiguous hit or multiple concurrent saves leave the keys intact. |
 
 PRs and merge groups only restore caches. Linux CI uses
 `jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.

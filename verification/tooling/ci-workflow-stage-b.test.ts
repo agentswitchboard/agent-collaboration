@@ -680,3 +680,64 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     assert.doesNotMatch(job(name), /mr-boxington-action|mbx nextest/u);
   }
 });
+
+const releaseWorkflow = readFileSync(
+  new URL("../../.github/workflows/release.yml", import.meta.url),
+  "utf8",
+);
+
+test("release metadata uses dispatch automation for normal and hotfix checkouts", (): void => {
+  assert.match(
+    releaseWorkflow,
+    /release_kind:\n +description: .*\n +required: true\n +type: choice\n +options: \['normal', 'hotfix'\]\n +default: 'normal'/u,
+  );
+  assert.match(
+    releaseWorkflow,
+    /base_tag:\n +description: .*main.*\n +required: false\n +type: string/u,
+  );
+  assert.ok(releaseWorkflow.includes("RELEASE_KIND: ${{ inputs.release_kind }}"));
+  assert.ok(releaseWorkflow.includes("RELEASE_BASE_TAG: ${{ inputs.base_tag }}"));
+  const source = step(releaseWorkflow, "name: Checkout tagged release source");
+  const automation = step(releaseWorkflow, "name: Checkout release automation");
+  const node = step(releaseWorkflow, "name: Install Node for release formula checks");
+  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
+  assert.ok(source.includes("ref: ${{ inputs.tag != '' && inputs.tag || github.sha }}"));
+  assert.ok(automation.includes("ref: ${{ github.sha }}"));
+  assert.ok(automation.includes("path: automation"));
+  assert.ok(automation.includes("persist-credentials: false"));
+  assert.ok(node.includes("node-version-file: automation/verification/package.json"));
+  assert.doesNotMatch(automation + node, /\n +if:/u);
+  assert.ok(releaseWorkflow.indexOf(automation) < releaseWorkflow.indexOf(node));
+  assert.ok(releaseWorkflow.indexOf(node) < releaseWorkflow.indexOf(validation));
+  for (const token of [
+    "node ../automation/verification/tooling/validate-release-ref.ts",
+    "--require-head-match",
+    "--dry-run",
+    "--base-tag",
+    "--release-kind",
+    "--github-ref",
+    ".sourceCommit",
+    "cargo metadata --locked",
+    "arm64",
+  ])
+    assert.ok(validation.includes(token), token);
+});
+
+test("only normal releases on main can save and prune Darwin release caches", (): void => {
+  const condition = "github.ref == 'refs/heads/main' && inputs.release_kind == 'normal'";
+  assert.ok(
+    step(releaseWorkflow, "name: Report cache save policy").includes(
+      "CACHE_SAVE_ALLOWED: ${{ " + condition + " }}",
+    ),
+  );
+  assert.ok(
+    step(releaseWorkflow, "name: Cache release dependencies").includes(
+      "save-if: ${{ " + condition + " }}",
+    ),
+  );
+  assert.ok(
+    releaseWorkflow
+      .split("\n  prune-release-caches:\n")[1]
+      ?.includes("if: always() && " + condition + " && needs.release.result == 'success'"),
+  );
+});

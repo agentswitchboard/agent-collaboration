@@ -8,6 +8,10 @@
 /verification/tooling/check-sqlx-migration-names.ts @ShravanSunder
 /verification/tooling/validate-flake-quarantine.ts @ShravanSunder
 /verification/tooling/flake-quarantine.json @ShravanSunder
+/verification/tooling/publish-homebrew-tap-local.ts @ShravanSunder
+/verification/tooling/validate-release-ref.ts @ShravanSunder
+/verification/tooling/set-release-version.ts @ShravanSunder
+/verification/tooling/update-homebrew-formula.ts @ShravanSunder
 /scripts/tooling/ @ShravanSunder
 /RELEASE.md @ShravanSunder
 /REVIEW.md @ShravanSunder
