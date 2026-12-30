@@ -1,11 +1,11 @@
 //! The writer publishes each taken input once. Recovery consults the persisted client id.
-use super::{
-    connection::Failure,
-    live_session::Reader,
-    session_machines::{TurnEvent, TurnState},
-    work_frame::{InputKind, PendingPrompt, Work},
-};
+use super::live_session::{PendingPrompt, Reader};
 use crate::projection::thread_history::History;
+use crate::session::{
+    connection::Failure,
+    session_machines::{TurnEvent, TurnState},
+    work_frame::{InputKind, Work},
+};
 use serde_json::{Value, json};
 use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{

@@ -1,13 +1,20 @@
 //! Open under an exact attempt. Publish history before handing the connection to the reader.
+// The reader owns both sides of the live socket. Keep its implementations above
+// the shared connection, projection and approval types they consume.
+#[path = "session/live_session.rs"]
+mod live_session;
+#[path = "approvals/server_requests.rs"]
+mod server_requests;
+#[path = "session/turn_work.rs"]
+mod turn_work;
+
 use crate::{
     projection::{item_projection, thread_history::History},
     provider::{Active, Binding, HeldThread, ObservedLease, lock},
     server_lookup::{CodexServerRequest, ConnectionInputs},
-    session::{
-        connection::{Connection, Failure, open_parameters},
-        live_session::Reader,
-    },
+    session::connection::{Connection, Failure, open_parameters},
 };
+use live_session::Reader;
 use provider_session_machines::harness_lifecycle::{
     SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort,
 };

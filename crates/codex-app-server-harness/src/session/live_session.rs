@@ -1,8 +1,8 @@
 //! One task owns a connection until the generation retires.
-use super::{
+use crate::session::{
     connection::{Failure, open_parameters},
     session_machines::{LinkEvent, LinkState, TurnEvent, TurnState},
-    work_frame::{PendingPrompt, Work},
+    work_frame::Work,
 };
 use crate::{
     approvals::reply_slots::{AwaitingLease, CodexScope},
@@ -14,15 +14,15 @@ use provider_session_machines::harness_lifecycle::SessionLifecyclePort;
 use router_clock::ClockInstant;
 use serde_json::{Value, json};
 use session_event_model::{HarnessRequestPayloads, ProviderAuthStatus};
-use std::sync::Arc;
 use std::{
     collections::{HashSet, VecDeque},
+    sync::Arc,
     time::Duration,
 };
 use switchboard_harness_approval_custody::OwnerApprovalBindings;
 use switchboard_harness_contracts::{
-    HarnessOwnerEvents, LifecycleFact, ObservedRunActivity, RequestPolicy, SessionObservation,
-    StreamTurn, TransportRun,
+    DispatchAuthorization, HarnessOwnerEvents, LifecycleFact, ObservedRunActivity, RequestPolicy,
+    ReservedWorkReply, SessionObservation, StreamTurn, TransportRun, TurnId,
 };
 use tokio::sync::mpsc;
 use vendor_protocol::codex::ThreadUnsubscribeParams;
@@ -31,7 +31,15 @@ use vendor_protocol::codex::ThreadUnsubscribeParams;
 // Bound the wait for that repeat without extending it for unrelated traffic.
 const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
 
-pub(crate) struct Reader<P: HarnessRequestPayloads> {
+pub(super) struct PendingPrompt {
+    pub(super) turn: TurnId,
+    pub(super) client_id: String,
+    pub(super) auth: DispatchAuthorization,
+    pub(super) reply: ReservedWorkReply,
+    pub(super) response: String,
+}
+
+pub(super) struct Reader<P: HarnessRequestPayloads> {
     pub(crate) answers: Arc<tokio::sync::Notify>,
     pub(crate) observed_lease: ObservedLease,
     pub(crate) awaiting_lease: VecDeque<AwaitingLease>,

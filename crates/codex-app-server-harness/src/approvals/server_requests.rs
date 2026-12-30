@@ -1,9 +1,10 @@
 //! Admit only current, leased callbacks and retain the decision through a socket repair.
-use super::{
+use super::live_session::Reader;
+use crate::approvals::{
     permission_translation,
     reply_slots::{Admission, AwaitingLease, CodexScope, NativeRequest, REQUEST_LIMIT, RequestKey},
 };
-use crate::session::{connection::Failure, live_session::Reader, session_machines::TurnState};
+use crate::session::{connection::Failure, session_machines::TurnState};
 use serde_json::{Value, json};
 use session_event_model::HarnessRequestPayloads;
 use switchboard_approval_ports::ApprovalToolCallId;

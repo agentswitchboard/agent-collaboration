@@ -1,4 +1,7 @@
 //! Bind each owner to its route and recover the run ledger when ownership ends.
+#[path = "session/work_binding.rs"]
+mod work_binding;
+
 use crate::{
     approvals::reply_slots::CodexScope,
     projection::thread_history::History,

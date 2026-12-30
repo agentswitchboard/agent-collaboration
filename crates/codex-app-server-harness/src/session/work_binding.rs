@@ -1,6 +1,6 @@
 //! Offers remain revocable until the caller's final question under the writer lock.
-use super::work_frame::{InputKind, Work};
-use crate::provider::{Binding, lock};
+use super::{Binding, lock};
+use crate::session::work_frame::{InputKind, Work};
 use serde_json::json;
 use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{
