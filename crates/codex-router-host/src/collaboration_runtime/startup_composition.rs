@@ -499,7 +499,7 @@ impl CollaborationRuntime {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
-            crate::local_caller_descent::local_callers(worker_clock.clone()),
+            crate::local_caller_descent::local_callers(worker_clock.clone(), claude_code_sessions),
         );
         let mut provider_retirement_tasks = JoinSet::new();
         if let Some(terminal) = message_services.terminal_warm {

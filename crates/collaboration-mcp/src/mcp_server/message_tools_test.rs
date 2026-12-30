@@ -112,16 +112,32 @@ impl MessageUnitPort for FixtureMessageUnit {
 const ENROLLED_MACHINE_ID: &str = "019a0000-0000-7000-8000-000000000001";
 const V7_SERVICE_ID: &str = "019a0000-0000-7000-8000-0000000000aa";
 
+pub(in crate::mcp_server) fn fixture_message_operations(
+    clock: Arc<dyn router_clock::RuntimeClock>,
+) -> MessageOperations {
+    message_operations(Arc::new(FixtureMessageUnit::default()), clock)
+}
+
+fn message_operations(
+    unit: Arc<FixtureMessageUnit>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+) -> MessageOperations {
+    MessageOperations::new(
+        Arc::new(V0MessageAdmission::new(
+            ENROLLED_MACHINE_ID.parse().unwrap(),
+            Arc::new(FixtureDirectory),
+        )),
+        unit,
+        clock,
+    )
+}
+
 /// A Router whose local serviceId is a UUIDv7, as installs mint it, so a `to.machineId` can
 /// carry it.
 fn address_application(
     unit: Arc<FixtureMessageUnit>,
 ) -> collaboration_service::CollaborationApplication {
-    let messages = MessageOperations::new(
-        Arc::new(V0MessageAdmission::new(
-            ENROLLED_MACHINE_ID.parse().unwrap(),
-            Arc::new(FixtureDirectory),
-        )),
+    let messages = message_operations(
         unit,
         Arc::new(router_clock::ManualClock::new(
             "2026-11-23T02:00:00Z".parse().unwrap(),

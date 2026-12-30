@@ -151,7 +151,7 @@ pub(crate) fn ancestry(run: ProgramRun) -> Result<Ancestry, CallerUnknown> {
     }
 }
 
-fn run_of(process: i32) -> Option<ProgramRun> {
+pub(crate) fn run_of(process: i32) -> Option<ProgramRun> {
     let started = process_of(process)?.started?;
     Some(ProgramRun { process, started })
 }

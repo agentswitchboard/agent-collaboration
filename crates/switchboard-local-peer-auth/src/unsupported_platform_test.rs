@@ -14,5 +14,9 @@ fn an_unsupported_platform_names_no_caller() {
     };
     let unsupported = CallerUnknown::UnsupportedPlatform;
     assert_eq!(program_holding(&connection), Err(unsupported));
-    assert_eq!(ancestry(ProgramRun {}), Err(unsupported));
+    let run = ProgramRun::new(1, 2, 3);
+    assert_eq!(ancestry(run), Err(unsupported));
+    assert_eq!(super::process_run(1), Err(unsupported));
+    assert_eq!(super::process_signature(run), Err(unsupported));
+    assert_eq!(super::run_is_alive(run), Err(unsupported));
 }
