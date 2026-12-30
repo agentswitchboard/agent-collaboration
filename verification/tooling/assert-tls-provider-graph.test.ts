@@ -4,6 +4,7 @@ import {
   assertTlsProviderGraph,
   assertTlsProviderGraphAsync,
   main,
+  mapWithConcurrency,
   runGatedBuild,
   runGatedBuildAsync,
   type AsyncGraphGate,
@@ -746,19 +747,52 @@ const healthyGraphs = {
   "codex-router-proxy": goodProxy,
 };
 
+test("without metadata the first native tree finishes before the second starts", async () => {
+  for (const options of [{}, { perPackage: false }]) {
+    const runner = scriptedCargo(healthyGraphs);
+    const releaseFirst = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const approval = assertTlsProviderGraphAsync(graphInvocation, "native-tls", {
+      ...options,
+      concurrency: 2,
+      runner: async (command, commandOptions) => {
+        assert.equal(command[1], "tree");
+        const target = command.at(-1);
+        events.push(`start ${target}`);
+        if (events.length === 1) await releaseFirst.promise;
+        events.push(`finish ${target}`);
+        return runner(command, commandOptions);
+      },
+    });
+    assert.deepEqual(events, ["start aarch64-apple-darwin"]);
+    releaseFirst.resolve();
+    assert.equal((await approval).checked.length, 2);
+    assert.deepEqual(events, [
+      "start aarch64-apple-darwin",
+      "finish aarch64-apple-darwin",
+      "start x86_64-unknown-linux-gnu",
+      "finish x86_64-unknown-linux-gnu",
+    ]);
+  }
+});
+
 test("per-package checks refill a bounded pool while the first tree is pending", async () => {
   const runner = scriptedCargo(healthyGraphs);
   const concurrency = 2;
+  const releaseMetadata = Promise.withResolvers<void>();
   const releaseFirst = Promise.withResolvers<void>();
   let started = 0;
   let inFlight = 0;
   let maxInFlight = 0;
-  const approval = await assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
+  const pending = assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
     perPackage: true,
     concurrency,
     runner: async (command, options) => {
       assert.deepEqual(options, { cwd: "/w", env: { A: "1" } });
-      if (command[1] === "metadata") return runner(command, options);
+      if (command[1] === "metadata") {
+        await releaseMetadata.promise;
+        return runner(command, options);
+      }
       assert.equal(command[1], "tree");
       started++;
       inFlight++;
@@ -770,6 +804,9 @@ test("per-package checks refill a bounded pool while the first tree is pending",
       return runner(command, options);
     },
   });
+  assert.equal(started, 0);
+  releaseMetadata.resolve();
+  const approval = await pending;
   assert.equal(maxInFlight, concurrency);
   assert.ok(maxInFlight > 1);
   assert.equal(approval.checked.length, 6);
@@ -849,6 +886,49 @@ test("invalid concurrency stops before metadata or tree execution", async () => 
       /concurrency must be a positive integer/,
     );
   }
+});
+
+test("a rejected worker stops siblings from starting queued tasks", async () => {
+  const first = Promise.withResolvers<void>();
+  const sibling = Promise.withResolvers<void>();
+  const lateFailure = Promise.withResolvers<void>();
+  const started: number[] = [];
+  const result = mapWithConcurrency([1, 2, 3, 4, 5], 3, (item) => {
+    started.push(item);
+    if (item === 3) return lateFailure.promise;
+    return item === 1 ? first.promise : sibling.promise;
+  });
+  assert.deepEqual(started, [1, 2, 3]);
+  first.reject(new Error("first failed"));
+  await assert.rejects(result, /first failed/);
+  lateFailure.reject(new Error("already running sibling failed"));
+  sibling.resolve();
+  await sibling.promise;
+  assert.deepEqual(started, [1, 2, 3]);
+});
+
+test("async gate and build share a snapshot isolated from caller mutations", async () => {
+  const command = [...graphInvocation.command];
+  const env = { ...graphInvocation.env };
+  const entered = Promise.withResolvers<BuildInvocation>();
+  const release = Promise.withResolvers<void>();
+  const result = runGatedBuildAsync(
+    { command, cwd: graphInvocation.cwd, env },
+    "native-tls",
+    async (invocation) => invocation,
+    async (invocation, role) => {
+      entered.resolve(invocation);
+      await release.promise;
+      return { invocation, role, checked: [] };
+    },
+  );
+  const gated = await entered.promise;
+  command.push("--all-features");
+  env.A = "changed";
+  release.resolve();
+  const built = await result;
+  assert.deepEqual(built, graphInvocation);
+  assert.equal(built, gated);
 });
 
 test("async gated builds require matching approval before the callback runs", async () => {

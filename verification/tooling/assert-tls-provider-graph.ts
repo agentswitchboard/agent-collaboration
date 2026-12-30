@@ -220,8 +220,19 @@ export async function mapWithConcurrency<Input, Output>(
   validateConcurrency(concurrency);
   const pending = inputs.entries();
   const results: Output[] = [];
+  let failed = false;
   async function worker(): Promise<void> {
-    for (const [index, input] of pending) results[index] = await run(input);
+    while (!failed) {
+      const next = pending.next();
+      if (next.done) return;
+      const [index, input] = next.value;
+      try {
+        results[index] = await run(input);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, inputs.length) }, worker));
   return results;
@@ -254,7 +265,7 @@ export const assertTlsProviderGraphAsync: AsyncGraphGate = async (
       selection.target !== undefined || role === "worker-none" ? [undefined] : nativeTargets;
     return targets.map((target) => ({ selection, target }));
   });
-  const outcomes = await mapWithConcurrency(tasks, concurrency, async ({ selection, target }) => {
+  const runTask = async ({ selection, target }: (typeof tasks)[number]) => {
     const label = describe(selection, target);
     const result = await runner(
       ["cargo", "tree", ...cargoTreeArguments(selection, target)],
@@ -267,7 +278,14 @@ export const assertTlsProviderGraphAsync: AsyncGraphGate = async (
             (violation) => `${label}: ${violation}`,
           );
     return { label, violations };
-  });
+  };
+  // Metadata already warmed rustup for per-package checks. Otherwise let the first
+  // tree finish installing missing toolchain components before another tree starts.
+  const first = tasks[0];
+  const outcomes =
+    options.perPackage !== true && tasks.length > 1 && first !== undefined
+      ? [await runTask(first), ...(await mapWithConcurrency(tasks.slice(1), concurrency, runTask))]
+      : await mapWithConcurrency(tasks, concurrency, runTask);
   const violations = outcomes.flatMap((outcome) => outcome.violations);
   if (violations.length > 0) throw new TlsProviderGraphError(command, violations);
   return { invocation, role, checked: outcomes.map((outcome) => outcome.label) };
@@ -280,12 +298,17 @@ export async function runGatedBuildAsync<Result>(
   gate: AsyncGraphGate = assertTlsProviderGraphAsync,
   options: AsyncGraphGateOptions = {},
 ): Promise<Result> {
-  const approval = await gate(invocation, role, options);
-  if (approval.role !== role || !isDeepStrictEqual(approval.invocation, invocation))
+  const snapshot: BuildInvocation = {
+    command: [...invocation.command],
+    ...(invocation.cwd === undefined ? {} : { cwd: invocation.cwd }),
+    ...(invocation.env === undefined ? {} : { env: { ...invocation.env } }),
+  };
+  const approval = await gate(snapshot, role, options);
+  if (approval.role !== role || !isDeepStrictEqual(approval.invocation, snapshot))
     throw new Error(
-      `TLS provider graph approval does not match the build it would run: ${invocation.command.join(" ")}`,
+      `TLS provider graph approval does not match the build it would run: ${snapshot.command.join(" ")}`,
     );
-  return await build(invocation);
+  return await build(snapshot);
 }
 
 function usage(): number {
