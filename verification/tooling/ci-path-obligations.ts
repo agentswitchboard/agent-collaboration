@@ -49,7 +49,7 @@ const workerToolingFiles = new Set([
 const globalFullDirectories = [
   ".github/actions/install-ci-tools",
   ".cargo",
-  "providers/claude-acp",
+  "providers/claude-sdk",
   "protocol-schemas",
   "architecture",
 ] as const;

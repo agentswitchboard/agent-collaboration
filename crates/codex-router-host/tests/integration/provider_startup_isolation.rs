@@ -56,7 +56,7 @@ async fn missing_executable_isolated_from_other_provider_and_codex() {
         vec![
             ExternalProviderStartup::Launch({
                 let mut binding = ExternalProviderLaunchBinding::claude(
-                    root.path().join("missing-claude-agent-acp"),
+                    root.path().join("missing-node"),
                     Vec::new(),
                 )
                 .expect("Claude binding");
@@ -125,8 +125,8 @@ async fn missing_executable_isolated_from_other_provider_and_codex() {
     let EndpointAvailability::Unavailable { reason, fix, .. } = &claude.availability else {
         panic!("missing executable must be unavailable")
     };
-    assert!(String::from(reason.clone()).contains("missing-claude-agent-acp"));
-    assert!(String::from(fix.clone().expect("fix")).contains("--claude-acp-executable"));
+    assert!(String::from(reason.clone()).contains("missing-node"));
+    assert!(String::from(fix.clone().expect("fix")).contains("--claude-sdk-path"));
     runtime.shutdown().await.expect("shutdown");
 }
 
@@ -136,27 +136,29 @@ async fn failed_initialize_isolated_from_other_provider() {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private root");
     let cursor = fixture_provider(root.path());
-    let failing = root.path().join("failing-provider.ts");
-    node_test_fixture::write_node_fixture(
-        &failing,
-        "host-composition-agent.ts",
-        &serde_json::json!({"mode":"failure"}),
-    )
-    .expect("write failure fixture");
-    std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o700))
-        .expect("make failure fixture executable");
+    let sdk = crate::provider_fixture_launch::sdk_package(
+        root.path(),
+        "throw new Error('fixture SDK failed to initialize');",
+    );
 
     let runtime = CollaborationRuntime::start_with_external_providers(
         runtime_inputs(root.path()),
         vec![
             ExternalProviderStartup::Launch({
-                let mut binding = ExternalProviderLaunchBinding::claude(failing, Vec::new())
-                    .expect("Claude binding");
+                let mut binding = ExternalProviderLaunchBinding::claude(
+                    node_test_fixture::node_executable().expect("fixture Node"),
+                    Vec::new(),
+                )
+                .expect("Claude binding");
                 codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
                     root.path(),
                     &mut binding.launch.environment,
                 )
                 .expect("declare test-owned global Claude executable");
+                binding.launch.environment.push((
+                    "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+                    sdk.to_string_lossy().into_owned(),
+                ));
                 binding
             }),
             ExternalProviderStartup::Launch(

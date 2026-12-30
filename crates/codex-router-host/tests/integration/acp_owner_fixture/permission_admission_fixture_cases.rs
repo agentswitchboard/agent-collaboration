@@ -196,7 +196,7 @@ impl Fixture {
 }
 
 fn claude() -> Arc<dyn ProviderBehavior> {
-    Arc::new(ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated))
+    Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior)
 }
 
 fn report(

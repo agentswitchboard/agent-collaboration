@@ -29,6 +29,7 @@ members = [
     "crates/switchboard-account-controller",
     "crates/codex-account-adapter",
     "crates/claude-account-adapter",
+    "crates/claude-sdk-harness",
     "crates/antigravity-account-adapter",
     "crates/grok-account-adapter",
     "crates/cursor-account-adapter",

@@ -1,6 +1,55 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
+#[test]
+fn preview_claude_proxy_needs_an_sdk_module_and_no_adapter_arguments() {
+    let mut entry = ProviderConfigurationEntry {
+        enabled: true,
+        executable: Some("/preview/node-wrapper".into()),
+        arguments: Vec::new(),
+        sdk_path: None,
+        cache_warm: None,
+    };
+    let bridge = McpStdioBridge {
+        executable: "/router".into(),
+        arguments: Vec::new(),
+    };
+    let startup = |entry: &ProviderConfigurationEntry| {
+        provider_startup(
+            ProviderKind::ClaudeCode,
+            entry,
+            Path::new("/preview"),
+            &bridge,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        startup(&entry),
+        ExternalProviderStartup::Unavailable { .. }
+    ));
+    entry.sdk_path = Some("/preview/sdk.mjs".into());
+    let ExternalProviderStartup::Launch(binding) = startup(&entry) else {
+        panic!("expected SDK launch")
+    };
+    assert_eq!(
+        binding.launch.executable,
+        Path::new("/preview/node-wrapper")
+    );
+    assert!(binding.launch.arguments.is_empty());
+    assert_eq!(
+        binding.launch.environment,
+        [(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+            "/preview/sdk.mjs".to_owned()
+        )]
+    );
+    entry.arguments.push("acp".into());
+    assert!(matches!(
+        startup(&entry),
+        ExternalProviderStartup::Unavailable { .. }
+    ));
+}
+
 const KEPT: [&str; 6] = [
     "provider-proxy.sqlite",
     "provider-proxy.sqlite-wal",

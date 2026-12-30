@@ -99,12 +99,7 @@ function executable(name: string, preferred: string): string {
   throw new Error(`missing executable ${name}`);
 }
 
-export function adapterScript(
-  proxy: ProxyRoute,
-  home: string,
-  claude: string,
-  adapter: string,
-): string {
+export function claudeProxyNodeScript(proxy: ProxyRoute, home: string, claude: string): string {
   const quote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
   return `#!/bin/sh
 set -eu
@@ -115,7 +110,7 @@ export ANTHROPIC_AUTH_TOKEN
 export CLAUDE_CONFIG_DIR=${quote(join(home, ".claude"))}
 export CLAUDE_CODE_EXECUTABLE=${quote(claude)}
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5
-exec ${quote(adapter)} "$@"
+exec ${quote(process.execPath)} "$@"
 `;
 }
 
@@ -125,20 +120,20 @@ export function configureProviders(
   providers: Pick<LiveProviders, "claude" | "profile">,
 ): MacPlan {
   if (!providers.claude && !providers.profile) return plan;
-  let adapter;
+  let proxyNode;
   if (providers.claude) {
     const home = realOwnerHome();
-    adapter = join(directory, "mac-a-claude-adapter.sh");
-    const script = adapterScript(
+    proxyNode = join(directory, "mac-a-claude-node.sh");
+    const script = claudeProxyNodeScript(
       providers.claude,
       plan.home,
       executable("claude", join(home, ".local/bin")),
-      executable("claude-agent-acp", join(home, "Library/pnpm/bin")),
     );
-    writeFileSync(adapter, script, { mode: 0o700, flag: "wx" });
+    writeFileSync(proxyNode, script, { mode: 0o700, flag: "wx" });
   }
   const settings = join(plan.routerRoot, "settings.jsonc");
   const lasting = plan.accounts.kind === "lasting";
+  const updated = routerSettings(lasting, plan.folder, proxyNode, !!providers.profile);
   if (plan.accounts.kind === "lasting") {
     const backup = join(plan.routerRoot, "settings.before-preview");
     const marker = join(directory, "mac-a-settings-root");
@@ -151,10 +146,8 @@ export function configureProviders(
     }
     unlinkSync(settings);
   }
-  writeFileSync(settings, routerSettings(lasting, plan.folder, adapter, !!providers.profile), {
-    mode: 0o600,
-  });
-  const configurations = [...plan.configurations, ...(adapter ? [adapter] : [])];
+  writeFileSync(settings, updated, { mode: 0o600 });
+  const configurations = [...plan.configurations, ...(proxyNode ? [proxyNode] : [])];
   requireNoProductionPorts(configurations);
   return { ...plan, configurations };
 }

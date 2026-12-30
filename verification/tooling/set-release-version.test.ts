@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -110,6 +112,33 @@ test("release replacements preserve permissions and leave hard-linked originals 
     [manifest, lock, snapshot],
   );
   run(0, "--check");
+});
+
+test("failed schema staging preserves release bytes and removes both staged siblings", (t) => {
+  const { root, run } = fixture(t);
+  const directory = dirname(join(root, schema));
+  const mode = statSync(directory).mode & 0o777;
+  const restore = () => chmodSync(directory, mode);
+  const readBytes = () =>
+    ["Cargo.toml", "Cargo.lock", schema].map((path) => readFileSync(join(root, path)));
+  const before = readBytes();
+  t.after(() => {
+    if (existsSync(directory)) restore();
+  });
+  try {
+    chmodSync(directory, 0o500);
+    assert.match(
+      run(1, "1.1.0", "--skip-tag-check"),
+      /EACCES.*\.provider_observation\.schema\.json\./u,
+    );
+  } finally {
+    restore();
+  }
+  assert.deepEqual(readBytes(), before);
+  assert.deepEqual(
+    readdirSync(root).filter((name) => /^\.Cargo\.(?:toml|lock)\./u.test(name)),
+    [],
+  );
 });
 
 test("tagless checkout warns about remote monotonicity unless tag checks are skipped", (t): void => {

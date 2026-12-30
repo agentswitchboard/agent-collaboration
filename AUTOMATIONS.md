@@ -24,7 +24,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
-| Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude ACP, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, file size, Clippy, TLS graphs and TUI input ownership. Only transient advisory fetch failures retry, at most three attempts. |
+| Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude SDK bridge, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, source size limits (`check-source-sizes.ts`), Clippy, TLS graphs and TUI input ownership. The size check compares growth against the base commit. Only transient advisory fetch failures retry. |
 | Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |

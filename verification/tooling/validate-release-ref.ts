@@ -49,8 +49,7 @@ export function highestReleaseTag(tags: string, exclude?: string): ReleaseTag | 
 
 export function isForbiddenHotfixPath(path: string): string | undefined {
   if (/(?:^|\/)(?:legacy-)?migrations\//u.test(path)) return "database migration";
-  if (/(?:^|\/)(?:object|workspace|account|sync)_migrations\.rs$/u.test(path))
-    return "migration source";
+  if (/(?:^|_|\/)migrations\.rs$/u.test(path)) return "migration source";
   if (/(?:^|\/)schema\.sql$/u.test(path)) return "database schema";
   if (
     /(?:^|\/)(?:wrangler[^/]*\.(?:toml|json|jsonc|ts|js|mjs)|cloudflare[^/]*\.config\.[^/]+)$/u.test(

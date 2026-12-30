@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   countMatchingTestsByPackage,
+  checkPartitions,
+  listTestSuites,
   type NextestList,
   parseRequestedPackages,
   resolveCargoRunner,
@@ -233,4 +235,106 @@ test("an unexpected empty suite, a stale compile-only entry or an empty cutover 
 
 test("parseRequestedPackages extracts -p crate names", () => {
   assert.deepEqual(parseRequestedPackages(["-p", "alpha", "-p", "beta", "-p"]), ["alpha", "beta"]);
+});
+
+function listWithMatches(matches: number): NextestList {
+  return { "rust-suites": { cli: suite("codex-router-cli", matches) } };
+}
+
+test("keychain selection starts both lists before either resolves", async () => {
+  const calls: (readonly string[])[] = [];
+  const workspace = Promise.withResolvers<NextestList>();
+  const cutover = Promise.withResolvers<NextestList>();
+  const result = listTestSuites(
+    (extra) => {
+      calls.push(extra);
+      return extra.includes("--run-ignored") ? cutover.promise : workspace.promise;
+    },
+    "workspace",
+    "cutover",
+  );
+  assert.deepEqual(calls, [
+    ["-E", "workspace"],
+    ["-E", "cutover", "--run-ignored", "only"],
+  ]);
+  cutover.resolve(listWithMatches(1));
+  workspace.resolve(listWithMatches(6));
+  assert.deepEqual(await result, {
+    matchingTestsByPackage: new Map([["codex-router-cli", 6]]),
+    cutoverTestCount: 1,
+  });
+});
+
+test("without keychain only the workspace is listed", async () => {
+  const { cutoverTestCount } = await listTestSuites(
+    async (extra) => {
+      assert.deepEqual(extra, ["-E", "workspace"]);
+      return listWithMatches(2);
+    },
+    "workspace",
+    undefined,
+  );
+  assert.equal(cutoverTestCount, undefined);
+});
+
+const threeShards = {
+  kind: "shards",
+  shards: [1, 2, 3],
+  shardCount: 3,
+  cutoverShard: undefined,
+} as const;
+
+test("partition workers refill up to the cap and log in slice order", async () => {
+  const first = Promise.withResolvers<NextestList>();
+  const second = Promise.withResolvers<NextestList>();
+  const thirdStarted = Promise.withResolvers<void>();
+  const calls: (readonly string[])[] = [];
+  const lines: string[] = [];
+  const result = checkPartitions(
+    threeShards,
+    (extra) => {
+      calls.push(extra);
+      if (extra.at(-1) === "slice:1/3") return first.promise;
+      if (extra.at(-1) === "slice:2/3") return second.promise;
+      thirdStarted.resolve();
+      return Promise.resolve(listWithMatches(3));
+    },
+    "workspace",
+    2,
+    (line) => lines.push(line),
+  );
+  assert.deepEqual(calls, [
+    ["-E", "workspace", "--partition", "slice:1/3"],
+    ["-E", "workspace", "--partition", "slice:2/3"],
+  ]);
+  second.resolve(listWithMatches(2));
+  await thirdStarted.promise;
+  assert.deepEqual(calls[2], ["-E", "workspace", "--partition", "slice:3/3"]);
+  assert.deepEqual(lines, []);
+  first.resolve(listWithMatches(1));
+  await result;
+  assert.deepEqual(lines, [
+    "partition slice:1/3: 1 tests",
+    "partition slice:2/3: 2 tests",
+    "partition slice:3/3: 3 tests",
+  ]);
+});
+
+test("an empty or rejected partition prevents shard publication", async () => {
+  for (const fails of [false, true]) {
+    await assert.rejects(
+      checkPartitions(
+        threeShards,
+        async (extra) => {
+          if (extra.at(-1) !== "slice:2/3") return listWithMatches(1);
+          if (fails) throw new Error("list failed");
+          return listWithMatches(0);
+        },
+        "workspace",
+        2,
+        () => {},
+      ),
+      fails ? /list failed/ : /partition slice:2\/3 selected no tests/,
+    );
+  }
 });

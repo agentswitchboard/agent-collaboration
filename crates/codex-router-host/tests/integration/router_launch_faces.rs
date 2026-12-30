@@ -78,9 +78,7 @@ impl FaceHost {
         let endpoint = binding.endpoint.clone();
         let runtime = ExternalProviderRuntime::initialize(
             peer_launch(&capture, &root.path().join("p")),
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                acp_provider_adapters::ClaudeSkillSource::Annotated,
-            )),
+            Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
             stack.clock.clone(),
         )
         .await

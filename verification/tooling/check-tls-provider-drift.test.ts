@@ -933,38 +933,36 @@ runGatedBuild({ command: ["/usr/local/bin/worker-build", "crates/w", "--", "--lo
   );
 });
 
-const gatedHelper = `import { spawnSync } from "node:child_process";
-import { runGatedBuild } from "./assert-tls-provider-graph.ts";
-runGatedBuild({ command: ["cargo", "build", "-p", "x"] }, "native-tls", ({ command }) =>
+function checkBuildSites(gate: string): void {
+  const gatedCall = `import { ${gate} } from "./assert-tls-provider-graph.ts";
+await ${gate}({ command: ["cargo", "build", "-p", "x"] }, "native-tls", ({ command }) =>
   spawnSync(command[0] ?? "", command.slice(1)));`;
 
-test("a TypeScript build site passes only inside the gate or through a CommandRunner (F8)", () => {
-  assert.deepEqual(typeScriptViolations("verification/tooling/helper.ts", gatedHelper), []);
+  const scan = (source: string, file = "helper.ts") =>
+    typeScriptViolations(`verification/tooling/${file}`, source);
   const runnerOnly = `export const build = ["cargo", "nextest", "run", "-p", "x"];\nexport function go(runner) { return runner(build, {}); }`;
-  assert.deepEqual(typeScriptViolations("verification/tooling/helper.ts", runnerOnly), []);
-  const boundConst = `import { spawnSync } from "node:child_process";\nconst build = ["cargo", "clippy", "-p", "x"];\nrunGatedBuild({ command: build }, "native-no-ring", ({ command }) => spawnSync(command[0], command.slice(1)));`;
-  assert.deepEqual(typeScriptViolations("verification/tooling/helper.ts", boundConst), []);
+  assert.deepEqual(scan(runnerOnly), []);
+  const boundConst = `import { spawnSync } from "node:child_process";\nconst build = ["cargo", "clippy", "-p", "x"];\nawait ${gate}({ command: build }, "native-no-ring", ({ command }) => spawnSync(command[0], command.slice(1)));`;
+  assert.deepEqual(scan(`import { spawnSync } from "node:child_process";\n${gatedCall}`), []);
+  assert.deepEqual(scan(boundConst), []);
   const readOnly = `import { spawnSync } from "node:child_process";\nspawnSync("cargo", ["metadata", "--no-deps"]);\nconst same = name === "cargo";`;
-  assert.deepEqual(typeScriptViolations("verification/tooling/helper.ts", readOnly), []);
+  assert.deepEqual(scan(readOnly), []);
+  const ungated = `import { spawnSync } from "node:child_process";\nspawnSync("cargo", ["build", "-p", "x"]);`;
   const cases: [string, string, RegExp][] = [
     [
       "missing",
-      `import { spawnSync } from "node:child_process";\nspawnSync("cargo", ["build", "-p", "x"]);`,
+      ungated,
       /helper.ts:2: graph-build `cargo build -p` in a file that spawns processes directly/,
     ],
-    [
-      "late",
-      `import { spawnSync } from "node:child_process";\nspawnSync("cargo", ["build", "-p", "x"]);\n${gatedHelper.split("\n").slice(1).join("\n")}`,
-      /helper.ts:2: graph-build/,
-    ],
+    ["late", `${ungated}\n${gatedCall}`, /helper.ts:2: graph-build/],
     [
       "ignored",
-      `import { spawnSync } from "node:child_process";\ntry { runGatedBuild({ command: ["cargo", "build"] }, "native-tls", () => 0); } catch {}\nspawnSync("worker-build", ["crates/w", "--", "--locked"]);`,
+      `import { spawnSync } from "node:child_process";\ntry { await ${gate}({ command: ["cargo", "build"] }, "native-tls", () => 0); } catch {}\nspawnSync("worker-build", ["crates/w", "--", "--locked"]);`,
       /helper.ts:3: graph-build `worker-build crates\/w --`/,
     ],
     [
       "bound const used outside the gate",
-      `import { spawnSync } from "node:child_process";\nconst build = ["cargo", "build", "-p", "x"];\nrunGatedBuild({ command: build }, "native-tls", () => 0);\nspawnSync(build[0], build.slice(1));`,
+      `import { spawnSync } from "node:child_process";\nconst build = ["cargo", "build", "-p", "x"];\nawait ${gate}({ command: build }, "native-tls", () => 0);\nspawnSync(build[0], build.slice(1));`,
       /helper.ts:2: graph-build/,
     ],
     [
@@ -989,10 +987,10 @@ test("a TypeScript build site passes only inside the gate or through a CommandRu
     ],
   ];
   for (const [name, source, expected] of cases) {
-    const file =
-      name === "ungated runProcess"
-        ? "verification/tooling/process-command.ts"
-        : "verification/tooling/helper.ts";
-    assert.match(typeScriptViolations(file, source).join("\n"), expected, name);
+    const file = name === "ungated runProcess" ? "process-command.ts" : "helper.ts";
+    assert.match(scan(source, file).join("\n"), expected, name);
   }
-});
+}
+
+for (const gate of ["runGatedBuild", "runGatedBuildAsync"])
+  test(`TypeScript builds require ${gate} or a CommandRunner (F8)`, () => checkBuildSites(gate));

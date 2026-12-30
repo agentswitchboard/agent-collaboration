@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install CI planner dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Evaluate path precheck
@@ -179,7 +179,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Check agent skills and CLI guidance drift
         if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-agent-skills-drift.ts
@@ -198,15 +198,15 @@ jobs:
           # Ubuntu lacks its parent; children still enforce private ownership.
           sudo install -d -m 1777 /private/tmp
           pnpm --dir verification test
-      - name: Check embedded Claude ACP metadata package
+      - name: Check embedded Claude SDK bridge
         if: needs.plan.outputs.run_rust == 'true'
         run: |
-          pnpm --dir providers/claude-acp install --frozen-lockfile
-          pnpm --dir providers/claude-acp check
-          pnpm --dir providers/claude-acp lint
-          pnpm --dir providers/claude-acp format:check
-          pnpm --dir providers/claude-acp test
-          pnpm --dir providers/claude-acp build:check
+          pnpm --dir providers/claude-sdk install --frozen-lockfile
+          pnpm --dir providers/claude-sdk check
+          pnpm --dir providers/claude-sdk lint
+          pnpm --dir providers/claude-sdk format:check
+          pnpm --dir providers/claude-sdk test
+          pnpm --dir providers/claude-sdk build:check
       - name: Check review checks package
         run: |
           pnpm --dir review install --frozen-lockfile
@@ -282,11 +282,29 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
-      - name: Enforce Rust file size limit
+      - name: Enforce source size limits
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
         background: true
-        run: node verification/tooling/check-rust-file-size.ts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BASE_SHA" ]]; then
+            for attempt in 1 2 3; do
+              if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+                break
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                echo "Failed to fetch base commit ${BASE_SHA}" >&2
+                exit 1
+              fi
+              sleep "$((attempt * 3))"
+            done
+            node verification/tooling/check-source-sizes.ts "$BASE_SHA"
+          else
+            node verification/tooling/check-source-sizes.ts
+          fi
       - name: Lint Rust workspace
         id: rust_lint
         if: needs.plan.outputs.run_rust == 'true'
@@ -443,7 +461,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
@@ -528,7 +546,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Prepare E2E runtime roots and build local entry points
@@ -650,7 +668,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
@@ -775,7 +793,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
@@ -885,11 +903,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript fixture dependencies
         run: |
           pnpm --dir verification install --frozen-lockfile
-          pnpm --dir providers/claude-acp install --frozen-lockfile
+          pnpm --dir providers/claude-sdk install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1086,7 +1104,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       # The sign-in and person-link fixture tests typecheck through verification's tsc.
       - name: Install TypeScript wire fixture dependencies
         run: pnpm --dir verification install --frozen-lockfile
@@ -1250,7 +1268,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Restore the pinned SQLite scan-status shell
         id: sqlite_scan
         uses: actions/cache/restore@v4
@@ -1267,7 +1285,7 @@ jobs:
       - name: Install TypeScript fixture dependencies
         run: |
           pnpm --dir verification install --frozen-lockfile
-          pnpm --dir providers/claude-acp install --frozen-lockfile
+          pnpm --dir providers/claude-sdk install --frozen-lockfile
       - uses: actions/setup-node@v5
         with:
           node-version: '26.13.0'
@@ -1377,7 +1395,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript bundle guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Restore pinned Worker build tool
@@ -1491,7 +1509,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install TypeScript bundle guard dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Restore pinned Worker build tool
@@ -1617,7 +1635,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install verification and workerd dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Restore pinned workerd and Miniflare
@@ -1706,7 +1724,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-acp/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
       - name: Install verification and workerd dependencies
         run: pnpm --dir verification install --frozen-lockfile
       - name: Restore pinned workerd and Miniflare

@@ -396,7 +396,7 @@ fn coded_runtime_failure(
             let (effect, explanation) = if failure.kind == ProviderWireFailureKind::QuotaExhausted {
                 (
                     ProviderOperationEffect::None,
-                    "Antigravity quota exhausted (RESOURCE_EXHAUSTED)",
+                    "provider quota exhausted (RESOURCE_EXHAUSTED)",
                 )
             } else {
                 (

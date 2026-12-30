@@ -111,7 +111,7 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     let absent_root = temp.path().join("absent-router-root");
     let bin_dir = temp.path().join("bin");
     fs::create_dir(&bin_dir).expect("create bin dir");
-    let fake_claude = bin_dir.join("claude-agent-acp");
+    let fake_claude = bin_dir.join("node");
     create_fake_executable(&fake_claude);
 
     let context = CliContext::new(vec![
@@ -161,7 +161,7 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert!(text.contains("(absent; using defaults)\n"), "{text}");
     assert!(
         text.contains(&format!(
-            "claude: enabled, executable=claude-agent-acp, found ({})\n",
+            "claude: enabled, executable=node, found ({})\n",
             fake_claude.display()
         )),
         "{text}"
@@ -178,6 +178,8 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
         text.contains("agent skills: cannot look: HOME is not set\n"),
         "{text}"
     );
+    assert!(text.contains("pnpm add -g @anthropic-ai/claude-agent-sdk@0.3.341"));
+    assert!(text.contains("Global claude: missing"));
     assert!(!text.contains("doctor-secret-canary"));
 
     let mut json_stdout = Vec::new();
@@ -203,6 +205,11 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert_eq!(payload["settings"]["status"]["state"], "absent");
     assert_eq!(payload["providers"][0]["provider"], "claude");
     assert_eq!(payload["providers"][0]["found"], true);
+    assert!(
+        payload["claude_sdk"]["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("Node"))
+    );
     assert_eq!(payload["providers"][1]["provider"], "cursor");
     assert_eq!(payload["providers"][1]["found"], false);
     assert_eq!(payload["providers"][2]["provider"], "antigravity");
@@ -242,51 +249,143 @@ async fn doctor_tells_for_each_program_how_its_skill_stands() {
     );
 }
 
-/// A pnpm-style global install of `claude-agent-acp` at `version`: the package
-/// under a store folder and a `claude-agent-acp` shim in `bin` naming its entry.
-fn install_fake_claude_acp_package(root: &Path, version: &str) -> PathBuf {
-    let package = root.join("store/node_modules/@agentclientprotocol/claude-agent-acp");
-    fs::create_dir_all(package.join("dist")).expect("create package dist");
+fn configure_sdk(root: &Path, sdk_path: &Path) {
+    let settings = serde_json::json!({"providers": {"version":1, "providers": {
+        "claude": {"enabled":true,"arguments":[],"sdkPath":sdk_path},
+        "cursor": {"enabled":true,"arguments":["acp"]}
+    }}});
+    fs::write(root.join("settings.jsonc"), settings.to_string()).unwrap();
+}
+
+fn install_sdk_fixture(root: &Path, version: &str) -> PathBuf {
+    let sdk = root.join("node_modules/@anthropic-ai/claude-agent-sdk");
+    fs::create_dir_all(&sdk).unwrap();
+    let package = serde_json::json!({"name":"@anthropic-ai/claude-agent-sdk","version":version});
+    fs::write(sdk.join("package.json"), package.to_string()).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../providers/claude-sdk/fake-sdk.ts")
+        .canonicalize()
+        .unwrap();
     fs::write(
-        package.join("package.json"),
-        format!(
-            r#"{{"name":"@agentclientprotocol/claude-agent-acp","version":"{version}","bin":{{"claude-agent-acp":"dist/index.js"}}}}"#
-        ),
+        sdk.join("sdk.mjs"),
+        format!("export * from {};", serde_json::json!(fixture)),
     )
-    .expect("write package manifest");
-    let entry = package.join("dist/index.js");
-    fs::write(&entry, "#!/usr/bin/env node\n").expect("write package entry");
-    let bin = root.join("bin");
-    fs::create_dir_all(&bin).expect("create bin dir");
-    let shim = bin.join("claude-agent-acp");
-    fs::write(
-        &shim,
-        format!("#!/bin/sh\n# cmd-shim-target={}\nexit 0\n", entry.display()),
+    .unwrap();
+    sdk
+}
+
+#[cfg(unix)]
+fn global_sdk_fixture() -> (tempfile::TempDir, CliContext) {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(
+        node_test_fixture::node_executable().unwrap(),
+        bin.join("node"),
     )
-    .expect("write pnpm shim");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("shim runnable");
+    .unwrap();
+    for (manager, release) in [("pnpm", "0.3.340"), ("npm", "0.3.341")] {
+        install_sdk_fixture(&temp.path().join(manager), release);
+        let program = bin.join(manager);
+        create_fake_executable(&program);
+        fs::write(
+            program,
+            format!("#!/bin/sh\n[ \"$*\" = 'root -g' ] || exit 1\necho \"$PATH/../{manager}/node_modules\"\n"),
+        ).unwrap();
     }
-    bin
+    let context = CliContext::new(vec![("PATH".into(), bin.display().to_string())]);
+    (temp, context)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_without_sdk_path_reports_the_first_runnable_global_sdk() {
+    let (temp, context) = global_sdk_fixture();
+    let report = collect_doctor_report(temp.path(), &context).await;
+    let sdk = report.claude_sdk.unwrap();
+    assert_eq!(
+        report.providers[0].version_status,
+        Some(ProviderVersionStatus::Qualified)
+    );
+    assert_eq!(sdk.installed_version.as_deref(), Some("0.3.341"));
+    assert!(
+        sdk.sdk_path
+            .unwrap()
+            .ends_with("npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
+    );
+    assert_eq!(sdk.warning, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_discovers_the_global_sdk_with_legacy_claude_acp_defaults() {
+    let (temp, context) = global_sdk_fixture();
+    let claude = temp.path().join("bin/claude");
+    create_fake_executable(&claude);
+    let path = temp.path().join("settings.jsonc");
+    let settings = r#"{"providers":{"version":1,"providers":{"claude":{"enabled":true,"executable":"/opt/homebrew/bin/claude-agent-acp","arguments":[]},"cursor":{"enabled":true,"executable":null,"arguments":["acp"]}}}}"#;
+    fs::write(&path, settings).unwrap();
+
+    let report = collect_doctor_report(temp.path(), &context).await;
+
+    assert_eq!(report.settings.status, SettingsStatus::Valid);
+    let sdk = report.claude_sdk.unwrap();
+    assert_eq!(sdk.warning, None);
+    assert_eq!(sdk.global_claude, Some(claude.canonicalize().unwrap()));
+    assert!(sdk.node_version.is_some());
+    assert_eq!(sdk.installed_version.as_deref(), Some("0.3.341"));
+    assert_eq!(
+        sdk.sdk_path,
+        Some(
+            temp.path()
+                .join("npm/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
+                .canonicalize()
+                .unwrap()
+        )
+    );
+    let provider = &report.providers[0];
+    assert_eq!(provider.executable, "node");
+    assert!(provider.enabled && provider.found);
+    assert_eq!(
+        provider.version_status,
+        Some(ProviderVersionStatus::Qualified)
+    );
+    assert_eq!(provider.version_warning, None);
+    assert_eq!(fs::read_to_string(path).unwrap(), settings);
 }
 
 #[tokio::test]
-async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one() {
-    const PIN: &str = "pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0";
+async fn doctor_compares_the_configured_claude_sdk_release_with_the_qualified_one() {
+    const PIN: &str = "pnpm add -g @anthropic-ai/claude-agent-sdk@0.3.341";
+    let node = node_test_fixture::node_executable().unwrap();
     for (version, status, warned) in [
-        ("0.70.0", "outdated", true),
-        ("0.117.0", "qualified", false),
-        ("0.118.0", "unqualified_newer", true),
+        ("0.3.340", "outdated", true),
+        ("0.3.341", "qualified", false),
+        ("0.3.342", "unqualified_newer", true),
     ] {
         let temp = tempfile::Builder::new()
             .prefix("sock-")
             .tempdir_in("/tmp")
-            .expect("temp dir");
-        let bin = install_fake_claude_acp_package(temp.path(), version);
-        let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
-        let absent_root = temp.path().join("absent-router-root");
+            .unwrap();
+        let sdk = install_sdk_fixture(temp.path(), version);
+        // An explicit settings path wins even if an environment override is broken.
+        let context = CliContext::new(vec![
+            (
+                "PATH".to_owned(),
+                node.parent().unwrap().display().to_string(),
+            ),
+            (
+                "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+                "/missing-sdk".to_owned(),
+            ),
+        ]);
+        configure_sdk(temp.path(), &sdk);
+        let configured_root = temp.path().to_path_buf();
 
         let mut json_stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -295,7 +394,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
                 OsString::from("codex-router"),
                 OsString::from("doctor"),
                 OsString::from("--router-root"),
-                absent_root.clone().into_os_string(),
+                configured_root.clone().into_os_string(),
                 OsString::from("--json"),
             ],
             &context,
@@ -309,7 +408,17 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         assert_eq!(claude["provider"], "claude", "{version}");
         assert_eq!(claude["found"], true, "{version}");
         assert_eq!(claude["installed_version"], version, "{version}");
-        assert_eq!(claude["qualified_version"], "0.117.0", "{version}");
+        assert_eq!(claude["qualified_version"], "0.3.341", "{version}");
+        assert_eq!(payload["claude_sdk"]["installed_version"], version);
+        assert_eq!(
+            payload["claude_sdk"]["sdk_path"],
+            serde_json::json!(sdk.join("sdk.mjs").canonicalize().unwrap())
+        );
+        assert!(payload["claude_sdk"]["node_version"].is_string());
+        assert_eq!(
+            payload["claude_sdk"]["warning"].is_string(),
+            status == "outdated"
+        );
         assert_eq!(claude["version_status"], status, "{version}");
         let warning = claude["version_warning"].as_str();
         if warned {
@@ -320,7 +429,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         } else {
             assert_eq!(claude.get("version_warning"), None, "{version}");
         }
-        // Cursor and Antigravity carry no adapter version fields.
+        // Cursor and Antigravity carry no SDK version fields.
         assert_eq!(payload["providers"][1].get("version_status"), None);
 
         let mut text_stdout = Vec::new();
@@ -329,7 +438,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
                 OsString::from("codex-router"),
                 OsString::from("doctor"),
                 OsString::from("--router-root"),
-                absent_root.into_os_string(),
+                configured_root.into_os_string(),
             ],
             &context,
             &mut text_stdout,
@@ -340,15 +449,15 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         let text = String::from_utf8(text_stdout).expect("utf-8 doctor text");
         assert!(
             text.contains(&format!(
-                "claude: enabled, executable=claude-agent-acp, found ({})\n",
-                bin.join("claude-agent-acp").display()
+                "claude: enabled, executable=node, found ({})\n",
+                node.display()
             )),
             "{text}"
         );
         let shown_status = status.replace('_', " ");
         assert!(
             text.contains(&format!(
-                "    version: {version} ({shown_status}; Router qualifies 0.117.0)\n"
+                "    version: {version} ({shown_status}; Router qualifies 0.3.341)\n"
             )),
             "{text}"
         );
@@ -359,107 +468,96 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
 }
 
 #[tokio::test]
-async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_package() {
+async fn doctor_reports_unknown_for_a_missing_or_unrelated_sdk_even_when_node_is_found() {
     let temp = tempfile::Builder::new()
         .prefix("sock-")
         .tempdir_in("/tmp")
-        .expect("temp dir");
-    let bin = temp.path().join("bin");
-    fs::create_dir(&bin).expect("create bin dir");
-    create_fake_executable(&bin.join("claude-agent-acp"));
-    let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
-    let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
-    let claude = &report.providers[0];
-    assert!(claude.found);
-    assert_eq!(claude.installed_version, None);
-    assert_eq!(claude.qualified_version, Some("0.117.0"));
-    assert_eq!(claude.version_status, Some(ProviderVersionStatus::Unknown));
-    assert!(claude.version_warning.as_deref().is_some_and(|warning| {
-        warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0")
-    }));
-    // A missing adapter says only that it is missing.
-    let missing = collect_doctor_report(
-        &temp.path().join("absent"),
-        &CliContext::new(vec![(
-            "PATH".to_owned(),
-            temp.path().join("empty").display().to_string(),
-        )]),
-    )
-    .await;
-    assert!(!missing.providers[0].found);
-    assert_eq!(missing.providers[0].version_status, None);
-}
-
-/// A project-local `pnpm add` of `claude-agent-acp` at `version`: the package
-/// in `node_modules/.pnpm` and a `node_modules/.bin` shim whose
-/// `cmd-shim-target` is `shim_target`; returns the `.bin` folder.
-fn install_local_pnpm_claude_acp(root: &Path, version: &str, shim_target: &str) -> PathBuf {
-    let package = root.join(format!(
-        "node_modules/.pnpm/@agentclientprotocol+claude-agent-acp@{version}/node_modules/@agentclientprotocol/claude-agent-acp"
-    ));
-    fs::create_dir_all(package.join("dist")).expect("create package dist");
+        .unwrap();
+    let node = node_test_fixture::node_executable().unwrap();
+    let context = CliContext::new(vec![(
+        "PATH".to_owned(),
+        node.parent().unwrap().display().to_string(),
+    )]);
+    let sdk = install_sdk_fixture(temp.path(), "0.3.341");
     fs::write(
-        package.join("package.json"),
-        format!(r#"{{"name":"@agentclientprotocol/claude-agent-acp","version":"{version}"}}"#),
+        sdk.join("package.json"),
+        r#"{"name":"another-package","version":"0.3.341"}"#,
     )
-    .expect("write package manifest");
-    fs::write(package.join("dist/index.js"), "#!/usr/bin/env node\n").expect("write entry");
-    let bin = root.join("node_modules/.bin");
-    fs::create_dir_all(&bin).expect("create .bin");
-    let shim = bin.join("claude-agent-acp");
-    fs::write(
-        &shim,
-        format!("#!/bin/sh\n# cmd-shim-target={shim_target}\nexit 0\n"),
-    )
-    .expect("write pnpm shim");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("shim runnable");
-    }
-    bin
-}
-
-/// LUNA-656: a project-local shim names its entry relative to its own folder.
-/// A newer release must trigger the pin warning. An empty target stays unknown.
-#[tokio::test]
-async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
-    let relative_target = "../.pnpm/@agentclientprotocol+claude-agent-acp@0.118.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
-    for (target, installed, status) in [
-        (
-            relative_target,
-            Some("0.118.0"),
-            ProviderVersionStatus::UnqualifiedNewer,
-        ),
-        ("", None, ProviderVersionStatus::Unknown),
-    ] {
-        // Arrange
-        let temp = tempfile::Builder::new()
-            .prefix("sock-")
-            .tempdir_in("/tmp")
-            .expect("temp dir");
-        let bin = install_local_pnpm_claude_acp(temp.path(), "0.118.0", target);
-        let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
-
-        // Act
-        let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
-
-        // Assert
+    .unwrap();
+    for module in [sdk.join("missing.mjs"), sdk.join("sdk.mjs")] {
+        configure_sdk(temp.path(), &module);
+        let report = collect_doctor_report(temp.path(), &context).await;
         let claude = &report.providers[0];
-        assert!(claude.found, "{target:?}");
-        assert_eq!(claude.installed_version.as_deref(), installed, "{target:?}");
-        assert_eq!(claude.version_status, Some(status), "{target:?}");
-        let warning = claude.version_warning.as_deref().unwrap_or_default();
-        assert!(
-            warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0"),
-            "{target:?}: {warning}"
+        assert!(claude.found);
+        assert_eq!(claude.installed_version, None);
+        assert_eq!(claude.qualified_version, Some("0.3.341"));
+        assert_eq!(claude.version_status, Some(ProviderVersionStatus::Unknown));
+        assert!(claude.version_warning.as_deref().is_some_and(|warning| {
+            warning.contains("pnpm add -g @anthropic-ai/claude-agent-sdk@0.3.341")
+                && warning.contains("providers.claude.sdkPath")
+        }));
+    }
+    let missing = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
+    assert!(!missing.providers[0].found);
+    assert_eq!(
+        missing.providers[0].version_status,
+        Some(ProviderVersionStatus::Unknown)
+    );
+    assert!(missing.providers[0].version_warning.is_some());
+}
+
+#[tokio::test]
+async fn doctor_keeps_the_sdk_package_version_when_node_cannot_run_it() {
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let module = install_sdk_fixture(temp.path(), "0.3.342").join("sdk.mjs");
+    let context = CliContext::new(vec![(
+        "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+        module.display().to_string(),
+    )]);
+    let report = collect_doctor_report(temp.path(), &context).await;
+    assert!(!report.providers[0].found);
+    assert_eq!(
+        report.providers[0].version_status,
+        Some(ProviderVersionStatus::UnqualifiedNewer)
+    );
+    assert_eq!(
+        report.providers[0].installed_version.as_deref(),
+        Some("0.3.342")
+    );
+    assert!(report.claude_sdk.unwrap().warning.unwrap().contains("Node"));
+}
+
+#[tokio::test]
+async fn doctor_reports_retired_launch_settings_without_invoking_the_legacy_executable() {
+    let temp = tempfile::Builder::new()
+        .prefix("sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    for (executable, arguments) in [
+        (None, vec!["--old-option"]),
+        (Some("/usr/local/bin/custom-claude-wrapper"), vec![]),
+        (Some("/opt/homebrew/bin/claude-agent-acp"), vec!["--stdio"]),
+        (
+            Some("claude-agent-acp"),
+            vec!["--dangerously-skip-permissions"],
+        ),
+    ] {
+        let settings = serde_json::json!({"providers": {"version":1, "providers": {
+            "claude": {"enabled":true,"executable":executable,"arguments":arguments},
+            "cursor": {"enabled":true,"arguments":["acp"]}
+        }}});
+        fs::write(temp.path().join("settings.jsonc"), settings.to_string()).unwrap();
+        let report = collect_doctor_report(temp.path(), &CliContext::new(Vec::new())).await;
+        assert_eq!(report.settings.status, SettingsStatus::Valid);
+        assert_eq!(report.providers[0].executable, "node");
+        assert_eq!(
+            report.claude_sdk.unwrap().warning.as_deref(),
+            Some(crate::host_command::RETIRED_CLAUDE_FIX),
+            "{settings}"
         );
-        if installed.is_some() {
-            assert!(
-                warning.contains("0.118.0 is newer") && warning.contains("acpProtocolRouter"),
-                "{warning}"
-            );
-        }
     }
 }
 

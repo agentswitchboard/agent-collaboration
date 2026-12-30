@@ -191,7 +191,7 @@ fn attachment_limits_distinguish_router_capacity_from_observed_support() {
                 if image {
                     expected.extend(["image/png", "image/jpeg", "image/gif", "image/webp"]);
                 }
-                if embedded && program != AgentProgram::Claude {
+                if embedded {
                     expected.push("application/pdf");
                 }
                 assert_eq!(limits.media_types, expected, "{program:?}");

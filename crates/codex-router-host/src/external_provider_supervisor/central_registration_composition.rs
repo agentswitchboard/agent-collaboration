@@ -1,7 +1,7 @@
 //! Compose the Mac registration owner and connect its retirement callback.
 
 use super::HostSupervisor;
-use acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment;
+use super::harness_connection::HostApprovalAttachment;
 use collaboration_protocol::SessionRef;
 use std::sync::Arc;
 use switchboard_approval_ports::{SessionBindingCustodyPort, SessionOwnerApprovalValues};
@@ -31,27 +31,28 @@ impl HostSupervisor {
     /// IDs across endpoints never collide.
     pub(crate) fn attach_approval_custody(
         self: &Arc<Self>,
-        attachment: AcpApprovalCustodyAttachment,
+        attachment: impl Into<HostApprovalAttachment>,
         session_binding_port: Arc<
             dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync,
         >,
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
+        let attachment = attachment.into();
         let clock = self.services.clock.clone();
         let supervisor = Arc::downgrade(self);
-        let install = self
-            .services
-            .approvals
-            .set(Arc::new(move |connection, owners| {
-                let endpoint_attachment = attachment.for_endpoint(Self::unanswered_ask_sink(
-                    std::sync::Weak::clone(&supervisor),
-                ));
-                let reg_attachment = endpoint_attachment.clone();
-                let ret_attachment = endpoint_attachment.clone();
-                // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle
-                // so `SessionOwnerRegistry` and provider storage drop cleanly on runtime shutdown.
-                let close_connection = Arc::downgrade(connection);
-                let hook =
+        let install =
+            self.services
+                .approvals
+                .set(Arc::new(move |connection, owners| {
+                    let endpoint_attachment = attachment.acp.for_endpoint(
+                        Self::unanswered_ask_sink(std::sync::Weak::clone(&supervisor)),
+                    );
+                    let reg_attachment = endpoint_attachment.clone();
+                    let ret_attachment = endpoint_attachment.clone();
+                    // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle
+                    // so `SessionOwnerRegistry` and provider storage drop cleanly on runtime shutdown.
+                    let close_connection = Arc::downgrade(connection);
+                    let hook =
                     switchboard_approval_custody::SessionOwnerApprovalBindings::with_close_notifier(
                         Arc::clone(&session_binding_port),
                         Arc::clone(&owner_values),
@@ -74,11 +75,14 @@ impl HostSupervisor {
                             }
                         },
                     );
-                owners.install_approval_binding_hook(Arc::new(
-                    crate::session_authority_adapters::ApprovalHooks(hook),
-                ));
-                connection.attach_approval_custody(endpoint_attachment);
-            }));
+                    owners.install_approval_binding_hook(Arc::new(
+                        crate::session_authority_adapters::ApprovalHooks(hook),
+                    ));
+                    connection.attach_approval_custody(HostApprovalAttachment {
+                        acp: endpoint_attachment,
+                        claude_sdk: attachment.claude_sdk.clone(),
+                    });
+                }));
         if install.is_ok() {
             self.controller.install_approval_hooks()
         }

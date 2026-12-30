@@ -439,11 +439,21 @@ impl OwnerTransition {
         if self.next.setting != Some((setting, SettingWait::Store)) {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.reply_setting(
-            setting,
-            RemoteEffect::Applied,
-            outcome == EffectOutcome::Applied,
-        );
+        if let Some((_, fast)) = self
+            .next
+            .ports
+            .model_fast_readback
+            .take_if(|(model, _)| *model == setting)
+            && self.is_live(setting.change.generation)
+        {
+            self.finish_model_with_fast(setting, fast)?;
+        } else {
+            self.reply_setting(
+                setting,
+                RemoteEffect::Applied,
+                outcome == EffectOutcome::Applied,
+            );
+        }
         self.drive_after_setting()
     }
 
@@ -464,6 +474,7 @@ impl OwnerTransition {
 
     pub(super) fn discontinue_setting(&mut self) -> OwnerResult {
         if let Some((setting, wait)) = self.next.setting {
+            self.next.ports.model_fast_readback = None;
             let remote = match wait {
                 SettingWait::Enqueue => return Ok(()),
                 SettingWait::Wire => {

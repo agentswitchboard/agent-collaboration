@@ -12,6 +12,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use switchboard_account_contracts::{
     AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
@@ -21,6 +22,7 @@ use switchboard_account_contracts::{
     ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{CustodyStoreId, HarnessToken, SecretCustodyBackend};
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 type Credentials = Vec<(String, Zeroizing<String>)>;
@@ -33,6 +35,7 @@ pub struct ClaudeAccountAdapter<C, V> {
     /// Keychain on macOS, a sealed file store on Linux, chosen by the composition root.
     custody: Arc<dyn SecretCustodyBackend>,
     custody_store: CustodyStoreId,
+    read_slots: Arc<Semaphore>,
     vault: V,
     clock: Arc<dyn RuntimeClock>,
     expected: BTreeMap<PrincipalSlotId, LocalPrincipalDigest>,
@@ -103,6 +106,7 @@ where
             cli,
             custody,
             custody_store,
+            read_slots: Arc::new(Semaphore::new(2)),
             vault,
             clock,
             expected: BTreeMap::new(),
@@ -155,6 +159,31 @@ where
             .map_err(|_| Error::DoorUnavailable)?
     }
 
+    // Dropping the wait cannot stop an OS read. The blocking worker owns its slot
+    // until it returns. Writes await completion because a late write still takes effect.
+    async fn custody_read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&dyn SecretCustodyBackend, CustodyStoreId) -> Result<T, Error>
+        + Send
+        + 'static,
+    ) -> Result<T, Error> {
+        router_clock::timeout(self.clock.as_ref(), Duration::from_secs(5), async {
+            let permit = self
+                .read_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::DoorUnavailable)?;
+            self.custody(move |backend, store| {
+                let _permit = permit;
+                read(backend, store)
+            })
+            .await
+        })
+        .await
+        .map_err(|_| Error::KeychainTimedOut)?
+    }
+
     /// Seal an official `claude setup-token` for a personal profile. Commercial
     /// credentials never enter local custody.
     pub async fn seal_setup_token(
@@ -187,7 +216,7 @@ where
     ) -> Result<(ClaudeCredentialSource, Credentials), Error> {
         let id = profile.profile_id;
         let token = self
-            .custody(move |custody, store| setup_token::load(custody, store, id))
+            .custody_read(move |custody, store| setup_token::load(custody, store, id))
             .await?;
         Ok(match token {
             Some(token) => (

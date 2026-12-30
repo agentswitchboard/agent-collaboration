@@ -254,18 +254,28 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         )
         .respond(
             "initialize",
-            serde_json::json!({"protocolVersion": 1, "agentCapabilities": {}}),
+            serde_json::json!({
+                "protocolVersion": 1, "agentCapabilities": {},
+                "authMethods": [{"id": "cursor_login", "name": "Cursor Login"}]
+            }),
         )
+        .expect_request(
+            "auth",
+            "authenticate",
+            serde_json::json!({"methodId": "cursor_login"}),
+        )
+        .respond("auth", serde_json::json!({}))
+        .expect_request(
+            "models",
+            "cursor/list_available_models",
+            serde_json::json!({}),
+        )
+        .respond("models", serde_json::json!({"models": []}))
         .launch();
     let mut binding =
-        ExternalProviderLaunchBinding::claude(launch.executable.clone(), launch.arguments.clone())
-            .expect("Claude binding");
+        ExternalProviderLaunchBinding::cursor(launch.executable.clone(), launch.arguments.clone())
+            .expect("Cursor binding");
     binding.launch = launch;
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        root.path(),
-        &mut binding.launch.environment,
-    )
-    .expect("test-owned Claude name");
     let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
         .await
         .expect("store");

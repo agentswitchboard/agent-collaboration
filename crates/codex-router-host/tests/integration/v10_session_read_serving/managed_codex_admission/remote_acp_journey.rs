@@ -22,16 +22,7 @@ use router_clock::ClockNow;
 
 async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     let root = stack.root.path();
-    let launch = crate::joined_remote_create_stack::fixture::peer_launch(
-        &root.join("capture.jsonl"),
-        &root.join("tap"),
-    );
-    let mut claude = Binding::claude(launch.executable, launch.arguments).expect("Claude launch");
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        root,
-        &mut claude.launch.environment,
-    )
-    .expect("Claude executable");
+    let claude = crate::provider_fixture_launch::host_sdk(&root.join("capture.jsonl"), "daily");
     let cursor = crate::provider_send_behaviour::cursor_reactive(&root.join("cursor.jsonl"), &[]);
     let home = private_directory(&root.join("agy-home"));
     for (key, value) in [("principal", "fixture"), ("quota", "0.9"), ("prefix", "1")] {

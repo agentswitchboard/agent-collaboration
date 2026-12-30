@@ -21,8 +21,8 @@ fn multiple_providers_and_exclusive_run_directory() {
             base.as_slice(),
             &cursor,
             &[
-                "--claude-acp-executable",
-                "/bin/sh",
+                "--claude-sdk-path",
+                "/opt/Claude SDK/sdk.mjs",
                 "--antigravity-acp-executable",
                 "/bin/sh",
                 "--codex-executable",
@@ -40,6 +40,15 @@ fn multiple_providers_and_exclusive_run_directory() {
             && options.cursor.is_some()
             && options.antigravity.is_some()
             && options.codex_executable.is_some()
+    );
+    let binding = options.claude.unwrap().claude_binding().unwrap();
+    assert!(binding.launch.arguments.is_empty());
+    assert_eq!(
+        binding.launch.environment,
+        [(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+            "/opt/Claude SDK/sdk.mjs".to_owned()
+        )]
     );
 }
 #[test]
@@ -95,7 +104,7 @@ fn protected_ports_and_production_root_are_refused() {
             "host",
             "--run-directory",
             "/tmp/route-a",
-            "--claude-acp-executable",
+            "--claude-sdk-path",
             "/bin/sh",
             "--router-binary",
             "/bin/sh",

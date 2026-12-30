@@ -1,5 +1,5 @@
 //! DEL-12 on a V10 stack: the items of a real ACP turn, told by the live agent at
-//! `claude-local`, go through the production session owner, durable publisher and session log
+//! `cursor-local`, go through the production session owner, durable publisher and session log
 //! to a reader that follows from before the turn, to a page and to a search, each item under
 //! one id and saved once.
 //!

@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 84] = [
+const LAYER_POLICY: [(&str, &[&str]); 85] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -441,6 +441,22 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
         ],
     ),
     (
+        "claude-sdk-harness",
+        &[
+            "approval-request-protocol",
+            "collaboration-protocol",
+            "provider-session-machines",
+            "router-clock",
+            "session-event-model",
+            "state-machine-core",
+            "switchboard-approval-ports",
+            "switchboard-harness-contracts",
+            "switchboard-harness-shared-mechanics",
+            "switchboard-session-payloads",
+            "workspace-ids",
+        ],
+    ),
+    (
         "acp-client-runtime",
         &[
             "approval-request-protocol",
@@ -575,6 +591,7 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
             "codex-account-adapter",
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",
+            "claude-sdk-harness",
             // The Host wires the Antigravity adapter over the same custody.
             "antigravity-account-adapter",
             "grok-account-adapter",

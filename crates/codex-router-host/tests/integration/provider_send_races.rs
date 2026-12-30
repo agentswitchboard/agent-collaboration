@@ -11,9 +11,8 @@
 )]
 
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderRuntime, ExternalProviderStartup, ExternalProviderSupervisor,
-    ProviderAcpDeliveryRoute,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderRuntime,
+    ExternalProviderStartup, ExternalProviderSupervisor, ProviderAcpDeliveryRoute,
 };
 use collaboration_client::{
     ClientError, CollaborationAccess, CollaborationClient, ConversationActor, ConversationClient,
@@ -180,16 +179,11 @@ impl ComposedHost {
                 .into_owned(),
         ];
         arguments.extend(send_race_arguments(&receipt, behaviours));
-        let mut binding = ExternalProviderLaunchBinding::claude(
+        let binding = crate::provider_fixture_launch::scripted_acp(
             node_test_fixture::node_executable().expect("Node"),
             arguments,
         )
-        .expect("Claude binding");
-        codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-            root.path(),
-            &mut binding.launch.environment,
-        )
-        .expect("declare test-owned global Claude executable");
+        .expect("Cursor binding");
         let runtime = Box::pin(
             CollaborationRuntime::start_isolated_fixture_without_central_auth(
                 CollaborationRuntimeInputs {
@@ -220,7 +214,7 @@ impl ComposedHost {
             .expect("endpoint inventory")
             .endpoints
             .into_iter()
-            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
+            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "cursor-local")
             .expect("provider endpoint")
             .endpoint;
         Self {

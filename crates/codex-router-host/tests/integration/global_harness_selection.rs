@@ -25,16 +25,16 @@ async fn default_global_claude_executes_instead_of_present_sdk_bundle() {
             .global_executable
             .canonicalize()
             .expect("fixture global identity"),
-        "common startup must execute global Claude even when the adapter has a bundled alternative"
+        "common startup must execute global Claude even when the SDK has a bundled alternative"
     );
     assert_eq!(native_execution.identity, HarnessIdentity::GlobalHarness);
     assert_eq!(native_execution.version, GLOBAL_VERSION);
-    let adapter_dispatch = observed.adapter_dispatch.expect("real adapter dispatched");
+    let sdk_dispatch = observed.sdk_dispatch.expect("real SDK fixture dispatched");
     assert_eq!(
-        adapter_dispatch.selected_executable,
+        sdk_dispatch.selected_executable,
         native_execution.invoked_executable
     );
-    assert_eq!(adapter_dispatch.version_stdout, GLOBAL_VERSION);
+    assert_eq!(sdk_dispatch.version_stdout, GLOBAL_VERSION);
     assert!(matches!(
         observed.availability,
         EndpointAvailability::Available { .. }
@@ -42,7 +42,7 @@ async fn default_global_claude_executes_instead_of_present_sdk_bundle() {
 }
 
 #[tokio::test]
-async fn missing_global_claude_is_actionable_without_adapter_or_bundled_dispatch() {
+async fn missing_global_claude_is_actionable_without_sdk_or_bundled_dispatch() {
     let fixture = HarnessSelectionFixture::create(false);
     assert!(
         !fixture.global_executable.exists(),
@@ -56,8 +56,8 @@ async fn missing_global_claude_is_actionable_without_adapter_or_bundled_dispatch
     let observed = fixture.observe_startup().await;
 
     assert!(
-        observed.adapter_dispatch.is_none() && observed.native_execution.is_none(),
-        "missing global Claude must stop before adapter dispatch and bundled native execution"
+        observed.sdk_dispatch.is_none() && observed.native_execution.is_none(),
+        "missing global Claude must stop before SDK dispatch and bundled native execution"
     );
     let EndpointAvailability::Unavailable { reason, fix, .. } = observed.availability else {
         panic!("missing global Claude must publish existing unavailable disposition")
@@ -105,10 +105,10 @@ async fn last_declared_path_binds_global_despite_duplicate_bundled_overrides() {
     );
     assert_eq!(native_execution.identity, HarnessIdentity::GlobalHarness);
     assert_eq!(native_execution.version, GLOBAL_VERSION);
-    let adapter_dispatch = observed.adapter_dispatch.expect("real adapter dispatched");
+    let sdk_dispatch = observed.sdk_dispatch.expect("real SDK fixture dispatched");
     assert_eq!(
-        adapter_dispatch.selected_executable,
+        sdk_dispatch.selected_executable,
         native_execution.invoked_executable
     );
-    assert_eq!(adapter_dispatch.version_stdout, GLOBAL_VERSION);
+    assert_eq!(sdk_dispatch.version_stdout, GLOBAL_VERSION);
 }

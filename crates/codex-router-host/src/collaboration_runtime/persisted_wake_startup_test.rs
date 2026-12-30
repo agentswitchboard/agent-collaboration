@@ -89,7 +89,7 @@ async fn shipping_host_wake(defer_first_handoff: bool) {
     let target = SessionRef {
         endpoint: EndpointRef {
             service_id: collaboration_runtime::load_service_identity(&root).unwrap(),
-            endpoint_id: ProviderKind::ClaudeCode
+            endpoint_id: ProviderKind::Cursor
                 .canonical_endpoint_id()
                 .to_owned()
                 .try_into()
@@ -100,7 +100,7 @@ async fn shipping_host_wake(defer_first_handoff: bool) {
     let session = provider_session(&root, target.clone(), &clock);
     let load_wire = root.join("wake-load.json");
     let wire = root.join("wake-prompt.json");
-    let startup_provider = scripted_provider(&root, &load_wire, &wire);
+    let startup_provider = scripted_provider(&load_wire, &wire);
     let link = DialAddress::test_loopback(
         &central
             .url(central.organization_id.as_str())
@@ -329,9 +329,19 @@ async fn register_and_persist(
 ) -> CentralSessionId {
     let link = calls.registered_link().unwrap();
     let enrollment = link.enrollment();
+    // The proof-guard cases also use this helper with a stored Claude target.
+    let endpoint = String::from(session.target.endpoint.endpoint_id.clone());
+    let program = switchboard_session_store_contracts::ManagedEndpoint::parse(&endpoint)
+        .expect("managed fixture endpoint")
+        .expected_harness();
+    let credential_harness = match program {
+        StoredHarness::Cursor => switchboard_credentials_store::StoredCredentialHarness::Cursor,
+        StoredHarness::Claude => switchboard_credentials_store::StoredCredentialHarness::Claude,
+        _ => panic!("unexpected wake fixture endpoint {endpoint}"),
+    };
     let workspace = collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
     let request: RegisterFleetSession = serde_json::from_value(json!({
-        "agentSessionId": SESSION, "workspaceId": workspace, "agentProgram": "claude",
+        "agentSessionId": SESSION, "workspaceId": workspace, "agentProgram": program,
         "sessionKind": {"kind": "ordinary"}, "creator": {"kind": "routerOperator"},
         "mode": {"kind": "initial"},
     }))
@@ -384,7 +394,7 @@ async fn register_and_persist(
         attachment.organization_id.as_str().to_owned(),
         attachment.enrollment_id.as_str().to_owned(),
         attachment.workspace_id.clone(),
-        switchboard_credentials_store::StoredCredentialHarness::Claude,
+        credential_harness,
         String::from(session.target.endpoint.service_id.clone()),
         String::from(session.target.endpoint.endpoint_id.clone()),
         String::from(session.target.session_id.clone())
@@ -401,7 +411,7 @@ async fn register_and_persist(
     let path = root.join("provider-operations.sqlite");
     let mut store = ProviderOperationStore::open(&path).await.unwrap();
     store
-        .record_provider_launch(session, &attachment, &launch_facts())
+        .record_provider_launch(session, &attachment, &launch_facts(program))
         .await
         .unwrap();
     store
@@ -430,25 +440,30 @@ async fn register_and_persist(
     central_session_id
 }
 
-fn launch_facts() -> ProviderRegistrationLaunch {
+fn launch_facts(agent_program: StoredHarness) -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
         central_grant_origin: false,
-        agent_program: StoredHarness::Claude,
+        agent_program,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     }
 }
 
-fn scripted_provider(root: &Path, load_wire: &Path, wire: &Path) -> ExternalProviderStartup {
+fn scripted_provider(load_wire: &Path, wire: &Path) -> ExternalProviderStartup {
     let launch = AcpFixtureScript::new()
         .expect_request("initialize", "initialize", json!({"protocolVersion": 1}))
         .respond(
             "initialize",
             json!({
                 "protocolVersion": 1,
+                "authMethods": [{"id": "cursor_login", "name": "Cursor Login"}],
                 "agentCapabilities": {"loadSession": true, "mcpCapabilities": {"http": true}},
             }),
         )
+        .expect_request("auth", "authenticate", json!({"methodId": "cursor_login"}))
+        .respond("auth", json!({}))
+        .expect_request("models", "cursor/list_available_models", json!({}))
+        .respond("models", json!({"models": []}))
         .expect_recorded_request(
             "load",
             "session/load",
@@ -465,14 +480,9 @@ fn scripted_provider(root: &Path, load_wire: &Path, wire: &Path) -> ExternalProv
         .respond("wake", json!({"stopReason": "end_turn"}))
         .launch();
     let mut binding =
-        ExternalProviderLaunchBinding::claude(launch.executable.clone(), launch.arguments.clone())
+        ExternalProviderLaunchBinding::cursor(launch.executable.clone(), launch.arguments.clone())
             .unwrap();
     binding.launch = launch;
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        root,
-        &mut binding.launch.environment,
-    )
-    .unwrap();
     ExternalProviderStartup::Launch(binding)
 }
 
