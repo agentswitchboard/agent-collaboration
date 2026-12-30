@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import verificationPackage from "../package.json" with { type: "json" };
 
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 function job(name: string) {
@@ -347,33 +348,35 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   assert.ok(harness.includes("env:\n          RUN_RUST: ${{ needs.plan.outputs.run_rust }}\n"));
 });
 
-test("Clippy lowers harness CPU priority and requests idle I/O only on Rust plans", (): void => {
+test("Clippy limits harness workers and lowers CPU and I/O priority only on Rust plans", (): void => {
+  const testPrefix =
+    'node --test ${NODE_TEST_CONCURRENCY:+--test-concurrency=$NODE_TEST_CONCURRENCY} "*.test.ts"';
+  assert.ok(verificationPackage.scripts.test.startsWith(testPrefix));
   const harness = clippyStep(harnessCheck);
   assert.doesNotMatch(harness, /\bchrt\b/u);
-  const start = harness.indexOf("run_harness() {");
-  assert.ok(start >= 0, "expected the harness priority helper");
-  // Record the selected command without depending on the host's Linux tools or running pnpm.
+  const run = harness.split("\n        run: |\n")[1];
+  assert.ok(run);
+  // Read the cap in a child shell so a missing export fails the test.
   const script = `
     PATH=""
+    node() { :; }
+    record_command() { /bin/sh -c 'echo "\${NODE_TEST_CONCURRENCY-unset} $*"' _ "$@"; }
     ionice() { if [[ $3 == true ]]; then [[ $IO == yes ]]; else echo "ionice $*"; fi; }
-    nice() { echo "nice $*"; }
-    pnpm() { echo "pnpm $*"; }
-    ${harness.slice(start)}
+    nice() { record_command nice "$@"; }
+    pnpm() { record_command pnpm "$@"; }
+    ${run}
   `;
   const commands = ["run check", "run lint", "run format:check", "test"];
-  for (const [RUN_RUST, IO, prefix] of [
-    ["true", "yes", "nice -n 10 ionice -c 3 "],
-    ["true", "no", "nice -n 10 "],
-    ["false", "yes", ""],
+  for (const [RUN_RUST, IO, prefix, limit] of [
+    ["true", "yes", "nice -n 19 ionice -c 3 ", "2"],
+    ["true", "no", "nice -n 19 ", "2"],
+    ["false", "yes", "", "unset"],
   ] as const) {
-    const env = { RUN_RUST, IO };
-    const result = spawnSync("bash", ["-ec", script], { env, encoding: "utf8" });
+    const result = spawnSync("bash", ["-ec", script], { env: { RUN_RUST, IO }, encoding: "utf8" });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(
-      result.stdout.trimEnd().split("\n"),
-      commands.map((args) => `${prefix}pnpm --dir verification ${args}`),
-    );
+    const expected = commands.map((args) => `${limit} ${prefix}pnpm --dir verification ${args}`);
+    assert.deepEqual(result.stdout.trimEnd().split("\n").slice(1), expected);
   }
 });
 

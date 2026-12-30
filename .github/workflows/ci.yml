@@ -225,7 +225,7 @@ jobs:
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
       # Release fixtures invoke Cargo, so start after Rust setup on Node 26.11.1.
-      # Use nice -n 10 and idle I/O on Rust plans. SCHED_IDLE can starve child tests.
+      # Limit tests to two workers on Rust plans. SCHED_IDLE can starve child tests.
       - name: Check and test TypeScript verification harness
         id: verification_tests
         background: true
@@ -234,13 +234,16 @@ jobs:
         run: |
           export PATH="$NODE_26_11_BIN:$PATH"
           echo "Verification harness Node: $(node -v)"
+          if [[ "${RUN_RUST:-}" == "true" ]]; then
+            export NODE_TEST_CONCURRENCY=2
+          fi
           run_harness() {
             local cmd=("$@")
             if [[ "${RUN_RUST:-}" == "true" ]]; then
               if command -v ionice >/dev/null 2>&1 && ionice -c 3 true 2>/dev/null; then
                 cmd=(ionice -c 3 "${cmd[@]}")
               fi
-              cmd=(nice -n 10 "${cmd[@]}")
+              cmd=(nice -n 19 "${cmd[@]}")
             fi
             "${cmd[@]}"
           }
