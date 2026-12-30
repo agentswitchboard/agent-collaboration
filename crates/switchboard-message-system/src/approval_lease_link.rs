@@ -139,9 +139,11 @@ async fn report_expiry(bridge: ApprovalLinkBridge, key: Expiry) -> Option<Expiry
 
 async fn report_countdown(bridge: ApprovalLinkBridge, key: &Expiry, report: CountdownReport) {
     let (lease, run) = key;
-    let mut failures = 0_u64;
-    let mut backoff = Duration::from_secs(5);
-    loop {
+    // D203/D205: a failed report waits for the next event after this bounded burst.
+    for delay in [0, 5, 30] {
+        if delay != 0 {
+            bridge.clock.sleep_for(Duration::from_secs(delay)).await;
+        }
         let submission = {
             let state = bridge.lock();
             match state.current.as_ref() {
@@ -180,13 +182,9 @@ async fn report_countdown(bridge: ApprovalLinkBridge, key: &Expiry, report: Coun
         {
             return;
         }
-        failures = failures.saturating_add(1);
-        if failures == 3 || (failures > 3 && failures.is_power_of_two()) {
-            tracing::error!(%lease, %run, failures, ?backoff, ?report, "approval lease countdown report stalled, retrying");
-        }
-        bridge.clock.sleep_for(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(60));
     }
+    tracing::error!(%lease, %run, attempts = 3, ?report,
+        "approval lease countdown report circuit-broken after 3 tries; waiting for next event or Central deadline");
 }
 
 #[cfg(test)]

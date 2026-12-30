@@ -140,56 +140,55 @@ where
         };
         let delivery = self.clone();
         let retry = async move {
-            let mut delay = std::time::Duration::from_secs(5);
-            let mut failures = 0_u64;
-            loop {
+            // D203/D205: only the first two sends schedule another check. On exhaustion
+            // the durable pending_arm row remains available for socket recovery.
+            for delay in [5, 30] {
                 let send = delivery.transport.send_lease(call.clone());
-                let wait = delivery.transport.wait_for_activation_retry(delay);
+                let wait = delivery
+                    .transport
+                    .wait_for_activation_retry(std::time::Duration::from_secs(delay));
                 futures_util::future::join(send, wait).await;
-                failures = failures.saturating_add(1);
-                delay = (delay * 2).min(std::time::Duration::from_secs(60));
-                loop {
-                    let target = scope.clone();
-                    let lease = id.clone();
-                    let clock = delivery.application.clock.clone();
-                    let check = delivery.application.transactions.apply_approval(
-                        scope.organization_id.clone(),crate::ApprovalAlarmPublication::WithCommit,
-                        move |loan| Box::pin(async move {
+
+                let target = scope.clone();
+                let lease = id.clone();
+                let clock = delivery.application.clock.clone();
+                let check = delivery.application.transactions.apply_approval(
+                    scope.organization_id.clone(),
+                    crate::ApprovalAlarmPublication::WithCommit,
+                    move |loan| {
+                        Box::pin(async move {
                             use fleet_runtime_ports::Clock;
-                            let sampled = fleet_approvals::ApprovalApplyingTime::read(loan,clock.now()).await?.now();
+                            let sampled = fleet_approvals::ApprovalApplyingTime::read(loan, clock.now()).await?.now();
                             let now = central_engine_model::EngineTime::from_timestamp_millis(sampled.unix_millis())
                                 .ok_or(central_storage::StoreFailure::Unavailable)?;
-                            let deadline = crate::approval_dispatch::ApprovalStore::pending_activation_deadline(loan,&target,&lease,now).await?;
-                            Ok(deadline.map(|at| (at,now)))
-                        })).await;
-                    match check {
-                        Ok(applied) => {
-                            let Some((at, now)) = applied.output else {
-                                return;
-                            };
-                            let MacCall::ActivateApprovalLease(activation) = &mut call else {
-                                return;
-                            };
-                            let Ok(remaining) =
-                                u64::try_from(at.timestamp_millis() - now.timestamp_millis())
-                            else {
-                                return;
-                            };
-                            activation.body.remaining_ms =
-                                remaining.min(activation.body.remaining_ms);
-                            if failures == 3 || (failures > 3 && failures.is_power_of_two()) {
-                                tracing::error!(%id, failures, "approval lease still awaiting acknowledgement");
-                            }
-                            break;
-                        }
-                        Err(error) => {
-                            tracing::warn!(?error, %id, "could not recheck pending activation");
-                            delivery.transport.wait_for_activation_retry(delay).await;
-                            delay = (delay * 2).min(std::time::Duration::from_secs(60));
-                        }
+                            let deadline = crate::approval_dispatch::ApprovalStore::pending_activation_deadline(
+                                loan, &target, &lease, now,
+                            ).await?;
+                            Ok(deadline.map(|at| (at, now)))
+                        })
+                    },
+                ).await;
+                let pending = match check {
+                    Ok(applied) => applied.output,
+                    Err(error) => {
+                        tracing::error!(?error, %id, "approval lease activation recheck failed; waiting for next Router event");
+                        return;
                     }
-                }
+                };
+                let Some((at, now)) = pending else {
+                    return;
+                };
+                let MacCall::ActivateApprovalLease(activation) = &mut call else {
+                    return;
+                };
+                let Ok(remaining) = u64::try_from(at.timestamp_millis() - now.timestamp_millis())
+                else {
+                    return;
+                };
+                activation.body.remaining_ms = remaining.min(activation.body.remaining_ms);
             }
+            delivery.transport.send_lease(call).await;
+            tracing::error!(%id, attempts = 3, "approval lease activation retry budget exhausted; leaving pending until next Router event");
         };
         self.transport.schedule_lease(
             &address,
@@ -291,3 +290,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "approval_round_offers_test.rs"]
+mod tests;
