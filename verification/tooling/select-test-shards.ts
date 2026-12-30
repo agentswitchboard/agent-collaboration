@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { z } from "zod";
-import { runGatedBuild } from "./assert-tls-provider-graph.ts";
+import { mapWithConcurrency, runGatedBuildAsync } from "./assert-tls-provider-graph.ts";
 
 /**
  * Chooses the Rust test shards from what the built test binaries actually
@@ -147,13 +147,15 @@ export function resolveCargoRunner(value: string | undefined): "cargo" | "mbx" {
   throw new Error("CI_CARGO_RUNNER must be cargo, mbx or empty");
 }
 
-function runNextestList(
+const maxListBytes = 256 * 1024 * 1024;
+
+async function runNextestListAsync(
   cargoRunner: ReturnType<typeof resolveCargoRunner>,
   packageArguments: readonly string[],
   extra: readonly string[],
-): NextestList {
+): Promise<NextestList> {
   // `nextest list` compiles the selection, so the TLS provider graph gate approves it first.
-  const stdout = runGatedBuild(
+  const stdout = await runGatedBuildAsync(
     {
       command: [
         "cargo",
@@ -172,15 +174,37 @@ function runNextestList(
     ({ command }) => {
       const [executable, ...arguments_] = command;
       if (executable !== "cargo") throw new Error("expected a gated Cargo command for nextest");
-      const result = spawnSync(cargoRunner, arguments_, {
-        encoding: "utf8",
-        maxBuffer: 256 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "inherit"],
+      return new Promise<string>((resolve, reject) => {
+        const child = spawn(cargoRunner, arguments_, { stdio: ["ignore", "pipe", "pipe"] });
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (bytes > maxListBytes) return;
+          bytes += chunk.length;
+          if (bytes > maxListBytes) {
+            chunks.length = 0;
+            child.kill("SIGKILL");
+            reject(new Error(`${cargoRunner} nextest list stdout exceeded 256 MiB`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          if (bytes > maxListBytes) return;
+          if (code !== 0) {
+            reject(
+              new Error(`${cargoRunner} nextest list exited ${code ?? signal}: ${stderr.trim()}`),
+            );
+            return;
+          }
+          resolve(Buffer.concat(chunks, bytes).toString("utf8"));
+        });
       });
-      if (result.error !== undefined) throw result.error;
-      if (result.status !== 0)
-        throw new Error(`${cargoRunner} nextest list exited ${result.status}`);
-      return result.stdout;
     },
   );
   return nextestListSchema.parse(JSON.parse(stdout));
@@ -190,7 +214,46 @@ function totalMatching(list: NextestList): number {
   return [...countMatchingTestsByPackage(list).values()].reduce((sum, count) => sum + count, 0);
 }
 
-export function main(): number {
+type ListTests = (extra: readonly string[]) => Promise<NextestList>;
+
+export async function listTestSuites(
+  list: ListTests,
+  workspaceFilter: string,
+  cutoverFilter: string | undefined,
+) {
+  const [workspaceList, cutoverList] = await Promise.all([
+    list(["-E", workspaceFilter]),
+    cutoverFilter === undefined ? undefined : list(["-E", cutoverFilter, "--run-ignored", "only"]),
+  ]);
+  return {
+    matchingTestsByPackage: countMatchingTestsByPackage(workspaceList),
+    cutoverTestCount: cutoverList === undefined ? undefined : totalMatching(cutoverList),
+  };
+}
+
+export async function checkPartitions(
+  selection: Extract<TestShardSelection, { kind: "shards" }>,
+  list: ListTests,
+  workspaceFilter: string,
+  parallelism = availableParallelism(),
+  log: (line: string) => void = console.log,
+): Promise<void> {
+  const counts = await mapWithConcurrency(
+    selection.shards,
+    Math.max(1, parallelism),
+    async (shard) => {
+      const partition = `slice:${shard}/${selection.shardCount}`;
+      const count = totalMatching(await list(["-E", workspaceFilter, "--partition", partition]));
+      return { partition, count };
+    },
+  );
+  for (const { partition, count } of counts) {
+    log(`partition ${partition}: ${count} tests`);
+    if (count === 0) throw new Error(`partition ${partition} selected no tests`);
+  }
+}
+
+export async function main(): Promise<number> {
   try {
     const cargoRunner = resolveCargoRunner(process.env.CI_CARGO_RUNNER);
     const environment = z
@@ -215,21 +278,12 @@ export function main(): number {
       ...rawPackageArguments,
       ...(needsKeychain ? ["--features", "codex-router-cli/keychain-test-support"] : []),
     ];
-    const workspaceList = runNextestList(cargoRunner, packageArguments, [
-      "-E",
+    const list: ListTests = (extra) => runNextestListAsync(cargoRunner, packageArguments, extra);
+    const { matchingTestsByPackage, cutoverTestCount } = await listTestSuites(
+      list,
       environment.WORKSPACE_TEST_FILTER,
-    ]);
-    const cutoverTestCount = needsKeychain
-      ? totalMatching(
-          runNextestList(cargoRunner, packageArguments, [
-            "-E",
-            environment.CUTOVER_TEST_FILTER,
-            "--run-ignored",
-            "only",
-          ]),
-        )
-      : undefined;
-    const matchingTestsByPackage = countMatchingTestsByPackage(workspaceList);
+      needsKeychain ? environment.CUTOVER_TEST_FILTER : undefined,
+    );
     const selection = selectTestShards({
       mode: environment.CI_MODE,
       maxShards: environment.MAX_TEST_SHARDS,
@@ -251,19 +305,7 @@ export function main(): number {
     );
     if (selection.kind === "refused") throw new Error(selection.reason);
     if (selection.kind === "shards") {
-      for (const shard of selection.shards) {
-        const partition = `slice:${shard}/${selection.shardCount}`;
-        const count = totalMatching(
-          runNextestList(cargoRunner, packageArguments, [
-            "-E",
-            environment.WORKSPACE_TEST_FILTER,
-            "--partition",
-            partition,
-          ]),
-        );
-        console.log(`partition ${partition}: ${count} tests`);
-        if (count === 0) throw new Error(`partition ${partition} selected no tests`);
-      }
+      await checkPartitions(selection, list, environment.WORKSPACE_TEST_FILTER);
     }
     const lines =
       selection.kind === "shards"
@@ -285,4 +327,4 @@ export function main(): number {
   }
 }
 
-if (import.meta.main) process.exitCode = main();
+if (import.meta.main) process.exitCode = await main();

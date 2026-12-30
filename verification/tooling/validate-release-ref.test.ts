@@ -15,6 +15,10 @@ import {
 const forbidden = [
   "migrations/a.sql",
   "db/legacy-migrations/x.sql",
+  "migrations.rs",
+  "crates/foo/src/migrations.rs",
+  "crates/foo/src/custom_migrations.rs",
+  "xobject_migrations.rs",
   "src/object_migrations.rs",
   "crates/collaboration-central-cloudflare/cloudflare.config.ts",
   "crates/collaboration-central-cloudflare/cloudflare-link.config.ts",
@@ -59,9 +63,9 @@ test("Class-2 paths and release infrastructure are distinguished from similar na
   for (const path of [
     "Cargo.lock",
     "src/fix.rs",
-    "migrations.rs",
+    "crates/foo/src/migrations_helper.rs",
     "not-migrations/a",
-    "xobject_migrations.rs",
+    "notmigrations.rs",
     "cloudflare.ts",
     "src/test_schema.sql",
     "wrangler.md",

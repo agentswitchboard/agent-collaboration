@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assertTlsProviderGraph,
+  assertTlsProviderGraphAsync,
+  main,
+  mapWithConcurrency,
   runGatedBuild,
+  runGatedBuildAsync,
+  type AsyncGraphGate,
   TlsProviderGraphError,
   type BuildInvocation,
   type GraphGate,
 } from "./assert-tls-provider-graph.ts";
+import { runUngatedProcessAsync } from "./ungated-process.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "./process-command.ts";
 import { checkProductionBuildArtifacts } from "./tls-build-artifacts.ts";
 import { gatedRunner } from "./tls-build-gate.ts";
@@ -714,4 +720,255 @@ test("a production build's JSON lines exclude every owner test target (F6)", () 
       () => checkProductionBuildArtifacts(lines, names, ["codex-router-cli"]),
       expected,
     );
+});
+
+test("async process capture normalizes both streams and preserves the exit status", async () => {
+  const script = String.raw`process.stdout.write("α\r\nb\rc"); process.stderr.write("d\re\r\n"); process.exitCode = 7;`;
+  assert.deepEqual(await runUngatedProcessAsync([process.execPath, "-e", script], {}), {
+    stdout: "α\nb\nc",
+    stderr: "d\ne\n",
+    status: 7,
+  });
+  await assert.rejects(runUngatedProcessAsync([], {}), /must name an executable/);
+  await assert.rejects(
+    runUngatedProcessAsync([process.execPath + "/missing"], {}),
+    /ENOTDIR|ENOENT/,
+  );
+});
+
+const graphInvocation = {
+  command: words("cargo build -p codex-router-cli -p codex-router-proxy"),
+  cwd: "/w",
+  env: { A: "1" },
+};
+const healthyGraphs = {
+  "codex-router-cli,codex-router-proxy": `${goodCli}\ncodex-router-proxy v0.1.0 (/w/proxy)|`,
+  "codex-router-cli": goodCli,
+  "codex-router-proxy": goodProxy,
+};
+
+test("without metadata the first native tree finishes before the second starts", async () => {
+  for (const options of [{}, { perPackage: false }]) {
+    const runner = scriptedCargo(healthyGraphs);
+    const releaseFirst = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const approval = assertTlsProviderGraphAsync(graphInvocation, "native-tls", {
+      ...options,
+      concurrency: 2,
+      runner: async (command, commandOptions) => {
+        assert.equal(command[1], "tree");
+        const target = command.at(-1);
+        events.push(`start ${target}`);
+        if (events.length === 1) await releaseFirst.promise;
+        events.push(`finish ${target}`);
+        return runner(command, commandOptions);
+      },
+    });
+    assert.deepEqual(events, ["start aarch64-apple-darwin"]);
+    releaseFirst.resolve();
+    assert.equal((await approval).checked.length, 2);
+    assert.deepEqual(events, [
+      "start aarch64-apple-darwin",
+      "finish aarch64-apple-darwin",
+      "start x86_64-unknown-linux-gnu",
+      "finish x86_64-unknown-linux-gnu",
+    ]);
+  }
+});
+
+test("per-package checks refill a bounded pool while the first tree is pending", async () => {
+  const runner = scriptedCargo(healthyGraphs);
+  const concurrency = 2;
+  const releaseMetadata = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  let started = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const pending = assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
+    perPackage: true,
+    concurrency,
+    runner: async (command, options) => {
+      assert.deepEqual(options, { cwd: "/w", env: { A: "1" } });
+      if (command[1] === "metadata") {
+        await releaseMetadata.promise;
+        return runner(command, options);
+      }
+      assert.equal(command[1], "tree");
+      started++;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (started === 6) releaseFirst.resolve();
+      if (started === 1) await releaseFirst.promise;
+      else await Promise.resolve();
+      inFlight--;
+      return runner(command, options);
+    },
+  });
+  assert.equal(started, 0);
+  releaseMetadata.resolve();
+  const approval = await pending;
+  assert.equal(maxInFlight, concurrency);
+  assert.ok(maxInFlight > 1);
+  assert.equal(approval.checked.length, 6);
+  assert.deepEqual(
+    approval,
+    assertTlsProviderGraph(graphInvocation, "native-no-ring", { runner, perPackage: true }),
+  );
+});
+
+test("reverse completion preserves sync graph checks and all violation messages", async () => {
+  const runner = scriptedCargo(healthyGraphs);
+  const sync = assertTlsProviderGraph(graphInvocation, "native-no-ring", {
+    runner,
+    perPackage: true,
+  });
+  for (const rejected of [false, true]) {
+    const pending = sync.checked.map(() => Promise.withResolvers<void>());
+    const ready = Promise.withResolvers<void>();
+    let started = 0;
+    const result = assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
+      perPackage: true,
+      concurrency: pending.length,
+      runner: async (command, options) => {
+        if (command[1] === "metadata") return runner(command, options);
+        const index = started++;
+        const task = pending[index];
+        assert.ok(task);
+        if (started === pending.length) ready.resolve();
+        await task.promise;
+        return rejected
+          ? { status: 101, stderr: `failure ${index}\n`, stdout: "" }
+          : runner(command, options);
+      },
+    });
+    await ready.promise;
+    for (const entry of pending.toReversed()) entry.resolve();
+    if (rejected) {
+      await assert.rejects(result, (error: unknown) => {
+        assert.ok(error instanceof TlsProviderGraphError);
+        assert.deepEqual(
+          error.violations,
+          sync.checked.map((label, index) => `${label} exited 101: failure ${index}`),
+        );
+        return true;
+      });
+    } else assert.deepEqual(await result, sync);
+  }
+});
+
+test("a successful tree command cannot hide a member's provider violation", async () => {
+  const runner = scriptedCargo({
+    ...healthyGraphs,
+    "codex-router-proxy": goodProxy + "\naws-lc-fips-sys v1.0.0|",
+  });
+  await assert.rejects(
+    assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
+      perPackage: true,
+      runner: async (...args) => runner(...args),
+    }),
+    (error: unknown) =>
+      error instanceof TlsProviderGraphError &&
+      error.violations.length === 2 &&
+      error.violations.every((message) =>
+        /-p codex-router-proxy .*aws-lc-fips-sys 1.0.0 is present/.test(message),
+      ),
+  );
+});
+
+test("invalid concurrency stops before metadata or tree execution", async () => {
+  for (const concurrency of [0, -1, 1.5, NaN]) {
+    await assert.rejects(
+      assertTlsProviderGraphAsync(graphInvocation, "native-no-ring", {
+        perPackage: true,
+        concurrency,
+        runner: async () => assert.fail("unexpected command"),
+      }),
+      /concurrency must be a positive integer/,
+    );
+  }
+});
+
+test("a rejected worker stops siblings from starting queued tasks", async () => {
+  const first = Promise.withResolvers<void>();
+  const sibling = Promise.withResolvers<void>();
+  const lateFailure = Promise.withResolvers<void>();
+  const started: number[] = [];
+  const result = mapWithConcurrency([1, 2, 3, 4, 5], 3, (item) => {
+    started.push(item);
+    if (item === 3) return lateFailure.promise;
+    return item === 1 ? first.promise : sibling.promise;
+  });
+  assert.deepEqual(started, [1, 2, 3]);
+  first.reject(new Error("first failed"));
+  await assert.rejects(result, /first failed/);
+  lateFailure.reject(new Error("already running sibling failed"));
+  sibling.resolve();
+  await sibling.promise;
+  assert.deepEqual(started, [1, 2, 3]);
+});
+
+test("async gate and build share a snapshot isolated from caller mutations", async () => {
+  const command = [...graphInvocation.command];
+  const env = { ...graphInvocation.env };
+  const entered = Promise.withResolvers<BuildInvocation>();
+  const release = Promise.withResolvers<void>();
+  const result = runGatedBuildAsync(
+    { command, cwd: graphInvocation.cwd, env },
+    "native-tls",
+    async (invocation) => invocation,
+    async (invocation, role) => {
+      entered.resolve(invocation);
+      await release.promise;
+      return { invocation, role, checked: [] };
+    },
+  );
+  const gated = await entered.promise;
+  command.push("--all-features");
+  env.A = "changed";
+  release.resolve();
+  const built = await result;
+  assert.deepEqual(built, graphInvocation);
+  assert.equal(built, gated);
+});
+
+test("async gated builds require matching approval before the callback runs", async () => {
+  let builds = 0;
+  const build = async () => ++builds;
+  const run = (gate: AsyncGraphGate) =>
+    runGatedBuildAsync(graphInvocation, "native-tls", build, gate);
+  await assert.rejects(
+    run(async () => {
+      throw new TlsProviderGraphError(graphInvocation.command, ["ring"]);
+    }),
+    TlsProviderGraphError,
+  );
+  for (const mismatch of [
+    { command: ["cargo", "check"] },
+    { cwd: "/other" },
+    { env: { A: "2" } },
+  ]) {
+    await assert.rejects(
+      run(async (invocation, role) => ({
+        invocation: { ...invocation, ...mismatch },
+        role,
+        checked: [],
+      })),
+      /does not match/,
+    );
+  }
+  await assert.rejects(
+    run(async (invocation) => ({ invocation, role: "worker-none", checked: [] })),
+    /does not match/,
+  );
+  assert.equal(builds, 0);
+  assert.equal(await run(async (invocation, role) => ({ invocation, role, checked: [] })), 1);
+});
+
+test("the async graph CLI adapts a sync runner and prefers an explicit async runner", async () => {
+  const args = ["native-no-ring", "--per-package", "--", ...graphInvocation.command];
+  assert.equal(await main(args, scriptedCargo(healthyGraphs)), 0);
+  assert.equal(
+    await main(args, scriptedCargo({}), async (...args) => scriptedCargo(healthyGraphs)(...args)),
+    0,
+  );
 });
