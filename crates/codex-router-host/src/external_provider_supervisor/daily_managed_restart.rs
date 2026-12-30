@@ -4,14 +4,19 @@ use super::{
     ManualClock, McpHttpServer, Mutex, PromptPart, PromptSettings, ProviderModelPicker,
     ProviderOperationStore, Scenario, SessionMcpTokenRegistry, faults::Case, run,
 };
-use crate::claude_managed_workers::{ClaudeWorkerTemplate, managed_claude_endpoint};
 use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
+use crate::{
+    claude_managed_workers::{ClaudeProgram, older_claude_sessions},
+    external_provider_supervisor::ManagedEndpointBoot,
+    harness_accounts_managed::ManagedHarnessAccounts,
+    managed_worker_start::{AccountProgram, ManagedWorkers, PreparedProgram, WorkerTemplate},
+};
 use collaboration_protocol::ProviderBindingIdentity;
 use serde_json::json;
 use std::path::Path;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    CreditUsagePolicy, PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+    CreditUsagePolicy, HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
 };
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_ports::SessionCommandPort;
@@ -101,6 +106,47 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
         .launch()
 }
 
+// The scripted ACP peer implements the annotated Claude protocol. It is not
+// the installed vendor binary that launch qualification inspects.
+struct ScriptedClaude(ClaudeProgram);
+impl AccountProgram for ScriptedClaude {
+    const HARNESS: AccountHarnessKind = AccountHarnessKind::Claude;
+    type Spec = claude_account_adapter::ClaudeLaunchSpec;
+    fn prepare(
+        &self,
+        profile: AccountProfileId,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<Self::Spec, switchboard_account_controller::StartAttemptError<String>>,
+    > {
+        self.0.prepare(profile)
+    }
+    fn launch<'a>(
+        &'a self,
+        template: &'a WorkerTemplate,
+        spec: &'a Self::Spec,
+    ) -> futures_util::future::BoxFuture<'a, Result<PreparedProgram, String>> {
+        Box::pin(async move {
+            let mut launch = template.launch.clone();
+            crate::apply_claude_launch_spec(&mut launch, spec).map_err(|e| e.to_string())?;
+            let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> =
+                Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+                    acp_provider_adapters::ClaudeSkillSource::Annotated,
+                ));
+            Ok((launch, behavior))
+        })
+    }
+    fn epoch(spec: &Self::Spec) -> switchboard_account_contracts::DoorEpoch {
+        ClaudeProgram::epoch(spec)
+    }
+    fn confirm(&self, spec: &Self::Spec) -> Result<(), String> {
+        self.0.confirm(spec)
+    }
+    fn fail(&self, spec: &Self::Spec) -> Result<(), String> {
+        self.0.fail(spec)
+    }
+}
+
 pub(super) struct Boot<'a> {
     pub path: &'a Path,
     pub binding: &'a ProviderBindingIdentity,
@@ -138,7 +184,7 @@ impl Boot<'_> {
                 .and_then(serde_json::from_value)
                 .unwrap();
         let managed = scenario.uses_managed_account();
-        let workers = if managed {
+        if managed {
             let owner: workspace_ids::PersonId =
                 "019abcde-f001-7a23-8b45-6789abcdef20".parse().unwrap();
             codex_router_test_support::global_claude_fixture::declare_signed_in_claude_fixture(
@@ -153,7 +199,7 @@ impl Boot<'_> {
             );
             let accounts = crate::harness_accounts_composition::compose_host_accounts(
                 root,
-                &root.join("codex"),
+                &crate::HarnessDefaultHomes::beside_codex_home(&root.join("codex")).unwrap(),
                 self.clock.clone(),
                 pins,
                 Arc::default(),
@@ -172,11 +218,10 @@ impl Boot<'_> {
                         profile_id: profile(),
                         label: "fork-profile".to_owned().try_into().unwrap(),
                         harness: AccountHarnessKind::Claude,
-                        credential: CredentialClass::Personal {
-                            owner_person_id: owner.clone(),
-                        },
+                        owner_person_id: owner.clone(),
+                        auth_method: HarnessAuthMethod::OAuth,
+                        local_principal_digest: None,
                         admin_status: ProfileAdminStatus::Enabled,
-                        home: ProfileHomeKind::ManagedIsolated,
                         credit_usage_policy: CreditUsagePolicy::Disallow,
                         weekly_quota_floor_bps: None,
                         created_at_ms: 1,
@@ -186,11 +231,9 @@ impl Boot<'_> {
                     .await
                     .unwrap();
             }
-            let spec = accounts
-                .prepare_claude_startup_launch(&owner)
-                .await
-                .unwrap();
-            let template = ClaudeWorkerTemplate {
+            let template = WorkerTemplate {
+                provider: collaboration_protocol::ProviderKind::ClaudeCode,
+                has_stdio_bridge: false,
                 launch: launch.clone(),
                 servers: vec![McpHttpServer::new("router-session", self.server.to_owned())],
                 hub: self.hub.clone(),
@@ -198,11 +241,43 @@ impl Boot<'_> {
                 clock: self.clock.clone(),
                 endpoint_id: "claude-local".into(),
             };
-            crate::apply_claude_launch_spec(&mut launch, &spec).unwrap();
-            Some((accounts, owner, spec, template))
-        } else {
-            None
-        };
+            let boot = ManagedEndpointBoot {
+                harness: AccountHarnessKind::Claude,
+                older: older_claude_sessions(&template, Ok(launch), None),
+                clock: self.clock.clone(),
+                accounts: Arc::new(ManagedHarnessAccounts::new(
+                    accounts.clone(),
+                    accounts.claude.clone(),
+                    owner.clone(),
+                    self.clock.clone(),
+                )),
+                fences: accounts.claude.fences(),
+                plugins: None,
+                starter: Arc::new(ManagedWorkers {
+                    accounts: accounts.clone(),
+                    program: ScriptedClaude(ClaudeProgram {
+                        accounts: accounts.clone(),
+                        owner,
+                    }),
+                    template,
+                }),
+                machine: self.machine.clone(),
+                login_changes: accounts.claude_login_changes.clone(),
+                retired: tokio_util::sync::CancellationToken::new(),
+            };
+            return Arc::new(
+                ExternalProviderSupervisor::new_with_managed_endpoints(
+                    Vec::new(),
+                    vec![(self.binding.clone(), boot)],
+                    self.store.clone(),
+                    Some(self.hub.clone()),
+                    None,
+                    self.clock.clone(),
+                    tokens,
+                )
+                .unwrap(),
+            );
+        }
         let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
             launch,
             ProviderModelPicker::Standard,
@@ -216,11 +291,7 @@ impl Boot<'_> {
         )
         .await
         .unwrap();
-        let mut binding = runtime.into_binding(self.binding.clone());
-        if let Some((accounts, owner, spec, template)) = workers {
-            accounts.confirm_claude_startup_door_ready(&spec).unwrap();
-            binding.claude = Some(managed_claude_endpoint(&accounts, owner, &spec, template).1);
-        }
+        let binding = runtime.into_binding(self.binding.clone());
         if matches!(
             scenario,
             DriverScenario::Case(Scenario::ForkFailure(

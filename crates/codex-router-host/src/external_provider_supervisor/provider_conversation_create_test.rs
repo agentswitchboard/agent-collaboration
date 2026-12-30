@@ -349,6 +349,7 @@ async fn check_workspace_plugins(
         workspace_id: workspace,
     };
     let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Claude,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

@@ -447,6 +447,7 @@ dependencies = [
  "hegeltest",
  "reach-test-support",
  "router-clock",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -461,6 +462,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "uuid",
  "workspace-ids",
  "zeroize",
 ]

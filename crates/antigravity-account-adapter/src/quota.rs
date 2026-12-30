@@ -155,7 +155,7 @@ pub fn parse_agy_usage_json(
         } else {
             continue;
         };
-        let entry = BucketQuotaHealth::new(
+        let mut entry = BucketQuotaHealth::new(
             bucket.id.clone(),
             Some(used),
             Some(100 - used),
@@ -164,15 +164,18 @@ pub fn parse_agy_usage_json(
         .map_err(|_| malformed("invalid bucket"))?;
         if family == Family::Gemini {
             gemini_bucket_exhausted |= entry.exhausted();
-            if let Some(minutes) = window_minutes(&bucket.window) {
-                let window = QuotaWindow::new(
-                    minutes,
-                    QuotaWindowKind::from_minutes(minutes),
-                    used,
-                    remaining_bps,
-                    resets_at_ms,
-                )
-                .map_err(|_| malformed("invalid window"))?;
+        }
+        if let Some(minutes) = window_minutes(&bucket.window) {
+            let window = QuotaWindow::new(
+                minutes,
+                QuotaWindowKind::from_minutes(minutes),
+                used,
+                remaining_bps,
+                resets_at_ms,
+            )
+            .map_err(|_| malformed("invalid window"))?;
+            entry = BucketQuotaHealth::from_window(bucket.id.clone(), window);
+            if family == Family::Gemini {
                 health.windows.push(window);
             }
         }

@@ -2,7 +2,7 @@
 use super::*;
 use AccountRouterHookEvent as Event;
 use ProfileIneligibilityReason as Reason;
-use codex_account_adapter::wire::{map_rate_limits_read, map_rate_limits_updated};
+use codex_account_adapter::wire::map_rate_limits_read;
 use serde_json::{Value, json};
 use switchboard_account_machines::{CapacityTier, assess_burn_down};
 
@@ -22,7 +22,7 @@ pub(super) fn codex_limits(credits: Value, kind: QuotaUpdateKind) -> ProfileQuot
         }
         QuotaUpdateKind::SparseIncremental => {
             let raw = json!({"rateLimits":limits}).to_string();
-            map_rate_limits_updated(serde_json::from_str(&raw).unwrap(), 100).unwrap()
+            map_rate_limits_read(serde_json::from_str(&raw).unwrap(), 100).unwrap()
         }
     }
 }
@@ -377,7 +377,7 @@ async fn fm3_window_reset_cannot_clear_a_standing_codex_refusal() {
         .await
         .unwrap();
     f.clock.advance(Duration::from_millis(1)).unwrap();
-    let dated = map_rate_limits_updated(serde_json::from_str(sparse).unwrap(), 101).unwrap();
+    let dated = map_rate_limits_read(serde_json::from_str(sparse).unwrap(), 101).unwrap();
     assert_eq!(
         dated.rate_limit_reached_type,
         Some(RateLimitReachedType::OrdinaryQuotaReached)

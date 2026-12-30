@@ -104,7 +104,7 @@ pub fn account_refusal(
         ),
         R::CooldownActive => format!("{account} is restarting its program. {retry}"),
         R::QuotaUnavailable => format!(
-            "{account} has a weekly quota floor, and its weekly usage is not known just now. Try again in a minute, or choose another account."
+            "{account} failed its weekly usage check. No current weekly reading is available to verify the quota floor."
         ),
         R::RuntimeUnhealthy => format!("{account} has no running program. {retry}"),
         R::OwnerMismatch => format!("{account} belongs to someone else. Choose another account."),
@@ -270,6 +270,21 @@ fn selection_text(scope: &ExhaustionScope, error: &SelectionError, limit: Option
                 );
             }
             for row in &details.per_profile_breakdowns {
+                if let Some(failure) = details.weekly_usage_failures.get(&row.profile_id) {
+                    use switchboard_account_machines::WeeklyUsageFailure;
+                    let why = match failure {
+                        WeeklyUsageFailure::ProbeUnavailable => "the usage probe failed",
+                        WeeklyUsageFailure::MissingWindow => "the response had no weekly window",
+                        WeeklyUsageFailure::StaleWindow => "the last weekly window is stale",
+                    };
+                    let _ = write!(
+                        text,
+                        "\n{} weekly usage check for account \"{}\": {why}. There is no fresh weekly quota to verify the floor. Retrying now.",
+                        scope.harness.display_name(),
+                        safe_label(&row.label)
+                    );
+                    continue;
+                }
                 let _ = write!(
                     text,
                     "\n{}",

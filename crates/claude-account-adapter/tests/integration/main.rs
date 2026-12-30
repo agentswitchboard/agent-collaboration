@@ -4,6 +4,7 @@ mod home_safety;
 mod native_cli;
 mod profile_compiler;
 mod setup_token_restart;
+mod usage_probe;
 
 use claude_account_adapter::{ClaudeAccountAdapter, ClaudeHomeManager, NativeClaudeCli};
 use std::{

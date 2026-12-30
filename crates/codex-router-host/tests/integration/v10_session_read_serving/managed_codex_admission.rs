@@ -90,7 +90,7 @@ impl ManagedCodexStack {
         let central = central_with_ticket_key(clock.clone()).await;
         let root = socket_root().expect("native socket root");
         let service_root = enrolled_host::socket_directory();
-        let (enrolled, _) = enroll_mac(&central, root.path(), clock.clone(), None).await;
+        let (enrolled, _) = enroll_mac(&central, root.path(), clock.clone(), owner).await;
         // Keep the native socket under Darwin's SUN_LEN even with a deep TMPDIR.
         let service = private_directory(&service_root.path().join("c"));
         let workspace = private_directory(&root.path().join("work"));
@@ -131,6 +131,7 @@ impl ManagedCodexStack {
             self.root.path(),
             &self.wire,
             enrolled_host::HostPrograms {
+                accounts: false,
                 bridge,
                 providers: vec![],
             },

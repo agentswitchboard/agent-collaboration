@@ -106,7 +106,10 @@ async fn stored_warm_pin_checks_only_the_pinned_profile_for_each_auth_method() {
             .lock()
             .unwrap()
             .insert(a, Error::Unavailable);
-        assert_refused(Reason::QuotaUnavailable, None).await;
+        let (chosen, guard) = warm().await.unwrap().unwrap();
+        assert_eq!(chosen, a);
+        drop(guard);
+        assert_warm_effects(None);
         ports.0.probe_errors.lock().unwrap().clear();
         let (id, _guard) = warm().await.unwrap().unwrap();
         assert_eq!(id, a);

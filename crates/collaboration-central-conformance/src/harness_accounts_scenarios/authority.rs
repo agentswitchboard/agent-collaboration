@@ -111,7 +111,7 @@ async fn denied_writes(
             reason: if member {
                 PolicyDenied::NotMachineOwner {}
             } else {
-                PolicyDenied::SecondFactorRequired { within_seconds }
+                PolicyDenied::MachineCapabilityUnsupported {}
             }
         }
     );
@@ -171,7 +171,7 @@ async fn invalid_requests_keep_owner_connected(
     for (harness, floor, reason) in [
         (
             Harness::Codex,
-            1501,
+            10001,
             PolicyDenied::InvalidWeeklyQuotaFloor {},
         ),
         (Harness::Cursor, 1, PolicyDenied::CursorFloorUnsupported {}),
@@ -289,7 +289,7 @@ pub(super) async fn check_authority(
     heartbeat(&mut links.machine).await?;
     links.advertise().await?;
     invalid_requests_keep_owner_connected(links, &bundle).await?;
-    for floor in [0, 1500] {
+    for floor in [0, 10_000] {
         let patch = policy(links, Harness::Codex, floor)?;
         let reply = links
             .relay::<SetMachineProfilePolicyRpc>(patch.clone(), |call, target| {

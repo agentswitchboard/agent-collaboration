@@ -16,8 +16,12 @@ use workspace_ids::SessionRef;
 impl ManagedHarness for AntigravityCoordinator {
     const KIND: AccountHarnessKind = AccountHarnessKind::Antigravity;
     /// Antigravity reports one weekly limit per model group, not one per model.
-    fn model_limit(_: Option<&str>) -> Option<&'static str> {
-        None
+    fn model_limit(model: Option<&str>) -> Option<&'static str> {
+        Some(match model {
+            None | Some("" | "default" | "gemini") => "Gemini",
+            Some(name) if name.starts_with("gemini-") => "Gemini",
+            Some(_) => "third-party",
+        })
     }
     fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError> {
         Ok(self.active_sessions()?)

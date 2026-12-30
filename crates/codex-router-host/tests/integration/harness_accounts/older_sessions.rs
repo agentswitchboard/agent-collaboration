@@ -263,6 +263,10 @@ async fn older_claude_start_in_progress_keeps_shutdown_waiting() {
         ()=tokio::task::yield_now()=>{}
     }
     fs::write(on.root.join("release"), []).unwrap();
-    stopping.await.unwrap();
+    eprintln!("released older program during shutdown");
+    tokio::select! {
+        result=&mut stopping => result.unwrap(),
+        _ = &mut opening => stopping.await.unwrap(),
+    }
     assert_eq!(read_pin(&on.home, &target).await, None);
 }

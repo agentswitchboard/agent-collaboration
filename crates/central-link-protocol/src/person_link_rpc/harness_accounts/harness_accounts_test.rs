@@ -29,8 +29,8 @@ fn policy_keeps_omission_clear_and_zero_distinct() {
     for (floor, expected) in [
         (Value::Null, None),
         (json!(0), Some(0)),
-        (json!(1500), Some(1500)),
-        (json!(1501), Some(1501)),
+        (json!(10000), Some(10000)),
+        (json!(10001), Some(10001)),
         (json!(u16::MAX), Some(u16::MAX)),
     ] {
         let mut patch = base.clone();
@@ -201,7 +201,7 @@ fn snapshot(index: u16) -> Value {
 fn snapshots_are_scoped_and_revisions_are_exact() {
     let mut wire = snapshot(1);
     closed::<MachineHarnessSnapshotWire>(&wire);
-    for (harness, floor) in [("codex", 1501), ("cursor", 1)] {
+    for (harness, floor) in [("codex", 10001), ("cursor", 1)] {
         let mut profile = wire["profiles"][0].clone();
         profile["harness"] = json!(harness);
         profile["weeklyQuotaFloorBps"] = json!(floor);

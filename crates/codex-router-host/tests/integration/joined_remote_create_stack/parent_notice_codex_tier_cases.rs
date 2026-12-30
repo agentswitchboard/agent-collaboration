@@ -120,6 +120,7 @@ impl ScriptedCodexAppServer {
             service_id,
             directory,
             NativeControlBackend {
+                account: None,
                 endpoint: endpoint.clone(),
                 gate,
                 codex_home: root.path().to_owned(),

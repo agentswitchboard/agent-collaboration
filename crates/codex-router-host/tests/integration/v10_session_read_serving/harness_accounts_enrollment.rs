@@ -1,8 +1,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::publisher_clock::{PUBLISHER_BUDGET, advance_a_waiting_publisher, until};
 use super::stack::{
-    FixtureSessionKey, central_with_ticket_key, enroll_mac, loopback_link, message_system_fixture,
-    private_directory,
+    FixtureSessionKey, V10MacHandles, central_with_ticket_key, enroll_mac, loopback_link,
+    message_system_fixture, observed_message_system_fixture_with_mode, private_directory,
 };
 use codex_router_host::{CollaborationRuntime, CollaborationRuntimeInputs, MessageSystemTestStart};
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
@@ -114,17 +114,40 @@ async fn read_snapshots(
         .collect()
 }
 
+type LinkObserver = Arc<std::sync::Mutex<Option<V10MacHandles>>>;
+
+fn drive_link_retry(clock: &ManualClock, observer: &LinkObserver) {
+    use switchboard_message_system::test_support::DriverWait;
+    let wait = observer
+        .lock()
+        .expect("link observer")
+        .as_ref()
+        .map(|mac| *mac.driver_waits.borrow());
+    let until = match wait {
+        Some(DriverWait::SocketlessRetry { until } | DriverWait::RegistrationRetry { until }) => {
+            until
+        }
+        None | Some(DriverWait::Busy | DriverWait::Idle) => return,
+    };
+    let now = clock.monotonic_now();
+    if until > now {
+        clock
+            .advance(until.saturating_duration_since(now))
+            .expect("link retry");
+    }
+}
+
 async fn published(
     central: &MachineLinkFixture,
     machine: &workspace_ids::MachineId,
-    change: Option<(&BTreeMap<String, i64>, &str)>,
+    change: Option<(&BTreeMap<String, i64>, &str, &LinkObserver)>,
 ) -> BTreeMap<String, i64> {
     let end = central.clock.monotonic_now() + PUBLISHER_BUDGET;
     loop {
         let rows = read_snapshots(central, machine).await;
-        let published = change.is_none_or(|(old, kind)| rows.get(kind) > old.get(kind));
+        let published = change.is_none_or(|(old, kind, _)| rows.get(kind) > old.get(kind));
         if rows.len() == 5 && published {
-            if let Some((old, changed)) = change {
+            if let Some((old, changed, _)) = change {
                 for (name, revision) in old {
                     if name != changed {
                         assert_eq!(rows.get(name), Some(revision), "unchanged harness {name}");
@@ -139,9 +162,14 @@ async fn published(
         }
         assert!(
             central.clock.monotonic_now() < end,
-            "expected initial snapshots or changed harness never reached Central"
+            "expected initial snapshots or changed harness never reached Central: {rows:?}, waiting for {:?}",
+            change.map(|(_, name, _)| name)
         );
-        advance_a_waiting_publisher(&central.clock);
+        // Registration publishes immediately. Only a reconnect or change can
+        // need a retry timer. Other startup tasks also schedule short timers.
+        if let Some((_, _, observer)) = change {
+            drive_link_retry(&central.clock, observer);
+        }
         tokio::task::yield_now().await;
     }
 }
@@ -217,6 +245,13 @@ async fn owner_rpc(
 
 #[tokio::test]
 async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
+    let _diagnostics = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::io::stderr)
+            .finish(),
+    );
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
     let mut central = central_with_ticket_key(clock.clone()).await;
     let temp = tempfile::tempdir().expect("fixture root");
@@ -231,6 +266,7 @@ async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
     let service = tempfile::tempdir().expect("service root");
     let proofs =
         LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw()).expect("proofs");
+    let observer = LinkObserver::default();
     let runtime = CollaborationRuntime::start_authenticated_account_fixture(
         CollaborationRuntimeInputs {
             directory: private_directory(&service.path().join("c")),
@@ -245,10 +281,13 @@ async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
         },
         MessageSystemTestStart {
             router_root: root.clone(),
-            message_system: message_system_fixture(
+            message_system: observed_message_system_fixture_with_mode(
                 Arc::new(enrolled),
                 loopback_link(&central),
                 clock.clone(),
+                tokio::sync::watch::channel(false).0,
+                false,
+                Some(observer.clone()),
             ),
             local_owner_proofs: proofs.verifier(),
             tailscale: None,
@@ -319,7 +358,7 @@ async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
         .expect("offline profile");
     assert_eq!(read_snapshots(&central, &machine).await, first);
     central.resume_link().await.expect("reopen listener");
-    published(&central, &machine, Some((&first, "codex"))).await;
+    published(&central, &machine, Some((&first, "codex", &observer))).await;
     runtime.shutdown().await.expect("stop Host");
     central.close().await.expect("stop Central");
 }

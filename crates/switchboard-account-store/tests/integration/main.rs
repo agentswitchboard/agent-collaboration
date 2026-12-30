@@ -46,7 +46,7 @@ async fn private_file_persists_profile_and_observations() {
     let mut row = profile();
     let id = row.profile_id;
     store.save_profile(&row).await.unwrap();
-    row.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(1500).unwrap());
+    row.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(10000).unwrap());
     store
         .set_weekly_floor(id, row.weekly_quota_floor_bps, 2)
         .await
@@ -134,7 +134,7 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
         ("auth_method", Some("invalid"), Some("oauth")),
         ("auth_method", Some("OAuth"), Some("oauth")),
         ("local_principal_digest", Some(" "), None),
-        ("weekly_quota_floor_bps", Some("1501"), None),
+        ("weekly_quota_floor_bps", Some("10001"), None),
         ("weekly_quota_floor_bps", Some("-1"), None),
         ("principal_slot_id", Some("invalid"), None),
         ("label", Some(" padded "), Some("fixture")),
@@ -266,8 +266,8 @@ fn weekly_floor_histories_persist_atomic_values() {
     rt.block_on(store.save_profile(&row)).unwrap();
     let mut now = 2;
     hegel::Hegel::new(|case| {
-        let floor = case.draw(gs::integers::<u16>().max_value(1500));
-        let invalid = case.draw(gs::integers::<u16>().min_value(1501));
+        let floor = case.draw(gs::integers::<u16>().max_value(10000));
+        let invalid = case.draw(gs::integers::<u16>().min_value(10001));
         rt.block_on(async {
             let value = Some(WeeklyQuotaFloorBps::try_from(floor).unwrap());
             store.set_weekly_floor(id, value, now).await.unwrap();

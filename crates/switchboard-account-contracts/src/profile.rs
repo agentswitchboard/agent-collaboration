@@ -166,14 +166,14 @@ pub enum CreditUsagePolicy {
     Disallow,
 }
 
-pub const MAX_WEEKLY_QUOTA_FLOOR_BPS: u16 = 1_500;
+pub const MAX_WEEKLY_QUOTA_FLOOR_BPS: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u16")]
 pub struct WeeklyQuotaFloorBps(u16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("weekly quota floor exceeds 1500 basis points")]
+#[error("weekly quota floor exceeds 10000 basis points")]
 pub struct InvalidWeeklyQuotaFloor;
 
 impl TryFrom<u16> for WeeklyQuotaFloorBps {

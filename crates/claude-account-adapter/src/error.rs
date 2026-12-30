@@ -31,6 +31,8 @@ pub enum ClaudeAdapterError {
     CliUnavailable,
     #[error("Claude CLI probe timed out")]
     CliTimedOut,
+    #[error("Claude plan limits do not apply to this sign-in")]
+    LimitsNotApplicable,
     #[error("credential custody failed: {0}")]
     Custody(#[from] CustodyError),
     #[error("Claude profile has no sealed credential")]
@@ -69,7 +71,8 @@ impl From<ClaudeAdapterError> for AdapterPortError {
         match error {
             E::Busy(reason) => Self::Busy(reason),
             E::DirectoryLockBusy => Self::Unavailable,
-            E::WrongHarness
+            E::LimitsNotApplicable
+            | E::WrongHarness
             | E::DefaultHomeProtected
             | E::OwnerMismatch
             | E::AuthMethodMismatch
@@ -100,6 +103,7 @@ impl From<ClaudeAdapterError> for SessionFenceError {
             E::StaleDoorEpoch { .. } => Self::StaleEpoch,
             E::PinnedSessionFenced { .. } | E::PinnedProfileMismatch { .. } => Self::Fenced,
             E::Busy(_)
+            | E::LimitsNotApplicable
             | E::WrongHarness
             | E::DefaultHomeProtected
             | E::InvalidProfileDirectory { .. }

@@ -41,6 +41,9 @@ async fn failed_probes_report_each_profile_and_allow_a_later_retry() {
         .unwrap()
         .extend(ids.map(|id| (id, Error::Unavailable)));
     let ctrl = controller(&ports, 0);
+    for id in ids {
+        ctrl.set_weekly_floor(id, Some(1000)).await.unwrap();
+    }
     let target = session(&own, "retry");
     let Err(ControllerError::Selection(SelectionError::NoneAvailable(details))) = ctrl
         .select_and_pin_new_session(&req, &target, None, true)
@@ -61,6 +64,30 @@ async fn failed_probes_report_each_profile_and_allow_a_later_retry() {
             .per_profile_breakdowns
             .iter()
             .all(|b| b.reason == Reason::QuotaUnavailable && b.windows.is_empty())
+    );
+    for id in ids {
+        assert_eq!(
+            details.weekly_usage_failures.get(&id),
+            Some(&switchboard_account_machines::WeeklyUsageFailure::ProbeUnavailable)
+        );
+    }
+    let message =
+        crate::format_selection_refusal(&own, &SelectionError::NoneAvailable(details), None);
+    for name in ["1", "2"] {
+        assert!(
+            message.contains(&format!("weekly usage check for account \"{name}\"")),
+            "{message}"
+        );
+    }
+    assert!(message.contains("no fresh weekly quota"));
+    let before = ports.0.quota_probes.load(Ordering::Relaxed);
+    let reads = ctrl.run_usage_reads(&own.machine_id, |_| vec![]);
+    tokio::pin!(reads);
+    tokio::select! { biased; () = &mut reads => panic!("read loop stopped"), () = std::future::ready(()) => {} }
+    assert_eq!(
+        ports.0.quota_probes.load(Ordering::Relaxed),
+        before + 2,
+        "immediate retries without advancing the clock"
     );
     ports.0.probe_errors.lock().unwrap().remove(&ids[1]);
     assert_eq!(
@@ -238,4 +265,78 @@ async fn a_stuck_update_returns_the_label_without_a_pin_or_an_episode_and_can_re
             .0,
         id
     );
+}
+
+#[tokio::test]
+async fn claude_skips_inapplicable_reads_until_the_next_sign_in() {
+    for auth in [HarnessAuthMethod::SetupToken, HarnessAuthMethod::ApiKey] {
+        let ports = Ports::default();
+        let (person, mut scope) = scope(1);
+        scope.harness = Harness::Claude;
+        let id = add_profile_with_auth(&ports, &scope, 1, auth).await;
+        let profile = ports.load_profile(id).await.unwrap().unwrap();
+        ports
+            .0
+            .probe_errors
+            .lock()
+            .unwrap()
+            .insert(id, Error::NotSupported);
+        let ctrl = controller(&ports, 0);
+        let request = personal_pool(&person, &scope);
+        for _ in 0..2 {
+            assert!(ctrl.select_for_new_session(&request).await.is_ok());
+        }
+        assert_eq!(ports.0.quota_probes.load(Ordering::Relaxed), 1);
+        ctrl.sign_in_saved(&profile).await;
+        ports.0.probe_errors.lock().unwrap().clear();
+        assert!(ctrl.select_for_new_session(&request).await.is_ok());
+        assert_eq!(ports.0.quota_probes.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_claude_report_survives_contention_with_the_immediate_usage_read() {
+    let ports = Ports::default();
+    let (person, mut own) = scope(1);
+    own.harness = Harness::Claude;
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let ctrl = controller(&ports, 0);
+    let release = Arc::new(tokio::sync::Notify::new());
+    ports.0.held.lock().unwrap().insert(id, release.clone());
+
+    let blocked = ProfileQuotaHealth {
+        ordinary_usage_allowed: Some(false),
+        ..quota(100)
+    };
+    let report = ctrl.observe_quota(&req, id, blocked, Kind::SparseIncremental, true);
+    tokio::pin!(report);
+    tokio::select! {
+        biased;
+        result = &mut report => panic!("dropped the contended report: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(ctrl.quota_health(id).unwrap().is_some());
+    ports
+        .0
+        .probe_errors
+        .lock()
+        .unwrap()
+        .insert(id, Error::Unavailable);
+    let reads = ctrl.run_usage_reads(&own.machine_id, |_| vec![]);
+    tokio::pin!(reads);
+    tokio::select! {
+        biased;
+        () = &mut reads => panic!("read loop stopped"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(ports.0.quota_probes.load(Ordering::Relaxed), 1);
+    assert!(ports.0.events.lock().unwrap().is_empty());
+    ports.0.held.lock().unwrap().remove(&id);
+    release.notify_one();
+    report.await.unwrap();
+    assert!(matches!(
+        ports.0.events.lock().unwrap().as_slice(),
+        [Event::AllAccountsExhausted { .. }]
+    ));
 }

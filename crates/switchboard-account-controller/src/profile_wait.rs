@@ -38,7 +38,8 @@ impl<
             let probes = profiles.map(|profile| async move {
                 let waiting = Arc::new(tokio::sync::Notify::new());
                 let label = profile.label.clone();
-                let required = purpose == ProbePurpose::Pinned(profile.profile_id);
+                let required = purpose == ProbePurpose::Pinned(profile.profile_id)
+                    || purpose == ProbePurpose::ClaudeUsageReport;
                 let mut probe =
                     Box::pin(self.probe_candidate(profile, self.now(), waiting.clone(), purpose));
                 tokio::select! {
@@ -53,7 +54,11 @@ impl<
             let mut labels = Vec::new();
             for probe in join_all(probes).await {
                 match probe {
-                    Ok(result) => candidates.push(result?),
+                    Ok(result) => {
+                        let mut candidate = result?;
+                        candidate.select_model_family(request.limit_id, self.now());
+                        candidates.push(candidate);
+                    }
                     Err((probe, label)) => {
                         waiting.push(probe);
                         labels.push(label);
@@ -76,7 +81,8 @@ impl<
                         return Err(SelectionError::Busy(busy).into());
                     }
                     other => {
-                        let candidate = other?;
+                        let mut candidate = other?;
+                        candidate.select_model_family(request.limit_id, self.now());
                         if request.health(&candidate, self.now()).is_err() {
                             waited_for.push(candidate);
                         }

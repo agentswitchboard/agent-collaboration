@@ -22,7 +22,11 @@ const ANTIGRAVITY: &str = "antigravity";
 const GEMINI: &str = "gemini";
 const APP_DATA: &str = "app-data";
 const PROBE_HOME: &str = ".probe-home";
-const LOGIN_FILE: &str = "antigravity-oauth-token";
+const OAUTH_FILES: [&str; 3] = [
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+    "antigravity-oauth-token",
+];
 const NOT_PRIVATE: &str = "expected a private 0700 directory owned by this user";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
@@ -109,12 +113,15 @@ fn overlaps(left: &Path, right: &Path) -> bool {
 
 /// Only inspect metadata. The official CLI owns the contents and refreshes the file.
 fn check_oauth_token(app_data: &File, method: HarnessAuthMethod) -> Result<(), Error> {
-    let login =
-        open_private_file(app_data, LOGIN_FILE).map_err(|_| invalid("unsafe OAuth token file"))?;
-    if login.is_none() {
-        return Ok(());
+    let mut has_login = false;
+    for name in OAUTH_FILES {
+        has_login |= open_private_file(app_data, name)
+            .map_err(|_| invalid("unsafe OAuth token file"))?
+            .is_some();
     }
-    if method != HarnessAuthMethod::OAuth {
+    open_private_file(app_data, "jetski_state.pbtxt")
+        .map_err(|_| invalid("unsafe Antigravity login state"))?;
+    if has_login && method != HarnessAuthMethod::OAuth {
         return Err(Error::AuthMethodMismatch);
     }
     Ok(())

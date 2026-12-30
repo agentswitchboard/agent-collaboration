@@ -99,3 +99,25 @@ fn every_reason_is_followed_by_a_read_that_keeps_its_pause() {
     eprintln!("usage reads: {reach:?}");
     reach.assert_all_reached();
 }
+
+#[test]
+fn codex_end_is_coalesced_until_sixty_seconds_but_a_limit_reads_now() {
+    let mut reads = UsageReads::default();
+    let id = account(1);
+    let now = ClockInstant::ZERO;
+    assert!(reads.begin(id));
+    reads.ended(id, now);
+    for _ in 0..2 {
+        reads.want(id, Codex, UsageReadReason::Work);
+    }
+    let due = now.after(Duration::from_secs(60));
+    assert_eq!(
+        reads.due(now.after(Duration::from_secs(59))),
+        Err(Some(due))
+    );
+    assert_eq!(reads.due(due), Ok(vec![id]));
+    assert!(reads.begin(id));
+    reads.ended(id, due);
+    reads.want(id, Codex, UsageReadReason::Refusal);
+    assert_eq!(reads.due(due), Ok(vec![id]));
+}

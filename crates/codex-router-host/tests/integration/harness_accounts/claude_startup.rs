@@ -17,6 +17,7 @@ pub(super) enum Agent {
     /// resets at `RATE_LIMIT_RESET_SECONDS`.
     RejectsUsage,
     HoldsUsageReport,
+    HoldsLoads,
     History,
     /// Keeps its sessions in the account folder, and can hold a create.
     KeepsSessions,
@@ -24,6 +25,7 @@ pub(super) enum Agent {
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
 pub(super) const RATE_LIMIT_RESET_SECONDS: i64 = 201;
+pub(super) const HELD_LOADS: &str = "held-loads";
 pub(super) const HELD_REPORT: &str = "held-usage-report";
 
 /// A Host's directories and clock, which outlive any one run of it.

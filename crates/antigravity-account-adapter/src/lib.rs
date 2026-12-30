@@ -14,6 +14,8 @@ mod auth_status;
 mod cli_port;
 pub use cli_port::AntigravityBrowserLogin;
 mod clock;
+mod conversation_wal;
+pub use conversation_wal::{ConversationCheckpointError, quiesce_conversation_wal};
 mod error;
 mod launch_spec;
 mod lifecycle;

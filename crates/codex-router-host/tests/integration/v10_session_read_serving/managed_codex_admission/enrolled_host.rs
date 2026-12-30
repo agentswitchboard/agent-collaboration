@@ -23,6 +23,7 @@ pub(super) fn fixture_bridge() -> McpStdioBridge {
 }
 
 pub(super) struct HostPrograms {
+    pub(super) accounts: bool,
     pub(super) bridge: Option<McpStdioBridge>,
     pub(super) providers: Vec<codex_router_host::ExternalProviderStartup>,
 }
@@ -35,7 +36,11 @@ impl ManagedCodexStack {
         service: &Path,
         root: &Path,
         wire: &WireTap,
-        HostPrograms { bridge, providers }: HostPrograms,
+        HostPrograms {
+            accounts,
+            bridge,
+            providers,
+        }: HostPrograms,
     ) -> CollaborationRuntime {
         let acp_enabled = !providers.is_empty();
         let router_root = enrolled.root();
@@ -50,34 +55,45 @@ impl ManagedCodexStack {
         );
         let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
             .expect("owner proof authority");
-        let mut runtime =
-            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
-                CollaborationRuntimeInputs {
-                    directory: service.to_owned(),
-                    codex_home: router_root.join("codex"),
-                    backend_socket: root.join("b.sock"),
-                    mcp_bind: ([127, 0, 0, 1], 0).into(),
-                    native_schema: Some(export.clone()),
-                    peer_registry_directory: Some(router_root.join("peers")),
-                    remote_control_server_name: None,
-                    owner_human_id: None,
-                    mcp_stdio_bridge: bridge,
-                },
+        let inputs = CollaborationRuntimeInputs {
+            directory: service.to_owned(),
+            codex_home: router_root.join("codex"),
+            backend_socket: root.join("b.sock"),
+            mcp_bind: ([127, 0, 0, 1], 0).into(),
+            native_schema: Some(export.clone()),
+            peer_registry_directory: Some(router_root.join("peers")),
+            remote_control_server_name: None,
+            owner_human_id: None,
+            mcp_stdio_bridge: bridge,
+        };
+        let start = MessageSystemTestStart {
+            router_root: router_root.to_owned(),
+            message_system: fixture,
+            local_owner_proofs: proofs.verifier(),
+            tailscale: None,
+            session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
+                router_root.join("secrets"),
+                Arc::new(FixtureSessionKey),
+            )),
+        };
+        let mut runtime = if accounts {
+            CollaborationRuntime::start_authenticated_account_providers_fixture(
+                inputs,
                 providers,
-                MessageSystemTestStart {
-                    router_root: router_root.to_owned(),
-                    message_system: fixture,
-                    local_owner_proofs: proofs.verifier(),
-                    tailscale: None,
-                    session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
-                        router_root.join("secrets"),
-                        Arc::new(FixtureSessionKey),
-                    )),
-                },
+                start,
                 self.clock.clone(),
             )
             .await
-            .expect("enrolled Host");
+        } else {
+            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
+                inputs,
+                providers,
+                start,
+                self.clock.clone(),
+            )
+            .await
+        }
+        .expect("enrolled Host");
         runtime
             .backend_ready(
                 EPOCH.to_owned().try_into().expect("backend timestamp"),

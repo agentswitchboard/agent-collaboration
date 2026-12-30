@@ -130,6 +130,7 @@ fn asleep_supervisor(
     retirement: CancellationToken,
 ) -> ExternalProviderSupervisor {
     let (supervisor, _) = ExternalProviderSupervisorBuilder {
+        managed: Vec::new(),
         bindings: vec![ExternalProviderBinding::new(
             fixture.binding.clone(),
             Arc::new(UnusedProvider),

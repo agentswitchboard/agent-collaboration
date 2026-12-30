@@ -126,6 +126,7 @@ async fn a_session_whose_registration_is_still_to_come_keeps_its_list_after_the_
                 workspace_id: "019f0000-0000-7000-8000-000000000003".parse().unwrap(),
             },
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: StoredHarness::Claude,
                 session_kind: StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,

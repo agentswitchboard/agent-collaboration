@@ -284,7 +284,14 @@ fn occupied_probe_paths_are_refused_and_never_replaced() {
 /// "Private files": the login file and the lock are no link, have one name and mode 0600.
 #[test]
 fn a_linked_shared_or_readable_login_file_or_lock_is_refused() {
-    for file in ["profile.lock", "gemini/app-data/antigravity-oauth-token"] {
+    for file in [
+        "profile.lock",
+        "gemini/app-data/antigravity-oauth-token",
+        "gemini/app-data/antigravity-oauth-token-unified",
+        "gemini/app-data/antigravity-oauth-token-unified-session",
+        "gemini/app-data/jetski_state.pbtxt",
+        "gemini/config/config.json",
+    ] {
         for damage in ["linked", "shared", "readable by others"] {
             let (_dir, root, default_gemini) = private_root();
             let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
@@ -347,4 +354,56 @@ fn a_grouping_folder_may_have_any_mode_and_is_never_a_link() {
         );
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{name}");
     }
+}
+
+#[test]
+fn either_oauth_name_excludes_api_keys_and_neither_hides_an_unsafe_sibling() {
+    for name in ["antigravity-oauth-token-unified", "antigravity-oauth-token"] {
+        let (_dir, root, default_gemini) = private_root();
+        let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
+        let mut profile = oauth_profile(1, 1);
+        let home = homes.prepare_profile_home(&profile).unwrap();
+        let path = home.app_data_dir.join(name);
+        fs::write(&path, "local").unwrap();
+        set_mode(&path, 0o600);
+        homes.prepare_profile_home(&profile).unwrap();
+        profile.auth_method = HarnessAuthMethod::ApiKey;
+        assert!(matches!(
+            homes.prepare_profile_home(&profile),
+            Err(Error::AuthMethodMismatch)
+        ));
+        profile.auth_method = HarnessAuthMethod::OAuth;
+        symlink(
+            &path,
+            home.app_data_dir
+                .join("antigravity-oauth-token-unified-session"),
+        )
+        .unwrap();
+        assert!(matches!(
+            homes.prepare_profile_home(&profile),
+            Err(Error::InvalidProfileDirectory { .. })
+        ));
+    }
+}
+
+#[test]
+fn managed_project_is_local_and_an_existing_project_survives_sync() {
+    let (_dir, root, default_gemini) = private_root();
+    let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
+    let profile = oauth_profile(1, 1);
+    let home = homes.prepare_profile_home(&profile).unwrap();
+    let project = home
+        .gemini_dir
+        .join("config/projects/default-cli-project.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&project).unwrap()).unwrap(),
+        serde_json::json!({"id":"default-cli-project","name":"CLI Project","projectResources":{}})
+    );
+    fs::write(&project, "user settings").unwrap();
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(fs::read_to_string(&project).unwrap(), "user settings");
+    fs::remove_file(&project).unwrap();
+    symlink(root.join("outside"), &project).unwrap();
+    assert!(homes.sync_profile(&profile).is_err());
+    assert!(!root.join("outside").exists());
 }

@@ -121,9 +121,11 @@ async fn closed_session_after_good_lookup_writes_no_warning() {
     ));
     let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
         codex: Arc::new(CodexSessionInventory::new(
-            root.path().to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(
+                root.path(),
+                NativeGenerationGate::default(),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
-            NativeGenerationGate::default(),
         )),
         managed_providers: Arc::new(managed_inventory(Some(store))),
         claude_terminal: Arc::new(terminal_inventory(root.path())),
@@ -260,9 +262,11 @@ async fn unreadable_claude_record_and_closed_sessions_in_turn_logs_only_once() {
     ));
     let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
         codex: Arc::new(CodexSessionInventory::new(
-            root.path().to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(
+                root.path(),
+                NativeGenerationGate::default(),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
-            NativeGenerationGate::default(),
         )),
         managed_providers: Arc::new(managed_inventory(Some(store))),
         claude_terminal: Arc::new(ClaudeTerminalSessionInventory::new(

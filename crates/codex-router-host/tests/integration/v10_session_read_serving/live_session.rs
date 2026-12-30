@@ -77,7 +77,7 @@ pub(super) async fn create_on(
         owner,
         operation_id,
         model,
-        "claude-local",
+        endpoint_id,
     )
     .await
 }

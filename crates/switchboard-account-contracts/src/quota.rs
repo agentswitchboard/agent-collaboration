@@ -76,6 +76,7 @@ impl QuotaWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BucketQuotaHealth {
+    window: Option<QuotaWindow>,
     pub limit_id: String,
     used_percent: Option<u8>,
     remaining_percent: Option<u8>,
@@ -83,6 +84,20 @@ pub struct BucketQuotaHealth {
 }
 
 impl BucketQuotaHealth {
+    /// Keep the original basis points when the provider reports a window per model family.
+    #[must_use]
+    pub fn from_window(limit_id: String, window: QuotaWindow) -> Self {
+        Self {
+            limit_id,
+            used_percent: Some(window.used_percent()),
+            remaining_percent: Some(100 - window.used_percent()),
+            resets_at_ms: window.resets_at_ms,
+            window: Some(window),
+        }
+    }
+    pub fn window(&self) -> Option<QuotaWindow> {
+        self.window
+    }
     pub fn new(
         limit_id: String,
         used_percent: Option<u8>,
@@ -93,6 +108,7 @@ impl BucketQuotaHealth {
             return Err(InvalidPercentage);
         }
         Ok(Self {
+            window: None,
             limit_id,
             used_percent,
             remaining_percent,

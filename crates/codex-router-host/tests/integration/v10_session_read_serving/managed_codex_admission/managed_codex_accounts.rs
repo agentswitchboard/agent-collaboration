@@ -72,7 +72,20 @@ impl Journey {
     }
 
     async fn start_host(&self) -> CollaborationRuntime {
-        self.stack.start_host_with(true).await
+        self.stack
+            .start_enrolled(
+                &self.stack.enrolled,
+                &self.stack.native,
+                &self.stack.service,
+                self.stack.root.path(),
+                &self.stack.wire,
+                enrolled_host::HostPrograms {
+                    accounts: true,
+                    bridge: Some(enrolled_host::fixture_bridge()),
+                    providers: Vec::new(),
+                },
+            )
+            .await
     }
 
     /// The account's server starts, and `work` that waits for it goes on.

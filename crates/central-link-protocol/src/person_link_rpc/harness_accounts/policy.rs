@@ -60,7 +60,8 @@ pub(super) fn check_floor(
     harness: HarnessAccountKindWire,
     floor: Option<u16>,
 ) -> Result<(), &'static str> {
-    if floor.is_some_and(|bps| bps > 1500 || (bps > 0 && harness == HarnessAccountKindWire::Cursor))
+    if floor
+        .is_some_and(|bps| bps > 10_000 || (bps > 0 && harness == HarnessAccountKindWire::Cursor))
     {
         return Err("invalid weekly quota floor for harness");
     }

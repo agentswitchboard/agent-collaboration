@@ -405,7 +405,7 @@ async fn relay_spends_one_claim_and_leaves_no_ciphertext_in_either_store() {
 }
 
 #[tokio::test]
-async fn mutations_require_owner_or_manager_and_fresh_passkey_before_effects() {
+async fn policy_requires_owner_and_secret_mutations_also_require_a_fresh_passkey() {
     let f = Fixture::ready().await;
     let ceremony = started(f.onboard(begin()).await);
     challenge(&f, &ceremony, false).await;
@@ -460,7 +460,21 @@ async fn mutations_require_owner_or_manager_and_fresh_passkey_before_effects() {
                 }
             };
         }
-        denied!(SetMachineProfilePolicyRpc, policy(500));
+        if stale {
+            assert!(
+                matches!(
+                    f.person::<SetMachineProfilePolicyRpc>(&who, policy(500))
+                        .await,
+                    SetMachineProfilePolicyReply::Applied { .. }
+                ),
+                "{label}"
+            );
+            assert_eq!(f.mac.calls.load(Ordering::SeqCst), before + 1, "{label}");
+        } else {
+            denied!(SetMachineProfilePolicyRpc, policy(500));
+            assert_eq!(f.mac.calls.load(Ordering::SeqCst), before, "{label}");
+        }
+        let before = f.mac.calls.load(Ordering::SeqCst);
         for op in [
             begin(),
             cancel(&ceremony),
@@ -494,7 +508,7 @@ async fn mutations_require_owner_or_manager_and_fresh_passkey_before_effects() {
                 .unwrap(),
             0
         );
-        eprintln!("P16 {label} no writes or Mac calls");
+        eprintln!("P16 {label} no secret or workspace writes or Mac calls");
     }
     f.close().await;
 }

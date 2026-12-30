@@ -91,7 +91,7 @@ fn duration_and_basis_point_boundaries() {
     }
     assert!(QuotaWindow::from_minutes(0, 0, None).is_err());
     for value in 0..=u16::MAX {
-        assert_eq!(WeeklyQuotaFloorBps::try_from(value).is_ok(), value <= 1500);
+        assert_eq!(WeeklyQuotaFloorBps::try_from(value).is_ok(), value <= 10000);
     }
 }
 

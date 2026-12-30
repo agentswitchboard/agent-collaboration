@@ -348,11 +348,6 @@ impl<'a, H: CentralStore, S: WorkspaceStores> HarnessAccounts<'a, H, S> {
     ) -> StoreResult<SetMachineProfilePolicyReply> {
         use SetMachineProfilePolicyRefusal as Denied;
         let refused = |reason| SetMachineProfilePolicyReply::Refused { reason };
-        if !caller.has_fresh_passkey() {
-            return Ok(refused(Denied::SecondFactorRequired {
-                within_seconds: second_factor_window()?,
-            }));
-        }
         let Some(active) = self.enrollment(&policy.machine_id).await? else {
             return Ok(refused(Denied::MachineNotFound {}));
         };
@@ -360,7 +355,7 @@ impl<'a, H: CentralStore, S: WorkspaceStores> HarnessAccounts<'a, H, S> {
             return Ok(refused(Denied::NotMachineOwner {}));
         }
         if let Some(floor) = policy.weekly_quota_floor_bps.flatten() {
-            if floor > 1500 {
+            if floor > 10_000 {
                 return Ok(refused(Denied::InvalidWeeklyQuotaFloor {}));
             }
             if floor > 0 && policy.harness == HarnessAccountKindWire::Cursor {

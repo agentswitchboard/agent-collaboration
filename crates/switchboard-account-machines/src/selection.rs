@@ -88,7 +88,15 @@ impl TryFrom<Reason> for AllowanceReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WeeklyUsageFailure {
+    ProbeUnavailable,
+    MissingWindow,
+    StaleWindow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionDetails {
+    pub weekly_usage_failures: BTreeMap<AccountProfileId, WeeklyUsageFailure>,
     pub per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
     pub per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
     pub earliest_reset_at_ms: Option<i64>,
@@ -316,6 +324,67 @@ pub fn weekly_floor_of(
 }
 
 impl SelectionCandidate {
+    /// Restrict this selection's view to the requested Antigravity family. The controller
+    /// retains the complete observation for later requests on the other family.
+    pub fn select_model_family(&mut self, limit: Option<&str>, now: i64) {
+        if self.harness != AccountHarnessKind::Antigravity {
+            return;
+        }
+        let Some(quota) = &mut self.quota else {
+            return;
+        };
+        if !quota
+            .buckets
+            .keys()
+            .any(|key| key.starts_with("gemini-") || key.starts_with("3p-"))
+        {
+            return;
+        }
+        let family = if limit == Some("third-party") {
+            "3p-"
+        } else {
+            "gemini-"
+        };
+        quota.buckets.retain(|key, _| key.starts_with(family));
+        quota.windows = quota
+            .buckets
+            .values()
+            .filter_map(|bucket| bucket.window())
+            .collect();
+        if matches!(
+            quota.rate_limit_reached_type,
+            Some(
+                switchboard_account_contracts::RateLimitReachedType::AccountQuota
+                    | switchboard_account_contracts::RateLimitReachedType::SpendLimit
+                    | switchboard_account_contracts::RateLimitReachedType::UntimedOrdinaryQuota
+            )
+        ) {
+            return;
+        }
+        let exhausted = quota.buckets.values().any(|bucket| {
+            bucket.exhausted() && bucket.resets_at_ms.is_none_or(|reset| reset > now)
+        });
+        quota.ordinary_usage_allowed = (!quota.buckets.is_empty()).then_some(!exhausted);
+        quota.rate_limit_reached_type = quota
+            .windows
+            .iter()
+            .find(|w| w.exhausted() && w.resets_at_ms.is_none_or(|reset| reset > now))
+            .map(|window| match window.kind {
+                QuotaWindowKind::Weekly => {
+                    switchboard_account_contracts::RateLimitReachedType::WeeklyWindow
+                }
+                QuotaWindowKind::Short => {
+                    switchboard_account_contracts::RateLimitReachedType::ShortWindow
+                }
+                QuotaWindowKind::Rolling => {
+                    switchboard_account_contracts::RateLimitReachedType::RollingWindow
+                }
+            });
+        if family == "3p-" {
+            self.run_rate.clear();
+        }
+    }
+
     /// The weekly floor that holds for this account.
     pub fn weekly_floor(&self) -> Option<WeeklyQuotaFloorBps> {
         weekly_floor_of(self.auth_method, self.weekly_quota_floor_bps)
@@ -499,6 +568,7 @@ impl SelectionError {
         now_ms: i64,
     ) -> Self {
         let details = SelectionDetails {
+            weekly_usage_failures: BTreeMap::new(),
             per_profile_reasons: per_profile_breakdowns
                 .iter()
                 .map(|b| (b.profile_id, b.reason))

@@ -242,6 +242,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                     }
                     16 => {
                         c.quota = None;
+                        c.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(1).unwrap());
                         c.quota_unavailable = true;
                         (Reason::QuotaUnavailable, "quota_unavailable", false)
                     }
@@ -277,6 +278,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                 per_profile_breakdowns,
                 earliest_reset_at_ms,
                 time_until_earliest_reset_ms,
+                ..
             } = select(&pool, now).unwrap_err().details().unwrap().clone();
             assert_eq!(per_profile_reasons, expected);
             assert_eq!(per_profile_breakdowns.len(), pool.len());
@@ -685,7 +687,7 @@ fn countdown_matches_first_usable_instant() {
                         2 => profile.admin_status = ProfileAdminStatus::Retired,
                         3 => profile.principal = PrincipalHealth::SignedOut,
                         4 => profile.runtime_alive = false,
-                        _ => profile.quota_unavailable = true,
+                        _ => profile.principal = PrincipalHealth::Unavailable,
                     },
                     _ => {}
                 }
@@ -717,6 +719,99 @@ fn countdown_matches_first_usable_instant() {
                 );
                 reach.mark(label);
             }
+        },
+    );
+}
+
+#[test]
+fn a_family_refusal_does_not_spend_the_other_familys_quota() {
+    let owner = person(1);
+    for (empty, healthy) in [("Gemini", "third-party"), ("third-party", "Gemini")] {
+        let mut account = candidate(&owner, 1, 0);
+        account.harness = Harness::Antigravity;
+        let quota = account.quota.as_mut().unwrap();
+        for (family, name) in [("Gemini", "gemini-weekly"), ("third-party", "3p-weekly")] {
+            let window = QuotaWindow::from_minutes(
+                10_080,
+                if family == empty { 100 } else { 10 },
+                Some(500),
+            )
+            .unwrap();
+            quota.buckets.insert(
+                name.into(),
+                BucketQuotaHealth::from_window(name.into(), window),
+            );
+        }
+        let capacity = |model| {
+            let mut copy = account.clone();
+            copy.select_model_family(model, 100);
+            evaluate_candidate(Harness::Antigravity, &copy, &owner, 100, model)
+        };
+        assert!(capacity(Some(empty)).is_err());
+        assert!(capacity(Some(healthy)).is_ok());
+        assert_eq!(capacity(None).is_ok(), healthy == "Gemini");
+    }
+}
+
+#[test]
+fn usage_rank_and_weekly_floor_cover_the_entire_basis_point_range() {
+    campaign(
+        &["known", "unknown", "credits", "floor", "above", "boundary"],
+        |case, reach| {
+            let owner = person(1);
+            let mut known = candidate(&owner, 1, 99);
+            let mut unknown = candidate(&owner, 2, 0);
+            unknown.quota = None;
+            unknown.quota_unavailable = true;
+            let mut credit = candidate(&owner, 3, 100);
+            credit.credit_usage_policy = CreditUsagePolicy::Allow;
+            credit.quota.as_mut().unwrap().credits_unlimited = Some(true);
+            let select = |pool: &[SelectionCandidate]| {
+                select_for_new_session(
+                    Harness::Codex,
+                    pool,
+                    owner.clone(),
+                    1,
+                    None,
+                    &mut WeightedDeficitSelector::default(),
+                )
+            };
+            assert_eq!(
+                select(&[unknown.clone(), credit.clone(), known.clone()]),
+                Ok(known.profile_id)
+            );
+            reach.mark("known");
+            assert_eq!(
+                select(&[credit.clone(), unknown.clone()]),
+                Ok(unknown.profile_id)
+            );
+            reach.mark("unknown");
+            assert_eq!(select(&[credit.clone()]), Ok(credit.profile_id));
+            reach.mark("credits");
+            let floor = case.draw(gs::integers::<u16>().min_value(1).max_value(10_000));
+            known.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(floor).unwrap());
+            unknown.weekly_quota_floor_bps = known.weekly_quota_floor_bps;
+            assert_eq!(
+                evaluate_candidate(Harness::Codex, &unknown, &owner, 1, None),
+                Err(Reason::QuotaUnavailable)
+            );
+            let remaining = u32::from(floor);
+            let mut check = |bps| {
+                known.quota.as_mut().unwrap().windows = vec![
+                    QuotaWindow::new(10080, QuotaWindowKind::Weekly, 0, bps, Some(100)).unwrap(),
+                ];
+                evaluate_candidate(Harness::Codex, &known, &owner, 1, None)
+            };
+            assert_eq!(check(remaining), Err(Reason::BelowWeeklyQuotaFloor));
+            reach.mark("floor");
+            if remaining < 10_000 {
+                assert!(check(remaining + 1).is_ok());
+                reach.mark("above");
+            }
+            assert!(WeeklyQuotaFloorBps::try_from(0).is_ok());
+            assert!(WeeklyQuotaFloorBps::try_from(10_000).is_ok());
+            assert!(WeeklyQuotaFloorBps::try_from(10_001).is_err());
+            reach.mark("boundary");
         },
     );
 }

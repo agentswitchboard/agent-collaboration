@@ -112,6 +112,7 @@ impl LoadRig {
         store
             .record_provider_launch(
                 &ProviderSessionRecord {
+                    account_profile_id: None,
                     desired_state: SessionDesiredState::Open,
                     antigravity_account_id: None,
                     target: target.clone(),

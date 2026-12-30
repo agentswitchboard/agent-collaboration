@@ -311,13 +311,6 @@ pub fn map_rate_limits_read(
     Ok(health)
 }
 
-pub fn map_rate_limits_updated(
-    notif: AccountRateLimitsUpdatedNotification,
-    observed_at_ms: i64,
-) -> Result<ProfileQuotaHealth, Error> {
-    map_snapshot(notif.rate_limits, observed_at_ms)
-}
-
 pub fn map_account_updated(notif: AccountUpdatedNotification) -> AccountUpdateSignal {
     if notif.auth_mode == Some(None) {
         AccountUpdateSignal::SignedOut

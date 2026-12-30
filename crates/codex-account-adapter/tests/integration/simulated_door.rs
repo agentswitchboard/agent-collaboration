@@ -14,7 +14,10 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::EpochBoundAppServerLiveness;
-use switchboard_account_machines::AccountHealthEffect;
+use switchboard_account_contracts::{ProfileQuotaHealth, QuotaUpdateKind};
+use switchboard_account_machines::{
+    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use turmoil::net::{TcpListener, TcpStream};
 
@@ -147,22 +150,39 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
             let epoch = owner.start_door(&home)?;
             let mut rpc = connector.connect(&home).await?;
             let old = owner.mark_ready(id, epoch)?;
+            let mut health = AccountHealth::default();
             let mut refresh = Vec::new();
             for at in 1..=3 {
                 let notification = rpc.next_notification().await?.unwrap();
-                refresh.extend(owner.apply_notification(id, notification, at)?);
+                owner.observe_login_notification(id, &notification);
+                if let CodexWireNotification::RateLimits(event) = notification {
+                    let quota = ProfileQuotaHealth {
+                        observed_at_ms: at,
+                        spend_control_reached: event.rate_limits.spend_control_reached.flatten(),
+                        ..Default::default()
+                    };
+                    let (next, effects) = AccountHealthAndSelectionMachine::observe(
+                        &health,
+                        HealthEvent::Observe {
+                            quota,
+                            kind: QuotaUpdateKind::SparseIncremental,
+                        },
+                    )
+                    .unwrap();
+                    health = next;
+                    refresh.extend(effects);
+                }
                 assert_eq!(
-                    owner.quota_health(id).unwrap().spend_control_reached,
+                    health.quota.as_ref().unwrap().spend_control_reached,
                     Some(true)
                 );
             }
             assert!(owner.is_signed_out(id));
             assert!(!owner.is_signed_out(profile(2).profile_id));
-            owner.apply_notification(
+            owner.observe_login_notification(
                 id,
-                CodexWireNotification::Account(wire::AccountUpdateSignal::AuthChanged),
-                4,
-            )?;
+                &CodexWireNotification::Account(wire::AccountUpdateSignal::AuthChanged),
+            );
             assert!(owner.is_signed_out(id));
             owner.mark_auth_observed(id);
             assert!(!owner.is_signed_out(id));
@@ -189,12 +209,17 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
             assert!(current.is_alive() && !old.is_alive());
             assert_eq!(epoch.next(), Some(next));
             let result = rpc.request("account/rateLimits/read", Value::Null).await?;
-            owner.apply_full_quota(
-                id,
-                wire::map_rate_limits_read(serde_json::from_value(result)?, 4)?,
-            )?;
+            let quota = wire::map_rate_limits_read(serde_json::from_value(result)?, 4)?;
+            (health, _) = AccountHealthAndSelectionMachine::observe(
+                &health,
+                HealthEvent::Observe {
+                    quota,
+                    kind: QuotaUpdateKind::AuthoritativeFull,
+                },
+            )
+            .unwrap();
             assert_eq!(
-                owner.quota_health(id).unwrap().spend_control_reached,
+                health.quota.as_ref().unwrap().spend_control_reached,
                 Some(false)
             );
             Ok(())

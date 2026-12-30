@@ -91,7 +91,7 @@ async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_withou
             status
         );
     }
-    for value in [0, 1500, 1200] {
+    for value in [0, 10000, 1200] {
         assert_eq!(
             ok(&["floor", id, &value.to_string()])["weekly_quota_floor_bps"],
             value
@@ -108,9 +108,9 @@ async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_withou
             value
         );
     }
-    let bad = run(&["floor", id, "1501"]);
+    let bad = run(&["floor", id, "10001"]);
     assert!(!bad.status.success());
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("0..=1500"));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("0..=10000"));
     assert_eq!(
         ok(&["codex", "status", "--profile", id])["weekly_quota_floor_bps"],
         1200

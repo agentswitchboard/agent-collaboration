@@ -204,7 +204,7 @@ pub(super) fn message_system_fixture(
     observed_message_system_fixture(enrolled, link, clock, watch::channel(false).0)
 }
 
-fn observed_message_system_fixture_with_mode(
+pub(super) fn observed_message_system_fixture_with_mode(
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
     clock: Arc<dyn RuntimeClock>,

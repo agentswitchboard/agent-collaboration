@@ -35,14 +35,14 @@ fn legacy_and_harness_accounts_parse_separately() {
 }
 #[test]
 fn weekly_floor_requires_a_bounded_integer_or_clear() {
-    for raw in ["clear", "0", "1200", "1500"] {
+    for raw in ["clear", "0", "1200", "10000"] {
         assert!(super::floor::parse_floor(raw).is_ok())
     }
-    for raw in ["1501", "-1", "15%", "65536", ""] {
+    for raw in ["10001", "-1", "15%", "65536", ""] {
         assert!(
             super::floor::parse_floor(raw)
                 .unwrap_err()
-                .contains("0..=1500")
+                .contains("0..=10000")
         )
     }
 }
@@ -268,7 +268,7 @@ async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_code
             assert!(text.contains(&format!("harness={harness:?}")));
             assert!(text.contains(&format!("credit_usage_policy={value}")));
         }
-        let result = invoke(root, &["floor", &id, "1500", "--json"]).await;
+        let result = invoke(root, &["floor", &id, "10000", "--json"]).await;
         if harness == Harness::Cursor {
             assert!(matches!(result, Err(Error::CursorFloorUnsupported)));
             assert!(
@@ -282,7 +282,7 @@ async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_code
             );
         } else {
             let row: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
-            assert_eq!(row["weekly_quota_floor_bps"], 1500);
+            assert_eq!(row["weekly_quota_floor_bps"], 10000);
             assert_eq!(row["harness"], format!("{harness:?}"));
         }
         for clear in ["0", "clear"] {

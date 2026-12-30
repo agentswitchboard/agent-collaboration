@@ -294,13 +294,10 @@ fn only_successful_device_completion_clears_signed_out_state() {
         Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap())),
         Duration::from_secs(1),
     );
-    owner
-        .apply_notification(
-            id,
-            CodexWireNotification::Account(AccountUpdateSignal::SignedOut),
-            1,
-        )
-        .unwrap();
+    owner.observe_login_notification(
+        id,
+        &CodexWireNotification::Account(AccountUpdateSignal::SignedOut),
+    );
     for success in [false, true] {
         let message = serde_json::json!({"method":"account/login/completed","params":{"loginId":"fixture","success":success}});
         let JsonRpcFrame::Notification(event) =
@@ -309,7 +306,7 @@ fn only_successful_device_completion_clears_signed_out_state() {
             panic!("expected completion")
         };
         assert!(matches!(event, CodexWireNotification::LoginCompleted(_)));
-        assert!(owner.apply_notification(id, event, 2).unwrap().is_empty());
+        owner.observe_login_notification(id, &event);
         assert_eq!(owner.is_signed_out(id), !success);
     }
 }

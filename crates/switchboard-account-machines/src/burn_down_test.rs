@@ -39,7 +39,7 @@ fn only_a_timed_windowless_rejection_can_expire() {
     assert_eq!(
         rate_only_capacity(&quota, 61_100),
         Ok(BurnDown {
-            tier: CapacityTier::Normal,
+            tier: CapacityTier::Unknown,
             weight: 1
         })
     );
@@ -215,7 +215,7 @@ fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
                 Reason::RateLimitReached
             });
             let released = Ok(BurnDown {
-                tier: CapacityTier::Normal,
+                tier: CapacityTier::Unknown,
                 weight: 1,
             });
             assert_eq!(rate_only_capacity(&quota, reset - 1), blocked);
@@ -354,7 +354,8 @@ fn drain_requires_runway_in_each_present_window() {
                 );
             }
             reach.mark("rolling");
-            let floor = case.draw(gs::integers::<u16>().max_value(1500));
+            // Leave room for the 301 bps witness. Full-range boundaries run in selection_test.
+            let floor = case.draw(gs::integers::<u16>().max_value(10_000 - 301));
             let min = u32::from(floor);
             if min > 0 {
                 assert_eq!(
@@ -381,13 +382,13 @@ fn drain_requires_runway_in_each_present_window() {
             );
             reach.mark("cushion");
             assert!(
-                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().min_value(1501)))
+                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().min_value(10_001)))
                     .is_err()
             );
             reach.mark("refused");
             assert_eq!(
                 capacity(Vec::new(), None, rate).unwrap().tier,
-                CapacityTier::Normal
+                CapacityTier::Unknown
             );
             let blocked = ProfileQuotaHealth {
                 rate_limit_reached_type: Some(RateLimitReachedType::AccountQuota),
@@ -472,7 +473,7 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
                 credits_unlimited: Some(true),
                 ..Default::default()
             };
-            assert_eq!(assess(&quota, None).unwrap().tier, CapacityTier::Normal);
+            assert_eq!(assess(&quota, None).unwrap().tier, CapacityTier::Unknown);
             reach.mark("absent");
             for (bps, reset, tier) in [
                 (remaining, 3_600_000, CapacityTier::Drain),
@@ -502,7 +503,7 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
             reach.mark("exhausted");
             quota.rate_limit_reached_type = None;
             let floor =
-                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().max_value(1500)))
+                WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().max_value(10_000)))
                     .unwrap();
             if remaining <= u32::from(floor.as_bps()) {
                 assert_eq!(
@@ -584,7 +585,8 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
         ],
         |case, reach| {
             let reset = case.draw(gs::integers::<i64>().min_value(2).max_value(i64::MAX - 2));
-            let bps = case.draw(gs::integers::<u16>().min_value(1).max_value(1500));
+            // One basis point of room is required by the floor+1 witness.
+            let bps = case.draw(gs::integers::<u16>().min_value(1).max_value(9_999));
             let min = u32::from(bps);
             let short = window(300, 0, reset);
             let weekly = window(10080, 0, reset);

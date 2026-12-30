@@ -77,6 +77,7 @@ async fn start_target(stack: &ManagedCodexStack, launches: Vec<Startup>) -> Coll
             stack.root.path(),
             &stack.wire,
             enrolled_host::HostPrograms {
+                accounts: false,
                 bridge: Some(enrolled_host::fixture_bridge()),
                 providers: launches,
             },

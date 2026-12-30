@@ -354,19 +354,19 @@ async fn native_notifications_and_stalled_request_respect_the_injected_deadline(
         ));
         rpc.request("account/read", json!({})).await.unwrap();
         let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
-        for at in [3, 4] {
-            let notification = rpc.next_notification().await.unwrap().unwrap();
-            owner
-                .apply_notification(home.profile_id, notification, at)
-                .unwrap();
-        }
+        let event = rpc.next_notification().await.unwrap().unwrap();
+        let codex_account_adapter::wire::CodexWireNotification::RateLimits(update) = event else {
+            panic!("missing usage event")
+        };
         assert_eq!(
-            owner
-                .quota_health(home.profile_id)
-                .unwrap()
-                .spend_control_reached,
+            update.rate_limits.spend_control_reached.flatten(),
             Some(true)
         );
+        owner.observe_login_notification(
+            home.profile_id,
+            &rpc.next_notification().await.unwrap().unwrap(),
+        );
+        assert!(owner.is_signed_out(home.profile_id));
         assert!(matches!(
             rpc.request("account/rateLimits/read", Value::Null).await,
             Err(Error::RequestTimedOut)

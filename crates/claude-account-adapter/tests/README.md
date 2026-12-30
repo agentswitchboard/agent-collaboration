@@ -11,6 +11,7 @@ used. Integration tests use `SealedFileCustodyBackend` in a temporary directory.
   proves a fixture default `~/.claude` is byte-for-byte and mtime unchanged, and
   that a router root nested in the default home is refused. It checks mode and link
   safety of the optional profile login file.
+- `usage_probe` checks the two control requests, isolated profile, experimental responses, and injected timeout.
 - `native_cli` drives `NativeClaudeCli` against a stand-in `claude` script that
   records the child environment. Stored login uses the isolated directory alone.
   A setup token or API key adds one credential and enables host management.

@@ -164,6 +164,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEvents {
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
+        if event.metadata().target() != "codex_router_host::recipient_inventory_readability" {
+            return;
+        }
         let mut fields = FieldText(String::new());
         event.record(&mut fields);
         self.0

@@ -87,6 +87,12 @@ fn the_skill_names_the_servers_that_the_router_serves() {
     let all = texts.collect::<Vec<_>>().join("\n");
     let mut served = BTreeSet::new();
     for endpoint in McpEndpoint::ALL {
+        if endpoint == McpEndpoint::Connectors {
+            // Connector relay belongs to an enrolled Mac. The installed user skill
+            // must never direct a personal chat to this managed-only path.
+            assert!(!all.contains(endpoint.path()));
+            continue;
+        }
         let name = crate::provider_mcp_servers::harness_server_name(endpoint);
         let path = format!("`{}`", endpoint.path());
         let lines: Vec<_> = all

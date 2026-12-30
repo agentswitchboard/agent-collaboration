@@ -51,8 +51,14 @@ impl CodexThreadTools {
                 .or_insert_with(|| json!({}));
             if let Some(ours) = ours.as_object_mut() {
                 ours.insert(REQUIRED.to_owned(), json!(true));
-                ours.entry("default_tools_approval_mode".to_owned())
-                    .or_insert_with(|| json!("approve"));
+                // Workspace connector tools retain their own approval policy.
+                if RouterTools::ALL
+                    .into_iter()
+                    .any(|tools| tools.session_server() == server.name)
+                {
+                    ours.entry("default_tools_approval_mode".to_owned())
+                        .or_insert_with(|| json!("approve"));
+                }
             }
         }
         Some(RouterThreadServers {
@@ -77,7 +83,13 @@ pub(crate) async fn thread_server_settings(
 ) -> Map<String, Value> {
     let file = codex_home.join("config.toml");
     let configuration = match tokio::fs::read_to_string(&file).await {
-        Ok(text) => text.parse().ok(),
+        Ok(text) => match text.parse() {
+            Ok(config) => Some(config),
+            Err(_) => {
+                tracing::warn!(file = %file.display(), "Codex's configuration is not TOML, so a thread can have the Router's tools twice");
+                return Map::new();
+            }
+        },
         Err(error) if error.kind() == ErrorKind::NotFound => Some(toml::Table::new()),
         Err(_) => None,
     };

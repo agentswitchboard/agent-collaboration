@@ -23,6 +23,7 @@ mod session_coordinator;
 mod setup_token;
 #[cfg(test)]
 mod test_fixtures;
+mod usage_probe;
 
 pub use adapter::ClaudeAccountAdapter;
 pub use api_key::{API_KEY_KIND, API_KEY_SCHEMA_REVISION};

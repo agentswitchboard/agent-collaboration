@@ -1,6 +1,6 @@
 use crate::{
     CodexAdapterError as Error, CodexLaunchSpec, ProfileHomeSpec,
-    wire::{AccountUpdateSignal, CodexWireNotification, invalid, map_rate_limits_updated},
+    wire::{AccountUpdateSignal, CodexWireNotification},
 };
 use router_clock::RuntimeClock;
 use state_machine_core::{StateMachine, TransitionError};
@@ -13,12 +13,11 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, ProfileQuotaHealth,
-    QuotaUpdateKind, SessionFenceError, SessionLoadFences,
+    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, SessionFenceError,
+    SessionLoadFences,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, DoorAvailability,
-    HealthEvent, ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
+    DoorAvailability, ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
 };
 use workspace_ids::SessionRef;
 
@@ -169,7 +168,6 @@ pub struct AppServerLifecycleOwner {
     doors: BTreeMap<AccountProfileId, Door>,
     sessions: BTreeMap<SessionRef, SessionPin>,
     signing_in: BTreeSet<AccountProfileId>,
-    health: BTreeMap<AccountProfileId, AccountHealth>,
 }
 
 fn fenced(session: &SessionRef, profile_id: AccountProfileId) -> Error {
@@ -192,7 +190,6 @@ impl AppServerLifecycleOwner {
             doors: BTreeMap::new(),
             sessions: BTreeMap::new(),
             signing_in: BTreeSet::new(),
-            health: BTreeMap::new(),
         }
     }
 
@@ -459,59 +456,24 @@ impl AppServerLifecycleOwner {
         self.signed_out.remove(&profile_id);
     }
 
-    pub fn quota_health(&self, profile_id: AccountProfileId) -> Option<&ProfileQuotaHealth> {
-        self.health.get(&profile_id)?.quota.as_ref()
-    }
-
-    pub fn apply_notification(
+    /// A change hint alone cannot confirm a new sign-in. Usage belongs to the controller.
+    pub fn observe_login_notification(
         &mut self,
         profile_id: AccountProfileId,
-        notification: CodexWireNotification,
-        observed_at_ms: i64,
-    ) -> Result<Vec<AccountHealthEffect>, Error> {
+        notification: &CodexWireNotification,
+    ) {
         match notification {
-            CodexWireNotification::LoginCompleted(done) => {
-                if done.success && done.error.is_none() {
-                    self.mark_auth_observed(profile_id);
-                }
-                Ok(Vec::new())
+            CodexWireNotification::LoginCompleted(done) if done.success && done.error.is_none() => {
+                self.mark_auth_observed(profile_id)
             }
-            CodexWireNotification::RateLimits(update) => self.observe(
-                profile_id,
-                map_rate_limits_updated(*update, observed_at_ms)?,
-                QuotaUpdateKind::SparseIncremental,
-            ),
             CodexWireNotification::Account(AccountUpdateSignal::SignedOut) => {
                 self.signed_out.insert(profile_id);
-                Ok(Vec::new())
             }
-            CodexWireNotification::Account(AccountUpdateSignal::AuthChanged)
-            | CodexWireNotification::Other => Ok(Vec::new()),
+            CodexWireNotification::LoginCompleted(_)
+            | CodexWireNotification::Account(AccountUpdateSignal::AuthChanged)
+            | CodexWireNotification::RateLimits(_)
+            | CodexWireNotification::Other => {}
         }
-    }
-
-    pub fn apply_full_quota(
-        &mut self,
-        profile_id: AccountProfileId,
-        read: ProfileQuotaHealth,
-    ) -> Result<Vec<AccountHealthEffect>, Error> {
-        self.observe(profile_id, read, QuotaUpdateKind::AuthoritativeFull)
-    }
-
-    fn observe(
-        &mut self,
-        profile_id: AccountProfileId,
-        quota: ProfileQuotaHealth,
-        kind: QuotaUpdateKind,
-    ) -> Result<Vec<AccountHealthEffect>, Error> {
-        let current = self.health.entry(profile_id).or_default();
-        let (next, effects) = AccountHealthAndSelectionMachine::observe(
-            current,
-            HealthEvent::Observe { quota, kind },
-        )
-        .ok_or_else(|| invalid("stale quota sample"))?;
-        *current = next;
-        Ok(effects)
     }
 }
 

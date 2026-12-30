@@ -219,6 +219,7 @@ pub(crate) async fn register_sleeping_session(
     let (request, prepared) = registration.prepare_start(admitted).await.unwrap();
     prepared
         .with_record(move |target, updated_at_ms| ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: SessionDesiredState::Open,
             antigravity_account_id: None,
             target,

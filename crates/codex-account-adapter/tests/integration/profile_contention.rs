@@ -101,9 +101,18 @@ async fn external_profile_locks_allow_create_load_check_and_sync_at_59_seconds()
         false,
         timeout,
     );
+    let claude_executable = root.join("claude-usage");
+    std::fs::write(&claude_executable, r#"#!/bin/sh
+set -eu
+IFS= read -r init
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{}}}'
+IFS= read -r usage
+echo '{"type":"control_response","response":{"request_id":"usage","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"seven_day":{"utilization":5,"resets_at":null}}}}}'
+"#).unwrap();
+    std::fs::set_permissions(&claude_executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let claude = ClaudeAccountAdapter::new(
         ClaudeHomeManager::for_router_root(&root, root.join(".claude")).unwrap(),
-        NativeClaudeCli::new("/usr/bin/false".into(), clock.clone(), timeout, vec![]),
+        NativeClaudeCli::new(claude_executable, clock.clone(), timeout, vec![]),
         backend.clone(),
         store,
         clock.clone(),
@@ -236,7 +245,7 @@ async fn external_profile_locks_allow_create_load_check_and_sync_at_59_seconds()
             )
         );
         auth.unwrap();
-        claude_check.unwrap();
+        assert_eq!(claude_check.unwrap().windows[0].used_percent(), 5);
         agy_check.unwrap();
         codex_sync.unwrap();
         claude_sync.unwrap();

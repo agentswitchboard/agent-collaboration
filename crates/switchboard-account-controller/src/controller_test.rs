@@ -32,6 +32,7 @@ struct Fixture {
     held: Mutex<BTreeMap<Id, Arc<tokio::sync::Notify>>>,
     runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
     probes: AtomicU64,
+    quota_probes: AtomicU64,
     entropy_failure: AtomicBool,
     pause_hook: AtomicBool,
     reject: AtomicBool,
@@ -235,6 +236,7 @@ impl AccountAdapterRegistry for SixthHarness {
         })
     }
     async fn initial_quota(&self, profile: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
+        self.fixture.quota_probes.fetch_add(1, Ordering::Relaxed);
         self.fixture.probes.fetch_add(1, Ordering::Relaxed);
         if let Some(error) = self
             .fixture
@@ -521,7 +523,7 @@ async fn exercise_scope(
         active_sessions: &active,
     };
     let initial = controller(&ports, 0);
-    assert!(initial.set_weekly_floor(id, Some(1501)).await.is_err());
+    assert!(initial.set_weekly_floor(id, Some(10_001)).await.is_err());
     reach.mark("refused");
     initial.set_weekly_floor(id, Some(1500)).await.unwrap();
     initial

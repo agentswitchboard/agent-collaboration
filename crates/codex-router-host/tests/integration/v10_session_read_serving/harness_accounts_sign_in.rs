@@ -88,6 +88,7 @@ esac
 mod device;
 
 struct Journey {
+    observer: LinkObserver,
     central: MachineLinkFixture,
     machine: MachineId,
     runtime: CollaborationRuntime,
@@ -126,12 +127,16 @@ impl Journey {
             owner_human_id: None,
             mcp_stdio_bridge: None,
         };
+        let observer = LinkObserver::default();
         let start = MessageSystemTestStart {
             router_root: root.clone(),
-            message_system: message_system_fixture(
+            message_system: observed_message_system_fixture_with_mode(
                 Arc::new(enrolled),
                 loopback_link(&central),
                 clock.clone(),
+                tokio::sync::watch::channel(false).0,
+                false,
+                Some(observer.clone()),
             )
             .with_account_executables(claude, agy),
             local_owner_proofs: proofs.verifier(),
@@ -154,6 +159,7 @@ impl Journey {
         }
         .expect("start authenticated Host");
         Self {
+            observer,
             central,
             machine,
             runtime,
@@ -377,7 +383,7 @@ async fn reconnect_does_not_hold_the_challenge_behind_a_stalled_quota_read() {
     published(
         &journey.central,
         &journey.machine,
-        Some((&before, "antigravity")),
+        Some((&before, "antigravity", &journey.observer)),
     )
     .await;
     until(|| journey.root.join("quota-pid").exists()).await;

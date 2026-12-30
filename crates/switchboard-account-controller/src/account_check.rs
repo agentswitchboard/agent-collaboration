@@ -26,7 +26,9 @@ impl<
         let id = profile.profile_id;
         let end = match purpose {
             ProbePurpose::Observation => WaitEnd::UntilFree,
-            ProbePurpose::Create | ProbePurpose::Pinned(_) => WaitEnd::OneMinute,
+            ProbePurpose::Create | ProbePurpose::Pinned(_) | ProbePurpose::ClaudeUsageReport => {
+                WaitEnd::OneMinute
+            }
         };
         // An administratively closed profile may already have no runtime.
         // Its absence must not prevent a healthy sibling from serving.
@@ -65,15 +67,17 @@ impl<
             && self.reads_before(&profile, &known, purpose)?
         {
             // Another read may run already. Its answer is not here yet.
-            let _claim = self.claim_read(id)?;
-            let read = self
-                .adapters
-                .observe_profile_wait(id, waiting, end, self.adapters.initial_quota(&profile))
-                .await;
-            if let Err(AdapterPortError::Busy(labels)) = read {
-                return Err(SelectionError::Busy(labels).into());
+            let claim = self.claim_read(id)?;
+            if let Some(_claim) = claim {
+                let read = self
+                    .adapters
+                    .observe_profile_wait(id, waiting, end, self.read_account_quota(&profile))
+                    .await;
+                if let Err(AdapterPortError::Busy(labels)) = read {
+                    return Err(SelectionError::Busy(labels).into());
+                }
+                self.keep_read(id, known.generation, read)?;
             }
-            self.keep_read(id, known.generation, read)?;
             known = self.known_usage(id)?;
         }
         let run_rate = match &known.quota {
@@ -85,7 +89,9 @@ impl<
             status: runtime,
             run_rate,
         };
+        let stale = self.is_old(&known);
         let mut candidate = cached.candidate(profile, known);
+        candidate.quota_unavailable |= stale && candidate.weekly_floor().is_some();
         self.apply_login_refusal(&mut candidate)?;
         self.runtime
             .lock()

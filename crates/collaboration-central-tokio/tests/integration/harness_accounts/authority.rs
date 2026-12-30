@@ -64,7 +64,7 @@ async fn registration_repeats_only_exact_key_and_pins_new_enrollment() {
 #[tokio::test]
 async fn policy_floor_boundaries_and_capability_preflight() {
     let f = Fixture::ready().await;
-    for floor in [0, 1500] {
+    for floor in [0, 10_000] {
         assert!(matches!(
             f.person::<SetMachineProfilePolicyRpc>(
                 &account(
@@ -82,7 +82,7 @@ async fn policy_floor_boundaries_and_capability_preflight() {
     cursor.harness = HarnessAccountKindWire::Cursor;
     for (request, reason) in [
         (
-            policy(1501),
+            policy(10001),
             SetMachineProfilePolicyRefusal::InvalidWeeklyQuotaFloor {},
         ),
         (

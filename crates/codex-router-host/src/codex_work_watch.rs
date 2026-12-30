@@ -6,7 +6,7 @@ use codex_account_adapter::wire::{TurnError, login_refused};
 use codex_native_integration::{
     NativeConnectionError, NativeOperation, NativePayloadSchemas, NativeProtocolConnection,
 };
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
@@ -22,6 +22,7 @@ pub(crate) struct CodexWorkWatch {
     pub(crate) accounts: Arc<HarnessAccountsRuntime>,
     pub(crate) profile: AccountProfileId,
     pub(crate) epoch: DoorEpoch,
+    pub(crate) server_account: Option<uuid::Uuid>,
     pub(crate) socket: PathBuf,
     pub(crate) schemas: Arc<NativePayloadSchemas>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
@@ -57,6 +58,10 @@ struct LastTurn {
 impl CodexWorkWatch {
     /// Watch until the server is gone.
     pub(crate) async fn run(self, process: &CodexServerProcess) {
+        if !account_server(self.profile, self.server_account) {
+            process.gone().await;
+            return;
+        }
         let watching = async {
             loop {
                 let lost = self.follow().await;
@@ -84,41 +89,30 @@ impl CodexWorkWatch {
             Err(error) => return error,
         };
         // Each thread at work, with the login its turn began with.
-        let mut at_work = BTreeMap::<String, u64>::new();
-        let mut next_read = self.clock.monotonic_now().after(READ_DURING_WORK);
+        let mut work = ActiveThreads::default();
         loop {
             let message = tokio::select! {
                 biased;
-                message = server.next_message() => message,
-                () = self.clock.sleep_until(next_read), if !at_work.is_empty() => {
-                    self.want(UsageReadReason::Work);
-                    next_read = self.clock.monotonic_now().after(READ_DURING_WORK);
+                () = self.clock.sleep_until(work.next_read.unwrap_or(ClockInstant::ZERO)), if work.next_read.is_some() => {
+                    self.want(work.periodic(self.clock.monotonic_now()));
                     continue;
                 }
+                message = server.next_message() => message,
             };
             let message = match message {
                 Ok(message) => message,
                 Err(error) => return error,
             };
-            let Some(changed) = status_change(message) else {
-                continue;
-            };
-            let sign_ins = self.accounts.controller().sign_in_count(self.profile);
-            match changed.status {
-                ThreadStatus::Active => {
-                    if at_work.is_empty() {
-                        next_read = self.clock.monotonic_now().after(READ_DURING_WORK);
-                    }
-                    at_work.entry(changed.thread).or_insert(sign_ins);
-                }
-                ThreadStatus::SystemError => {
-                    let began_with = at_work.remove(&changed.thread).unwrap_or(sign_ins);
-                    let error = self.last_error(&mut server, &changed.thread).await;
+            match work.observe(
+                message,
+                self.accounts.controller().sign_in_count(self.profile),
+                self.clock.monotonic_now(),
+            ) {
+                WatchAction::None => {}
+                WatchAction::Read(reason) => self.want(reason),
+                WatchAction::CheckError { thread, began_with } => {
+                    let error = self.last_error(&mut server, &thread).await;
                     self.turn_failed(began_with, error).await;
-                }
-                ThreadStatus::Rest => {
-                    at_work.remove(&changed.thread);
-                    self.want(UsageReadReason::Work);
                 }
             }
         }
@@ -141,8 +135,8 @@ impl CodexWorkWatch {
     }
 
     async fn turn_failed(&self, sign_ins: u64, error: Option<TurnError>) {
-        if !error.as_ref().is_some_and(login_refused) {
-            self.want(UsageReadReason::Refusal);
+        if let Some(reason) = usage_after_system_error(error.as_ref()) {
+            self.want(reason);
             return;
         }
         let refused = self
@@ -156,9 +150,78 @@ impl CodexWorkWatch {
     }
 }
 
+// A typed login refusal fences the login instead. A missing turn record never
+// hides a system error, even when the provider reports no specific limit.
+fn usage_after_system_error(error: Option<&TurnError>) -> Option<UsageReadReason> {
+    (!error.is_some_and(login_refused)).then_some(UsageReadReason::Refusal)
+}
+
 fn status_change(message: Value) -> Option<StatusChanged> {
     if message.get("method")?.as_str()? != "thread/status/changed" {
         return None;
     }
     StatusChanged::deserialize(message.get("params")?).ok()
 }
+
+fn account_server(profile: AccountProfileId, server_account: Option<uuid::Uuid>) -> bool {
+    server_account == Some(profile.as_uuid())
+}
+
+#[derive(Default)]
+struct ActiveThreads {
+    sign_ins: BTreeMap<String, u64>,
+    next_read: Option<ClockInstant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchAction {
+    None,
+    Read(UsageReadReason),
+    CheckError { thread: String, began_with: u64 },
+}
+
+impl ActiveThreads {
+    fn periodic(&mut self, now: ClockInstant) -> UsageReadReason {
+        self.next_read = Some(now.after(READ_DURING_WORK));
+        UsageReadReason::Work
+    }
+    fn observe(&mut self, message: Value, sign_ins: u64, now: ClockInstant) -> WatchAction {
+        if message.get("method").and_then(Value::as_str) == Some("account/rateLimits/updated")
+            && message
+                .pointer("/params/rateLimits")
+                .is_some_and(Value::is_object)
+        {
+            return WatchAction::Read(UsageReadReason::Refusal);
+        }
+        let Some(changed) = status_change(message) else {
+            return WatchAction::None;
+        };
+        match changed.status {
+            ThreadStatus::Active => {
+                if self.sign_ins.is_empty() {
+                    self.next_read = Some(now.after(READ_DURING_WORK));
+                }
+                self.sign_ins.entry(changed.thread).or_insert(sign_ins);
+                WatchAction::None
+            }
+            ThreadStatus::SystemError | ThreadStatus::Rest => {
+                let began_with = self.sign_ins.remove(&changed.thread).unwrap_or(sign_ins);
+                if self.sign_ins.is_empty() {
+                    self.next_read = None;
+                }
+                if matches!(changed.status, ThreadStatus::SystemError) {
+                    WatchAction::CheckError {
+                        thread: changed.thread,
+                        began_with,
+                    }
+                } else {
+                    WatchAction::Read(UsageReadReason::Work)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "codex_work_watch_test.rs"]
+mod tests;

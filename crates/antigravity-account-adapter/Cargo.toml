@@ -12,6 +12,8 @@ workspace = true
 # No `router-clock` and no `chrono` on a normal edge: the Host injects its runtime
 # clock through the chrono-free `AntigravityClock` port.
 [dependencies]
+rusqlite.workspace = true
+uuid.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

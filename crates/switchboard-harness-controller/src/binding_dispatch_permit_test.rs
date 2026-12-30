@@ -152,7 +152,7 @@ fn an_unknown_create_on_a_managed_account_does_not_block_other_work() {
     ];
     let mut reach = std::collections::BTreeSet::new();
     hegel::Hegel::new(|case| {
-        let account = Uuid::now_v7();
+        let account = uuid::Builder::from_unix_timestamp_millis(1, &[1; 10]).into_uuid();
         let create = OperationId::generate();
         let of_older_pool = case.draw(gs::booleans());
         if of_older_pool {
@@ -174,42 +174,13 @@ fn an_unknown_create_on_a_managed_account_does_not_block_other_work() {
             "sessionId": "another-session"
         }))
         .unwrap();
-        let mut row = ProviderOperationRecord {
-            antigravity_account_id: of_older_pool.then_some(account),
-            operation_id: create.clone(),
-            operation_kind: ProviderOperationKind::ConversationCreate,
-            binding: ConversationBindingIdentity::ExternalProvider {
-                binding: serde_json::from_value(serde_json::json!({
-                    "endpoint": session.endpoint,
-                    "bindingId": "fixture",
-                    "runtime": {
-                        "provider": "antigravity",
-                        "runtimeName": "fixture",
-                        "runtimeVersion": null
-                    },
-                    "transport": "stdioAcp",
-                    "generation": {
-                        "serviceEpoch": "1ff962c5-7fa3-4c18-a5ca-1bbe8db09e80",
-                        "generation": 1
-                    },
-                    "capabilities": [{
-                        "name": "create",
-                        "status": "supported",
-                        "evidence": "advertised"
-                    }]
-                }))
-                .unwrap(),
-            },
-            target: None,
-            stage: ProviderOperationStage::MayHaveDispatched,
-            effect: ProviderOperationEffect::Unknown,
-            reconciliation_state: ProviderReconciliationState::Unresolved,
-            admitted_at_ms: 0,
-            dispatched_at_ms: None,
-            terminal_at_ms: None,
-            terminal_stop_reason: None,
-            updated_at_ms: 0,
-        };
+        let mut row = row_of(
+            &create,
+            ProviderOperationKind::ConversationCreate,
+            None,
+            test_identity(),
+        );
+        row.antigravity_account_id = of_older_pool.then_some(account);
         let mut released = false;
         for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
             let (observed, held) = match case.draw(gs::integers::<u8>().max_value(3)) {
@@ -257,7 +228,10 @@ fn an_unknown_create_on_a_managed_account_does_not_block_other_work() {
                     .is_empty()
             };
             assert!(!blocks(None, Some(account)));
-            assert!(!blocks(None, Some(Uuid::now_v7())));
+            assert!(!blocks(
+                None,
+                Some(uuid::Builder::from_unix_timestamp_millis(2, &[2; 10]).into_uuid())
+            ));
             assert!(!blocks(Some(&session), None));
         }
     })

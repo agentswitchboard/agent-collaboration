@@ -300,6 +300,7 @@ pub(super) async fn source_host(stack: &ManagedCodexStack) -> SourceHost {
             root.path(),
             &source_wire,
             enrolled_host::HostPrograms {
+                accounts: false,
                 bridge: Some(enrolled_host::fixture_bridge()),
                 providers: vec![],
             },

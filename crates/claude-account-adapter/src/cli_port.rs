@@ -145,7 +145,7 @@ impl NativeClaudeCli {
         let group = child
             .id()
             .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()));
-        let _guard = ClaudeLogoutGroup(group);
+        let _guard = ClaudeProcessGroup(group);
         tokio::select! {
             result=child.wait()=>if result?.success(){Ok(())}else{Err(Error::CliUnavailable)},
             ()=self.clock.sleep_for(Duration::from_secs(10))=>{
@@ -171,18 +171,47 @@ impl ClaudeCliPort for NativeClaudeCli {
         })
     }
 
-    /// The CLI has no usage read. Until a rate-limit refusal is observed at runtime the
-    /// profile reports no limit reached and no windows, which is the truthful state.
     fn probe_quota<'a>(
         &'a self,
-        _config_dir: &'a Path,
-        _auth: &'a ClaudeLaunchAuth,
+        config_dir: &'a Path,
+        auth: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ProfileQuotaHealth> {
         Box::pin(async move {
-            Ok(ProfileQuotaHealth {
-                observed_at_ms: self.clock.utc_now().timestamp_millis(),
-                ..ProfileQuotaHealth::default()
-            })
+            let mut child = self
+                .command(
+                    config_dir,
+                    auth,
+                    &[
+                        "-p",
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ],
+                )?
+                .stdin(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .map_err(|_| Error::CliUnavailable)?;
+            let group = ClaudeProcessGroup(
+                child
+                    .id()
+                    .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed())),
+            );
+            let result = router_clock::timeout(
+                &*self.clock,
+                self.timeout,
+                crate::usage_probe::read_usage(
+                    &mut child,
+                    auth,
+                    self.clock.utc_now().timestamp_millis(),
+                ),
+            )
+            .await;
+            drop(group);
+            child.wait().await?;
+            result.map_err(|_| Error::CliTimedOut)?
         })
     }
 }
@@ -195,8 +224,8 @@ pub struct ClaudeBrowserLogin {
     pub authorization_uri: String,
 }
 
-struct ClaudeLogoutGroup(Option<rustix::process::Pid>);
-impl Drop for ClaudeLogoutGroup {
+struct ClaudeProcessGroup(Option<rustix::process::Pid>);
+impl Drop for ClaudeProcessGroup {
     fn drop(&mut self) {
         if let Some(group) = self.0 {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);

@@ -57,6 +57,7 @@ pub enum ControllerError {
 enum ProbePurpose {
     Create,
     Pinned(AccountProfileId),
+    ClaudeUsageReport,
     Observation,
 }
 
@@ -417,7 +418,22 @@ impl<
                 pool,
                 now,
             }),
-            Err(error) => {
+            Err(mut error) => {
+                if let SelectionError::NoneAvailable(details) = &mut error {
+                    for (&id, reason) in &details.per_profile_reasons {
+                        if *reason == switchboard_account_contracts::ProfileIneligibilityReason::QuotaUnavailable {
+                            use switchboard_account_machines::WeeklyUsageFailure;
+                            let failure = match self.known_usage(id) {
+                                Ok(known) if known.read_failed => WeeklyUsageFailure::ProbeUnavailable,
+                                Ok(known) if known.quota.as_ref().is_some_and(|quota| quota.windows.iter().any(|w|w.kind == switchboard_account_contracts::QuotaWindowKind::Weekly)) => WeeklyUsageFailure::StaleWindow,
+                                Ok(_) => WeeklyUsageFailure::MissingWindow,
+                                Err(_) => WeeklyUsageFailure::ProbeUnavailable,
+                            };
+                            details.weekly_usage_failures.insert(id, failure);
+                            self.want_usage_read(id, request.scope.harness, crate::usage_reads::UsageReadReason::Refusal);
+                        }
+                    }
+                }
                 // A failed notice must preserve the selection refusal and its reset details.
                 if complete {
                     let _ = self.exhausted(request, &pool, &error, now).await;

@@ -1,6 +1,5 @@
 // Keep only protocol history and the presence of fixture configuration. Never log credentials.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { watch } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -43,11 +42,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === "initialize") {
     if (!managed && existsSync(join(root, "hold-start"))) {
-      const events = watch(root);
       writeFileSync(join(root, "starting"), "");
-      for await (const event of events) {
-        if (event.filename === "release" || existsSync(join(root, "release"))) break;
-      }
+      while (!existsSync(join(root, "release"))) await setImmediate();
     }
     if (existsSync(join(root, "never-ready"))) {
       writeFileSync(join(root, "waits-forever"), "");

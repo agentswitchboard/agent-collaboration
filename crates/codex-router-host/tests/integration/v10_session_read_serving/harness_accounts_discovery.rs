@@ -205,7 +205,8 @@ async fn early_command_list(skills: &[&str], missing: &[&str]) {
             clock.monotonic_now() < publish_by,
             "bootstrap projection was never published"
         );
-        advance_a_waiting_publisher(&clock);
+        // The registration pass does not wait for the coalescing timer.
+        tokio::task::yield_now().await;
     }
     let operation = "019f0000-0000-7000-8000-00000000df01";
     let target = super::super::live_session::create_live_session(&stack, operation).await;

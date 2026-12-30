@@ -41,7 +41,7 @@ pub(crate) enum Action {
         #[arg(value_parser=credit_policy, value_name="allow|disallow")]
         value: CreditUsagePolicy,
     },
-    /// Set a weekly reserve in basis points (0..=1500), or clear it.
+    /// Set a weekly reserve in basis points (0..=10000), or clear it.
     Floor {
         #[arg(value_parser=profile_id)]
         profile: AccountProfileId,

@@ -494,6 +494,7 @@ impl ManagedCodexServers {
         let (process, gate) = (door.process.clone(), door.backend.gate.clone());
         let servers = self.me.clone();
         let work = CodexWorkWatch {
+            server_account: door.backend.account,
             accounts: self.inputs.accounts.clone(),
             profile,
             epoch,

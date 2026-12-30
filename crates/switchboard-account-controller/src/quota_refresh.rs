@@ -22,6 +22,7 @@ struct Observation {
     /// When the windows in `health` were reported. A report can leave them out.
     numbers_at_ms: Option<i64>,
     read_failed: bool,
+    limits_not_applicable_at_sign_in: Option<u64>,
 }
 
 /// The usage of an account as a choice sees it.
@@ -377,7 +378,15 @@ impl<
         full_read: bool,
     ) -> Result<(), ControllerError> {
         let now = self.now();
-        let (mut pool, complete) = self.pool(request, super::ProbePurpose::Observation).await?;
+        // Claude's immediate get_usage sync can hold the same profile lock as the
+        // report. Keep the report pending through that sync: the read can fail
+        // without producing another observation of the typed refusal.
+        let purpose = if request.scope.harness == AccountHarnessKind::Claude {
+            super::ProbePurpose::ClaudeUsageReport
+        } else {
+            super::ProbePurpose::Observation
+        };
+        let (mut pool, complete) = self.pool(request, purpose).await?;
         if !complete {
             return Ok(());
         }
@@ -393,6 +402,45 @@ impl<
         Ok(())
     }
 
+    pub(super) fn read_account_quota<'a>(
+        &'a self,
+        profile: &'a AccountProfile,
+    ) -> impl Future<Output = Result<ProfileQuotaHealth, AdapterPortError>> + Send + 'a {
+        let generation = self.sign_in_count(profile.profile_id);
+        let adapters = &self.adapters;
+        let health = &self.health;
+        async move {
+            use switchboard_account_contracts::HarnessAuthMethod;
+            if profile.harness != AccountHarnessKind::Claude
+                || profile.auth_method == HarnessAuthMethod::OAuth
+            {
+                return adapters.initial_quota(profile).await;
+            }
+            let id = profile.profile_id;
+
+            if health
+                .lock()
+                .map_err(|_| AdapterPortError::Unavailable)?
+                .0
+                .get(&id)
+                .is_some_and(|entry| entry.limits_not_applicable_at_sign_in == Some(generation))
+            {
+                return Err(AdapterPortError::NotSupported);
+            }
+            let result = adapters.initial_quota(profile).await;
+            if matches!(result, Err(AdapterPortError::NotSupported)) {
+                health
+                    .lock()
+                    .map_err(|_| AdapterPortError::Unavailable)?
+                    .0
+                    .entry(id)
+                    .or_default()
+                    .limits_not_applicable_at_sign_in = Some(generation);
+            }
+            result
+        }
+    }
+
     async fn refresh_quota(
         &self,
         profile: &AccountProfile,
@@ -400,7 +448,7 @@ impl<
     ) -> Result<Option<(ProfileQuotaHealth, bool, i64)>, ControllerError> {
         let id = claim.id;
         let generation = self.known_usage(id)?.generation;
-        let read = self.adapters.initial_quota(profile).await;
+        let read = self.read_account_quota(profile).await;
         if matches!(read, Err(AdapterPortError::Busy(_))) {
             self.want_usage_read(id, profile.harness, UsageReadReason::Work);
         }

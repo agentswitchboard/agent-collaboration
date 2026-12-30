@@ -34,7 +34,12 @@ fn sparse_and_full_reads_preserve_missing_fields_and_reject_invalid_percentages(
         let full = NullableGetAccountRateLimitsParams::decode_response(body.to_string().as_bytes())
             .unwrap();
         let mapped = map_rate_limits_read(full, 42);
-        let sparse = map_rate_limits_updated(serde_json::from_value(body).unwrap(), 42);
+        let sparse = map_snapshot(
+            serde_json::from_value::<AccountRateLimitsUpdatedNotification>(body)
+                .unwrap()
+                .rate_limits,
+            42,
+        );
         if !(0..=100).contains(&used) {
             assert!(mapped.is_err() && sparse.is_err());
             reach.mark("invalid");
@@ -183,7 +188,13 @@ fn mapped_limits(limits: Value) -> [ProfileQuotaHealth; 2] {
             42,
         )
         .unwrap(),
-        map_rate_limits_updated(serde_json::from_str(&body).unwrap(), 42).unwrap(),
+        map_snapshot(
+            serde_json::from_str::<AccountRateLimitsUpdatedNotification>(&body)
+                .unwrap()
+                .rate_limits,
+            42,
+        )
+        .unwrap(),
     ]
 }
 

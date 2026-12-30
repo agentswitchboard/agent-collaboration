@@ -47,6 +47,33 @@ fn link_personal_skills(user: &Path, destination: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+// agy looks up this project by id on resume, even when it has no resources.
+fn seed_default_project(config: &Path) -> Result<(), Error> {
+    use std::io::Write as _;
+    use switchboard_credential_custody::{open_owned_directory, open_private_file};
+    let folder = open_owned_directory(config).map_err(|_| Error::InvalidProfileDirectory {
+        reason: "unsafe Gemini config directory",
+    })?;
+    open_private_file(&folder, "config.json").map_err(|_| Error::InvalidProfileDirectory {
+        reason: "unsafe Gemini login config",
+    })?;
+    let projects = output_directory(config, "projects")?;
+    let destination = projects.join("default-cli-project.json");
+    if let Some(meta) = crate::profile_directory::existing(&destination)? {
+        return if meta.is_file() {
+            Ok(())
+        } else {
+            Err(Error::InvalidProfileDirectory {
+                reason: "unsafe default CLI project",
+            })
+        };
+    }
+    let mut file = fs::File::create_new(destination)?;
+    file.write_all(br#"{"id":"default-cli-project","name":"CLI Project","projectResources":{}}"#)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 impl AntigravityHomeManager {
     /// The CLI and automatic launch both compile under the same per-profile lock.
     /// No config, link or workspace entry is changed before acquiring it.
@@ -58,6 +85,7 @@ impl AntigravityHomeManager {
         let home = self.home_paths(profile)?;
         home.ensure_probe_links()?;
         let config = output_directory(&home.gemini_dir, "config")?;
+        seed_default_project(&config)?;
         let skills = output_directory(&home.app_data_dir, "skills")?;
         let user_config = self.default_gemini_dir.join("config");
         let marker = config.join(".migrated");
