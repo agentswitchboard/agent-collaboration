@@ -181,9 +181,8 @@ where
     ) -> Result<S4aDueResult, StoreFailure> {
         check_handoff(&wake.wake, &prior.delivery)?;
         let ended = context.now >= wake.wake.definition.expires_at;
-        // A one-shot completes by firing its only occurrence, so its retry is still the one
-        // the wake wanted, even past its grace end. A repeating wake's lifetime bounds every
-        // delivery it made: past its end, its retry is discarded like a timed-out wake's.
+        // Only the original automatic retry of a completed one-shot may run
+        // past the grace end. A manual re-arm never extends the wake's life.
         const COMPLETED: WakeState = WakeState::Finished {
             reason: FinishReason::Completed,
         };
@@ -202,6 +201,14 @@ where
                 _,
             )
             | (COMPLETED, true, WakeRepetition::Repeating) => {
+                return self.discard_retry(&wake, &prior, context).await;
+            }
+            (COMPLETED, true, WakeRepetition::OneShot)
+                if matches!(
+                    prior.delivery.state,
+                    DeliveryState::Retryable { attempt: 2.., .. }
+                ) =>
+            {
                 return self.discard_retry(&wake, &prior, context).await;
             }
             (WakeState::Active, false, _)

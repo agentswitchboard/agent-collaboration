@@ -26,6 +26,7 @@ pub(crate) enum CentralCommand {
     Machine(MachineAllowanceArguments),
     MachineRemove(MachineRemoveArguments),
     Engine(super::engine::EngineCommand),
+    Management(super::person_management::ManagementCommand),
     Approvals(ApprovalCommand),
     Collaboration(super::collaborations::CollaborationCommand),
     Bot(super::bots::BotCommand),
@@ -44,6 +45,15 @@ impl CentralCommand {
                 CentralAction::Machines(args) => Self::Machines(args),
                 CentralAction::Machine { action } => action.into_command(),
                 CentralAction::Engine { action } => Self::Engine(action),
+                CentralAction::Schedules { action } => Self::Management(
+                    super::person_management::ManagementCommand::Schedules(action),
+                ),
+                CentralAction::Wakes { action } => {
+                    Self::Management(super::person_management::ManagementCommand::Wakes(action))
+                }
+                CentralAction::WorkLog { action } => {
+                    Self::Management(super::person_management::ManagementCommand::WorkLog(action))
+                }
                 CentralAction::Approvals { action } => Self::Approvals(action.into_command()?),
                 CentralAction::Collaboration { action } => {
                     Self::Collaboration(action.into_command())
@@ -83,6 +93,21 @@ enum CentralAction {
     },
     /// List the organization's enrolled machines and the workspaces each may use.
     Machines(MachinesListArguments),
+    /// List, disable or enable schedules as an organization owner.
+    Schedules {
+        #[command(subcommand)]
+        action: super::person_management::SchedulesCommand,
+    },
+    /// Inspect and recover retired wake deliveries as an organization owner.
+    Wakes {
+        #[command(subcommand)]
+        action: super::person_management::WakesCommand,
+    },
+    /// Manage work-log text as a workspace manager.
+    WorkLog {
+        #[command(subcommand)]
+        action: super::person_management::WorkLogCommand,
+    },
     /// Inspect engine health and recover retired attempts.
     Engine {
         #[command(subcommand)]

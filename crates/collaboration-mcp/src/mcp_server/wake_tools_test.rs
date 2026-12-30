@@ -59,3 +59,24 @@ fn wake_central_busy_is_a_structured_tool_error() {
             .contains("Central is busy. Nothing was sent. Try again.")
     );
 }
+
+#[tokio::test]
+async fn retired_delivery_tools_reject_invalid_ids_and_unknown_fields_before_admission() {
+    let server = CollaborationMcpServer::catalog_only();
+    for args in [
+        json!({"deliveryId":"not-an-id"}),
+        json!({"deliveryId":"019a0000-0000-7000-8000-000000000501","operationId":"bad"}),
+        json!({"deliveryId":"019a0000-0000-7000-8000-000000000501","owner":true}),
+    ] {
+        let input = || Parameters(serde_json::from_value(args.clone()).unwrap());
+        for result in [
+            server.wake_retry_delivery(input()).await,
+            server.wake_discard_delivery(input()).await,
+        ] {
+            assert_eq!(
+                result.structured_content,
+                Some(json!({"kind":"refused","value":{"kind":"invalidArguments"}}))
+            );
+        }
+    }
+}

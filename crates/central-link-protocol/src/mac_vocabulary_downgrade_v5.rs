@@ -67,6 +67,8 @@ fn strip_wake(answer: &mut WakeAnswer) {
         | WakeAnswer::Paused { .. }
         | WakeAnswer::Resumed { .. }
         | WakeAnswer::Finished { .. }
+        | WakeAnswer::DeliveryRetryScheduled { .. }
+        | WakeAnswer::RetiredDeliveryDiscarded { .. }
         | WakeAnswer::DeliveryDiscarded { .. } => {}
     }
 }

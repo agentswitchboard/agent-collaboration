@@ -173,6 +173,8 @@ fn answered_kind(answer: &WakeAnswer) -> Option<WakeOperationKind> {
         WakeAnswer::Finished { requested, .. } => Some(requested.kind()),
         WakeAnswer::DeliveryReconciled(_) => Some(WakeOperationKind::DeliveryReconcile),
         WakeAnswer::DeliveryDiscarded { .. } => Some(WakeOperationKind::DeliveryDiscard),
+        WakeAnswer::DeliveryRetryScheduled { .. } => Some(WakeOperationKind::RetryDelivery),
+        WakeAnswer::RetiredDeliveryDiscarded { .. } => Some(WakeOperationKind::DiscardDelivery),
         WakeAnswer::Listed { .. }
         | WakeAnswer::Shown { .. }
         | WakeAnswer::DeliveriesListed { .. }

@@ -16,14 +16,18 @@ use switchboard_coordination_ports::message_tools::{
     MAX_INBOX_LIMIT, MessageInboxArguments, MessageInboxPage, MessageToolResult,
 };
 use switchboard_coordination_ports::wake_tools::{
-    FirstFireAnswer, WakeAnswer, WakeListArguments, WakeOperationShowArguments, WakeShowArguments,
-    WakeToolRefusal, WakeToolResult, WakeWaitFirstFireArguments,
+    FirstFireAnswer, WakeAnswer, WakeDeliveryShowArguments, WakeDeliveryWriteArguments,
+    WakeListArguments, WakeOperationShowArguments, WakeShowArguments, WakeToolRefusal,
+    WakeToolResult, WakeWaitFirstFireArguments,
 };
 use switchboard_machine_core_store::{HandoffReceiptState, WakeHandoff};
 use switchboard_message_custody::wake_handover::{WakeDeliveryRequest, WakeHandoverOutcome};
 use workspace_model::{
     central_mail::{MessageBody, MessageDelivery, MessageRefusal},
-    s4a_wake_wire::{WakeDeliveryState, WakeOperationStatus},
+    s4a_wake_wire::{
+        WakeDeliveryFailureReason, WakeDeliveryState, WakeDeliveryView, WakeErrorCode,
+        WakeOperationStatus,
+    },
 };
 
 #[path = "joined_wake_stack/stack_fixture.rs"]
@@ -250,6 +254,92 @@ async fn assert_exact_wake_lookup(stack: &mut JoinedWakeStack, request: &WakeDel
 
 #[tokio::test]
 async fn steer_and_generation_guard_refusals_flow_back_over_link_to_central_not_delivered() {
+    let (stack, retired) = retire_steer_delivery().await;
+
+    let request = WakeDeliveryWriteArguments {
+        caller_session_id: Some(stack.caller.clone()),
+        delivery_id: retired.delivery_id.clone(),
+        operation_id: None,
+    };
+    let reply = stack.client.wake_retry_delivery(request).await.unwrap();
+    assert!(
+        matches!(&reply,
+            WakeToolResult::Returned(WakeAnswer::DeliveryRetryScheduled { delivery_id, .. })
+                if delivery_id == &retired.delivery_id
+        ),
+        "{reply:?}"
+    );
+    // Dispatch may start immediately. Inspect a single snapshot across that transition.
+    let shown = stack
+        .client
+        .wake_delivery_show(WakeDeliveryShowArguments {
+            caller_session_id: Some(stack.caller.clone()),
+            delivery_id: retired.delivery_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(&shown, WakeToolResult::Returned(WakeAnswer::DeliveryShown { delivery })
+            if delivery.delivery_id == retired.delivery_id
+            && matches!(delivery.state, WakeDeliveryState::Undispatched | WakeDeliveryState::Dispatching)
+        ),
+        "{shown:?}"
+    );
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn only_the_creator_can_recover_a_retired_delivery_over_the_session_link() {
+    let (stack, retired) = retire_steer_delivery().await;
+    let unrelated = WakeDeliveryWriteArguments {
+        caller_session_id: Some(stack.other_recipient.address.session_id.clone()),
+        delivery_id: retired.delivery_id.clone(),
+        operation_id: None,
+    };
+
+    for refusal in [
+        stack
+            .client
+            .wake_retry_delivery(unrelated.clone())
+            .await
+            .unwrap(),
+        stack
+            .client
+            .wake_discard_delivery(unrelated.clone())
+            .await
+            .unwrap(),
+    ] {
+        assert!(
+            matches!(&refusal, WakeToolResult::Refused(WakeToolRefusal::Operation(error))
+            if error.code == WakeErrorCode::NotAuthorized
+            && error.delivery_id.as_ref() == Some(&retired.delivery_id)),
+            "{refusal:?}"
+        );
+    }
+    assert_eq!(stack.delivery(&retired.wake_id).await, retired);
+
+    let discard = WakeDeliveryWriteArguments {
+        caller_session_id: Some(stack.caller.clone()),
+        ..unrelated
+    };
+    let answer = stack.client.wake_discard_delivery(discard).await.unwrap();
+    assert!(
+        matches!(&answer,
+            WakeToolResult::Returned(WakeAnswer::RetiredDeliveryDiscarded { delivery_id, .. })
+                if delivery_id == &retired.delivery_id
+        ),
+        "{answer:?}"
+    );
+    let discarded = stack.delivery(&retired.wake_id).await;
+    assert_eq!(discarded.delivery_id, retired.delivery_id);
+    assert_eq!(
+        discarded.failure_reason,
+        Some(WakeDeliveryFailureReason::Discarded)
+    );
+    stack.close().await;
+}
+
+async fn retire_steer_delivery() -> (JoinedWakeStack, WakeDeliveryView) {
     let mut stack = JoinedWakeStack::start(true).await;
     let steer = stack
         .arrange(&stack.recipient, MessageDelivery::Steer)
@@ -327,7 +417,11 @@ async fn steer_and_generation_guard_refusals_flow_back_over_link_to_central_not_
     let retired = stack.delivery(&steer.wake_id).await;
     assert_eq!(retired.delivery_id, retrying.delivery_id);
     assert_eq!(retired.state, WakeDeliveryState::NotDelivered);
-    stack.close().await;
+    assert_eq!(
+        retired.failure_reason,
+        Some(WakeDeliveryFailureReason::RetryableRefusal)
+    );
+    (stack, retired)
 }
 
 async fn refuse(stack: &mut JoinedWakeStack, handover: ObservedHandover, reason: MessageRefusal) {

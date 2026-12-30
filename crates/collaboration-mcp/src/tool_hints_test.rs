@@ -107,6 +107,7 @@ const DESTRUCTIVE_INSIDE: &[&str] = &[
     "conversation_operation_reconcile",
     "wake_delivery_reconcile",
     "wake_delivery_discard",
+    "wake_discard_delivery",
     "session_command_stage_cancel",
     "notice_cadence_set",
     "keep_warm_set",
@@ -158,6 +159,7 @@ const DESTRUCTIVE_AND_OPEN_WORLD: &[&str] = &[
     "turn_interrupt",
     "wake_send",
     "wake_resume",
+    "wake_retry_delivery",
     "schedule_create",
     "schedule_enable",
     "schedule_update_instruction",
@@ -231,7 +233,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 139);
+    assert_eq!(served.len(), 141);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

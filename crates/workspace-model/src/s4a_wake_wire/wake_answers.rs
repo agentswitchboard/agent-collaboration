@@ -158,6 +158,15 @@ pub enum WakeAnswer {
         /// The discarded delivery's hand-off result was lost: the session may already have it.
         possibly_delivered: bool,
     },
+    /// Central has scheduled another attempt. Delivery is still unconfirmed.
+    DeliveryRetryScheduled {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
+    RetiredDeliveryDiscarded {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
     OperationShown {
         operation_id: OperationId,
         status: WakeOperationStatus,
@@ -174,6 +183,8 @@ impl WakeAnswer {
             | Self::Paused { operation_id, .. }
             | Self::Resumed { operation_id, .. }
             | Self::Finished { operation_id, .. }
+            | Self::DeliveryRetryScheduled { operation_id, .. }
+            | Self::RetiredDeliveryDiscarded { operation_id, .. }
             | Self::DeliveryDiscarded { operation_id, .. } => Some(operation_id),
             Self::DeliveryReconciled(reconciled) => Some(reconciled.operation_id()),
             Self::Listed { .. }
@@ -289,6 +300,22 @@ impl WakeAnswer {
                 ..
             } => {
                 kind(WakeOperationKind::DeliveryDiscard)
+                    && operation(operation_id)
+                    && delivery(delivery_id)
+            }
+            Self::DeliveryRetryScheduled {
+                operation_id,
+                delivery_id,
+            } => {
+                kind(WakeOperationKind::RetryDelivery)
+                    && operation(operation_id)
+                    && delivery(delivery_id)
+            }
+            Self::RetiredDeliveryDiscarded {
+                operation_id,
+                delivery_id,
+            } => {
+                kind(WakeOperationKind::DiscardDelivery)
                     && operation(operation_id)
                     && delivery(delivery_id)
             }

@@ -51,6 +51,7 @@ pub mod mac_vocabulary;
 pub mod owner_membership_fencing;
 pub mod owner_witness;
 pub mod parent_approval_move;
+pub mod person_automation;
 mod person_board_calls;
 mod person_board_first_nudge;
 mod person_board_refusals;

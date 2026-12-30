@@ -47,7 +47,7 @@ mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
-const TOTAL_VARIANTS: usize = 90;
+const TOTAL_VARIANTS: usize = 94;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -294,8 +294,6 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         let ids = SampleIds::draw(&case);
         for variant in 0..TOTAL_VARIANTS {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
-
-
         let raw_original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
         let (person_text, person_oversized) = encode_central_egress(&frame, EgressReader::Person)
             .unwrap()
@@ -309,6 +307,10 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
+            if *number < 8 && matches!(variant, 90 | 91) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 8, reader }) if reader == *number));
+                continue;
+            }
             if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;

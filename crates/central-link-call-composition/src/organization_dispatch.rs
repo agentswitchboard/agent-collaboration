@@ -25,8 +25,9 @@ use central_link_protocol::{
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, CentralLinkDispatcher, NoRemoteCreateMacTransport, RemoteCreateMacTransport,
-    TypedCallCarrier, ValidatedMachineConnection, dispatch_fallible_central_call,
+    CentralCallWork, CentralLinkDispatcher, NoRemoteCreateMacTransport, PersonCreateSessionOutcome,
+    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
+    dispatch_fallible_central_call,
 };
 use fleet_actor_identity::{
     PendingRemoteCreateGrants, SessionCallOutcome, SessionService, SessionServiceError,
@@ -54,6 +55,9 @@ mod organization_session_apply;
 
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
+
+#[path = "person_automation_dispatch.rs"]
+mod person_automation_dispatch;
 
 #[path = "person_session_control.rs"]
 mod person_session_control;
@@ -357,6 +361,13 @@ where
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::PersonSessionApproval(_)
+                | CentralCall::PersonListSchedules(_)
+                | CentralCall::PersonDisableSchedule(_)
+                | CentralCall::PersonEnableSchedule(_)
+                | CentralCall::PersonListRetiredWakes(_)
+                | CentralCall::PersonRetryWakeDelivery(_)
+                | CentralCall::PersonDiscardWakeDelivery(_)
+                | CentralCall::PersonDeleteWorkLogText(_)
                 | CentralCall::PersonCloseSession(_)
                 | CentralCall::PersonReopenSession(_)
                 // Board and nudge calls belong to a signed-in person only.
@@ -546,6 +557,14 @@ where
         })
     }
 
+    fn dispatch_person_automation(
+        &self,
+        call: collaboration_central_core::AdmittedPersonAutomation,
+    ) -> Pin<Box<dyn Future<Output = collaboration_central_core::CentralCallDispatch> + Send + '_>>
+    {
+        Box::pin(person_automation_dispatch::dispatch(&self.approvals, call))
+    }
+
     fn dispatch_person_session_control(
         &self,
         call: collaboration_central_core::AdmittedPersonSessionControl,
@@ -560,15 +579,7 @@ where
         caller: collaboration_central_core::OwnerCreateAuthority,
         request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
     ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        collaboration_central_core::PersonCreateSessionOutcome,
-                        StoreFailure,
-                    >,
-                > + Send
-                + 'call,
-        >,
+        Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
     > {
         self.dispatch_owner_create_session(
             organization,

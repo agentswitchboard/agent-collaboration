@@ -8,8 +8,9 @@ use serde_json::Value;
 use switchboard_coordination_ports::wake_tools::{
     FirstFireAnswer, SessionId, WAKE_CANCEL_DESCRIPTION, WAKE_DELIVERY_DISCARD_DESCRIPTION,
     WAKE_DELIVERY_LIST_DESCRIPTION, WAKE_DELIVERY_RECONCILE_DESCRIPTION,
-    WAKE_DELIVERY_SHOW_DESCRIPTION, WAKE_LIST_DESCRIPTION, WAKE_OPERATION_SHOW_DESCRIPTION,
-    WAKE_PAUSE_DESCRIPTION, WAKE_RESUME_DESCRIPTION, WAKE_SEND_DESCRIPTION, WAKE_SHOW_DESCRIPTION,
+    WAKE_DELIVERY_SHOW_DESCRIPTION, WAKE_DISCARD_DELIVERY_DESCRIPTION, WAKE_LIST_DESCRIPTION,
+    WAKE_OPERATION_SHOW_DESCRIPTION, WAKE_PAUSE_DESCRIPTION, WAKE_RESUME_DESCRIPTION,
+    WAKE_RETRY_DELIVERY_DESCRIPTION, WAKE_SEND_DESCRIPTION, WAKE_SHOW_DESCRIPTION,
     WAKE_WAIT_FIRST_FIRE_DESCRIPTION, WakeAnswer, WakeDeliveryListArguments,
     WakeDeliveryShowArguments, WakeDeliveryWriteArguments, WakeLifecycleArguments,
     WakeListArguments, WakeOperationShowArguments, WakeSendArguments, WakeShowArguments,
@@ -197,6 +198,42 @@ impl CollaborationMcpServer {
                 .admit_caller(arguments.caller_session_id.clone())
                 .await?;
             operations.delivery_discard(&caller, arguments).await
+        }
+        .await
+        .into();
+        wake_result(&result, wake_answer_text(&result))
+    }
+
+    #[tool(name = "wake_retry_delivery", description = WAKE_RETRY_DELIVERY_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<WakeToolResult<WakeAnswer>>>())]
+    async fn wake_retry_delivery(
+        &self,
+        Parameters(input): Parameters<DecodedWakeInput<WakeDeliveryWriteArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.wakes();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.retry_delivery(&caller, arguments).await
+        }
+        .await
+        .into();
+        wake_result(&result, wake_answer_text(&result))
+    }
+
+    #[tool(name = "wake_discard_delivery", description = WAKE_DISCARD_DELIVERY_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<WakeToolResult<WakeAnswer>>>())]
+    async fn wake_discard_delivery(
+        &self,
+        Parameters(input): Parameters<DecodedWakeInput<WakeDeliveryWriteArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.wakes();
+            let caller = operations
+                .admit_caller(arguments.caller_session_id.clone())
+                .await?;
+            operations.discard_delivery(&caller, arguments).await
         }
         .await
         .into();

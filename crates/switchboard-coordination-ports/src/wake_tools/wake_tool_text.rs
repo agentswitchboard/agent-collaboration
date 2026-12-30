@@ -1,13 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! The wake tools' wording (R16): every description states the grid, the seven-day horizon
-//! (a one-shot is due within 7 days and ends at most 24 hours after it is due; a repeating
-//! wake ends at most 7 days after it is made), that a receipt means arranged and never
-//! accepted, and that wakes are not prompt-cache keep-warm. Refusals and errors name codes,
-//! fields, identities and states only: they never echo a message's text or a secret. The one
-//! rendering that shows a wake's saved text is `WakeAnswer::Shown`, returned only to a caller
-//! Central allowed to see that wake. A delivery that may have reached the session is always
-//! said so, so the caller does not send it again by hand.
+//! Shared wake descriptions and receipts (R16). Only an authorized `WakeAnswer::Shown`
+//! renders saved text. Preserve uncertainty so a caller never retries blind.
 use super::{
     LostAnswer, MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult,
 };
@@ -80,6 +74,14 @@ pub const WAKE_DELIVERY_DISCARD_DESCRIPTION: &str = concat!(
      uncertain delivery does not undo it: the session may already have the message.",
     wake_rules!()
 );
+pub const WAKE_RETRY_DELIVERY_DESCRIPTION: &str = concat!(
+    "Schedules one retry of the latest retired delivery of a wake you created. Reuse operationId after a lost answer.",
+    wake_rules!()
+);
+pub const WAKE_DISCARD_DELIVERY_DESCRIPTION: &str = concat!(
+    "Discards a retired delivery of a wake you created. Refuses uncertain deliveries.",
+    wake_rules!()
+);
 pub const WAKE_OPERATION_SHOW_DESCRIPTION: &str = concat!(
     "Shows what Central recorded for one operationId: applied (with the answer it recorded, \
      such as a created wake's id), in progress, uncertain, failed or not found. Use it after \
@@ -94,7 +96,7 @@ pub const WAKE_WAIT_FIRST_FIRE_DESCRIPTION: &str = concat!(
 );
 
 /// Every wake tool's `/mcp/coordination` name and description, in CLI order.
-pub const WAKE_TOOLS: [(&str, &str); 12] = [
+pub const WAKE_TOOLS: [(&str, &str); 14] = [
     ("wake_send", WAKE_SEND_DESCRIPTION),
     ("wake_list", WAKE_LIST_DESCRIPTION),
     ("wake_show", WAKE_SHOW_DESCRIPTION),
@@ -108,6 +110,8 @@ pub const WAKE_TOOLS: [(&str, &str); 12] = [
         WAKE_DELIVERY_RECONCILE_DESCRIPTION,
     ),
     ("wake_delivery_discard", WAKE_DELIVERY_DISCARD_DESCRIPTION),
+    ("wake_retry_delivery", WAKE_RETRY_DELIVERY_DESCRIPTION),
+    ("wake_discard_delivery", WAKE_DISCARD_DELIVERY_DESCRIPTION),
     ("wake_operation_show", WAKE_OPERATION_SHOW_DESCRIPTION),
     ("wake_wait_first_fire", WAKE_WAIT_FIRST_FIRE_DESCRIPTION),
 ];
@@ -120,6 +124,7 @@ pub const WAKE_CLI_HELP: &str = concat!(
     "  wake delivery list --wake-id UUID [--limit N] [--after-delivery-id UUID] [--json]\n",
     "  wake delivery show --delivery-id UUID [--json]\n",
     "  wake delivery reconcile|discard --delivery-id UUID [--operation-id UUID] [--json]\n",
+    "  wake retry-delivery|discard-delivery --delivery-id UUID [--operation-id UUID] [--json]\n",
     "  wake operation show --operation-id UUID [--json]\n",
     "  wake wait-first-fire --wake-id UUID [--timeout-seconds N] [--cursor CURSOR] [--json]\n",
     "  Times sit on the UTC 5-minute grid (off-grid refused, never rounded); a one-shot is due within 7 days and ends at most\n",
@@ -251,6 +256,14 @@ fn answer_text(answer: &WakeAnswer) -> String {
             evidence_text(reconciled.evidence()),
             with_failure_reason(reconciled_state_text(reconciled.state()), reconciled.failure_reason())
         ),
+        WakeAnswer::DeliveryRetryScheduled { operation_id, delivery_id } => format!(
+            "Scheduled one retry for delivery {}. Use wake_delivery_show to check delivery. Operation id {}.",
+            delivery_id.as_str(), operation_id.as_str()
+        ),
+        WakeAnswer::RetiredDeliveryDiscarded { operation_id, delivery_id } => format!(
+            "Discarded retired delivery {}. Operation id {}.",
+            delivery_id.as_str(), operation_id.as_str()
+        ),
         WakeAnswer::DeliveryDiscarded {
             delivery_id,
             possibly_delivered,
@@ -321,6 +334,8 @@ fn recorded_receipt_text(operation: &str, answer: &WakeAnswer) -> String {
         | WakeAnswer::DeliveryShown { .. }
         | WakeAnswer::DeliveryReconciled(_)
         | WakeAnswer::DeliveryDiscarded { .. }
+        | WakeAnswer::DeliveryRetryScheduled { .. }
+        | WakeAnswer::RetiredDeliveryDiscarded { .. }
         | WakeAnswer::OperationShown { .. } => format!(
             "Recorded receipt for operation {operation}, as Central answered when it was \
              applied:\n{}\nRun wake_show or wake_delivery_show for current status.",
@@ -340,7 +355,10 @@ fn uncertain_lookup_text(kind: WakeOperationKind) -> &'static str {
         WakeOperationKind::Cancel | WakeOperationKind::Pause | WakeOperationKind::Resume => {
             "Run wake_show for the wake it named, or run wake_operation_show again later."
         }
-        WakeOperationKind::DeliveryReconcile | WakeOperationKind::DeliveryDiscard => {
+        WakeOperationKind::DeliveryReconcile
+        | WakeOperationKind::DeliveryDiscard
+        | WakeOperationKind::RetryDelivery
+        | WakeOperationKind::DiscardDelivery => {
             "Run wake_delivery_show for the delivery it named, or run wake_operation_show again \
              later."
         }

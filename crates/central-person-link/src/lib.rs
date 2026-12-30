@@ -10,7 +10,7 @@ mod person_frame;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
 use gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
 pub use person_board_call::PersonBoardCall;
-pub use person_frame::PersonFrame;
+pub use person_frame::{PersonAutomationCall, PersonFrame};
 
 use fleet_signin::FleetPermission;
 pub use fleet_signin::person_proof::{PersonClientType, PersonSocketAttachment};
@@ -259,6 +259,62 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            CentralCall::PersonListSchedules(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::ListSchedules(request.body),
+                }
+            }
+            CentralCall::PersonDisableSchedule(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::DisableSchedule(request.body),
+                }
+            }
+            CentralCall::PersonEnableSchedule(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::EnableSchedule(request.body),
+                }
+            }
+            CentralCall::PersonListRetiredWakes(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::ListRetiredWakes(request.body),
+                }
+            }
+            CentralCall::PersonRetryWakeDelivery(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::RetryWakeDelivery(request.body),
+                }
+            }
+            CentralCall::PersonDiscardWakeDelivery(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::Automation {
+                    correlation: correlation_id,
+                    call: PersonAutomationCall::DiscardWakeDelivery(request.body),
+                }
+            }
+            CentralCall::PersonDeleteWorkLogText(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::DeleteWorkLogText {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::PersonCloseSession(request)
                 if &request.target == connection.organization() =>
             {
@@ -414,6 +470,13 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonListSchedules(_)
+            | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonEnableSchedule(_)
+            | CentralCall::PersonListRetiredWakes(_)
+            | CentralCall::PersonRetryWakeDelivery(_)
+            | CentralCall::PersonDiscardWakeDelivery(_)
+            | CentralCall::PersonDeleteWorkLogText(_)
             | CentralCall::PersonCloseSession(_)
             | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)

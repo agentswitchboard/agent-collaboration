@@ -232,6 +232,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             PersonFrame::Reply(_)
             | PersonFrame::ProtocolViolation { .. }
             | PersonFrame::OwnerDecision { .. }
+            | PersonFrame::Automation { .. }
+            | PersonFrame::DeleteWorkLogText { .. }
             | PersonFrame::SessionControl { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::CreateWorkspace { .. }

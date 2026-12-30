@@ -376,6 +376,13 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::WorkspaceJoinRequest(_)
             | CentralCallReply::UpdateOrgWorkspaceSettings(_)
             | CentralCallReply::PersonSessionApproval(_)
+            | CentralCallReply::PersonListSchedules(_)
+            | CentralCallReply::PersonDisableSchedule(_)
+            | CentralCallReply::PersonEnableSchedule(_)
+            | CentralCallReply::PersonListRetiredWakes(_)
+            | CentralCallReply::PersonRetryWakeDelivery(_)
+            | CentralCallReply::PersonDiscardWakeDelivery(_)
+            | CentralCallReply::PersonDeleteWorkLogText(_)
             | CentralCallReply::PersonCloseSession(_)
             | CentralCallReply::PersonReopenSession(_)
             | CentralCallReply::ListPersonSessions(_)
@@ -417,6 +424,8 @@ fn downgrade_wake_answer_v0(answer: &WakeAnswer) -> Option<WakeAnswer> {
         | WakeAnswer::DeliveriesListed { .. }
         | WakeAnswer::DeliveryShown { .. }
         | WakeAnswer::DeliveryReconciled(_)
+        | WakeAnswer::DeliveryRetryScheduled { .. }
+        | WakeAnswer::RetiredDeliveryDiscarded { .. }
         | WakeAnswer::DeliveryDiscarded { .. } => None,
     }
 }

@@ -19,8 +19,7 @@ fn operation_id(index: u8) -> String {
     format!("01890f2e-7b4c-7cc0-98c4-0000000000{:02x}", 0xf0 + index)
 }
 
-/// One of four writes under the drawn id: two sends that differ only in text, a pause and a
-/// cancel of the same wake.
+/// Exercise requests that differ only by text or the command on a shared subject.
 fn drawn_operation(id: u8, payload: u8) -> WakeOperation {
     let operation_id = operation_id(id);
     let wake_id = "01890f2e-7b4c-7cc0-98c4-0000000000a1";
@@ -33,6 +32,10 @@ fn drawn_operation(id: u8, payload: u8) -> WakeOperation {
             "text": format!("text {payload}"), "deliveryMode": "queue", "onExisting": "refuse",
         }),
         2 => serde_json::json!({"kind": "pause", "operationId": operation_id, "wakeId": wake_id}),
+        4 | 5 => serde_json::json!({
+            "kind": if payload == 4 { "retryDelivery" } else { "discardDelivery" },
+            "operationId": operation_id, "deliveryId": "01890f2e-7b4c-7cc0-98c4-0000000000d1",
+        }),
         _ => serde_json::json!({"kind": "cancel", "operationId": operation_id, "wakeId": wake_id}),
     };
     serde_json::from_value(value).unwrap()
@@ -58,6 +61,16 @@ fn result_for(operation: &WakeOperation) -> WakeResult {
             operation_id,
             wake_id,
         },
+        WakeOperation::RetryDelivery { delivery_id, .. } => WakeAnswer::DeliveryRetryScheduled {
+            operation_id,
+            delivery_id: delivery_id.clone(),
+        },
+        WakeOperation::DiscardDelivery { delivery_id, .. } => {
+            WakeAnswer::RetiredDeliveryDiscarded {
+                operation_id,
+                delivery_id: delivery_id.clone(),
+            }
+        }
         WakeOperation::Cancel { .. }
         | WakeOperation::Resume { .. }
         | WakeOperation::List { .. }
@@ -82,7 +95,7 @@ fn a_reused_operation_id_replays_only_for_the_same_caller_and_request(case: hege
         let id = case.draw(gs::integers::<u8>().min_value(0).max_value(2));
         let operation = drawn_operation(
             id,
-            case.draw(gs::integers::<u8>().min_value(0).max_value(3)),
+            case.draw(gs::integers::<u8>().min_value(0).max_value(5)),
         );
         let identity = OperationIdentity::of(&caller, &operation).unwrap().unwrap();
         let prior = recorded.get(&operation_id(id));
@@ -112,12 +125,12 @@ fn a_reused_operation_id_replays_only_for_the_same_caller_and_request(case: hege
     }
 }
 
-/// Three ids by four writes on each side is 48 fixed pairs, so every pair runs on every build.
+/// Three ids by six writes on each side is 108 fixed pairs.
 #[test]
 fn the_fingerprint_separates_requests_and_ignores_nothing_they_carry() {
     for id in 0..=2 {
-        for first in 0..=3 {
-            for second in 0..=3 {
+        for first in 0..=5 {
+            for second in 0..=5 {
                 let left = request_fingerprint(&drawn_operation(id, first)).unwrap();
                 let right = request_fingerprint(&drawn_operation(id, second)).unwrap();
                 assert_eq!(left == right, first == second, "{id} {first} {second}");

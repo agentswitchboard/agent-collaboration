@@ -67,10 +67,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         let more = sessions.len() > usize::from(limit);
         sessions.truncate(usize::from(limit));
+        // Budget the exact page the reader can decode. Keep the server's
+        // skipped-row observation even when the client cannot accept a count.
+        if !request.include_extended_metadata {
+            for session in &mut sessions {
+                session.working_folder = None;
+                session.summary = None;
+                session.closed_at = None;
+            }
+        }
         fill_reply_frame(
             sessions,
             more,
-            (unreadable_records > 0).then_some(unreadable_records),
+            (request.include_extended_metadata && unreadable_records > 0)
+                .then_some(unreadable_records),
             correlation,
             target,
         )

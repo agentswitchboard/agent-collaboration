@@ -34,6 +34,16 @@ fn request_reads_strictly_with_defaults_and_bounds() {
     assert_eq!(empty.limit.get(), PERSON_SESSION_PAGE_LIMIT);
     assert_eq!(empty.title_contains, None);
     assert_eq!(empty.after, None);
+    assert!(!empty.include_extended_metadata);
+    let legacy: ListPersonSessions =
+        serde_json::from_value(json!({"includeExtendedMetadata": false})).unwrap();
+    assert_eq!(legacy, empty);
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("includeExtendedMetadata")
+            .is_none()
+    );
 
     let full = json!({
         "titleContains": "50%_done\\",
@@ -42,11 +52,14 @@ fn request_reads_strictly_with_defaults_and_bounds() {
             "centralSessionId": id(0x8000, 7),
         },
         "limit": 7,
+        "includeExtendedMetadata": true,
     });
     let decoded: ListPersonSessions = serde_json::from_value(full.clone()).unwrap();
     assert_eq!(serde_json::to_value(&decoded).unwrap(), full);
 
     for rejected in [
+        json!({"includeExtendedMetadata": null}),
+        json!({"includeExtendedMetadata": "true"}),
         json!({"limit": 0}),
         json!({"limit": 101}),
         json!({"titleContains": ""}),

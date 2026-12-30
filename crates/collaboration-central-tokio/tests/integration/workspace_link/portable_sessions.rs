@@ -539,6 +539,14 @@ async fn tokio_two_mac_tool_request_downgrade_and_pass_on() -> Result<()> {
     outcome
 }
 
+#[tokio::test]
+async fn tokio_person_automation() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::person_automation::run_person_automation(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
 #[path = "mail_batch_proofs.rs"]
 mod mail_batch_proofs;
 #[path = "portable_welcome.rs"]

@@ -101,9 +101,7 @@ impl CorrelatedRpc for ScheduleCommandRpc {
     type InvalidReply = ScheduleReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        ScheduleReplyExpectation {
-            subject: request.input.subject(),
-        }
+        ScheduleReplyExpectation::from_operation(&request.input)
     }
 
     fn check_reply(
@@ -125,6 +123,13 @@ pub struct ScheduleReplyExpectation {
 }
 
 impl ScheduleReplyExpectation {
+    #[must_use]
+    pub fn from_operation(operation: &ScheduleOperation) -> Self {
+        Self {
+            subject: operation.subject(),
+        }
+    }
+
     pub fn check(
         self,
         reply: ScheduleCommandReply,

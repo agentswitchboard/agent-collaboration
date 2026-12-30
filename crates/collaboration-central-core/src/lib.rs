@@ -198,7 +198,9 @@ pub use central_person_link::{
     PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonFrame, PersonRevision,
     PersonSocketAttachment, dispatch as dispatch_person_frame, granted_live_topics,
 };
-pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};
+pub use person_link_admission::{
+    AdmittedPersonAutomation, PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration,
+};
 pub mod kek_ledger;
 pub mod organization_roster;
 pub mod organization_roster_http;
@@ -210,6 +212,7 @@ pub use organization_roster_http::{
 };
 pub mod org_kek_fence;
 mod owner_decision_application;
+mod retained_owner_proposal;
 pub mod ticket_authority_feed;
 mod ticket_authority_runtime;
 pub mod ticket_key_custody;

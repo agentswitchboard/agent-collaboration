@@ -1,6 +1,7 @@
 //! A person's reusable, authenticated connection to Central.
 
 pub mod approvals;
+pub mod automation;
 pub mod bots;
 pub mod collaborations;
 mod connection_machine;
@@ -9,6 +10,7 @@ mod error;
 mod fleet_target;
 pub mod machines;
 pub mod memberships;
+pub mod work_log;
 pub mod workspaces;
 
 pub use error::{

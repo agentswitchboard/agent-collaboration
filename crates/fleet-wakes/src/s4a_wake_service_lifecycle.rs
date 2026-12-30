@@ -209,6 +209,8 @@ where
             | WakeOperation::DeliveryShow { .. }
             | WakeOperation::DeliveryReconcile { .. }
             | WakeOperation::DeliveryDiscard { .. }
+            | WakeOperation::RetryDelivery { .. }
+            | WakeOperation::DiscardDelivery { .. }
             | WakeOperation::OperationShow { .. } => {
                 return Err(corrupt("s4a wake lifecycle routed wrongly"));
             }
@@ -305,6 +307,8 @@ where
             | WakeOperation::DeliveryShow { .. }
             | WakeOperation::DeliveryReconcile { .. }
             | WakeOperation::DeliveryDiscard { .. }
+            | WakeOperation::RetryDelivery { .. }
+            | WakeOperation::DiscardDelivery { .. }
             | WakeOperation::OperationShow { .. } => {
                 return Err(corrupt("s4a wake lifecycle routed wrongly"));
             }

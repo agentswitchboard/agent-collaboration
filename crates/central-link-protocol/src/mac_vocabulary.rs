@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v8.rs"]
+mod below_eight;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
@@ -51,7 +53,7 @@ impl MacVocabulary {
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(7);
+    pub const CURRENT: Self = Self(8);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -119,6 +121,12 @@ pub(crate) fn adapt_for_reader<'a>(
     let EgressReader::Mac(vocabulary) = reader else {
         return Ok(Cow::Borrowed(frame));
     };
+    if vocabulary.number() < 8
+        && let LinkFrame::Data(data) = frame
+        && let Some(adapted) = below_eight::older_wake_reply(data, vocabulary.number())?
+    {
+        return Ok(Cow::Owned(LinkFrame::Data(adapted)));
+    }
     let mut current = Cow::Borrowed(frame);
     if vocabulary < MacVocabulary::V3
         && let LinkFrame::Data(data) = frame

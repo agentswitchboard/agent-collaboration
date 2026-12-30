@@ -27,6 +27,7 @@ impl PersonLinkClient {
         loop {
             let reply = self
                 .call(PersonCall::ListSessions(ListPersonSessions {
+                    include_extended_metadata: true,
                     title_contains: title_contains.clone(),
                     after: after.clone(),
                     limit,

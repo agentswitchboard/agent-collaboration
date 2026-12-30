@@ -7,7 +7,7 @@ use collaboration_central_conformance::{
         person_approval_races::{
             DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
             PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
-            check_person_session_race, check_record_owner_decision,
+            check_person_session_race, check_record_owner_decision, check_work_log_deletion,
         },
     },
 };
@@ -128,6 +128,18 @@ async fn check_person_session(order: DecisionRaceOrder) -> Result<()> {
     let result = check_person_session_race(&fixture, order).await;
     fixture.close().await?;
     result
+}
+
+#[tokio::test]
+async fn delete_work_log_text_scrubs_both_stores_and_preserves_replay() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let runtime = fixture.runtime();
+    let observed = check_work_log_deletion(&fixture, async |workspace, statement| {
+        runtime.inspect_workspace(workspace, statement).await
+    })
+    .await;
+    fixture.close().await?;
+    observed
 }
 
 #[tokio::test]

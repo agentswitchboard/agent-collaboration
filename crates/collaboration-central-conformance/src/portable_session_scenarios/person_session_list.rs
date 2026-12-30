@@ -467,15 +467,27 @@ pub(super) async fn list(
     limit: u16,
     key: u32,
 ) -> Result<PersonSessionPage> {
+    let request = ListPersonSessions {
+        title_contains: title_contains.map(str::parse).transpose()?,
+        after,
+        limit: limit.try_into()?,
+        include_extended_metadata: true,
+    };
+    let (page, _) = list_page(socket, organization, request, key).await?;
+    Ok(page)
+}
+
+async fn list_page(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    request: ListPersonSessions,
+    key: u32,
+) -> Result<(PersonSessionPage, String)> {
     let correlation = send_person_call(
         socket,
         ListPersonSessionsRpc::request(Envelope {
             target: organization.clone(),
-            body: ListPersonSessions {
-                title_contains: title_contains.map(str::parse).transpose()?,
-                after,
-                limit: limit.try_into()?,
-            },
+            body: request,
         }),
         key,
     )
@@ -506,7 +518,7 @@ pub(super) async fn list(
     if &envelope.target != organization {
         return Err("session list answered another organization".into());
     }
-    Ok(envelope.body)
+    Ok((envelope.body, wire))
 }
 
 #[path = "session_list_order.rs"]

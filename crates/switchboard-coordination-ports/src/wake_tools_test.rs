@@ -53,11 +53,13 @@ fn required_fields(schema: &schemars::Schema) -> BTreeSet<String> {
 fn every_wake_tool_description_states_the_r16_rules() {
     assert_eq!(
         WAKE_TOOLS.len(),
-        12,
-        "eleven operations and the first-fire wait"
+        14,
+        "thirteen operations and the first-fire wait"
     );
     let names: BTreeSet<&str> = WAKE_TOOLS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 14);
+    assert!(names.contains("wake_retry_delivery"));
+    assert!(names.contains("wake_discard_delivery"));
     for (name, description) in WAKE_TOOLS {
         for rule in [
             "UTC 5-minute grid",
@@ -197,6 +199,14 @@ fn arguments_refuse_unknown_fields_and_keep_or_mint_operation_ids() {
         (
             WakeDeliveryChange::Discard,
             WakeOperationKind::DeliveryDiscard,
+        ),
+        (
+            WakeDeliveryChange::RetryDelivery,
+            WakeOperationKind::RetryDelivery,
+        ),
+        (
+            WakeDeliveryChange::DiscardDelivery,
+            WakeOperationKind::DiscardDelivery,
         ),
     ] {
         assert_eq!(
@@ -348,6 +358,23 @@ impl WakeCoordinationPort for RecordingWakeUnit {
                 .map_err(|_| WakeToolRefusal::UnexpectedReply)?;
             Ok(FirstFireAnswer::TimedOut { cursor })
         })
+    }
+}
+
+#[test]
+fn retry_and_discard_receipts_distinguish_scheduled_work_from_an_ending() {
+    for (kind, phrase) in [
+        ("deliveryRetryScheduled", "Scheduled one retry"),
+        ("retiredDeliveryDiscarded", "Discarded retired delivery"),
+    ] {
+        let reply = serde_json::from_value(json!({
+            "kind": kind, "operationId": OPERATION, "deliveryId": DELIVERY,
+        }))
+        .unwrap();
+        let text = wake_answer_text(&WakeToolResult::Returned(reply));
+        for expected in [phrase, OPERATION, DELIVERY] {
+            assert!(text.contains(expected), "{text}");
+        }
     }
 }
 

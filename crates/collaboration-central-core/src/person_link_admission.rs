@@ -14,13 +14,17 @@ mod machine_revocation;
 mod mcp_person_calls;
 mod organization_workspaces;
 mod owner_decision;
+mod person_automation;
 mod person_session_list;
 mod replies;
 mod session_control;
 mod session_create;
 mod session_reattachment;
 mod socket_admission;
+mod ticket_issuance;
 mod ticket_signing_keys;
+mod work_log_deletion;
+pub use person_automation::AdmittedPersonAutomation;
 mod workspace_content;
 mod workspace_governance;
 
@@ -35,10 +39,10 @@ use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
     mcp_control_plane_rpc::McpPersonOp,
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, EngineRepairRpc, IssueMachineCapabilityTicketRpc,
-        ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
-        LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
+        CreateOrganizationWorkspaceRpc, EngineRepairRpc, ListOrganizationMachinesRpc,
+        ListOrganizationWorkspacesRpc, ListPersonSessionsRpc, LookupOrganizationWorkspaceRpc,
+        ReadOrganizationChangeRecordsRpc, RevokeOrganizationMachineEnrollmentRpc,
+        SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
 };
@@ -205,6 +209,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_owner_decision(completed, connection, correlation, request)
                 .await;
         }
+        if let PersonFrame::DeleteWorkLogText {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_person_delete_work_log_text(completed, connection, correlation, request)
+                .await;
+        }
+        if let PersonFrame::Automation { correlation, call } = request {
+            return self
+                .handle_person_automation(completed, connection, correlation, call)
+                .await;
+        }
         if let PersonFrame::SessionControl {
             correlation,
             request,
@@ -304,6 +322,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 PersonLinkReply::ProtocolViolation { reason }
             }
             PersonFrame::OwnerDecision { .. }
+            | PersonFrame::DeleteWorkLogText { .. }
+            | PersonFrame::Automation { .. }
             | PersonFrame::SessionControl { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::OrganizationTicketSigningKeys { .. }
@@ -554,43 +574,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 }
             }
         })
-    }
-
-    /// Decides the ticket's grants from the current floors and scopes, then signs it.
-    async fn handle_ticket_issuance(
-        &self,
-        connection: &PersonSocketAttachment,
-        correlation: central_link_protocol::CorrelationId,
-        request: fleet_rpc::Envelope<
-            fleet_identity_protocol::OrganizationId,
-            central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket,
-        >,
-    ) -> Result<PersonLinkReply, StoreFailure> {
-        if connection.client_type() == central_person_link::PersonClientType::TuiGateway
-            && connection.target_machine_id() != Some(&request.body.machine_id)
-        {
-            return Ok(person_call_reply(
-                correlation,
-                TypedCallResult::Refused {
-                    reason: LinkCallRefusal::NotPermitted,
-                },
-            ));
-        }
-        if self.current_person_link_floors(connection).await?.is_none() {
-            return Ok(PersonLinkReply::Reconnect);
-        }
-        let decided = self
-            .decide_ticket_on_person_link(connection, &request.body)
-            .await;
-        let answer = match decided {
-            Ok(decided) => Ok(decided.issue().await),
-            Err(failure) => Err(failure),
-        };
-        Ok(organization_read_reply::<IssueMachineCapabilityTicketRpc>(
-            correlation,
-            request.target,
-            answer,
-        ))
     }
 }
 

@@ -29,6 +29,7 @@ use crate::{
     person_socket::{PersonSocket, encode_call, receive_event, send_call},
 };
 
+mod automation_calls;
 mod bot_calls;
 mod collaboration_calls;
 mod engine_calls;
@@ -40,6 +41,7 @@ mod session_create_calls;
 mod session_list_calls;
 mod socket_opening;
 mod ticket_authority_subscription;
+mod work_log_calls;
 
 pub use bot_calls::WorkspaceBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;
@@ -336,10 +338,16 @@ impl PersonLinkClient {
     /// The reply together with how many times the call was written: a reply
     /// to a replay answers only that replay, not the attempt before it.
     async fn call_with_progress(&self, body: PersonCall) -> Result<Answered, CallFailure> {
-        // Replaying a lost Close could undo another caller's later Reopen.
-        let saved_state_change = matches!(
+        // A lost mutation needs reconciliation. Replaying Close could undo a later Reopen.
+        let reconcile_on_disconnect = matches!(
             &body,
-            PersonCall::CloseSession(_) | PersonCall::ReopenSession(_)
+            PersonCall::CloseSession(_)
+                | PersonCall::ReopenSession(_)
+                | PersonCall::DeleteWorkLogText(_)
+                | PersonCall::DisableSchedule(_)
+                | PersonCall::EnableSchedule(_)
+                | PersonCall::RetryWakeDelivery(_)
+                | PersonCall::DiscardWakeDelivery(_)
         );
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
         let call = Envelope {
@@ -408,7 +416,7 @@ impl PersonLinkClient {
                         .map_err(|error| CallFailure::from_progress(error, write_progress));
                 }
             };
-            if saved_state_change && matches!(&event, ConnectionEvent::LifetimeClosed) {
+            if reconcile_on_disconnect && matches!(&event, ConnectionEvent::LifetimeClosed) {
                 return Err(CallFailure::from_progress(
                     PersonLinkError::Socket,
                     write_progress,

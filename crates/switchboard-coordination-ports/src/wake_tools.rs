@@ -25,9 +25,10 @@ pub use wake_tool_arguments::{
 pub use wake_tool_text::{
     WAKE_CANCEL_DESCRIPTION, WAKE_CLI_HELP, WAKE_DELIVERY_DISCARD_DESCRIPTION,
     WAKE_DELIVERY_LIST_DESCRIPTION, WAKE_DELIVERY_RECONCILE_DESCRIPTION,
-    WAKE_DELIVERY_SHOW_DESCRIPTION, WAKE_LIST_DESCRIPTION, WAKE_OPERATION_SHOW_DESCRIPTION,
-    WAKE_PAUSE_DESCRIPTION, WAKE_RESUME_DESCRIPTION, WAKE_SEND_DESCRIPTION, WAKE_SHOW_DESCRIPTION,
-    WAKE_TOOLS, WAKE_WAIT_FIRST_FIRE_DESCRIPTION, first_fire_text, wake_answer_text,
+    WAKE_DELIVERY_SHOW_DESCRIPTION, WAKE_DISCARD_DELIVERY_DESCRIPTION, WAKE_LIST_DESCRIPTION,
+    WAKE_OPERATION_SHOW_DESCRIPTION, WAKE_PAUSE_DESCRIPTION, WAKE_RESUME_DESCRIPTION,
+    WAKE_RETRY_DELIVERY_DESCRIPTION, WAKE_SEND_DESCRIPTION, WAKE_SHOW_DESCRIPTION, WAKE_TOOLS,
+    WAKE_WAIT_FIRST_FIRE_DESCRIPTION, first_fire_text, wake_answer_text,
 };
 
 /// At most this many first-fire waits are held at once on one Router (P7).
@@ -138,7 +139,7 @@ pub trait WakeCoordinationPort: Send + Sync {
         Ok(())
     }
 
-    /// Runs one of the eleven wake operations and returns Central's answer for it.
+    /// Runs a wake operation and returns Central's answer for it.
     fn run<'call>(
         &'call self,
         caller: &'call AdmittedLocalSession,

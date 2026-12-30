@@ -50,6 +50,36 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "updatedAt": ts
     });
     match variant {
+        90..=93 => {
+            let (label, kind, answer) = match variant {
+                90 => ("v8:retry", "retryDelivery", "deliveryRetryScheduled"),
+                91 => ("v8:discard", "discardDelivery", "retiredDeliveryDiscarded"),
+                92 => ("v8:readRetry", "operationShow", "deliveryRetryScheduled"),
+                _ => (
+                    "v8:readDiscard",
+                    "operationShow",
+                    "retiredDeliveryDiscarded",
+                ),
+            };
+            let mut value = json!({"kind":answer,"operationId":other,"deliveryId":id});
+            if variant >= 92 {
+                value = json!({"kind":"operationShown","operationId":other,
+                    "status":{"status":"applied","answer":value}});
+            }
+            (
+                label,
+                call_reply(
+                    id,
+                    "wakeCommand",
+                    json!(org),
+                    json!({
+                        "subject":{"kind":kind,"operationId":other,"wakeId":null,
+                            "deliveryId":(variant<92).then_some(id),"listFilter":null,"page":null},
+                        "result":{"kind":"answered","value":value}
+                    }),
+                ),
+            )
+        }
         89 => (
             "downgrade:board_status_and_order",
             decode_frame(json!({

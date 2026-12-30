@@ -9,7 +9,7 @@ use collaboration_central_conformance::{
         person_approval_races::{
             DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
             PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
-            check_person_session_race, check_record_owner_decision,
+            check_person_session_race, check_record_owner_decision, check_work_log_deletion,
         },
     },
 };
@@ -139,6 +139,37 @@ async fn check_person_session(order: DecisionRaceOrder) -> Result<()> {
             pause: RefCell::default(),
         };
         check_person_session_race(&fixture, order).await
+    }
+    .await;
+    link.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn delete_work_log_text_scrubs_both_stores_and_preserves_replay() -> Result<()> {
+    let link = NativeApprovalFixture {
+        link: start_session_link_fixture(signed_clock()?).await?,
+        before_alarm: Cell::new(0),
+        delivery_answer: RefCell::default(),
+        before_write: RefCell::default(),
+        notice_recovery: RefCell::default(),
+    };
+    let observed = async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(link.link.signin_socket.clone())
+            .build()?;
+        let fixture = RaceFixture {
+            link: &link,
+            client,
+            pause: RefCell::default(),
+        };
+        let owner = link.link.host.central(&link.link.organization_id).await?;
+        let runtime = owner.runtime();
+        check_work_log_deletion(&fixture, async |workspace, statement| {
+            runtime.inspect_workspace(workspace, statement).await
+        })
+        .await
     }
     .await;
     link.link.close().await?;

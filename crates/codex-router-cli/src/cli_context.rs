@@ -189,6 +189,9 @@ commands:
   central workspaces [--target FILE]   List an organization’s workspaces through Sign-in
   central workspace create [--target FILE] --name <NAME> [--description <DESC>] [--json]  Create an organization workspace
   central approvals             List, read or answer Central approvals
+  central schedules list|disable|enable  Manage an organization's schedules
+  central wakes retired|retry|discard    Manage retired wake deliveries
+  central work-log delete-text WORKSPACE_ID ENTRY_ID --confirm-permanent-delete  Permanently erase entry text
   enroll --organization <uuid> --sign-in <https-origin>  Enroll this Mac
   enrollment status             Show this Mac's stored enrollment
   doctor                        Diagnose local router setup

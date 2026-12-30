@@ -159,7 +159,7 @@ pub struct WakeCommand {
     pub operation: WakeOperation,
 }
 
-/// The eleven S4a wake operations (P6, P8). Every write names the caller's UUIDv7
+/// The S4a wake operations (P6, P8). Every write names the caller's UUIDv7
 /// `operationId`, so a repeat is recognised and answered once.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -243,8 +243,18 @@ pub enum WakeOperation {
         operation_id: OperationId,
         delivery_id: DeliveryId,
     },
-    /// Discard a retired delivery so it is never handed off.
+    /// Discard an uncertain or retired delivery.
     DeliveryDiscard {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
+    /// Schedule one further attempt for the wake's latest retired delivery.
+    RetryDelivery {
+        operation_id: OperationId,
+        delivery_id: DeliveryId,
+    },
+    /// Only discard if the delivery is still retired.
+    DiscardDelivery {
         operation_id: OperationId,
         delivery_id: DeliveryId,
     },
@@ -267,6 +277,8 @@ pub enum WakeOperationKind {
     DeliveryShow,
     DeliveryReconcile,
     DeliveryDiscard,
+    RetryDelivery,
+    DiscardDelivery,
     OperationShow,
 }
 
@@ -281,6 +293,8 @@ impl WakeOperationKind {
             | Self::Pause
             | Self::Resume
             | Self::DeliveryReconcile
+            | Self::RetryDelivery
+            | Self::DiscardDelivery
             | Self::DeliveryDiscard => true,
             Self::List
             | Self::Show
@@ -321,6 +335,8 @@ impl WakeOperation {
             Self::DeliveryShow { .. } => WakeOperationKind::DeliveryShow,
             Self::DeliveryReconcile { .. } => WakeOperationKind::DeliveryReconcile,
             Self::DeliveryDiscard { .. } => WakeOperationKind::DeliveryDiscard,
+            Self::RetryDelivery { .. } => WakeOperationKind::RetryDelivery,
+            Self::DiscardDelivery { .. } => WakeOperationKind::DiscardDelivery,
             Self::OperationShow { .. } => WakeOperationKind::OperationShow,
         }
     }
@@ -335,6 +351,8 @@ impl WakeOperation {
             | Self::Resume { operation_id, .. }
             | Self::DeliveryReconcile { operation_id, .. }
             | Self::DeliveryDiscard { operation_id, .. }
+            | Self::RetryDelivery { operation_id, .. }
+            | Self::DiscardDelivery { operation_id, .. }
             | Self::OperationShow { operation_id } => Some(operation_id),
             Self::List { .. }
             | Self::Show { .. }
@@ -357,6 +375,8 @@ impl WakeOperation {
             | Self::DeliveryShow { .. }
             | Self::DeliveryReconcile { .. }
             | Self::DeliveryDiscard { .. }
+            | Self::RetryDelivery { .. }
+            | Self::DiscardDelivery { .. }
             | Self::OperationShow { .. } => None,
         }
     }
@@ -367,6 +387,8 @@ impl WakeOperation {
         match self {
             Self::DeliveryShow { delivery_id }
             | Self::DeliveryReconcile { delivery_id, .. }
+            | Self::RetryDelivery { delivery_id, .. }
+            | Self::DiscardDelivery { delivery_id, .. }
             | Self::DeliveryDiscard { delivery_id, .. } => Some(delivery_id),
             Self::Send { .. }
             | Self::List { .. }
@@ -402,6 +424,8 @@ impl WakeOperation {
             | Self::DeliveryShow { .. }
             | Self::DeliveryReconcile { .. }
             | Self::DeliveryDiscard { .. }
+            | Self::RetryDelivery { .. }
+            | Self::DiscardDelivery { .. }
             | Self::OperationShow { .. } => None,
         }
     }
@@ -434,6 +458,8 @@ impl WakeOperation {
             | Self::DeliveryShow { .. }
             | Self::DeliveryReconcile { .. }
             | Self::DeliveryDiscard { .. }
+            | Self::RetryDelivery { .. }
+            | Self::DiscardDelivery { .. }
             | Self::OperationShow { .. } => None,
         }
     }

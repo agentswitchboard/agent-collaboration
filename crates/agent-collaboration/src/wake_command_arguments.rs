@@ -36,6 +36,10 @@ pub(super) enum WakeCommand {
     Resume(LifecycleArgs),
     #[command(subcommand)]
     Delivery(DeliveryCommand),
+    /// Retry the latest retired delivery of a wake you created.
+    RetryDelivery(DeliveryWriteArgs),
+    /// Discard a retired delivery of a wake you created.
+    DiscardDelivery(DeliveryWriteArgs),
     #[command(subcommand)]
     Operation(OperationCommand),
     WaitFirstFire(WaitArgs),
@@ -150,6 +154,8 @@ pub(super) enum WakeCall {
     DeliveryShow(WakeDeliveryShowArguments),
     DeliveryReconcile(WakeDeliveryWriteArguments),
     DeliveryDiscard(WakeDeliveryWriteArguments),
+    RetryDelivery(WakeDeliveryWriteArguments),
+    DiscardDelivery(WakeDeliveryWriteArguments),
     OperationShow(WakeOperationShowArguments),
     WaitFirstFire(WakeWaitFirstFireArguments),
 }
@@ -204,6 +210,10 @@ impl WakeCommand {
             }
             Self::Delivery(DeliveryCommand::Discard(args)) => {
                 WakeCall::DeliveryDiscard(args.prepare(caller_session_id)?)
+            }
+            Self::RetryDelivery(args) => WakeCall::RetryDelivery(args.prepare(caller_session_id)?),
+            Self::DiscardDelivery(args) => {
+                WakeCall::DiscardDelivery(args.prepare(caller_session_id)?)
             }
             Self::Operation(OperationCommand::Show { operation_id }) => {
                 WakeCall::OperationShow(WakeOperationShowArguments {

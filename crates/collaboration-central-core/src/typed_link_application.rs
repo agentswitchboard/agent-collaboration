@@ -107,6 +107,13 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonListSchedules(_)
+            | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonEnableSchedule(_)
+            | CentralCall::PersonListRetiredWakes(_)
+            | CentralCall::PersonRetryWakeDelivery(_)
+            | CentralCall::PersonDiscardWakeDelivery(_)
+            | CentralCall::PersonDeleteWorkLogText(_)
             | CentralCall::SessionActionApproval(_)
             | CentralCall::CheckSessionStartEligibility(_)
             | CentralCall::ReadMachineWorkspaces(_)
@@ -361,6 +368,13 @@ pub trait CentralLinkDispatcher: Send + Sync {
         request: CentralCall,
         carrier: TypedCallCarrier,
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>>;
+
+    fn dispatch_person_automation(
+        &self,
+        _call: crate::AdmittedPersonAutomation,
+    ) -> Pin<Box<dyn Future<Output = CentralCallDispatch> + Send + '_>> {
+        Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
 
     fn dispatch_person_session_control(
         &self,

@@ -337,6 +337,13 @@ register_calls! {
     "workspaceJoinRequest" => WorkspaceJoinRequest(WorkspaceJoinRequestRpc),
     "updateOrgWorkspaceSettings" => UpdateOrgWorkspaceSettings(UpdateOrgWorkspaceSettingsRpc),
     "personSessionApproval" => PersonSessionApproval(PersonSessionApprovalRpc),
+    "personListSchedules" => PersonListSchedules(crate::person_link_rpc::PersonListSchedulesRpc),
+    "personDisableSchedule" => PersonDisableSchedule(crate::person_link_rpc::PersonDisableScheduleRpc),
+    "personEnableSchedule" => PersonEnableSchedule(crate::person_link_rpc::PersonEnableScheduleRpc),
+    "personListRetiredWakes" => PersonListRetiredWakes(crate::person_link_rpc::PersonListRetiredWakesRpc),
+    "personRetryWakeDelivery" => PersonRetryWakeDelivery(crate::person_link_rpc::PersonRetryWakeDeliveryRpc),
+    "personDiscardWakeDelivery" => PersonDiscardWakeDelivery(crate::person_link_rpc::PersonDiscardWakeDeliveryRpc),
+    "personDeleteWorkLogText" => PersonDeleteWorkLogText(crate::person_link_rpc::PersonDeleteWorkLogTextRpc),
     "personCloseSession" => PersonCloseSession(crate::person_link_rpc::PersonCloseSessionRpc),
     "personReopenSession" => PersonReopenSession(crate::person_link_rpc::PersonReopenSessionRpc),
     "listPersonSessions" => ListPersonSessions(ListPersonSessionsRpc),
@@ -430,6 +437,13 @@ impl CentralCall {
             | Self::WorkspaceJoinRequest(_)
             | Self::UpdateOrgWorkspaceSettings(_)
             | Self::PersonSessionApproval(_)
+            | Self::PersonListSchedules(_)
+            | Self::PersonDisableSchedule(_)
+            | Self::PersonEnableSchedule(_)
+            | Self::PersonListRetiredWakes(_)
+            | Self::PersonRetryWakeDelivery(_)
+            | Self::PersonDiscardWakeDelivery(_)
+            | Self::PersonDeleteWorkLogText(_)
             | Self::ListPersonSessions(_)
             | Self::IssueMachineCapabilityTicket(_)
             | Self::ListWorkspaceThreads(_)

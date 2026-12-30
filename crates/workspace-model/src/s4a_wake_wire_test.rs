@@ -48,6 +48,8 @@ fn every_operation() -> Vec<Value> {
         json!({"kind": "deliveryShow", "deliveryId": DELIVERY}),
         json!({"kind": "deliveryReconcile", "operationId": OPERATION, "deliveryId": DELIVERY}),
         json!({"kind": "deliveryDiscard", "operationId": OPERATION, "deliveryId": DELIVERY}),
+        json!({"kind": "retryDelivery", "operationId": OPERATION, "deliveryId": DELIVERY}),
+        json!({"kind": "discardDelivery", "operationId": OPERATION, "deliveryId": DELIVERY}),
         json!({"kind": "operationShow", "operationId": OPERATION}),
     ]
 }
@@ -73,9 +75,9 @@ fn every_operation_round_trips_and_refuses_unknown_fields() {
         extra["markDelivered"] = json!(true);
         assert!(serde_json::from_value::<WakeOperation>(extra).is_err());
     }
-    assert_eq!(kinds.len(), 11);
+    assert_eq!(kinds.len(), 13);
     kinds.dedup();
-    assert_eq!(kinds.len(), 11, "each wire form is a distinct operation");
+    assert_eq!(kinds.len(), 13, "each wire form is a distinct operation");
 
     let command = json!({
         "caller": {"kind": "owner", "personId": GUARD},
@@ -460,6 +462,37 @@ fn answers_and_errors_match_only_their_own_request() {
     assert!(
         !parse_operation(json!({"kind": "operationShow", "operationId": OPERATION})).is_write()
     );
+}
+
+#[test]
+fn retired_delivery_answers_require_the_exact_operation_and_delivery() {
+    for (kind, answer_kind) in [
+        ("retryDelivery", "deliveryRetryScheduled"),
+        ("discardDelivery", "retiredDeliveryDiscarded"),
+    ] {
+        let answer: WakeAnswer = serde_json::from_value(json!({
+            "kind": answer_kind, "operationId": OPERATION, "deliveryId": DELIVERY,
+        }))
+        .unwrap();
+        assert_eq!(
+            answer.recorded_operation_id(),
+            Some(&operation_id(OPERATION))
+        );
+        for asked in ["retryDelivery", "discardDelivery", "deliveryDiscard"] {
+            for id in [OPERATION, OTHER_OPERATION] {
+                for target in [DELIVERY, OTHER_WAKE] {
+                    let request = parse_operation(json!({
+                        "kind": asked, "operationId": id, "deliveryId": target,
+                    }));
+                    assert!(request.is_write());
+                    assert_eq!(
+                        answer.answers(&request.subject()),
+                        asked == kind && id == OPERATION && target == DELIVERY
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

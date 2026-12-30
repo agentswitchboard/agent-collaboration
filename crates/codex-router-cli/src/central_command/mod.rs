@@ -5,6 +5,7 @@ mod collaborations;
 mod engine;
 mod machines;
 mod person_connection;
+mod person_management;
 #[cfg(test)]
 mod real_central_fixture_test;
 mod root_lock;
@@ -19,6 +20,7 @@ use collaboration_central_tokio::TokioWorkspaceServer;
 pub use collaborations::CollaborationExit;
 pub use engine::EngineRepairExit;
 pub use machines::{MachineAllowanceExit, MachineRemoveExit};
+pub use person_management::ManagementExit;
 use std::{io::Write, sync::Arc};
 pub use workspace_directory::WorkspaceCreateExit;
 pub use workspace_members::WorkspaceMembershipExit;
@@ -79,6 +81,8 @@ pub enum CentralCommandError {
     #[error("{0}")]
     EngineRepairOutcome(EngineRepairExit),
     #[error("{0}")]
+    ManagementOutcome(ManagementExit),
+    #[error("{0}")]
     CollaborationOutcome(CollaborationExit),
     #[error("{0}")]
     BotOutcome(BotExit),
@@ -98,6 +102,7 @@ impl CentralCommandError {
             Self::ApprovalOutcome(status) => Some(status.code()),
             Self::WorkspaceOutcome(status) => Some(status.code()),
             Self::MachineRemoveOutcome(status) => Some(status.code()),
+            Self::ManagementOutcome(status) => Some(status.code()),
             Self::EngineRepairOutcome(status) => Some(status.code()),
             Self::MachineAllowanceOutcome(status) => Some(status.code()),
             Self::CollaborationOutcome(status) => Some(status.code()),
@@ -139,6 +144,15 @@ pub(crate) async fn run_central_command(
                 workspace_members::run(command, &mut client, clock.as_ref(), stdout).await?;
             if status != WorkspaceMembershipExit::Done {
                 return Err(CentralCommandError::MembershipOutcome(status));
+            }
+        }
+        CentralCommand::Management(command) => {
+            let target = command.fleet().resolve_target()?;
+            let clock = Arc::new(router_clock::SystemRuntimeClock::new());
+            let client = person_connection::build_person_client(&target, clock).await?;
+            let status = person_management::run(command, &client, stdout).await?;
+            if status != ManagementExit::Success {
+                return Err(CentralCommandError::ManagementOutcome(status));
             }
         }
         CentralCommand::Engine(command) => {

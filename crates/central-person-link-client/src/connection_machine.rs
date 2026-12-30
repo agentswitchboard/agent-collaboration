@@ -23,11 +23,23 @@ use central_link_protocol::{
     },
     session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
+use central_link_protocol::{
+    person_link_rpc::{
+        PersonDeleteWorkLogText, PersonDeleteWorkLogTextReply, PersonDeleteWorkLogTextRpc,
+        PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
+        PersonListRetiredWakes, PersonListRetiredWakesRpc, PersonListSchedules,
+        PersonListSchedulesRpc, PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc,
+        PersonScheduleChange, PersonWakeDeliveryChange,
+    },
+    schedule_rpc::ScheduleReplyExpectation,
+    wake_rpc::WakeReplyExpectation,
+};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
+use workspace_model::{s4a_wake_wire::WakeResult, s4b_schedule_wire::ScheduleResult};
 
 use crate::PersonLinkError;
 
@@ -35,6 +47,13 @@ pub(crate) type AddressedPersonCall = Envelope<OrganizationId, PersonCall>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PersonCall {
+    DeleteWorkLogText(PersonDeleteWorkLogText),
+    ListSchedules(PersonListSchedules),
+    DisableSchedule(PersonScheduleChange),
+    EnableSchedule(PersonScheduleChange),
+    ListRetiredWakes(PersonListRetiredWakes),
+    RetryWakeDelivery(PersonWakeDeliveryChange),
+    DiscardWakeDelivery(PersonWakeDeliveryChange),
     ListWorkspaces(ListOrganizationWorkspaces),
     CreateWorkspace(CreateOrganizationWorkspace),
     ListApprovals(ListPersonApprovals),
@@ -56,6 +75,10 @@ pub(crate) enum PersonCall {
 
 #[derive(Debug)]
 pub(crate) enum PersonReply {
+    WorkLogDeletion(PersonDeleteWorkLogTextReply),
+    Schedule(Box<ScheduleResult>),
+    RetiredWakes(PersonRetiredWakesPage),
+    WakeDelivery(Box<WakeResult>),
     Workspaces(OrganizationWorkspacePage),
     WorkspaceCreated(CreateOrganizationWorkspaceResult),
     Approvals(ApprovalListReply),
@@ -77,6 +100,25 @@ pub(crate) enum PersonReply {
 impl PersonCall {
     pub(crate) fn into_request(self, target: OrganizationId) -> CentralCall {
         match self {
+            Self::DeleteWorkLogText(body) => {
+                PersonDeleteWorkLogTextRpc::request(Envelope { target, body })
+            }
+            Self::ListSchedules(body) => PersonListSchedulesRpc::request(Envelope { target, body }),
+            Self::DisableSchedule(body) => {
+                PersonDisableScheduleRpc::request(Envelope { target, body })
+            }
+            Self::EnableSchedule(body) => {
+                PersonEnableScheduleRpc::request(Envelope { target, body })
+            }
+            Self::ListRetiredWakes(body) => {
+                PersonListRetiredWakesRpc::request(Envelope { target, body })
+            }
+            Self::RetryWakeDelivery(body) => {
+                PersonRetryWakeDeliveryRpc::request(Envelope { target, body })
+            }
+            Self::DiscardWakeDelivery(body) => {
+                PersonDiscardWakeDeliveryRpc::request(Envelope { target, body })
+            }
             Self::ListWorkspaces(body) => {
                 ListOrganizationWorkspacesRpc::request(Envelope { target, body })
             }
@@ -122,6 +164,58 @@ impl PersonCall {
         reply: CentralCallReply,
     ) -> Result<PersonReply, PersonLinkError> {
         match self {
+            Self::DeleteWorkLogText(request) => {
+                let answer = take_organization_reply::<PersonDeleteWorkLogTextRpc>(target, reply)?;
+                if let PersonDeleteWorkLogTextReply::Deleted { entry_id } = &answer
+                    && (entry_id != &request.entry_id || !request.confirm_permanent_delete)
+                {
+                    return Err(PersonLinkError::Protocol);
+                }
+                Ok(PersonReply::WorkLogDeletion(answer))
+            }
+            Self::ListRetiredWakes(request) => {
+                let page = take_organization_reply::<PersonListRetiredWakesRpc>(target, reply)?;
+                if !page.answers(request) {
+                    return Err(PersonLinkError::Protocol);
+                }
+                Ok(PersonReply::RetiredWakes(page))
+            }
+            Self::ListSchedules(request) => {
+                let answer = take_organization_reply::<PersonListSchedulesRpc>(target, reply)?;
+                let checked = ScheduleReplyExpectation::from_operation(&request.operation())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::Schedule(Box::new(checked.into_result())))
+            }
+            Self::DisableSchedule(request) => {
+                let answer = take_organization_reply::<PersonDisableScheduleRpc>(target, reply)?;
+                let checked = ScheduleReplyExpectation::from_operation(&request.disable())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::Schedule(Box::new(checked.into_result())))
+            }
+            Self::EnableSchedule(request) => {
+                let answer = take_organization_reply::<PersonEnableScheduleRpc>(target, reply)?;
+                let checked = ScheduleReplyExpectation::from_operation(&request.enable())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::Schedule(Box::new(checked.into_result())))
+            }
+            Self::RetryWakeDelivery(request) => {
+                let answer = take_organization_reply::<PersonRetryWakeDeliveryRpc>(target, reply)?;
+                let checked = WakeReplyExpectation::from_operation(&request.retry())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::WakeDelivery(Box::new(checked.into_result())))
+            }
+            Self::DiscardWakeDelivery(request) => {
+                let answer =
+                    take_organization_reply::<PersonDiscardWakeDeliveryRpc>(target, reply)?;
+                let checked = WakeReplyExpectation::from_operation(&request.discard())
+                    .check(answer)
+                    .map_err(|_| PersonLinkError::Protocol)?;
+                Ok(PersonReply::WakeDelivery(Box::new(checked.into_result())))
+            }
             Self::ListWorkspaces(_) => {
                 take_organization_reply::<ListOrganizationWorkspacesRpc>(target, reply)
                     .map(PersonReply::Workspaces)
