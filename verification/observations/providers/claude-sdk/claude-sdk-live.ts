@@ -122,19 +122,56 @@ function runDoctorChecks(input: {
   return rows;
 }
 
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise<void>((resolveExit) => {
-    const timer = setTimeout(() => {
-      if (child.exitCode === null) child.kill("SIGKILL");
-      resolveExit();
-    }, 6_000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolveExit();
+function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // fall back to direct child signal if not a group leader
+    }
+  }
+  child.kill(signal);
+}
+
+function reapOwnedTempProcesses(ownedPaths: readonly string[]): void {
+  const probe = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" });
+  if (probe.status !== 0) return;
+  for (const line of probe.stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const space = trimmed.indexOf(" ");
+    if (space < 0) continue;
+    const pid = Number(trimmed.slice(0, space));
+    const command = trimmed.slice(space + 1);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+    if (ownedPaths.some((owned) => command.includes(owned))) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // already exited
+      }
+    }
+  }
+}
+
+async function stopChild(child: ChildProcess, ownedPaths: readonly string[] = []): Promise<void> {
+  if (child.exitCode === null) {
+    signalProcessGroup(child, "SIGTERM");
+    await new Promise<void>((resolveExit) => {
+      const timer = setTimeout(() => {
+        if (child.exitCode === null) signalProcessGroup(child, "SIGKILL");
+        resolveExit();
+      }, 6_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolveExit();
+      });
     });
-  });
+  }
+  if (ownedPaths.length > 0) {
+    reapOwnedTempProcesses(ownedPaths);
+  }
 }
 
 function writeClaudeOnlySettings(root: string): void {
@@ -264,6 +301,7 @@ async function runHostSmokeChecks(input: {
         PATH: input.pathEnv,
         CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET: join(sockDir, "app.sock"),
       },
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -287,7 +325,7 @@ async function runHostSmokeChecks(input: {
     }
     return probeHostEndpointsAndAuth(input.cliBinary, serviceDirectory, workDir);
   } finally {
-    await stopChild(host);
+    await stopChild(host, [root, sockDir]);
     rmSync(root, { recursive: true, force: true });
     rmSync(sockDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });

@@ -14,6 +14,11 @@ import {
   newUuidV7,
   projectLiveNotificationsToM3Items,
 } from "./bridge-client.ts";
+import {
+  checkLiveImageAttachment,
+  checkLivePdfAndTextAttachment,
+  checkOmittedModeAutoAndFork,
+} from "./bridge-attachments-and-mode.ts";
 
 export interface LiveCheckRow {
   readonly id: string;
@@ -634,7 +639,8 @@ async function checkReloadAcrossBridgeRestart(
   await bridge.stop();
   const defaultRow = await runSingleReload(options, sessionId, workDir, "default", wireLog);
   const planRow = await runSingleReload(options, sessionId, workDir, "plan", wireLog);
-  return [defaultRow, planRow];
+  const autoRows = await checkOmittedModeAutoAndFork(options, sessionId, workDir, wireLog);
+  return [defaultRow, planRow, ...autoRows];
 }
 
 export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<LiveCheckRow[]> {
@@ -708,6 +714,8 @@ export async function runBridgeLiveChecks(options: BridgeLiveOptions): Promise<L
       detail: JSON.stringify(idleSteer),
     });
 
+    rows.push(await checkLiveImageAttachment(bridge, sessionId));
+    rows.push(await checkLivePdfAndTextAttachment(bridge, sessionId));
     rows.push(
       ...(await checkApprovalsAndExportM3(bridge, sessionId, workDir, options.exportM3Path)),
     );

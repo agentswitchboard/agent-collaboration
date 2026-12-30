@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { qualifyClaudeSdkPackage } from "../../runtime/runtime-qualification.ts";
+import { buildSinglePagePdfBase64, buildSolidRedPngBase64 } from "./bridge-attachments-and-mode.ts";
 import { newUuidV7, projectLiveNotificationsToM3Items } from "./bridge-client.ts";
 import { renderMarkdownReport } from "./claude-sdk-live.ts";
 
@@ -102,4 +103,23 @@ test("projectLiveNotificationsToM3Items emits user, shell tool, assistant messag
     rows: [{ id: "bridge-initialize", status: "passed", detail: "ok" }],
   });
   assert.match(md, /Switchboard Claude Native SDK Verification Report/u);
+});
+
+test("attachment fixture builders emit valid PNG and PDF payloads", () => {
+  const png = Buffer.from(buildSolidRedPngBase64(), "base64");
+  assert.deepEqual(
+    [...png.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    "PNG signature required",
+  );
+  assert.ok(png.includes(Buffer.from("IHDR", "ascii")));
+  assert.ok(png.includes(Buffer.from("IDAT", "ascii")));
+  assert.ok(png.includes(Buffer.from("IEND", "ascii")));
+
+  const pdf = Buffer.from(buildSinglePagePdfBase64("DEL11-PDF-TOKEN-742"), "base64").toString(
+    "utf8",
+  );
+  assert.ok(pdf.startsWith("%PDF-1.4\n"));
+  assert.ok(pdf.includes("DEL11-PDF-TOKEN-742"));
+  assert.ok(pdf.includes("%%EOF\n"));
 });
