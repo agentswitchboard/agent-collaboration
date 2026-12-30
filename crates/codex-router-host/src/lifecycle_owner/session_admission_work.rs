@@ -200,3 +200,43 @@ pub(super) async fn answer_workspace(
     };
     let _sent = response.send(OperatorFrame::terminal(terminal)).await;
 }
+
+pub(super) async fn harness_accounts_status(
+    source: Option<crate::harness_accounts_composition::AccountStatusSource>,
+    request: OperatorRequest,
+    snapshot: HostSnapshot,
+) -> HostTerminalResponse {
+    let OperatorRequest::HarnessAccountsStatus {
+        harness,
+        profile_id,
+    } = request
+    else {
+        return HostTerminalResponse::new(
+            request,
+            TerminalClassification::Failed,
+            snapshot,
+            "expected a harness account status request".into(),
+        );
+    };
+    let report = match source {
+        None => crate::HarnessAccountsStatusReport::default(),
+        Some(source) => match source.report(harness, profile_id).await {
+            Ok(report) => report,
+            Err(_) => {
+                return HostTerminalResponse::new(
+                    request,
+                    TerminalClassification::Unavailable,
+                    snapshot,
+                    "account status unavailable for this machine owner".into(),
+                );
+            }
+        },
+    };
+    HostTerminalResponse::new(
+        request,
+        TerminalClassification::Succeeded,
+        snapshot,
+        "harness account status".into(),
+    )
+    .with_harness_accounts_status(report)
+}

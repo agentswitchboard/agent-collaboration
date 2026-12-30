@@ -339,6 +339,18 @@ async fn silent_central_gets_five_snapshot_attempts_then_one_current_snapshot_on
         f.advance(3600);
         f.drive_until(|f| f.passes() > passes).await;
         codex_only(&f, 5);
+        assert!(
+            f.account
+                .reporter_fault(None)
+                .unwrap()
+                .contains("deadline expired")
+        );
+        assert!(
+            f.account
+                .reporter_fault(None)
+                .unwrap()
+                .contains("circuit open")
+        );
         assert!(f.clock.active_waits().is_empty());
         let newest = (event != "reverted").then_some(600);
         f.readings().floor = newest;
@@ -354,6 +366,7 @@ async fn silent_central_gets_five_snapshot_attempts_then_one_current_snapshot_on
         f.drive_until(|f| f.traffic.snapshots.len() == 6 && f.passes() > before)
             .await;
         codex_only(&f, 6);
+        assert_eq!(f.account.reporter_fault(None), None);
         assert_eq!(
             f.traffic
                 .snapshots

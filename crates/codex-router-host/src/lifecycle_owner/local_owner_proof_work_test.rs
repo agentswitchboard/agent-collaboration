@@ -153,6 +153,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                account_status: None,
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,
@@ -240,6 +241,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                account_status: None,
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,

@@ -188,6 +188,7 @@ pub struct CollaborationRuntime {
     /// The Codex servers of the managed accounts. This runtime stops them.
     managed_codex: managed_codex_composition::CodexCreateAccounts,
     harness_accounts: Option<std::sync::Arc<crate::HarnessAccountsRuntime>>,
+    account_owner: Option<workspace_ids::PersonId>,
     pub(crate) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     message_system: Option<switchboard_message_system::MessageSystem>,
@@ -245,6 +246,15 @@ pub struct CollaborationRuntime {
 }
 
 impl CollaborationRuntime {
+    pub(crate) fn account_status_source(
+        &self,
+    ) -> Option<crate::harness_accounts_composition::AccountStatusSource> {
+        Some(crate::harness_accounts_composition::AccountStatusSource {
+            runtime: self.harness_accounts.clone()?,
+            owner: self.account_owner.clone(),
+        })
+    }
+
     pub fn harness_accounts(&self) -> Option<&crate::HarnessAccountsRuntime> {
         self.harness_accounts.as_deref()
     }

@@ -71,7 +71,7 @@ impl Service {
             | Delivery::Reply(Reply::Refused {
                 reason: RegisterMachineHandoffKeyRefusal::AuthorityLapsed {},
             }) => Err(Failure::Custody),
-            Delivery::Reply(Reply::Refused { .. }) | Delivery::Retry | Delivery::Stop => {
+            Delivery::Reply(Reply::Refused { .. }) | Delivery::Retry(_) | Delivery::Stop => {
                 tracing::error!("handoff key registration refused");
                 Ok(None)
             }
@@ -100,14 +100,39 @@ impl Service {
         wire_mapping::snapshot(&link.target, status, key, self.discoveries(kind).await)
     }
 
+    fn snapshot_fault(&self, kind: AccountHarnessKind, reason: Option<String>) {
+        let mut faults = self
+            .snapshot_faults
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(reason) = reason {
+            faults.insert(kind, reason);
+        } else {
+            faults.remove(&kind);
+        }
+    }
+
     fn retry_snapshot(
         &self,
         link: &AccountRegistration,
         publisher: &mut Publisher,
         kind: AccountHarnessKind,
+        reason: &str,
     ) -> Option<()> {
         let retry = publisher.pending.entry(kind).or_default();
         retry.failures += 1;
+        let state = if backoff(retry.failures).is_some() {
+            "retry scheduled"
+        } else {
+            "circuit open, waiting for Central activity or a change"
+        };
+        self.snapshot_fault(
+            kind,
+            Some(format!(
+                "{reason} after {} attempts ({state})",
+                retry.failures
+            )),
+        );
         if let Some(delay) = backoff(retry.failures) {
             retry.at = Some(self.clock.monotonic_now() + delay);
         } else {
@@ -139,9 +164,12 @@ impl Service {
         {
             return Some(false);
         }
-        let Ok(mut snapshot) = sample else {
-            self.retry_snapshot(link, publisher, kind)?;
-            return Some(false);
+        let mut snapshot = match sample {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.retry_snapshot(link, publisher, kind, error.code())?;
+                return Some(false);
+            }
         };
         if !fits_central(&mut snapshot) {
             for profile in &mut snapshot.profiles {
@@ -154,6 +182,7 @@ impl Service {
         publisher.observe_reset(kind, &snapshot, self.clock.as_ref());
         if !publisher.should_publish(kind, &snapshot, trigger, self.clock.monotonic_now()) {
             publisher.pending.remove(&kind);
+            self.snapshot_fault(kind, None);
             return Some(false);
         }
         // Leave the previous baseline intact if disconnect cancels the await.
@@ -167,15 +196,24 @@ impl Service {
             .0
         {
             Delivery::Reply(Reply::Accepted {}) => {
+                self.snapshot_fault(kind, None);
                 publisher.accept(kind, snapshot, self.clock.monotonic_now());
                 return Some(true);
             }
-            Delivery::Retry => self.retry_snapshot(link, publisher, kind)?,
+            Delivery::Retry(reason) => self.retry_snapshot(link, publisher, kind, reason)?,
             Delivery::Reconnect
             | Delivery::Reply(Reply::Refused {
                 reason: PublishMachineHarnessSnapshotRefusal::AuthorityLapsed {},
-            }) => return None,
-            Delivery::Reply(Reply::Refused { .. }) | Delivery::Stop => {
+            }) => {
+                self.snapshot_fault(kind, Some("snapshot needs new Central registration".into()));
+                return None;
+            }
+            Delivery::Reply(Reply::Refused { reason }) => {
+                self.snapshot_fault(kind, Some(format!("Central refused snapshot ({reason:?})")));
+                publisher.pending.remove(&kind);
+            }
+            Delivery::Stop => {
+                self.snapshot_fault(kind, Some("Central call refused or frame invalid".into()));
                 publisher.pending.remove(&kind);
                 tracing::error!(?kind, "snapshot refused");
             }

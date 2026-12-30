@@ -17,7 +17,7 @@ fn deadlines_and_faults_back_off_but_lost_carriers_wait_for_registration() {
         Outcome::NotReached(CallNotReached::LaneFull),
         Outcome::RefusedByCentral(LinkCallRefusal::CentralFault),
     ] {
-        assert!(matches!(classify(ending), Delivery::Retry));
+        assert!(matches!(classify(ending), Delivery::Retry(_)));
     }
     assert!(matches!(
         classify(Outcome::<()>::AnswerLost(CallEnding::TransportLost)),
@@ -112,7 +112,7 @@ async fn five_unanswered_attempts_then_silence_until_link_evidence() {
             || {
                 calls.set(calls.get() + 1);
                 std::future::ready(if calls.get() <= 5 {
-                    (Delivery::Retry, true)
+                    (Delivery::Retry("Central answer deadline expired"), true)
                 } else {
                     (Delivery::Reply(7), false)
                 })

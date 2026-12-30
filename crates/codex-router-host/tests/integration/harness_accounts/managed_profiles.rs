@@ -218,8 +218,21 @@ async fn cursor_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_p
             "{events:?}"
         );
         let notices = observed.local.lock().unwrap();
-        assert_eq!(notices.len(), 1);
-        let (recipient, body) = notices.first().unwrap();
+        assert_eq!(notices.len(), 3);
+        for session in &active {
+            assert_eq!(
+                notices
+                    .iter()
+                    .filter(|(target, _)| target == session)
+                    .count(),
+                1
+            );
+        }
+        let (recipient, body) = notices
+            .iter()
+            .find(|(target, _)| target.session_id.as_str() == "parent")
+            .unwrap();
+        assert!(notices.iter().all(|(_, text)| text == body));
         assert_eq!(recipient.session_id.as_str(), "parent");
         assert!(
             body.contains("earliest_reset_at_ms=61100")
@@ -408,8 +421,21 @@ async fn grok_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_par
             "{events:?}"
         );
         let notices = observed.local.lock().unwrap();
-        assert_eq!(notices.len(), 1);
-        let (recipient, body) = notices.first().unwrap();
+        assert_eq!(notices.len(), 3);
+        for session in &active {
+            assert_eq!(
+                notices
+                    .iter()
+                    .filter(|(target, _)| target == session)
+                    .count(),
+                1
+            );
+        }
+        let (recipient, body) = notices
+            .iter()
+            .find(|(target, _)| target.session_id.as_str() == "parent")
+            .unwrap();
+        assert!(notices.iter().all(|(_, text)| text == body));
         assert_eq!(recipient.session_id.as_str(), "parent");
         assert!(
             body.contains("earliest_reset_at_ms=61100")

@@ -542,3 +542,70 @@ pub(crate) async fn compose_host_accounts(
 #[cfg(test)]
 #[path = "harness_accounts_composition_test.rs"]
 mod principal_tests;
+
+pub(crate) struct AccountStatusSource {
+    pub runtime: Arc<HarnessAccountsRuntime>,
+    pub owner: Option<PersonId>,
+}
+impl AccountStatusSource {
+    pub(crate) async fn report(
+        &self,
+        harness: Option<AccountHarnessKind>,
+        profile_id: Option<AccountProfileId>,
+    ) -> Result<crate::HarnessAccountsStatusReport, ControllerError> {
+        use AccountHarnessKind::{Antigravity, Claude, Codex, Cursor, GrokBuild};
+        let owner = self.owner.as_ref().ok_or(ControllerError::OutsideScope)?;
+        let controller = self.runtime.controller();
+        let mut report = crate::HarnessAccountsStatusReport {
+            enabled: true,
+            reporter_fault: self
+                .runtime
+                .account_link
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .and_then(|link| link.reporter_fault(harness)),
+            ..Default::default()
+        };
+        // Leave space for the frame envelope, Host snapshot and reporter diagnostics.
+        let mut remaining = crate::MAX_OPERATOR_FRAME_BYTES * 3 / 4;
+        for kind in [Codex, Claude, Antigravity, Cursor, GrokBuild] {
+            if harness.is_some_and(|wanted| wanted != kind) {
+                continue;
+            }
+            let scope = ExhaustionScope {
+                machine_id: self.runtime.pins.machine.clone(),
+                harness: kind,
+                owner_person_id: owner.clone(),
+            };
+            for observation in controller.local_profile_status(&scope, owner).await? {
+                let row = observation.profile;
+                if profile_id.is_some_and(|wanted| wanted != row.profile_id) {
+                    continue;
+                }
+                let failed = observation.read_failed;
+                let profile = crate::LiveHarnessAccountStatus {
+                    profile_id: row.profile_id,
+                    label: switchboard_account_controller::safe_label(&row.label).to_owned(),
+                    harness: row.harness,
+                    auth_method: row.auth_method,
+                    admin_status: row.admin_status,
+                    weekly_quota_floor_bps: row.weekly_quota_floor_bps,
+                    credit_usage_policy: row.credit_policy,
+                    health_state: row.health_state_tag,
+                    principal_state: row.principal_state_tag,
+                    runtime_state: row.runtime_state_tag,
+                    credits_summary: row.credits_summary,
+                    credits_blocked_by_policy: row.credits_blocked_by_policy,
+                    windows: row.windows,
+                    active_sessions: row.load.active_sessions,
+                    last_read_at_ms: observation.last_read_at_ms,
+                    last_error: row.ineligibility_reason.or(failed.then_some(
+                        switchboard_account_contracts::ProfileIneligibilityReason::QuotaUnavailable,
+                    )),
+                };
+                report.push_bounded(profile, &mut remaining);
+            }
+        }
+        Ok(report)
+    }
+}

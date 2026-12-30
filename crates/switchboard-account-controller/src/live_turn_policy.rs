@@ -11,6 +11,47 @@ impl<
     Adapters: AccountAdapterRegistry,
 > AccountController<Store, Pins, Hooks, Adapters>
 {
+    /// Notices can start a paid turn. Check the target's own policy without
+    /// probing, emitting another notice, reserving load or spending a credit.
+    pub async fn notice_credit_block(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<Reason>, ControllerError> {
+        use switchboard_account_contracts::{
+            AdapterPortError, CreditUsagePolicy, PinnedModelLimit,
+        };
+        let profile = self
+            .store
+            .load_profile(id)
+            .await?
+            .ok_or(ControllerError::OutsideScope)?;
+        if profile.credit_usage_policy == CreditUsagePolicy::Allow {
+            return Ok(None);
+        }
+        let usage = self.known_usage(id)?;
+        let Some(quota) = &usage.quota else {
+            return Ok(None);
+        };
+        let now = self.now();
+        // An overage rejection can arrive before the supporting usage windows.
+        if quota.spend_control_reached == Some(true) && quota.reset_at_ms.is_none_or(|at| at > now)
+        {
+            return Ok(Some(Reason::SpendControlReached));
+        }
+        let cache = self
+            .runtime
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?;
+        let runtime = cache.get(&id).ok_or(AdapterPortError::Unavailable)?;
+        let candidate = runtime.candidate(profile, usage);
+        Ok(switchboard_account_machines::pinned_model_credits_blocked(
+            &candidate,
+            now,
+            PinnedModelLimit::AnyBucket,
+        )
+        .then_some(Reason::CreditsBlockedByPolicy))
+    }
+
     /// A live session already owns its load. Only a paid-credit refusal
     /// needs a pool snapshot to tell the caller about failover headroom.
     pub async fn check_live_session_turn_policy(
@@ -155,9 +196,11 @@ impl<
         }
         let id = candidate.profile_id;
         let reset = candidate.earliest_blocking_reset(request.limit_id, now);
-        let headroom = pool
+        let available_siblings = pool
             .iter()
-            .any(|c| c.profile_id != id && request.health(c, now).is_ok());
+            .filter(|c| c.profile_id != id && request.health(c, now).is_ok())
+            .count();
+        let headroom = available_siblings != 0;
         if complete && !headroom {
             let _ = self.report_if_empty(request, pool, now).await;
         }
@@ -167,6 +210,9 @@ impl<
                 event_id: self.event_id(now)?,
                 harness: request.scope.harness,
                 session: session.clone(),
+                owner_person_id: request.scope.owner_person_id.clone(),
+                label: candidate.label.clone(),
+                available_siblings,
                 profile_id: id,
                 reason: event_reason,
                 load_snapshot: candidate.load_snapshot,

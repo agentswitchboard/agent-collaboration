@@ -4,6 +4,15 @@ use std::io::Write;
 use switchboard_account_contracts::{AccountProfile, CreditUsagePolicy};
 
 pub(super) enum Output {
+    LiveStatus {
+        report: codex_router_host::HarnessAccountsStatusReport,
+        single: bool,
+    },
+    StoredStatus {
+        disabled: bool,
+        rows: Vec<AccountProfile>,
+        single: bool,
+    },
     List {
         rows: Vec<AccountProfile>,
         organization_accounts: u64,
@@ -58,6 +67,40 @@ impl Output {
         if json {
             let response = match self {
                 Self::DeviceLogin => return Ok(()),
+                Self::LiveStatus { report, single } => {
+                    let mut data = if single {
+                        json!(report.profiles.first().ok_or(Error::UnknownProfile)?)
+                    } else {
+                        json!(&report)
+                    };
+                    let fields = data
+                        .as_object_mut()
+                        .ok_or(Error::StatusUnavailable("Invalid live profile report"))?;
+                    fields.insert("source".into(), json!("live"));
+                    fields.insert("live_runtime".into(), json!("enabled"));
+                    fields.insert("reporter_fault".into(), json!(report.reporter_fault));
+                    data
+                }
+                Self::StoredStatus {
+                    disabled,
+                    rows,
+                    single,
+                } => {
+                    let mut data = if single {
+                        Value::Object(profile_json(rows.first().ok_or(Error::UnknownProfile)?))
+                    } else {
+                        json!({"profiles":rows.iter().map(profile_json).collect::<Vec<_>>()})
+                    };
+                    let fields = data
+                        .as_object_mut()
+                        .ok_or(Error::StatusUnavailable("Invalid stored profile report"))?;
+                    fields.insert("source".into(), json!("stored"));
+                    fields.insert(
+                        "live_runtime".into(),
+                        json!(if disabled { "disabled" } else { "not_running" }),
+                    );
+                    data
+                }
                 Self::List { rows, .. } => {
                     Value::Array(rows.iter().map(profile_json).map(Value::Object).collect())
                 }
@@ -83,6 +126,21 @@ impl Output {
         } else {
             match self {
                 Self::DeviceLogin => {}
+                Self::LiveStatus { report, .. } => crate::doctor_command::render::write_accounts(
+                    out,
+                    &crate::doctor_command::AccountInspection::Live(report),
+                )?,
+                Self::StoredStatus { disabled, rows, .. } => {
+                    let why = if disabled {
+                        "harness_accounts_v2 is off"
+                    } else {
+                        "Host not running"
+                    };
+                    writeln!(out, "{why} — showing stored config only")?;
+                    for row in rows {
+                        write_profile(out, &row)?;
+                    }
+                }
                 Self::List {
                     rows,
                     organization_accounts,

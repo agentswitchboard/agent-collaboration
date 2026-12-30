@@ -197,6 +197,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             reexecuting_ack,
         },
         OperatorRuntimeContext {
+            account_status: None,
             rex_binding: None,
             state: &mut state,
             app_server: &mut app_server,

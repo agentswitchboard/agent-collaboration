@@ -45,6 +45,7 @@ const fn classify_operator_request(
         | OperatorRequest::SessionWorkspace { .. }
         | OperatorRequest::BindRexSurface { .. }
         | OperatorRequest::RexPanes
+        | OperatorRequest::HarnessAccountsStatus { .. }
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }
@@ -113,6 +114,7 @@ pub(super) struct ActiveStatusObservation {
 }
 
 pub(super) struct OperatorRuntimeContext<'a> {
+    pub(super) account_status: Option<crate::harness_accounts_composition::AccountStatusSource>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) state: &'a mut RuntimeState,
     pub(super) app_server: &'a mut Option<AppServerChild>,
@@ -364,6 +366,17 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     snapshot,
                     work.response,
                 ));
+        }
+        request @ OperatorRequest::HarnessAccountsStatus { .. } => {
+            context.connection_tasks.spawn(async move {
+                let answer = super::session_admission_work::harness_accounts_status(
+                    context.account_status,
+                    request,
+                    snapshot,
+                )
+                .await;
+                let _sent = work.response.try_send(OperatorFrame::terminal(answer));
+            });
         }
         request @ OperatorRequest::RexPanes => {
             let answer = super::session_admission_work::list_rex_panes(

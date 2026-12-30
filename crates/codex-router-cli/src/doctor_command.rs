@@ -31,7 +31,7 @@ pub enum DoctorCommandError {
 }
 
 #[path = "doctor_command_render.rs"]
-mod render;
+pub(crate) mod render;
 
 #[path = "doctor_command_provider_version.rs"]
 mod provider_version;
@@ -96,6 +96,7 @@ pub(crate) struct LocalDoctorReport {
     /// Our tools and rules in the person's own programs.
     pub programs: Vec<switchboard_harness_setup::ProgramReport>,
     pub rex: RexDoctorReport,
+    pub harness_accounts: AccountInspection,
     pub agent_skills: AgentSkillDoctorReport,
 }
 
@@ -233,7 +234,8 @@ pub(crate) async fn collect_doctor_report(
     let providers = inspect_providers(&entries, context.env_var("PATH"));
     let router = endpoints_of(&host);
     let clock = std::sync::Arc::new(router_clock::SystemRuntimeClock::default());
-    let programs = crate::setup_command::program_reports(context, router.as_ref(), clock).await;
+    let programs =
+        crate::setup_command::program_reports(context, router.as_ref(), clock.clone()).await;
     let rex = inspect_rex_panes(router_root).await;
     LocalDoctorReport {
         version: env!("CARGO_PKG_VERSION"),
@@ -244,6 +246,7 @@ pub(crate) async fn collect_doctor_report(
         providers,
         programs,
         rex,
+        harness_accounts: inspect_accounts(router_root, None, None, clock.as_ref()).await,
         agent_skills: inspect_agent_skills(router_root, context),
     }
 }
@@ -527,3 +530,57 @@ fn is_executable_file(path: &Path) -> bool {
 #[cfg(test)]
 #[path = "doctor_command_test.rs"]
 mod tests;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum AccountInspection {
+    Live(codex_router_host::HarnessAccountsStatusReport),
+    Disabled,
+    HostNotRunning,
+    Unavailable { message: &'static str },
+}
+
+pub(crate) async fn inspect_accounts(
+    root: &Path,
+    harness: Option<switchboard_account_contracts::AccountHarnessKind>,
+    profile_id: Option<switchboard_account_contracts::AccountProfileId>,
+    clock: &dyn router_clock::RuntimeClock,
+) -> AccountInspection {
+    let paths = HostCoordinationPaths::for_router_root(root);
+    let request = OperatorRequest::HarnessAccountsStatus {
+        harness,
+        profile_id,
+    };
+    let reply = operator_client::request_operator_terminal(
+        paths.operator_socket(),
+        request.clone(),
+        clock,
+        DOCTOR_HOST_STATUS_DEADLINE,
+    )
+    .await;
+    let message = match reply {
+        Err(OperatorClientError::HostNotRunning) => return AccountInspection::HostNotRunning,
+        Err(OperatorClientError::Timeout) => "Host status request timed out",
+        Err(_) => "Host operator socket did not return an account report",
+        Ok(reply)
+            if reply.request() == &request
+                && reply.classification()
+                    == codex_router_host::TerminalClassification::Succeeded =>
+        {
+            match reply.harness_accounts_status() {
+                Some(report) if !report.enabled => return AccountInspection::Disabled,
+                Some(report)
+                    if report.profiles.iter().all(|row| {
+                        harness.is_none_or(|kind| kind == row.harness)
+                            && profile_id.is_none_or(|id| id == row.profile_id)
+                    }) =>
+                {
+                    return AccountInspection::Live(report.clone());
+                }
+                _ => "Invalid harness account report",
+            }
+        }
+        Ok(_) => "Live account status unavailable for this machine owner",
+    };
+    AccountInspection::Unavailable { message }
+}

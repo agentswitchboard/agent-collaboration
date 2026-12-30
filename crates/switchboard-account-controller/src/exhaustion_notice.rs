@@ -8,9 +8,15 @@ use switchboard_account_contracts::{
     ProfileLoadSnapshot,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExhaustionNoticeId {
+    Pool(ExhaustionEpisodeId),
+    Pinned(switchboard_account_contracts::AccountRouterHookEventId),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedExhaustionNotice {
-    pub episode_id: ExhaustionEpisodeId,
+    pub id: ExhaustionNoticeId,
     pub observed_at_ms: i64,
     pub scope: ExhaustionScope,
     pub earliest_reset_at_ms: Option<i64>,
@@ -29,11 +35,11 @@ fn duration(ms: Option<i64>) -> String {
     )
 }
 
-fn safe_label(label: &switchboard_account_contracts::ProfileLabel) -> &str {
+pub fn safe_label(label: &switchboard_account_contracts::ProfileLabel) -> &str {
     let value = label.as_str();
-    if value.contains('@')
-        || value.starts_with("sk-")
-        || value.contains("Bearer ")
+    if value.contains(['@', '/', '\\'])
+        || value.to_ascii_lowercase().contains("bearer ")
+        || value.contains("sk-")
         || AccountProfileId::try_from(value.to_owned()).is_ok()
     {
         "private"
@@ -318,6 +324,45 @@ fn selection_text(scope: &ExhaustionScope, error: &SelectionError, limit: Option
 }
 
 pub fn format_exhaustion_notice(event: &Event) -> Option<RenderedExhaustionNotice> {
+    if let Event::SessionPinnedAccountExhausted {
+        event_id,
+        harness,
+        owner_person_id,
+        label,
+        session,
+        reason,
+        reset_at_ms,
+        time_until_reset_ms,
+        failover_headroom_available,
+        available_siblings,
+        observed_at_ms,
+        ..
+    } = event
+    {
+        let action = if *failover_headroom_available {
+            "Wait for the reset or start a new session on another account."
+        } else {
+            "Wait for the reset. No sibling account is known to have capacity."
+        };
+        return Some(RenderedExhaustionNotice {
+            id: ExhaustionNoticeId::Pinned(*event_id),
+            scope: ExhaustionScope {
+                machine_id: session.machine_id.clone(),
+                harness: *harness,
+                owner_person_id: owner_person_id.clone(),
+            },
+            observed_at_ms: *observed_at_ms,
+            earliest_reset_at_ms: *reset_at_ms,
+            time_until_earliest_reset_ms: *time_until_reset_ms,
+            summary_text: format!(
+                "Pinned account exhausted. {} account \"{}\". Reason {reason:?}. reset_at_ms={} time_until_reset_ms={} failover_headroom_available={failover_headroom_available} available_siblings={available_siblings}. {action}",
+                harness.display_name(),
+                safe_label(label),
+                value(*reset_at_ms),
+                duration(*time_until_reset_ms)
+            ),
+        });
+    }
     let Event::AllAccountsExhausted {
         episode_id,
         scope,
@@ -342,15 +387,21 @@ pub fn format_exhaustion_notice(event: &Event) -> Option<RenderedExhaustionNotic
     );
     let _ = write!(
         summary_text,
-        "\nepisode_id={} observed_at_ms={observed_at_ms} affected_sessions={}",
+        "\nepisode_id={} failover_headroom_available=false observed_at_ms={observed_at_ms} affected_sessions={}",
         String::from(*episode_id),
         affected_sessions.len()
     );
     for session in affected_sessions {
-        let _ = write!(summary_text, " {:?}", session.session_id.as_str());
+        let name = session.session_id.as_str();
+        if !name.contains(['@', '/', '\\'])
+            && !name.contains("sk-")
+            && !name.to_ascii_lowercase().contains("bearer ")
+        {
+            let _ = write!(summary_text, " {name:?}");
+        }
     }
     Some(RenderedExhaustionNotice {
-        episode_id: *episode_id,
+        id: ExhaustionNoticeId::Pool(*episode_id),
         observed_at_ms: *observed_at_ms,
         scope: scope.clone(),
         earliest_reset_at_ms: *earliest_reset_at_ms,

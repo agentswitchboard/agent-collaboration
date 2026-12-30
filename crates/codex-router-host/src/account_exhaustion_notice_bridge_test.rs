@@ -18,7 +18,9 @@ impl ExhaustionRoutes for Local {
         Ok(DelegateParent::Session(parent))
     }
     async fn local(&self, parent: &SessionRef, _: &RenderedExhaustionNotice) -> LocalDelivery {
-        assert_eq!(parent.session_id.as_str(), "parent");
+        if parent.session_id.as_str() != "parent" {
+            return LocalDelivery::NotHere;
+        }
         if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
             LocalDelivery::Failed
         } else {
@@ -99,7 +101,9 @@ fn message_ids_are_stable_per_episode_sender_and_parent() {
         session_id: id.parse().unwrap(),
     };
     let mut notice = RenderedExhaustionNotice {
-        episode_id: ExhaustionEpisodeId::new_v7(10, [1; 10]),
+        id: switchboard_account_controller::ExhaustionNoticeId::Pool(ExhaustionEpisodeId::new_v7(
+            10, [1; 10],
+        )),
         observed_at_ms: 10,
         scope: scope.clone(),
         earliest_reset_at_ms: None,
@@ -120,6 +124,20 @@ fn message_ids_are_stable_per_episode_sender_and_parent() {
             .get_version_num(),
         7
     );
-    notice.episode_id = ExhaustionEpisodeId::new_v7(10, [2; 10]);
+    notice.id = switchboard_account_controller::ExhaustionNoticeId::Pinned(
+        AccountRouterHookEventId::new_v7(10, [1; 10]),
+    );
+    let pinned = id("a", "bc", &notice);
+    assert_ne!(original, pinned);
+    assert_eq!(pinned, id("a", "bc", &notice));
+    assert_eq!(
+        uuid::Uuid::parse_str(pinned.as_str())
+            .unwrap()
+            .get_version_num(),
+        7
+    );
+    notice.id = switchboard_account_controller::ExhaustionNoticeId::Pool(
+        ExhaustionEpisodeId::new_v7(10, [2; 10]),
+    );
     assert_ne!(original, id("a", "bc", &notice));
 }

@@ -188,7 +188,18 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     assert!(
         matches!(observed.events.lock().unwrap().as_slice(),[Event::SessionPinnedAccountExhausted{failover_headroom_available:true,..},Event::AccountFailoverTriggered{from_profile_id,to_profile_id,..}] if *from_profile_id==a && *to_profile_id==b)
     );
-    assert!(observed.local.lock().unwrap().is_empty());
+    {
+        let mut pinned = observed.local.lock().unwrap();
+        assert_eq!(pinned.len(), 2);
+        assert_eq!(pinned[0].0, sessions[0]);
+        assert_eq!(pinned[1].0.session_id.as_str(), "parent");
+        assert!(
+            pinned
+                .iter()
+                .all(|(_, body)| body.contains("failover_headroom_available=true"))
+        );
+        pinned.clear();
+    }
     ctrl.observe_quota(
         &req,
         b,
@@ -209,8 +220,17 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     assert!(refusal.contains("time_until_earliest_reset_ms=200000"));
     {
         let local = observed.local.lock().unwrap();
-        assert_eq!(local.len(), 1);
-        let (target, body) = &local[0];
+        assert_eq!(local.len(), sessions.len() + 1);
+        for session in &sessions {
+            assert_eq!(
+                local.iter().filter(|(target, _)| target == session).count(),
+                1
+            );
+        }
+        let (target, body) = local
+            .iter()
+            .find(|(t, _)| t.session_id.as_str() == "parent")
+            .unwrap();
         assert_eq!(target.session_id.as_str(), "parent");
         assert!(body.contains("episode_id=") && body.contains("earliest_reset_at_ms=200100"));
         assert!(
@@ -246,7 +266,10 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     assert!(
         matches!(&events[2..],[Event::AllAccountsExhausted{episode_id:first,..},Event::AllAccountsExhausted{episode_id:second,..},Event::PoolRecovered{episode_id:recovered,..},Event::AllAccountsExhausted{episode_id:third,..}] if first!=second && second==recovered && second!=third)
     );
-    assert_eq!(observed.local.lock().unwrap().len(), 3);
+    assert_eq!(
+        observed.local.lock().unwrap().len(),
+        3 * (sessions.len() + 1)
+    );
     assert_eq!(observed.writes.lock().unwrap().len(), 6);
 }
 
@@ -298,7 +321,9 @@ async fn a_stopped_admission_refuses_exhaustion_delivery_without_writing() {
     let transport = Arc::new(Observations::default());
     let delivery = MessageUnitExhaustionDelivery::new(admission.clone(), transport.clone());
     let notice = RenderedExhaustionNotice {
-        episode_id: ExhaustionEpisodeId::new_v7(2, [1; 10]),
+        id: switchboard_account_controller::ExhaustionNoticeId::Pool(ExhaustionEpisodeId::new_v7(
+            2, [1; 10],
+        )),
         observed_at_ms: 2,
         scope: fixture.scope.clone(),
         earliest_reset_at_ms: None,

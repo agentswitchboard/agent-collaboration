@@ -103,6 +103,16 @@ impl AccountCli {
         profile
     }
 
+    fn stored_status(&self, harness: &str, id: &str) -> Value {
+        let mut response = self.success(&[harness, "status", "--profile", id], "");
+        let row = response
+            .as_object_mut()
+            .expect("single stored status returns a profile object");
+        assert_eq!(row.remove("source"), Some(json!("stored")));
+        assert_eq!(row.remove("live_runtime"), Some(json!("not_running")));
+        response
+    }
+
     fn credential_record(&self, id: &str) -> PathBuf {
         // The file backend keys harness records by the first 24 bytes of SHA-512.
         let digest = Sha512::digest(format!("harness-token:{id}").as_bytes());
@@ -133,9 +143,11 @@ fn add_list_status_and_admin_changes_stay_with_the_named_harness() {
         let id = profile["profile_id"].as_str().unwrap();
         assert_eq!(profile["auth_method"], "oauth");
         assert_eq!(profile["harness"], *tag);
-        for action in ["list", "status"] {
-            assert_eq!(cli.success(&[harness, action], ""), json!([profile]));
-        }
+        assert_eq!(cli.success(&[harness, "list"], ""), json!([profile]));
+        assert_eq!(
+            cli.success(&[harness, "status"], ""),
+            json!({"source":"stored","live_runtime":"not_running","profiles":[profile]})
+        );
         for (other, _, _) in &profiles {
             if other != harness {
                 for action in ["status", "disable", "enable", "drain", "retire"] {
@@ -143,7 +155,7 @@ fn add_list_status_and_admin_changes_stay_with_the_named_harness() {
                 }
             }
         }
-        let status = || cli.success(&[harness, "status", "--profile", id], "");
+        let status = || cli.stored_status(harness, id);
         assert_eq!(&status(), profile);
         for (action, expected) in [
             ("disable", "Disabled"),
@@ -236,10 +248,7 @@ fn sealing_writes_only_the_selected_profile_and_refusals_preserve_existing_recor
         records.push((record, replacement));
         cli.refused(&args, "");
         cli.refused(&[wrong, wrong_command, "--profile", id], CANARY);
-        assert_eq!(
-            cli.success(&[harness, "status", "--profile", id], ""),
-            profile
-        );
+        assert_eq!(cli.stored_status(harness, id), profile);
     }
     for (harness, command) in [
         ("claude", "seal-credential"),

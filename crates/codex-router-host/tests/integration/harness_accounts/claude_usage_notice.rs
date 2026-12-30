@@ -70,8 +70,10 @@ async fn a_live_rejection_notifies_the_pinned_delegates_parent_once_with_its_res
         "{events:?}"
     );
     let notices = observed.local.lock().unwrap();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    let (recipient, body) = notices.first().unwrap();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert_eq!(notices[0].0, delegate);
+    assert_blocking_reset(&notices[0].1);
+    let (recipient, body) = &notices[1];
     assert_eq!(recipient.session_id.as_str(), "parent");
     assert_blocking_reset(body);
 }
@@ -188,7 +190,10 @@ async fn the_last_profile_to_run_out_notifies_the_parents_of_every_delegate_in_t
         .iter()
         .map(|(parent, _)| parent.session_id.as_str())
         .collect();
-    assert_eq!(parents, ["parent-one", "parent-two"]);
+    assert_eq!(
+        parents,
+        ["delegate-one", "delegate-two", "parent-one", "parent-two"]
+    );
     for (_, body) in &notices {
         assert_blocking_reset(body);
     }

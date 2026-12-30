@@ -116,6 +116,7 @@ pub(crate) async fn serve_one_operator_exchange_with_rex(
     handle_operator_work(
         work,
         OperatorRuntimeContext {
+            account_status: None,
             rex_binding,
             state: &mut state,
             app_server: &mut app_server,

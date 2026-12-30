@@ -62,6 +62,7 @@ impl AccountLink {
             ready: watch::channel(None).0,
             key_registered: watch::channel(None).0,
             wake: Notify::new(),
+            snapshot_faults: Default::default(),
             #[cfg(test)]
             completed_publication_passes: std::sync::atomic::AtomicUsize::new(0),
             tasks: TaskTracker::new(),
@@ -69,6 +70,20 @@ impl AccountLink {
             discovery: Discovery::default(),
             sync_queue: SyncQueue::default(),
         }))
+    }
+    /// Read the publisher's outstanding failures without triggering another attempt.
+    pub fn reporter_fault(&self, harness: Option<AccountHarnessKind>) -> Option<String> {
+        let faults = self
+            .0
+            .snapshot_faults
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reasons = faults
+            .iter()
+            .filter(|(kind, _)| harness.is_none_or(|wanted| wanted == **kind))
+            .map(|(kind, reason)| format!("{} {reason}", kind.display_name()))
+            .collect::<Vec<_>>();
+        (!reasons.is_empty()).then(|| reasons.join(", "))
     }
     pub fn attach(&self, port: CentralWorkPort, stop: CancellationToken) {
         if self.0.central.set(port).is_err() {

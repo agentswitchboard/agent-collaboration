@@ -279,3 +279,45 @@ fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
         assert!(text.contains(&part), "{text}");
     }
 }
+
+#[test]
+fn pinned_notice_explains_headroom_without_disclosing_the_login() {
+    let key = String::from(AccountProfileId::new_v7(1, [1; 10]));
+    for label in [
+        "person@example.invalid",
+        "Bearer secret",
+        "/private/account",
+        "sk-secret",
+    ] {
+        let notice = format_exhaustion_notice(&Event::SessionPinnedAccountExhausted {
+            event_id: AccountRouterHookEventId::new_v7(1, [2; 10]),
+            harness: AccountHarnessKind::Claude,
+            session: workspace_ids::SessionRef {
+                machine_id: key.parse().unwrap(),
+                session_id: "active".parse().unwrap(),
+            },
+            owner_person_id: key.parse().unwrap(),
+            label: ProfileLabel::try_from(label.to_owned()).unwrap(),
+            profile_id: AccountProfileId::new_v7(1, [3; 10]),
+            reason: ProfileIneligibilityReason::CreditsBlockedByPolicy,
+            load_snapshot: Default::default(),
+            reset_at_ms: Some(90001),
+            time_until_reset_ms: Some(90000),
+            failover_headroom_available: true,
+            available_siblings: 1,
+            observed_at_ms: 1,
+        })
+        .unwrap();
+        for part in [
+            "Claude",
+            "CreditsBlockedByPolicy",
+            "90001",
+            "1m30s",
+            "available_siblings=1",
+            "private",
+        ] {
+            assert!(notice.summary_text.contains(part), "{part}");
+        }
+        assert!(!notice.summary_text.contains(label));
+    }
+}

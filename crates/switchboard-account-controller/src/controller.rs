@@ -17,6 +17,7 @@ use crate::{
     usage_reads::UsageReads,
 };
 use pool_status::CachedRuntime;
+pub use pool_status::LocalProfileStatus;
 use router_clock::RuntimeClock;
 use std::{
     collections::{BTreeMap, BTreeSet},

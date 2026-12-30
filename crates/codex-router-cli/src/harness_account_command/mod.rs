@@ -28,6 +28,8 @@ pub enum HarnessAccountCommandError {
     HomeUnavailable,
     #[error("unknown Switchboard harness profile")]
     UnknownProfile,
+    #[error("{0}")]
+    StatusUnavailable(&'static str),
     #[error("profile sync for Cursor and Grok Build is deferred to Phase 2")]
     Phase2HarnessDeferred,
     #[error("profile preparation was interrupted")]
@@ -75,12 +77,22 @@ struct Accounts {
     root: PathBuf,
     default_home: PathBuf,
     clock: Arc<dyn RuntimeClock>,
-    store: AccountStore,
+    store: tokio::sync::OnceCell<AccountStore>,
 }
 
 impl Accounts {
-    async fn load_profile(&self, id: AccountProfileId) -> Result<AccountProfile, Error> {
+    // A successful live status request must not create, migrate or lock SQLite.
+    async fn store(&self) -> Result<&AccountStore, Error> {
         self.store
+            .get_or_try_init(|| async {
+                AccountStore::open(&self.root.join(HARNESS_ACCOUNTS_DATABASE)).await
+            })
+            .await
+            .map_err(Error::from)
+    }
+    async fn load_profile(&self, id: AccountProfileId) -> Result<AccountProfile, Error> {
+        self.store()
+            .await?
             .load_profile(id)
             .await?
             .ok_or(Error::UnknownProfile)
@@ -142,7 +154,10 @@ impl Accounts {
                 {
                     return Err(Error::CursorFloorUnsupported);
                 }
-                self.store.set_weekly_floor(profile, value.0, now).await?;
+                self.store()
+                    .await?
+                    .set_weekly_floor(profile, value.0, now)
+                    .await?;
                 let row = self.load_profile(profile).await?;
                 if row.weekly_quota_floor_bps != value.0 {
                     return Err(Error::FloorMismatch);
@@ -151,7 +166,8 @@ impl Accounts {
             }
             Action::CreditPolicy { profile, value } => {
                 self.load_profile(profile).await?;
-                self.store
+                self.store()
+                    .await?
                     .set_credit_usage_policy(profile, value, now)
                     .await?;
                 let row = self.load_profile(profile).await?;
@@ -241,12 +257,11 @@ pub(crate) async fn run_harness_account_command(
         .recursive(true)
         .mode(0o700)
         .create(&root)?;
-    let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE)).await?;
     let accounts = Accounts {
         root,
         default_home,
         clock,
-        store,
+        store: tokio::sync::OnceCell::new(),
     };
     Box::pin(codex_router_host::HarnessDefaultHomes::with_wait_reporter(
         |message| eprintln!("{message}"),

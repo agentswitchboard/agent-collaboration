@@ -24,7 +24,15 @@ fn notice_request_id(
 ) -> Result<RequestId, Error> {
     let mut hash = Sha512::new();
     hash.update(b"switchboard.exhaustion.notice.v1");
-    hash.update(notice.episode_id.as_uuid().as_bytes());
+    match notice.id {
+        switchboard_account_controller::ExhaustionNoticeId::Pool(id) => {
+            hash.update(id.as_uuid().as_bytes())
+        }
+        switchboard_account_controller::ExhaustionNoticeId::Pinned(id) => {
+            hash.update(b"pinned");
+            hash.update(id.as_uuid().as_bytes());
+        }
+    }
     for address in [sender, parent] {
         hash.update(address.machine_id.as_str().as_bytes());
         let session = address.session_id.as_str().as_bytes();
@@ -98,6 +106,7 @@ impl MessageUnitExhaustionDelivery {
 
 pub struct AccountExhaustionNoticeBridge {
     pub(crate) pins: ProviderSessionAccountPinStore,
+    pub(crate) accounts: Weak<crate::HarnessAccountsRuntime>,
     pub(crate) supervisor: Option<Weak<ExternalProviderSupervisor>>,
     pub(crate) codex: CodexAppServerNoticeAdapter,
     pub(crate) claude: ClaudePeerTerminals,
@@ -126,10 +135,7 @@ impl ProviderSessionAccountPinStore {
         {
             ResolvedDelegateParent::Human => Ok(DelegateParent::Human),
             ResolvedDelegateParent::Session(parent) => Ok(DelegateParent::Session(parent)),
-            ResolvedDelegateParent::SelfParent => {
-                tracing::warn!("refused self-directed exhaustion notice");
-                Err(Error::Unavailable)
-            }
+            ResolvedDelegateParent::SelfParent => Ok(DelegateParent::Session(session.clone())),
             ResolvedDelegateParent::None => Err(Error::Unavailable),
         }
     }
@@ -149,6 +155,24 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
             .await
     }
     async fn local(&self, parent: &SessionRef, notice: &RenderedExhaustionNotice) -> LocalDelivery {
+        use switchboard_account_contracts::SessionPinStorePort;
+        match self.pins.pinned_profile(parent).await {
+            Ok(Some(id)) => {
+                let Some(runtime) = self.accounts.upgrade() else {
+                    return LocalDelivery::Failed;
+                };
+                match runtime.controller().notice_credit_block(id).await {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => {
+                        tracing::warn!(?reason,reset=?notice.earliest_reset_at_ms,left=?notice.time_until_earliest_reset_ms,"suppressed direct account notice to avoid a paid turn");
+                        return LocalDelivery::NotHere;
+                    }
+                    Err(_) => return LocalDelivery::Failed,
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return LocalDelivery::Failed,
+        }
         if let Some(supervisor) = self.supervisor.as_ref().and_then(Weak::upgrade) {
             let target = self
                 .pins
@@ -203,7 +227,7 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
             .await
     }
     fn human(&self, _: &SessionRef, notice: &RenderedExhaustionNotice) {
-        tracing::warn!(episode=?notice.episode_id,reset=?notice.earliest_reset_at_ms,left=?notice.time_until_earliest_reset_ms,"human session has no available account");
+        tracing::warn!(notice_id=?notice.id,reset=?notice.earliest_reset_at_ms,left=?notice.time_until_earliest_reset_ms,"human session has no available account");
     }
     fn observe(&self, event: &Event) {
         match event {

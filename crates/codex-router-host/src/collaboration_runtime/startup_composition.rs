@@ -472,6 +472,9 @@ impl CollaborationRuntime {
             &mut tasks,
         )
         .await?;
+        let account_owner = startup_accounts
+            .as_ref()
+            .and_then(|accounts| accounts.owner.clone());
         let harness_accounts = if let Some(accounts) = startup_accounts {
             let pins = accounts.runtime.pins.clone();
             let machine = pins.machine.clone();
@@ -484,6 +487,7 @@ impl CollaborationRuntime {
                 ));
             }
             let bridge = crate::AccountExhaustionNoticeBridge {
+                accounts: Arc::downgrade(&accounts.runtime),
                 pins,
                 supervisor: external_provider_supervisor.as_ref().map(Arc::downgrade),
                 codex: crate::codex_app_server_notice_delivery::CodexAppServerNoticeAdapter::new(
@@ -593,6 +597,7 @@ impl CollaborationRuntime {
             managed_codex,
             usage_reads,
             harness_accounts,
+            account_owner,
             clock: worker_clock,
             message_system,
             installation_peer,

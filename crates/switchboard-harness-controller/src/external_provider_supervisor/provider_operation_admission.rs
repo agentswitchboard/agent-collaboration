@@ -325,6 +325,16 @@ impl ExternalProviderSupervisor {
         context: &ReservationContext,
         live: &Arc<LiveOperation>,
     ) -> Result<Reservation, ConversationOperationFailure> {
+        // Only a managed Antigravity create joins this wait. Legacy reservations
+        // and unknown outcomes keep their original refusal semantics.
+        let managed_create = request.kind == ProviderOperationKind::ConversationCreate
+            && binding.runtime.provider == collaboration_protocol::ProviderKind::Antigravity
+            && request.mode.account.is_some()
+            && live
+                .reservation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none();
         let mut changes = context
             .cell
             .as_ref()
@@ -413,7 +423,20 @@ impl ExternalProviderSupervisor {
                     {
                         outcomes.keep_create_account(request.operation.clone(), account);
                     }
-                    if let (Some(ended), Some(target), Err(blockers)) =
+                    if managed_create
+                        && let Err(blockers) = &reservation
+                        && blockers.unknown.is_empty()
+                        && !blockers.in_flight.is_empty()
+                        && blockers.in_flight.iter().all(|holder| {
+                            operations.operations.get(holder).is_some_and(|held| {
+                                held.kind() == Some(ProviderOperationKind::ConversationCreate)
+                                    && held.account == request.mode.account
+                            })
+                        })
+                    {
+                        // Recheck both the live holder and durable uncertainty on release.
+                        None
+                    } else if let (Some(ended), Some(target), Err(blockers)) =
                         (last_ended_turn, request.target, &reservation)
                         && blockers.unknown.is_empty()
                         && let [holder] = blockers.in_flight.as_slice()

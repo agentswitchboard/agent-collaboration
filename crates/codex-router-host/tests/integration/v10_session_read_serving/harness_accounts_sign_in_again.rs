@@ -207,11 +207,17 @@ async fn a_new_sign_in_waits_for_accepted_work(harness: AccountHarnessKind) {
 
 #[tokio::test]
 async fn a_new_claude_sign_in_waits_for_accepted_work_and_the_session_goes_on_after_it() {
-    a_new_sign_in_waits_for_accepted_work(AccountHarnessKind::Claude).await;
+    Box::pin(a_new_sign_in_waits_for_accepted_work(
+        AccountHarnessKind::Claude,
+    ))
+    .await;
 }
 #[tokio::test]
 async fn a_new_antigravity_sign_in_waits_for_accepted_work_and_the_session_goes_on_after_it() {
-    a_new_sign_in_waits_for_accepted_work(AccountHarnessKind::Antigravity).await;
+    Box::pin(a_new_sign_in_waits_for_accepted_work(
+        AccountHarnessKind::Antigravity,
+    ))
+    .await;
 }
 
 /// A create in progress ends first, on the worker it began on. Then a sign-in with a wrong

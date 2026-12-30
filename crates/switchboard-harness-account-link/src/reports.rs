@@ -22,17 +22,19 @@ fn classify<T>(outcome: Outcome<T>) -> Delivery<T> {
         Outcome::Answered(body) => Delivery::Reply(body),
         Outcome::RefusedByLink(_)
         | Outcome::RefusedByCentral(LinkCallRefusal::AuthorityLapsed { .. }) => Delivery::Reconnect,
-        Outcome::RefusedByCentral(LinkCallRefusal::CentralFault)
-        | Outcome::NotReached(CallNotReached::LaneFull) => Delivery::Retry,
+        Outcome::RefusedByCentral(LinkCallRefusal::CentralFault) => {
+            Delivery::Retry("Central fault")
+        }
+        Outcome::NotReached(CallNotReached::LaneFull) => Delivery::Retry("Central lane full"),
         Outcome::RefusedByCentral(_) | Outcome::NotReached(CallNotReached::InvalidFrame) => {
             Delivery::Stop
         }
         Outcome::AnswerLost(ending) | Outcome::NotReached(CallNotReached::Ended(ending)) => {
             match ending {
                 CallEnding::InvalidFrame => Delivery::Stop,
-                CallEnding::Deadline
-                | CallEnding::WriterWindowElapsed
-                | CallEnding::CallerCancelled => Delivery::Retry,
+                CallEnding::Deadline => Delivery::Retry("Central answer deadline expired"),
+                CallEnding::WriterWindowElapsed => Delivery::Retry("Central write window elapsed"),
+                CallEnding::CallerCancelled => Delivery::Retry("Central call cancelled"),
                 CallEnding::CarrierClosed(_)
                 | CallEnding::TransportLost
                 | CallEnding::EnrollmentEnded(_)
@@ -57,7 +59,7 @@ pub(crate) async fn retry_on_link<T, F: Future<Output = (Delivery<T>, bool)>>(
     loop {
         let (result, unknown) = attempt().await;
         *lost |= unknown;
-        if !matches!(result, Delivery::Retry) {
+        if !matches!(result, Delivery::Retry(_)) {
             return result;
         }
         failures += 1;
@@ -147,7 +149,7 @@ impl Service {
                 Delivery::Reply(_) | Delivery::Reconnect => {
                     ready.changed().await.ok()?;
                 }
-                Delivery::Stop | Delivery::Retry => {
+                Delivery::Stop | Delivery::Retry(_) => {
                     tracing::error!("account report refused");
                     return None;
                 }

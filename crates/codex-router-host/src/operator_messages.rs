@@ -14,6 +14,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::HostSnapshot;
+use switchboard_account_contracts as accounts;
 use switchboard_session_registration::{
     AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalSummary,
 };
@@ -60,6 +61,13 @@ pub enum OperatorRequest {
     /// List the chats that run in Rex, whether a waiting message can reach each, and how the last
     /// try ended. Not a lifecycle mutation.
     RexPanes,
+    /// Inspect the running Host without launching a provider.
+    HarnessAccountsStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<accounts::AccountHarnessKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_id: Option<accounts::AccountProfileId>,
+    },
     /// Admit a directly opened interactive chat. A new chat first requests the Mac
     /// owner's approval. With the approved id it registers with Central and receives
     /// a persistent Hop 1 bearer token.
@@ -202,6 +210,8 @@ pub struct HostTerminalResponse {
     /// The chats in Rex, on a successful `RexPanes` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rex_panes: Option<Box<RexPanesReport>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harness_accounts_status: Option<Box<HarnessAccountsStatusReport>>,
 }
 
 /// What this Router run knows of the chats in Rex.
@@ -241,7 +251,61 @@ pub struct RexTryReport {
     pub outcome: String,
 }
 
+/// The running Host's account observations, bounded for one operator frame.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct HarnessAccountsStatusReport {
+    pub enabled: bool,
+    pub profiles: Vec<LiveHarnessAccountStatus>,
+    pub reporter_fault: Option<String>,
+    pub omitted: usize,
+}
+
+/// Only the shareable fields of a profile. No credential handle or owner identity.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LiveHarnessAccountStatus {
+    pub profile_id: accounts::AccountProfileId,
+    pub label: String,
+    pub harness: accounts::AccountHarnessKind,
+    pub admin_status: accounts::ProfileAdminStatus,
+    pub auth_method: accounts::HarnessAuthMethod,
+    pub weekly_quota_floor_bps: Option<accounts::WeeklyQuotaFloorBps>,
+    pub credit_usage_policy: accounts::CreditUsagePolicy,
+    pub health_state: accounts::AccountHealthStateTag,
+    pub principal_state: accounts::ProfilePrincipalStateTag,
+    pub runtime_state: accounts::ProfileRuntimeStateTag,
+    pub credits_summary: accounts::CreditsSummary,
+    pub credits_blocked_by_policy: bool,
+    pub windows: Vec<accounts::WindowExhaustionSummary>,
+    pub active_sessions: u32,
+    pub last_read_at_ms: Option<i64>,
+    pub last_error: Option<accounts::ProfileIneligibilityReason>,
+}
+
+impl HarnessAccountsStatusReport {
+    pub(crate) fn push_bounded(
+        &mut self,
+        profile: LiveHarnessAccountStatus,
+        remaining: &mut usize,
+    ) {
+        let bytes = serde_json::to_vec(&profile).map_or(usize::MAX, |row| row.len() + 1);
+        if let Some(left) = remaining.checked_sub(bytes) {
+            *remaining = left;
+            self.profiles.push(profile);
+        } else {
+            self.omitted += 1;
+        }
+    }
+}
+
 impl HostTerminalResponse {
+    #[must_use]
+    pub fn with_harness_accounts_status(mut self, report: HarnessAccountsStatusReport) -> Self {
+        self.harness_accounts_status = Some(Box::new(report));
+        self
+    }
+    pub fn harness_accounts_status(&self) -> Option<&HarnessAccountsStatusReport> {
+        self.harness_accounts_status.as_deref()
+    }
     #[must_use]
     pub fn with_workspace_reply(
         mut self,
@@ -272,6 +336,7 @@ impl HostTerminalResponse {
             session_approval: None,
             local_owner_proof: None,
             rex_panes: None,
+            harness_accounts_status: None,
         }
     }
 
@@ -401,6 +466,7 @@ impl OperatorFrame {
             session_approval: None,
             local_owner_proof: None,
             rex_panes: None,
+            harness_accounts_status: None,
         })
     }
 }

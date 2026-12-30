@@ -12,6 +12,13 @@ use switchboard_account_machines::{
     HealthState, PrincipalHealth, QuotaRunRateEstimate, SelectionCandidate, time_left,
 };
 
+/// One atomic view of the account and the usage read behind it.
+pub struct LocalProfileStatus {
+    pub profile: ProfilePoolStatusEntry,
+    pub last_read_at_ms: Option<i64>,
+    pub read_failed: bool,
+}
+
 pub(super) struct CachedRuntime {
     pub(super) observed_at_ms: i64,
     pub(super) status: RuntimeStatus,
@@ -59,6 +66,36 @@ impl<
         requester: &PersonId,
         limit_id: Option<&str>,
     ) -> Result<AccountPoolStatusSnapshot, ControllerError> {
+        let mut revision = self.snapshot_revision.lock().await;
+        let (profiles, pool, observed_at_ms) =
+            self.inspect_pool(scope, requester, limit_id).await?;
+        *revision = revision
+            .checked_add(1)
+            .ok_or(AdapterPortError::Unavailable)?;
+        Ok(AccountPoolStatusSnapshot {
+            snapshot_revision: *revision,
+            observed_at_ms,
+            scope: scope.clone(),
+            profiles: profiles.into_iter().map(|row| row.profile).collect(),
+            pool,
+        })
+    }
+
+    /// Operator reads consume no Central revision and do not start providers.
+    pub async fn local_profile_status(
+        &self,
+        scope: &ExhaustionScope,
+        requester: &PersonId,
+    ) -> Result<Vec<LocalProfileStatus>, ControllerError> {
+        Ok(self.inspect_pool(scope, requester, None).await?.0)
+    }
+
+    async fn inspect_pool(
+        &self,
+        scope: &ExhaustionScope,
+        requester: &PersonId,
+        limit_id: Option<&str>,
+    ) -> Result<(Vec<LocalProfileStatus>, PoolExhaustionSummary, i64), ControllerError> {
         let request = PoolRequest {
             scope,
             requester,
@@ -68,7 +105,6 @@ impl<
         if !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
-        let mut revision = self.snapshot_revision.lock().await;
         let rows = self.store.list_profiles(scope.harness).await?;
         let now = self.now();
         let unchecked = |principal, runtime_alive| CachedRuntime {
@@ -106,7 +142,10 @@ impl<
             } else {
                 &cold
             });
-            let mut candidate = known.candidate(profile, health.known(id));
+            let usage = health.known(id);
+            let last_read_at_ms = usage.numbers_at_ms;
+            let read_failed = usage.read_failed;
+            let mut candidate = known.candidate(profile, usage);
             self.apply_login_refusal(&mut candidate)?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
             // An account without a check is never shown as usable, even with a known quota.
@@ -145,7 +184,7 @@ impl<
                 ProfileRuntimeStateTag::Unhealthy
             };
             use switchboard_account_contracts::ProfilePrincipalStateTag as Tag;
-            profiles.push(ProfilePoolStatusEntry {
+            let profile = ProfilePoolStatusEntry {
                 principal_slot_id,
                 principal_state_tag: match candidate.principal {
                     PrincipalHealth::Authenticated => Tag::Authenticated,
@@ -174,6 +213,11 @@ impl<
                 weekly_quota_floor_bps: candidate.weekly_quota_floor_bps,
                 ineligibility_reason,
                 load: candidate.load_snapshot,
+            };
+            profiles.push(LocalProfileStatus {
+                profile,
+                last_read_at_ms,
+                read_failed,
             });
         }
         let count = |n| u32::try_from(n).map_err(|_| AdapterPortError::Unavailable);
@@ -187,20 +231,11 @@ impl<
             blocked_with_credits_count: count(
                 profiles
                     .iter()
-                    .filter(|p| p.credits_blocked_by_policy)
+                    .filter(|p| p.profile.credits_blocked_by_policy)
                     .count(),
             )?,
             reasons,
         };
-        *revision = revision
-            .checked_add(1)
-            .ok_or(AdapterPortError::Unavailable)?;
-        Ok(AccountPoolStatusSnapshot {
-            snapshot_revision: *revision,
-            observed_at_ms: now,
-            scope: scope.clone(),
-            profiles,
-            pool,
-        })
+        Ok((profiles, pool, now))
     }
 }

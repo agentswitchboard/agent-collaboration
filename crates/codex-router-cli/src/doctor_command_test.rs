@@ -193,6 +193,8 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert_eq!(payload["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(payload["router_root"]["exists"], false);
     assert_eq!(payload["host"]["status"], "not_running");
+    assert_eq!(payload["harness_accounts"]["status"], "host_not_running");
+    assert!(text.contains("Harness accounts — Host not running"));
     assert_eq!(payload["enrollment"]["status"], "not_enrolled");
     assert_eq!(payload["settings"]["status"]["state"], "absent");
     assert_eq!(payload["providers"][0]["provider"], "claude");
@@ -579,6 +581,19 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         ],
         omitted: 3,
     };
+    let accounts_request = OperatorRequest::HarnessAccountsStatus {
+        harness: None,
+        profile_id: None,
+    };
+    let disabled = OperatorFrame::terminal(
+        HostTerminalResponse::new(
+            accounts_request.clone(),
+            TerminalClassification::Succeeded,
+            snapshot.clone(),
+            "accounts".into(),
+        )
+        .with_harness_accounts_status(Default::default()),
+    );
     let listed = OperatorFrame::terminal(
         HostTerminalResponse::new(
             OperatorRequest::RexPanes,
@@ -592,6 +607,7 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         for (expected, reply) in [
             (OperatorRequest::Status, reply),
             (OperatorRequest::RexPanes, listed),
+            (accounts_request, disabled),
         ] {
             let (mut stream, _) = listener.accept().await.expect("accept request");
             let mut request = Vec::new();
@@ -634,8 +650,13 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         }
     );
     assert_eq!(report.rex, RexDoctorReport::Listed(panes));
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["harness_accounts"]["status"],
+        "disabled"
+    );
     let mut text = Vec::new();
     super::render::write_text_report(&mut text, &report).expect("render");
+    assert!(String::from_utf8_lossy(&text).contains("harness_accounts_v2 is off"));
     let text = String::from_utf8(text).expect("utf-8 doctor text");
     let expected = "\
 rex: messages off (rex_fallback.enabled in settings.jsonc), so no message reaches these chats

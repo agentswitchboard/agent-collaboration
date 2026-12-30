@@ -420,10 +420,9 @@ async fn one_of_three_waiting_prompts_is_cancelled(cancelled_one: usize) {
     boot.runtime.shutdown().await.unwrap();
 }
 
-/// A closed delegate is no longer anyone's concern when the accounts later run out:
-/// only the parent of the one still working is told.
+/// The closed delegate is excluded. Both parents still have their own live pins.
 #[tokio::test]
-async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
+async fn a_closed_delegate_is_excluded_but_each_active_parent_hears_once() {
     let (_logging, log) = captured_log();
     let (first, second) = pair();
     let boot = boot(
@@ -474,10 +473,30 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
 
     let [notice] = told().try_into().unwrap();
     assert!(notice.contains("earliest_reset_at_ms=201000"), "{notice}");
-    assert!(prompts_to(&boot, &second, &parent_one).is_empty());
+    assert!(prompts_to(&boot, &first, &closed).is_empty());
+    assert!(!notice.contains(&String::from(closed.session_id.clone())));
+    assert!(notice.contains(&String::from(working.session_id.clone())));
+    assert_eq!(prompts_to(&boot, &second, &parent_one), [notice]);
+    assert_eq!(
+        prompts_to(&boot, &second, &working)
+            .iter()
+            .filter(|body| body.starts_with("All accounts exhausted"))
+            .count(),
+        1
+    );
     // The two parents, the working delegate and the human's session: not the closed one.
-    let [exhausted] = logged(&log, "account pool exhausted").try_into().unwrap();
-    assert!(exhausted.contains("affected_sessions=4"), "{exhausted}");
+    // A busy worker can force a retry. Every attempt must refer to this one episode.
+    let attempts = logged(&log, "account pool exhausted");
+    let episodes: std::collections::BTreeSet<_> = attempts
+        .iter()
+        .map(|line| {
+            assert!(line.contains("affected_sessions=4"), "{line}");
+            line.split_whitespace()
+                .find(|field| field.starts_with("episode_id="))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(episodes.len(), 1, "{attempts:?}");
     boot.runtime.shutdown().await.unwrap();
 }
 
@@ -694,4 +713,38 @@ async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_
         );
     }
     saved.stop().await;
+}
+
+#[tokio::test]
+async fn a_credit_blocked_session_starts_no_notice_turn_and_its_human_gets_time_left() {
+    let (_guard, log) = captured_log();
+    let profile = claude_profile(9, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let (_, session) = create_claude_session(&boot).await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    accounts.observe_claude_usage_update(&owner(),&session,
+        r#"{"_meta":{"_claude/rateLimit":{"status":"allowed","isUsingOverage":true,"rateLimitType":"five_hour","resetsAt":201}}}"#
+    ).await.unwrap();
+    let suppressed = logged(&log, "suppressed direct account notice");
+    assert!(
+        suppressed
+            .iter()
+            .any(|line| line.contains("CreditsBlockedByPolicy")),
+        "{suppressed:?}"
+    );
+    let [human] = logged(&log, "human session has no available account")
+        .try_into()
+        .unwrap();
+    assert!(
+        human.contains("reset=Some(201000)") && human.contains("left=Some(200900)"),
+        "{human}"
+    );
+    assert!(turns_under(&boot, &profile).is_empty());
+    boot.stop().await;
 }

@@ -263,6 +263,12 @@ impl CollaborationLifecycle {
             .and_then(CollaborationRuntime::interactive_session_admission)
     }
 
+    pub(super) fn account_status_source(
+        &self,
+    ) -> Option<crate::harness_accounts_composition::AccountStatusSource> {
+        self.runtime.as_ref()?.account_status_source()
+    }
+
     pub(super) fn rex_binding(&self) -> Option<crate::rex_composition::RexHostBinding> {
         self.runtime
             .as_ref()

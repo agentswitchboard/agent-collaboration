@@ -6,9 +6,7 @@ use std::{
     collections::BTreeSet,
     task::{Context, Poll, Waker},
 };
-use switchboard_account_contracts::{
-    AccountHarnessKind, AccountRouterHookEventId, ExhaustionScope,
-};
+use switchboard_account_contracts::{AccountHarnessKind, AccountRouterHookEventId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -23,7 +21,7 @@ use Action::{Cancel, Exhaust, Fail, Partial, Recover};
 struct Routes {
     action: Mutex<Action>,
     events: Mutex<Vec<Event>>,
-    receipts: Mutex<BTreeSet<(ExhaustionEpisodeId, String)>>,
+    receipts: Mutex<BTreeSet<(crate::ExhaustionNoticeId, String)>>,
 }
 impl Routes {
     fn accept(&self, name: &str, notice: &RenderedExhaustionNotice) {
@@ -31,7 +29,7 @@ impl Routes {
             self.receipts
                 .lock()
                 .unwrap()
-                .insert((notice.episode_id, name.into())),
+                .insert((notice.id, name.into())),
             "duplicate delivery to {name}"
         );
     }
@@ -59,7 +57,10 @@ impl ExhaustionRoutes for Routes {
         if parent.session_id.as_str() == "offline-parent" {
             return LocalDelivery::NotHere;
         }
-        assert_eq!(parent.session_id.as_str(), "local-parent");
+        if parent.session_id.as_str() != "local-parent" {
+            self.accept(&format!("agent-{}", parent.session_id.as_str()), notice);
+            return LocalDelivery::Delivered;
+        }
         self.accept("local", notice);
         LocalDelivery::Delivered
     }
@@ -228,9 +229,17 @@ fn history(actions: &[Action], reach: &mut ReachTracker) {
             reach.mark("RetryOpening")
         }
         let receipts = dispatch.routes.receipts.lock().unwrap();
+        for name in ["human", "child", "sibling", "offline", "remote"] {
+            assert!(receipts.contains(&(
+                crate::ExhaustionNoticeId::Pool(expected),
+                format!("agent-{name}")
+            )));
+        }
         if action != Fail {
             for name in ["human", "local", "fallback"] {
-                assert!(receipts.contains(&(expected, name.into())));
+                assert!(
+                    receipts.contains(&(crate::ExhaustionNoticeId::Pool(expected), name.into()))
+                );
             }
             reach.mark("fallback");
             if partial {
@@ -239,13 +248,16 @@ fn history(actions: &[Action], reach: &mut ReachTracker) {
             }
             partial = !complete;
         }
-        assert_eq!(receipts.contains(&(expected, "remote".into())), complete);
+        assert_eq!(
+            receipts.contains(&(crate::ExhaustionNoticeId::Pool(expected), "remote".into())),
+            complete
+        );
         if complete {
             reach.mark("remote")
         }
         assert_eq!(
             dispatch.deliveries.lock().unwrap().len(),
-            if complete {
+            5 + if complete {
                 4
             } else if partial {
                 3
@@ -300,4 +312,66 @@ fn generated_episode_histories_preserve_identity_delivery_and_recovery() {
     eprintln!("completed {histories} episode histories: {reach:?}");
     assert!(histories >= 300);
     reach.assert_all_reached();
+}
+
+#[tokio::test]
+async fn pinned_windows_retry_only_the_failed_parent_and_rearm_after_sign_in_or_recovery() {
+    let routes = Routes {
+        action: Mutex::new(Partial),
+        events: Mutex::default(),
+        receipts: Mutex::default(),
+    };
+    let dispatch = ExhaustionDispatch::new(machine(1), routes);
+    let scope = ExhaustionScope {
+        machine_id: machine(1),
+        owner_person_id: machine(3).as_str().parse().unwrap(),
+        harness: AccountHarnessKind::Claude,
+    };
+    let id = AccountProfileId::new_v7(1, [1; 10]);
+    let pinned = |seed: u8, reset| Event::SessionPinnedAccountExhausted {
+        event_id: AccountRouterHookEventId::new_v7(1, [seed; 10]),
+        harness: scope.harness,
+        session: SessionRef {
+            machine_id: machine(1),
+            session_id: "remote".parse().unwrap(),
+        },
+        owner_person_id: scope.owner_person_id.clone(),
+        label: "alpha".to_owned().try_into().unwrap(),
+        profile_id: id,
+        reason: switchboard_account_contracts::ProfileIneligibilityReason::CreditsBlockedByPolicy,
+        load_snapshot: Default::default(),
+        reset_at_ms: reset,
+        time_until_reset_ms: None,
+        failover_headroom_available: true,
+        available_siblings: 1,
+        observed_at_ms: 1,
+    };
+    assert!(dispatch.emit(pinned(1, None)).await.is_err());
+    assert_eq!(dispatch.routes.receipts.lock().unwrap().len(), 1);
+    *dispatch.routes.action.lock().unwrap() = Exhaust;
+    dispatch.emit(pinned(1, None)).await.unwrap();
+    dispatch.emit(pinned(2, None)).await.unwrap();
+    assert_eq!(dispatch.routes.receipts.lock().unwrap().len(), 2);
+    dispatch
+        .emit(Event::AccountSignedIn {
+            profile_id: id,
+            harness: scope.harness,
+        })
+        .await
+        .unwrap();
+    dispatch.emit(pinned(3, None)).await.unwrap();
+    dispatch.emit(pinned(4, Some(500))).await.unwrap();
+    assert_eq!(dispatch.routes.receipts.lock().unwrap().len(), 6);
+    dispatch
+        .emit(Event::PoolRecovered {
+            event_id: AccountRouterHookEventId::new_v7(1, [6; 10]),
+            episode_id: ExhaustionEpisodeId::new_v7(1, [5; 10]),
+            scope: scope.clone(),
+            healthy_count: 1,
+            observed_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    dispatch.emit(pinned(5, Some(500))).await.unwrap();
+    assert_eq!(dispatch.routes.receipts.lock().unwrap().len(), 8);
 }

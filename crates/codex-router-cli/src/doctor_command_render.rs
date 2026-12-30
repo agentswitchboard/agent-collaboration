@@ -132,6 +132,7 @@ pub(super) fn write_text_report(
         writeln!(stdout, "programs:")?;
         crate::setup_command::write_reports(stdout, "  ", &report.programs)?;
     }
+    write_accounts(stdout, &report.harness_accounts)?;
     write_rex_chats(stdout, &report.rex)?;
     write_agent_skills(stdout, &report.agent_skills)
 }
@@ -233,6 +234,74 @@ fn write_provider_version(
     }
     if let Some(warning) = &provider.version_warning {
         writeln!(stdout, "    warning: {warning}")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_accounts(
+    out: &mut impl Write,
+    inspection: &super::AccountInspection,
+) -> std::io::Result<()> {
+    use super::AccountInspection;
+    let report = match inspection {
+        AccountInspection::Live(report) => report,
+        AccountInspection::Disabled => return writeln!(out, "harness_accounts_v2 is off"),
+        AccountInspection::HostNotRunning => {
+            return writeln!(out, "Harness accounts — Host not running");
+        }
+        AccountInspection::Unavailable { message } => {
+            return writeln!(out, "Harness accounts unavailable — {message}");
+        }
+    };
+    writeln!(
+        out,
+        "Harness accounts — live Host, {} profiles, {} omitted",
+        report.profiles.len(),
+        report.omitted
+    )?;
+    if let Some(reason) = &report.reporter_fault {
+        writeln!(out, "Snapshot reporter — {reason}")?;
+    }
+    for row in &report.profiles {
+        writeln!(
+            out,
+            "{}  {}  {}  {:?}  {:?}",
+            row.harness.display_name(),
+            row.label,
+            String::from(row.profile_id),
+            row.admin_status,
+            row.auth_method
+        )?;
+        writeln!(
+            out,
+            "  health {:?}, principal {:?}, runtime {:?}, active sessions {}",
+            row.health_state, row.principal_state, row.runtime_state, row.active_sessions
+        )?;
+        let floor = row
+            .weekly_quota_floor_bps
+            .map_or_else(|| "clear".into(), |f| format!("{} bps", f.as_bps()));
+        writeln!(
+            out,
+            "  weekly floor {floor}, credit_usage_policy={:?}, credits={:?}, credits_blocked_by_policy={}",
+            row.credit_usage_policy, row.credits_summary, row.credits_blocked_by_policy
+        )?;
+        let time = |at: Option<i64>| at.map_or_else(|| "unknown".into(), |v| v.to_string());
+        writeln!(out, "  last read (epoch ms) {}", time(row.last_read_at_ms))?;
+        if let Some(reason) = row.last_error {
+            writeln!(out, "  refusal or fault {reason:?}")?;
+        }
+        for window in &row.windows {
+            writeln!(
+                out,
+                "  {:?} {} min, {}.{:02}% remaining, reset_at_ms={}, time_until_reset_ms={}",
+                window.kind,
+                window.window_minutes,
+                window.remaining_bps / 100,
+                window.remaining_bps % 100,
+                time(window.resets_at_ms),
+                time(window.time_until_reset_ms)
+            )?;
+        }
     }
     Ok(())
 }

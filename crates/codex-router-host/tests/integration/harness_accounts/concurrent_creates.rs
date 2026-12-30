@@ -124,3 +124,80 @@ async fn an_unreadable_uncertain_claude_create_concerns_its_own_account_only() {
 async fn an_unreadable_uncertain_antigravity_create_concerns_its_own_account_only() {
     one_create_does_not_hold_up_the_others(AccountHarnessKind::Antigravity, false).await;
 }
+
+async fn concurrent_antigravity_creates<const N: usize>(account_count: usize) {
+    let harness = AccountHarnessKind::Antigravity;
+    let profiles = two_accounts(harness);
+    let boot = boot_on(harness, HostHome::new(), &profiles).await;
+    let enabled = if account_count == 1 {
+        set_status(&boot, &profiles[0], ProfileAdminStatus::Disabled).await;
+        std::slice::from_ref(&profiles[1])
+    } else {
+        profiles.as_slice()
+    };
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let cold = account_folder(&boot, &profiles[1]);
+    assert!(starts(&boot, &profiles[1]).is_empty());
+    std::fs::write(cold.join("hold-start"), []).unwrap();
+    let mut creates = Box::pin(futures_util::future::try_join_all(
+        (0..N).map(|_| try_create_on(&boot, harness)),
+    ));
+    tokio::select! {
+        early = &mut creates => panic!("create batch ended before cold worker release: {early:?}"),
+        () = wait_for_account_state("all creates reserved or active during the cold start", async || {
+            cold.join("start-held").is_file() && enabled.iter().map(|p| {
+                let load = accounts.controller().load_snapshot_for(p.profile_id).unwrap();
+                load.active_sessions + load.in_flight_reservations
+            }).sum::<u32>() == u32::try_from(N).unwrap()
+        }) => {}
+    }
+    assert_eq!(starts(&boot, &profiles[1]).len(), 1);
+    std::fs::remove_file(cold.join("hold-start")).unwrap();
+    let targets = creates.await.unwrap();
+    assert_eq!(targets.len(), N);
+    let mut pins = std::collections::BTreeMap::new();
+    for target in targets {
+        let session = SessionRef {
+            machine_id: accounts.enrolled_machine_for_test().clone(),
+            session_id: String::from(target.session_id).parse().unwrap(),
+        };
+        let id = accounts.pinned_profile_for_test(&session).await.unwrap();
+        assert!(enabled.iter().any(|p| p.profile_id == id));
+        assert!(pins.insert(session, id).is_none());
+    }
+    for profile in enabled {
+        let id = profile.profile_id;
+        assert_eq!(starts(&boot, profile).len(), 1);
+        let load = accounts.controller().load_snapshot_for(id).unwrap();
+        assert_eq!(load.in_flight_reservations, 0);
+        assert_eq!(
+            usize::try_from(load.active_sessions).unwrap(),
+            pins.values().filter(|p| **p == id).count()
+        );
+        assert!(load.active_sessions > 0);
+    }
+    let home = boot.stop().await;
+    let restarted = boot_on(harness, home, &[]).await;
+    for (session, id) in pins {
+        assert_eq!(
+            restarted
+                .runtime
+                .harness_accounts()
+                .unwrap()
+                .pinned_profile_for_test(&session)
+                .await,
+            Some(id)
+        );
+    }
+    restarted.stop().await;
+}
+
+#[tokio::test]
+async fn four_concurrent_antigravity_creates_share_two_workers() {
+    concurrent_antigravity_creates::<4>(2).await;
+}
+
+#[tokio::test]
+async fn three_concurrent_antigravity_creates_join_one_cold_start() {
+    concurrent_antigravity_creates::<3>(1).await;
+}

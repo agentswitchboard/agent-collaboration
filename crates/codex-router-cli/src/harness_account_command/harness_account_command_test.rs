@@ -159,7 +159,16 @@ async fn list_reports_unused_organization_accounts_only_in_text_for_the_selected
             invoke(root, &["codex", "list", "--json"]).await.unwrap(),
             json
         );
-        assert_eq!(invoke(root, &["codex", "status"]).await.unwrap(), text);
+        assert_eq!(
+            invoke(root, &["codex", "status"]).await.unwrap(),
+            format!("Host not running — showing stored config only\n{text}")
+        );
+        let stored: serde_json::Value =
+            serde_json::from_str(&invoke(root, &["codex", "status", "--json"]).await.unwrap())
+                .unwrap();
+        assert_eq!(stored["source"], "stored");
+        assert_eq!(stored["live_runtime"], "not_running");
+        assert!(stored["profiles"][0].get("health_state").is_none());
         assert!(invoke(root, &["claude", "list"]).await.unwrap().is_empty());
     }
     sqlx::query(
@@ -480,4 +489,182 @@ fn a_sealed_credential_says_that_the_next_start_uses_it() {
             "{answer}"
         );
     }
+}
+
+#[tokio::test]
+async fn operator_socket_supplies_status_and_doctor_without_mistaking_stored_rows_for_live_health()
+{
+    use codex_router_host::{
+        AppServerCondition, ExecutableRelation, HarnessAccountsStatusReport, HostCoordinationPaths,
+        HostPhase, HostSnapshot, HostSnapshotDimensions, HostTerminalResponse,
+        LiveHarnessAccountStatus, OperatorFrame, OperatorRequest, RecoveryBudget,
+        RemoteControlCondition, RouterCondition, RouterExecutableRelation, TerminalClassification,
+        decode_operator_request, encode_operator_frame,
+    };
+    use switchboard_account_contracts::{
+        AccountHealthStateTag, CreditsSummary, ProfileIneligibilityReason,
+        ProfilePrincipalStateTag, ProfileRuntimeStateTag, QuotaWindowKind, WindowExhaustionSummary,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let paths = HostCoordinationPaths::for_router_root(root.path());
+    let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
+    let profile_id = AccountProfileId::new_v7(1, [8; 10]);
+    let id = String::from(profile_id);
+    let request = OperatorRequest::HarnessAccountsStatus {
+        harness: Some(Harness::Codex),
+        profile_id: Some(profile_id),
+    };
+    let server = tokio::spawn(async move {
+        let snapshot = HostSnapshot::new(HostSnapshotDimensions {
+            phase: HostPhase::Steady,
+            router: RouterCondition::ExternalReachable,
+            app_server: AppServerCondition::Absent,
+            remote_control: RemoteControlCondition::Unavailable,
+            remote_control_identity: None,
+            executable_relation: ExecutableRelation::Unknown,
+            router_executable_relation: RouterExecutableRelation::Match,
+            recovery_budget: RecoveryBudget::Available,
+            last_lifecycle_outcome: None,
+        });
+        let report = HarnessAccountsStatusReport {
+            enabled: true,
+            omitted: 0,
+            reporter_fault: Some("Codex snapshot circuit open".into()),
+            profiles: vec![LiveHarnessAccountStatus {
+                profile_id,
+                harness: Harness::Codex,
+                label: "work".into(),
+                admin_status: ProfileAdminStatus::Enabled,
+                auth_method: HarnessAuthMethod::OAuth,
+                weekly_quota_floor_bps: Some(4000.try_into().unwrap()),
+                credit_usage_policy: CreditUsagePolicy::Disallow,
+                health_state: AccountHealthStateTag::Blocked,
+                principal_state: ProfilePrincipalStateTag::Authenticated,
+                runtime_state: ProfileRuntimeStateTag::Ready,
+                credits_summary: CreditsSummary::Unlimited,
+                credits_blocked_by_policy: true,
+                windows: vec![WindowExhaustionSummary {
+                    kind: QuotaWindowKind::Short,
+                    window_minutes: 300,
+                    remaining_percent: 0,
+                    remaining_bps: 0,
+                    resets_at_ms: Some(150),
+                    time_until_reset_ms: Some(50),
+                }],
+                active_sessions: 2,
+                last_read_at_ms: Some(100),
+                last_error: Some(ProfileIneligibilityReason::CreditsBlockedByPolicy),
+            }],
+        };
+        for expected in [
+            request.clone(),
+            request,
+            OperatorRequest::Status,
+            OperatorRequest::RexPanes,
+            OperatorRequest::HarnessAccountsStatus {
+                harness: None,
+                profile_id: None,
+            },
+            OperatorRequest::Status,
+            OperatorRequest::RexPanes,
+            OperatorRequest::HarnessAccountsStatus {
+                harness: None,
+                profile_id: None,
+            },
+            OperatorRequest::HarnessAccountsStatus {
+                harness: Some(Harness::Codex),
+                profile_id: None,
+            },
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(decode_operator_request(&bytes).unwrap(), expected);
+            let mut reply = HostTerminalResponse::new(
+                expected.clone(),
+                TerminalClassification::Succeeded,
+                snapshot.clone(),
+                "ok".into(),
+            );
+            if let OperatorRequest::HarnessAccountsStatus {
+                harness,
+                profile_id,
+            } = expected
+            {
+                reply = reply.with_harness_accounts_status(
+                    if harness.is_some() && profile_id.is_none() {
+                        Default::default()
+                    } else {
+                        report.clone()
+                    },
+                );
+            }
+            stream
+                .write_all(&encode_operator_frame(&OperatorFrame::terminal(reply)).unwrap())
+                .await
+                .unwrap();
+        }
+    });
+    let text = invoke(root.path(), &["codex", "status", "--profile", &id])
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_str(
+        &invoke(
+            root.path(),
+            &["codex", "status", "--profile", &id, "--json"],
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["source"], "live");
+    assert!(!root.path().join(HARNESS_ACCOUNTS_DATABASE).exists());
+    assert_eq!(json["windows"][0]["time_until_reset_ms"], 50);
+    assert_eq!(json["weekly_quota_floor_bps"], 4000);
+    assert_eq!(json["credits_blocked_by_policy"], true);
+    let mut bytes = Vec::new();
+    crate::doctor_command::run_doctor_command(
+        root.path(),
+        true,
+        &CliContext::new(vec![]),
+        &mut bytes,
+    )
+    .await
+    .unwrap();
+    let doctor: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doctor["harness_accounts"]["status"], "live");
+    assert_eq!(
+        doctor["harness_accounts"]["profiles"][0]["active_sessions"],
+        2
+    );
+    let mut out = Vec::new();
+    crate::doctor_command::run_doctor_command(
+        root.path(),
+        false,
+        &CliContext::new(vec![]),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let doctor_text = String::from_utf8(out).unwrap();
+    for part in [
+        "Codex snapshot circuit open",
+        "CreditsBlockedByPolicy",
+        "active sessions 2",
+        "time_until_reset_ms=50",
+        "Authenticated",
+        "Ready",
+    ] {
+        assert!(text.contains(part) && doctor_text.contains(part), "{part}");
+    }
+    let stored: serde_json::Value = serde_json::from_str(
+        &invoke(root.path(), &["codex", "status", "--json"])
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["live_runtime"], "disabled");
+    assert_eq!(stored["source"], "stored");
+    server.await.unwrap();
 }

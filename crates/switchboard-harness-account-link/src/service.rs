@@ -31,6 +31,9 @@ pub(crate) struct Service {
     pub ready: watch::Sender<Option<AccountRegistration>>,
     pub key_registered: watch::Sender<Option<AccountRegistration>>,
     pub wake: Notify,
+    pub snapshot_faults: std::sync::Mutex<
+        std::collections::BTreeMap<switchboard_account_contracts::AccountHarnessKind, String>,
+    >,
     #[cfg(test)]
     pub completed_publication_passes: std::sync::atomic::AtomicUsize,
     pub tasks: TaskTracker,
@@ -51,7 +54,7 @@ impl Service {
 
 pub(crate) enum Delivery<T> {
     Reply(T),
-    Retry,
+    Retry(&'static str),
     Reconnect,
     Stop,
 }
