@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// Production migrations are contiguous through 0045. Only test-support
-/// appends the engine probe after the production catalog.
+/// Production versions are contiguous through 0044, followed by UTC timestamps.
+/// Only test-support appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
     let production = sqlx::migrate!("migrations/central")
@@ -13,7 +13,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=45).collect::<Vec<_>>(),
+        (1..=44).chain([20261230064000]).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -89,7 +89,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(46, "engine probe fixture".to_owned())])
+            .chain([(20261230064001, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
