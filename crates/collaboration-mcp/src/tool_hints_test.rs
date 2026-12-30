@@ -32,6 +32,9 @@ const READ_ONLY: &[&str] = &[
     "session_command_body_range",
     "message_address",
     "message_inbox",
+    "message_status",
+    "approval_list",
+    "approval_read",
     "wake_list",
     "wake_show",
     "wake_operation_show",
@@ -84,10 +87,7 @@ const ONLY_ADDS_REACHING_AN_AGENT: &[&str] = &[
 ];
 
 const DESTRUCTIVE_INSIDE: &[&str] = &[
-    "approval_read",
-    "approval_list",
     "approval_pass_on",
-    "message_status",
     "session_command_status",
     "role_project_grant",
     "role_deliverable_grant",

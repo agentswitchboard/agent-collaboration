@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -232,7 +232,7 @@ test("the runner guard defaults to a 360-second soft deadline", (): void => {
   );
 });
 
-test("the guard finds the newest eligible unexpired ledger and surfaces API errors", (context): void => {
+function ledgerLookup(context: TestContext) {
   const lookup = step(guardWorkflow, "name: Find previous guard ledger");
   const script = lookup.split("\n        run: |\n")[1];
   assert.ok(script);
@@ -241,11 +241,19 @@ test("the guard finds the newest eligible unexpired ledger and surfaces API erro
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const output = join(root, "output");
   const pages = join(root, "pages");
+  const attempts = join(root, "attempts");
   writeFileSync(
     join(root, "gh"),
     `#!/bin/bash
 set -eu
 [[ "$1" == api ]]
+if [[ -n "$FAIL_ROUTE" && "$2" == *"/$FAIL_ROUTE?"* ]]; then
+  echo "$2" >> "$ATTEMPTS"
+  if (( $(wc -l < "$ATTEMPTS") <= FAIL_COUNT )); then
+    echo 'partial output'
+    exit 23
+  fi
+fi
 case "$2" in
   repos/example/repo/actions/workflows/runner-cap-guard.yml/runs\\?status=completed*)
     page="\${2##*&page=}"
@@ -278,14 +286,25 @@ esac
     { ...eligible, id: 11, conclusion: "success", event: "workflow_dispatch" },
     { ...eligible, id: 10 },
   ];
-  function findLedger(workflow_runs: typeof runs, newest: string, status = 0): string {
+  function findLedger(
+    workflow_runs: typeof runs,
+    newest: string,
+    status = 0,
+    failRoute = "",
+    failCount = 0,
+  ): string {
     writeFileSync(output, "");
     writeFileSync(pages, "");
+    writeFileSync(attempts, "");
     const result = spawnSync("bash", ["-c", bash], {
       env: {
         PATH: `${root}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "example/repo",
         GITHUB_OUTPUT: output,
+        GUARD_LOOKUP_RETRY_SLEEP_SECONDS: "0",
+        ATTEMPTS: attempts,
+        FAIL_ROUTE: failRoute,
+        FAIL_COUNT: String(failCount),
         PAGES: pages,
         RUNS: JSON.stringify({ workflow_runs, total_count: workflow_runs.length }),
         NEWEST: newest,
@@ -296,6 +315,25 @@ esac
     assert.equal(result.status, status, result.stderr);
     return readFileSync(output, "utf8");
   }
+  return { findLedger, eligible, runs, pages, attempts };
+}
+
+for (const route of ["runs", "artifacts"]) {
+  for (const failures of [1, 3]) {
+    test(`guard ledger ${route} lookup ${failures === 1 ? "recovers on attempt two" : "fails after three attempts"}`, (context): void => {
+      const { findLedger, eligible, attempts } = ledgerLookup(context);
+      const found = '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":false}]}';
+      const output = findLedger([eligible], found, failures === 1 ? 0 : 23, route, failures);
+      assert.equal(output, failures === 1 ? "run_id=12\n" : "");
+      const calls = readFileSync(attempts, "utf8").trim().split("\n");
+      assert.equal(calls.length, failures === 1 ? 2 : 3);
+      assert.equal(new Set(calls).size, 1);
+    });
+  }
+}
+
+test("the guard finds the newest eligible unexpired ledger and surfaces API errors", (context): void => {
+  const { findLedger, eligible, runs, pages } = ledgerLookup(context);
   const missing = '{"artifacts":[]}';
   const expired = '{"artifacts":[{"name":"ubicloud-guard-ledger","expired":true}]}';
   assert.equal(findLedger(runs, missing), "run_id=11\n");
@@ -687,4 +725,95 @@ test("Worker integration Clippy has a native TLS graph guard and uses mbx", () =
     "clippy --locked -p collaboration-central-cloudflare --features test-support --test integration -- -D warnings";
   assert.ok(lint.includes("assert-tls-provider-graph.ts native-no-ring -- cargo " + args));
   assert.ok(lint.includes("\n          mbx " + args));
+});
+
+const releaseWorkflow = readFileSync(
+  new URL("../../.github/workflows/release.yml", import.meta.url),
+  "utf8",
+);
+
+test("release metadata uses dispatch automation for normal and hotfix checkouts", (): void => {
+  assert.match(
+    releaseWorkflow,
+    /release_kind:\n +description: .*\n +required: true\n +type: choice\n +options: \['normal', 'hotfix'\]\n +default: 'normal'/u,
+  );
+  assert.match(
+    releaseWorkflow,
+    /base_tag:\n +description: .*main.*\n +required: false\n +type: string/u,
+  );
+  assert.ok(releaseWorkflow.includes("RELEASE_KIND: ${{ inputs.release_kind }}"));
+  assert.ok(releaseWorkflow.includes("RELEASE_BASE_TAG: ${{ inputs.base_tag }}"));
+  const source = step(releaseWorkflow, "name: Checkout tagged release source");
+  const automation = step(releaseWorkflow, "name: Checkout release automation");
+  const node = step(releaseWorkflow, "name: Install Node for release formula checks");
+  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
+  assert.ok(source.includes("ref: ${{ inputs.tag != '' && inputs.tag || github.sha }}"));
+  assert.ok(automation.includes("ref: ${{ github.sha }}"));
+  assert.ok(automation.includes("path: automation"));
+  assert.ok(automation.includes("persist-credentials: false"));
+  assert.ok(node.includes("node-version-file: automation/verification/package.json"));
+  assert.doesNotMatch(automation + node, /\n +if:/u);
+  assert.ok(releaseWorkflow.indexOf(automation) < releaseWorkflow.indexOf(node));
+  assert.ok(releaseWorkflow.indexOf(node) < releaseWorkflow.indexOf(validation));
+  for (const token of [
+    "node ../automation/verification/tooling/validate-release-ref.ts",
+    "--require-head-match",
+    "--dry-run",
+    "--base-tag",
+    "--release-kind",
+    "--github-ref",
+    ".sourceCommit",
+    "cargo metadata --locked",
+    "arm64",
+  ])
+    assert.ok(validation.includes(token), token);
+});
+
+test("only an untagged dry run may adopt the Cargo version", (): void => {
+  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
+  assert.ok(releaseWorkflow.includes("RELEASE_INPUT_TAG: ${{ inputs.tag }}"));
+  assert.ok(validation.includes('tag="${RELEASE_INPUT_TAG}"'));
+  assert.ok(validation.includes('--tag "${tag}"'));
+  assert.ok(validation.includes("jq -er '.version'"));
+  const check = validation.split('\n          )"\n')[1]?.split("\n          {")[0];
+  assert.ok(check, "expected version comparison after Cargo metadata");
+  assert.ok(check.includes('release_version="${cargo_version}"'));
+  for (const [dryRun, tag, releaseVersion, status] of [
+    ["true", "", "", 0],
+    ["true", "v1.0.0", "1.0.0", 0],
+    ["true", "v1.0.1", "1.0.1", 1],
+    ["false", "", "", 1],
+  ] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-c", check], {
+      env: {
+        RELEASE_DRY_RUN: dryRun,
+        RELEASE_INPUT_TAG: tag,
+        RELEASE_KIND: "normal",
+        cargo_version: "1.0.0",
+        release_version: releaseVersion,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, status, result.stderr);
+    if (status === 1) assert.match(result.stderr, /version does not match/u);
+  }
+});
+
+test("only normal releases on main can save and prune Darwin release caches", (): void => {
+  const condition = "github.ref == 'refs/heads/main' && inputs.release_kind == 'normal'";
+  assert.ok(
+    step(releaseWorkflow, "name: Report cache save policy").includes(
+      "CACHE_SAVE_ALLOWED: ${{ " + condition + " }}",
+    ),
+  );
+  assert.ok(
+    step(releaseWorkflow, "name: Cache release dependencies").includes(
+      "save-if: ${{ " + condition + " }}",
+    ),
+  );
+  assert.ok(
+    releaseWorkflow
+      .split("\n  prune-release-caches:\n")[1]
+      ?.includes("if: always() && " + condition + " && needs.release.result == 'success'"),
+  );
 });

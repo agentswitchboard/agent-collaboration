@@ -2,7 +2,7 @@
 //! of the thread it started (R3).
 //!
 //! Router auto for Codex is workspace-write with on-request approvals, the
-//! Router as approvals reviewer, and the system temporary folders withheld. The
+//! native automatic reviewer, and the system temporary folders withheld. The
 //! actual mode is taken only from what native read back: the selected Router
 //! profile and its workspace-write sandbox. When that report is missing or
 //! contradicts the requested access, no actual mode is claimed.
@@ -60,10 +60,12 @@ pub(crate) fn codex_permission_mode(
     {
         return report(None, Some(reason_when_not_auto));
     }
-    let asks_the_router = text(approval_policy.as_ref().as_ref(), None).as_deref()
+    let uses_auto_reviewer = text(approval_policy.as_ref().as_ref(), None).as_deref()
         == Some("on-request")
-        && text(approvals_reviewer.as_ref().as_ref(), None).as_deref() == Some("user");
-    if access == RouterAccess::WorkspaceWrite && asks_the_router && differences.is_empty() {
+        && text(approvals_reviewer.as_ref().as_ref(), None)
+            .as_deref()
+            .is_some_and(codex_native_integration::is_auto_approvals_reviewer);
+    if access == RouterAccess::WorkspaceWrite && uses_auto_reviewer && differences.is_empty() {
         report(Some(ROUTER_AUTO), None)
     } else {
         report(Some(access_name(access)), Some(reason_when_not_auto))

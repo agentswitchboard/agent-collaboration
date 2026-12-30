@@ -646,13 +646,8 @@ function inventory(
       const window = runs.filter(
         (run) => run.created_at >= (from ?? "") && (!to || run.created_at <= to),
       );
-      return Response.json(
-        {
-          total_count: window.length,
-          workflow_runs: window.slice((page - 1) * 100, page * 100),
-        },
-        { headers: { "x-ratelimit-remaining": String(remaining) } },
-      );
+      const workflow_runs = window.slice((page - 1) * 100, page * 100);
+      return inventoryPage({ total_count: window.length, workflow_runs }, remaining);
     }
     const match = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
     assert.ok(match);
@@ -664,11 +659,12 @@ function inventory(
   return { request, fetched };
 }
 
-function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length) {
-  return Response.json(
-    { total_count: total, jobs },
-    { headers: { "x-ratelimit-remaining": String(remaining) } },
-  );
+function inventoryPage(body: object, remaining: number): Response {
+  return Response.json(body, { headers: { "x-ratelimit-remaining": String(remaining) } });
+}
+
+function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length): Response {
+  return inventoryPage({ total_count: total, jobs }, remaining);
 }
 
 test("workflow runs require a non-empty string event before recovery", async (): Promise<void> => {
@@ -681,6 +677,17 @@ test("workflow runs require a non-empty string event before recovery", async ():
 });
 
 const mergeGroup = ciRun(17, "in_progress", updatedAt, "merge_group");
+const skippedGroup =
+  "Skipped automatic cancellation for merge_group runs 17. TEST_BUILDER_RUNNER switched to ubuntu-latest; queued merge_group jobs keep their assigned runner until GitHub Merge Queue times them out or an operator manually re-queues them.";
+test("a budget-cap trip records the month without cancelling a stuck merge_group", async () => {
+  const { request } = inventory([mergeGroup], () => jobPage([atCap, queued(300)]));
+  const result = await exercise(request);
+  assert.equal(result.tripReason, "budget-cap-85pct");
+  assert.deepEqual(result.calls, [runnerChange, monthChange]);
+  assert.deepEqual(result.stuckMergeGroupRunIds, [17]);
+  assert.ok(result.summary.includes(skippedGroup));
+  assert.equal(result.exitCode, 1);
+});
 
 test("a stuck merge_group counts toward spend and fails over without cancellation", async (): Promise<void> => {
   const { request } = inventory([mergeGroup], () => jobPage([job(60), queued(300)]));
@@ -690,11 +697,8 @@ test("a stuck merge_group counts toward spend and fails over without cancellatio
   assert.deepEqual(result.stuckRunIds, [17]);
   assert.deepEqual(result.calls, [runnerChange]);
   assert.deepEqual(result.stuckMergeGroupRunIds, [17]);
-  assert.match(
-    result.summary,
-    /Skipped automatic cancellation.*merge_group.*17.*GitHub Merge Queue/u,
-  );
-  assert.equal(result.exitCode, 0);
+  assert.ok(result.summary.includes(skippedGroup));
+  assert.equal(result.exitCode, 1);
 
   const alert = await exercise(request, {});
   assert.equal(alert.tripReason, "stuck-queue");
@@ -712,8 +716,8 @@ test("only the stuck pull_request is recovered alongside a stuck merge_group", a
   assert.deepEqual(result.stuckRunIds, [17, 18]);
   assert.deepEqual(result.calls, [runnerChange, ["recover", 18]]);
   assert.deepEqual(result.stuckMergeGroupRunIds, [17]);
-  assert.match(result.summary, /Skipped automatic cancellation.*merge_group.*17/u);
-  assert.equal(result.exitCode, 0);
+  assert.ok(result.summary.includes(skippedGroup));
+  assert.equal(result.exitCode, 1);
 });
 
 test("1,000 settled CI runs need only two job reads for two new runs and one for a later rerun", async () => {
@@ -933,11 +937,8 @@ test("configured floor prevents another page without settling a partial job inve
     jobPage([job(60, { run_id: id })], 249, 2),
   );
   const config = guardSettings({ UBICLOUD_MIN_RATELIMIT_REMAINING: "250" });
-  const result = await runGuard(
-    githubClient(apiEnv, () => nowMs, request),
-    nowMs,
-    config,
-  );
+  const client = githubClient(apiEnv, () => nowMs, request);
+  const result = await runGuard(client, nowMs, config);
   assert.deepEqual(fetched, [9]);
   assert.equal(result.partialBackfill, true);
   assert.deepEqual(result.ledger.settledRuns, {});

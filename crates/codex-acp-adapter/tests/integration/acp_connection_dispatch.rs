@@ -183,13 +183,14 @@ async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_
                     "medium"
                 );
                 assert!(request["params"].get("approvalPolicy").is_none());
-                assert_eq!(request["params"]["approvalsReviewer"], "user");
+                assert_eq!(request["params"]["approvalsReviewer"], "auto_review");
                 assert_eq!(
                     request["params"]["config"]["mcp_servers"]["notes"]["command"],
                     "/usr/bin/example"
                 );
             }
             if method == "thread/resume" {
+                assert_eq!(request["params"]["approvalsReviewer"], "auto_review");
                 assert_eq!(request["params"]["threadId"], "created-thread");
                 assert_eq!(request["params"]["permissions"], "router-workspace-write");
                 assert_eq!(
@@ -565,7 +566,12 @@ async fn closed_create_connection_loads_held_binding_without_native_resume_and_p
                     "sandbox":applied_router_sandbox(&request),
                     "thread":{"id":"created-thread","cwd":"/work","status":{"type":"idle"},"turns":[]}
                 }),
-                "turn/start" => json!({"turn":{"id":"turn-one"}}),
+                "turn/start" => {
+                    if request.pointer("/params/approvalsReviewer") != Some(&json!("auto_review")) {
+                        return Err("held Router prompt did not select automatic review".into());
+                    }
+                    json!({"turn":{"id":"turn-one"}})
+                }
                 _ => {
                     json!({"thread":{"id":"created-thread","model":"gpt-5.6-sol","reasoningEffort":"medium","status":{"type":"idle"},"createdAt":1}})
                 }
