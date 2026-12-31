@@ -2,6 +2,12 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
 import {
+  bareResyncMarkerSchema,
+  eventTooLargeSchema,
+  snapshotEndSchema,
+} from "../shared/observation-control-records.ts";
+import {
+  lastJsonLine,
   RouterRefusal,
   reasonsIn,
   waitFor,
@@ -28,10 +34,17 @@ const settledPromptSchema = z.looseObject({
     }),
   }),
 });
-const promptAnswerSchema = z.union([
-  z.looseObject({ prompt: settledPromptSchema }).transform((answer) => answer.prompt),
-  settledPromptSchema,
-]);
+const steeredPromptSchema = z.object({
+  kind: z.literal("completed"),
+  target: sessionRefSchema,
+  settlement: z.object({
+    target: sessionRefSchema,
+    detail: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("providerSteered"), turnApprover: z.unknown().optional() }),
+      z.strictObject({ kind: z.literal("providerSteerStartedTurn"), turnId: z.string().min(1) }),
+    ]),
+  }),
+});
 const createdSchema = z.looseObject({ kind: z.literal("created"), target: sessionRefSchema });
 const inboxSchema = z.looseObject({
   value: z.looseObject({
@@ -85,7 +98,10 @@ const unfinishedSchema = z.object({
   operationId: z.string().optional(),
 });
 const promptWrapper = z.object({ prompt: z.unknown() });
-export function finishedTurn(answer: unknown): FinishedTurn {
+type SteeredPrompt = { kind: "steered"; session: SessionRef; turnId?: string };
+type PromptAnswer = { kind: "finished"; turn: FinishedTurn } | SteeredPrompt;
+
+function parsePromptAnswer(answer: unknown): PromptAnswer {
   const wrapped = promptWrapper.safeParse(answer);
   const raw = wrapped.success ? wrapped.data.prompt : answer;
   const unfinished = unfinishedSchema.safeParse(raw);
@@ -95,20 +111,297 @@ export function finishedTurn(answer: unknown): FinishedTurn {
       `the turn did not finish in time (${kind}${operationId ? `, operation ${operationId}` : ""})`,
     );
   }
-  const parsed = promptAnswerSchema.safeParse(answer);
-  if (!parsed.success) {
+  const parsed = settledPromptSchema.safeParse(raw);
+  if (parsed.success) {
+    const {
+      target: session,
+      settlement: { stopReason, detail },
+    } = parsed.data;
+    // The programs' protocol says "endTurn"; Codex's own says "completed".
+    if (stopReason !== "endTurn" && stopReason !== "completed") {
+      throw new Error(`the turn ended with ${stopReason}: ${reasonsIn(detail).join("; ")}`);
+    }
+    if (detail.kind !== "providerSteered" && detail.kind !== "providerSteerStartedTurn") {
+      return { kind: "finished", turn: { session, answer: detail.output?.text ?? "" } };
+    }
+  }
+  const steer = steeredPromptSchema.safeParse(raw);
+  if (!steer.success) {
     const kind = z.object({ kind: z.string() }).safeParse(raw);
     const reason =
       reasonsIn(answer).join("; ") || (kind.success ? kind.data.kind : "unknown answer");
     throw new Error(`unexpected turn answer: ${reason}`);
   }
-  const prompt = parsed.data;
-  const { stopReason, detail } = prompt.settlement;
-  // The programs' protocol says "endTurn"; Codex's own says "completed".
-  if (stopReason !== "endTurn" && stopReason !== "completed") {
-    throw new Error(`the turn ended with ${stopReason}: ${reasonsIn(detail).join("; ")}`);
+  const {
+    target: session,
+    settlement: { detail, target },
+  } = steer.data;
+  if (
+    session.sessionId !== target.sessionId ||
+    session.endpoint.endpointId !== target.endpoint.endpointId ||
+    session.endpoint.serviceId !== target.endpoint.serviceId
+  ) {
+    throw new Error("unexpected turn answer: mismatched steer target");
   }
-  return { session: prompt.target, answer: detail.output?.text ?? "" };
+  return detail.kind === "providerSteered"
+    ? { kind: "steered", session }
+    : { kind: "steered", session, turnId: detail.turnId };
+}
+
+export function finishedTurn(answer: unknown): FinishedTurn {
+  const parsed = parsePromptAnswer(answer);
+  if (parsed.kind === "steered") throw new Error("unexpected turn answer: completed");
+  return parsed.turn;
+}
+
+// The CLI decodes JSON numbers, unlike the bigint observation ledger.
+const positionSchema = z.number().int().nonnegative();
+const cursorSchema = z.strictObject({ epoch: positionSchema, afterSequence: positionSchema });
+type ObservationCursor = z.infer<typeof cursorSchema>;
+const observationSchema = z.object({
+  events: z.array(z.unknown()),
+  endReason: z.string(),
+  epoch: positionSchema.optional(),
+  continuationGap: z.boolean().optional(),
+});
+const outcomeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("ended"),
+    stop_reason: z.union([z.string(), z.strictObject({ unknown: z.string() })]),
+    local_cause: z.unknown().optional(),
+  }),
+  z.strictObject({ kind: z.literal("lost"), reason: z.string() }),
+]);
+const sessionEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.enum(["turnStarted", "inputAccepted"]),
+    turnId: z.string(),
+    inputId: z.string(),
+  }),
+  z.strictObject({
+    kind: z.enum(["itemStarted", "itemUpdated"]),
+    item: z.object({
+      itemId: z.string(),
+      kind: z.object({ kind: z.string() }),
+      text: z.string().nullish(),
+    }),
+  }),
+  z.strictObject({ kind: z.literal("turnEnded"), turnId: z.string(), outcome: outcomeSchema }),
+  z.strictObject({ kind: z.literal("resyncRequired"), replayEpoch: positionSchema }),
+  z.object({
+    kind: z.enum([
+      "itemCompleted",
+      "interactionRequested",
+      "interactionResolved",
+      "stateChanged",
+      "capabilitiesChanged",
+      "settingsChanged",
+    ]),
+  }),
+]);
+const recordSchema = z.union([
+  z.strictObject({ sequence: positionSchema, event: sessionEventSchema }),
+  snapshotEndSchema.extend({ cursor: cursorSchema }),
+  bareResyncMarkerSchema,
+  eventTooLargeSchema.extend({ sequence: positionSchema, itemId: z.string().nullable() }),
+]);
+
+interface ObservedTurn {
+  acceptedSteer: boolean;
+  matchedRequest: boolean;
+  readonly agentItems: Map<string, string>;
+  readonly postSteerAgentItems: Map<string, string>;
+}
+
+function turnAnswer(turn: ObservedTurn, outcome: z.infer<typeof outcomeSchema>): string {
+  if (outcome.kind === "lost") throw new Error(`the steered turn was lost: ${outcome.reason}`);
+  const reason = outcome.stop_reason;
+  if (reason !== "endTurn" && reason !== "completed") {
+    throw new Error(
+      `the steered turn ended with ${typeof reason === "string" ? reason : reason.unknown}`,
+    );
+  }
+  const items = turn.postSteerAgentItems.size ? turn.postSteerAgentItems : turn.agentItems;
+  return [...items.values()].join("");
+}
+
+class SteeredTurnTracker {
+  private readonly turns = new Map<string, ObservedTurn>();
+  private activeId: string | undefined;
+  private targetId: string | undefined;
+  private live = false;
+
+  constructor(knownTurnId: string | undefined) {
+    this.targetId = knownTurnId;
+  }
+
+  private turnFor(turnId: string): ObservedTurn {
+    let turn = this.turns.get(turnId);
+    if (!turn) {
+      turn = {
+        acceptedSteer: false,
+        matchedRequest: false,
+        agentItems: new Map(),
+        postSteerAgentItems: new Map(),
+      };
+      this.turns.set(turnId, turn);
+    }
+    return turn;
+  }
+
+  // A result limit can split replay mid-turn. Only snapshotEnd proves it is still open.
+  snapshotEnded(): void {
+    this.live = true;
+    if (this.activeId === undefined) return;
+    const turn = this.turnFor(this.activeId);
+    if (turn.acceptedSteer || turn.matchedRequest) this.targetId ??= this.activeId;
+  }
+
+  observe(event: z.infer<typeof sessionEventSchema>, request: string): string | undefined {
+    if (this.targetId !== undefined && "turnId" in event && event.turnId !== this.targetId) {
+      // Items have no turn ID. Never attach another turn's output to the selected turn.
+      if (event.kind === "turnStarted") this.activeId = undefined;
+      return undefined;
+    }
+    switch (event.kind) {
+      case "turnStarted":
+        this.activeId = event.turnId;
+        break;
+      case "inputAccepted":
+        this.turnFor(event.turnId).acceptedSteer = true;
+        if (this.live) {
+          this.targetId ??= event.turnId;
+          this.activeId = event.turnId;
+        }
+        break;
+      case "itemStarted":
+      case "itemUpdated": {
+        const { itemId, kind, text } = event.item;
+        if (this.activeId === undefined || text == null) break;
+        const turn = this.turnFor(this.activeId);
+        if (kind.kind === "userMessage" && text === request) {
+          turn.matchedRequest = true;
+          if (this.live) this.targetId ??= this.activeId;
+        }
+        if (kind.kind === "agentMessage") {
+          turn.agentItems.set(itemId, text);
+          if (turn.acceptedSteer || turn.matchedRequest) turn.postSteerAgentItems.set(itemId, text);
+        }
+        break;
+      }
+      case "turnEnded": {
+        const turn = this.turnFor(event.turnId);
+        this.turns.delete(event.turnId);
+        if (this.activeId === event.turnId) this.activeId = undefined;
+        // An already closed turn needs both signals unless the provider named it.
+        if (turn.acceptedSteer && turn.matchedRequest) this.targetId ??= event.turnId;
+        if (event.turnId === this.targetId) return turnAnswer(turn, event.outcome);
+        break;
+      }
+    }
+    return undefined;
+  }
+}
+
+interface PromptWait {
+  readonly request: string;
+  readonly timeoutSeconds: number;
+}
+
+function settlePromptAnswer(
+  cli: RouterCli,
+  answer: unknown,
+  wait: PromptWait,
+): FinishedTurn | Promise<FinishedTurn> {
+  const prompt = parsePromptAnswer(answer);
+  return prompt.kind === "finished" ? prompt.turn : waitForSteeredTurn(cli, prompt, wait);
+}
+
+async function waitForSteeredTurn(
+  cli: RouterCli,
+  { session, turnId }: SteeredPrompt,
+  { request, timeoutSeconds }: PromptWait,
+): Promise<FinishedTurn> {
+  const deadline = runtimeClock.monotonicNow() + timeoutSeconds * 1000;
+  let tracker = new SteeredTurnTracker(turnId);
+  let cursor: ObservationCursor | undefined;
+  for (;;) {
+    const started = runtimeClock.monotonicNow();
+    const remainingMs = deadline - started;
+    if (remainingMs <= 0)
+      throw new Error(`the steered turn did not finish within ${timeoutSeconds} s`);
+    const sliceSeconds = Math.max(1, Math.min(cursor ? 5 : 1, Math.ceil(remainingMs / 1000)));
+    const stdout = await cli.text(
+      [
+        "events",
+        "observe",
+        "--attach",
+        "--endpoint",
+        session.endpoint.endpointId,
+        "--session",
+        session.sessionId,
+        "--timeout-seconds",
+        String(sliceSeconds),
+        "--max-events",
+        "4096",
+        "--max-bytes",
+        "1048576",
+        ...(cursor
+          ? ["--epoch", String(cursor.epoch), "--after-sequence", String(cursor.afterSequence)]
+          : []),
+      ],
+      sliceSeconds + 35,
+    );
+    const page = observationSchema.parse(lastJsonLine(stdout));
+    const records = page.events.map((record) => recordSchema.parse(record));
+    if (
+      page.endReason === "resyncRequired" ||
+      records.some(
+        (record) => ("event" in record ? record.event.kind : record.kind) === "resyncRequired",
+      )
+    ) {
+      cursor = undefined;
+      tracker = new SteeredTurnTracker(turnId);
+      const now = runtimeClock.monotonicNow();
+      const elapsed = now - started;
+      if (now < deadline && elapsed < 1000) await runtimeClock.delay(1000 - elapsed);
+      continue;
+    }
+    const previousCursor = cursor;
+    for (const record of records) {
+      if ("sequence" in record) {
+        const epoch = page.epoch ?? cursor?.epoch;
+        if (epoch !== undefined) cursor = { epoch, afterSequence: record.sequence };
+        if (!("event" in record)) continue;
+        const answer = tracker.observe(record.event, request);
+        if (answer !== undefined) return { session, answer };
+      } else if (record.kind === "snapshotEnd") {
+        cursor = record.cursor;
+        tracker.snapshotEnded();
+      }
+    }
+    if (page.endReason === "backendDisconnected")
+      throw new Error("the backend disconnected before the steered turn ended");
+    if (page.endReason === "deadlineReached") {
+      const now = runtimeClock.monotonicNow();
+      const elapsed = now - started;
+      if (now < deadline && elapsed < sliceSeconds * 1000)
+        await runtimeClock.delay(sliceSeconds * 1000 - elapsed);
+    } else if (page.endReason === "resultLimitReached") {
+      if (
+        !cursor ||
+        (previousCursor !== undefined &&
+          cursor.epoch === previousCursor.epoch &&
+          cursor.afterSequence <= previousCursor.afterSequence)
+      ) {
+        throw new Error(
+          "cannot continue observing the steered turn: resultLimitReached without cursor progress",
+        );
+      }
+    } else {
+      throw new Error(`cannot continue observing the steered turn: ${page.endReason}`);
+    }
+  }
 }
 
 function callConversation(
@@ -155,11 +448,14 @@ export async function startAndAsk(
       ],
       timeoutSeconds + 20,
     );
-    return finishedTurn(answer);
+    // Only the observation needs another await. Approval polling stops on prompt completion.
+    const result = settlePromptAnswer(cli, answer, { request, timeoutSeconds });
+    return result instanceof Promise ? await result : result;
   } catch (error) {
     // The session may exist although its first turn failed; it must not stay behind.
     const session =
-      error instanceof RouterRefusal ? findSession(error.answer) : findSession(answer);
+      findSession(answer) ??
+      (error instanceof RouterRefusal ? findSession(error.answer) : undefined);
     if (session !== undefined) await closeSession(cli, session).catch(() => undefined);
     throw error;
   }
@@ -181,6 +477,7 @@ export async function askAgain(
   cli: RouterCli,
   session: SessionRef,
   request: string,
+  timeoutSeconds = 240,
 ): Promise<FinishedTurn> {
   // For a second prompt Codex must be told the folder again; the other programs refuse it.
   const folderAgain =
@@ -196,11 +493,11 @@ export async function askAgain(
       "--text",
       request,
       "--timeout-seconds",
-      "240",
+      String(timeoutSeconds),
     ],
-    260,
+    timeoutSeconds + 20,
   );
-  return finishedTurn(answer);
+  return settlePromptAnswer(cli, answer, { request, timeoutSeconds });
 }
 
 export async function startWithoutMessage(
