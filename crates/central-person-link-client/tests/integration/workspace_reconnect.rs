@@ -347,7 +347,7 @@ async fn seed_directory(
 
 #[tokio::test]
 async fn gateway_mint_proves_its_own_post_and_replaces_rejected_access_once() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let clock = Arc::new(ManualClock::new(
         chrono::DateTime::from_timestamp(NOW, 0).unwrap(),
     ));

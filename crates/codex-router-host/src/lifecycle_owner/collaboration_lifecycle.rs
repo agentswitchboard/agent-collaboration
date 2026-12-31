@@ -3,7 +3,7 @@ use crate::{
     AppServerChild, BackendSchemaEvidence, CollaborationRuntime, CollaborationRuntimeInputs,
     HostConfig, HostInstance, RemoteControlServerName,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use std::{io, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 

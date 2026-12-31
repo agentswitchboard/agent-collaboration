@@ -246,6 +246,9 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_request_text() {
         WakeToolRefusal::AnswerLost(LostAnswer::of(&operation)),
         WakeToolRefusal::AnswerLost(LostAnswer::Read {}),
         WakeToolRefusal::CentralBusy,
+        WakeToolRefusal::WaitLineDeadline,
+        WakeToolRefusal::LinkChanged,
+        WakeToolRefusal::RunRetired,
         WakeToolRefusal::TransportUnavailable,
         WakeToolRefusal::Operation(Box::new(error)),
     ];

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_coordination_ports::schedule_tools::{
     MissedReason, RunFailureSummary, ScheduleEnd, ScheduleRunOutcome, ScheduleRunStateKind,
     StartAttempt, StartFailureReason, ThreadOwnership, TimingRule,

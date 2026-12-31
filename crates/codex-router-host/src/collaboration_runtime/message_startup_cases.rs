@@ -241,7 +241,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
     use collaboration_protocol::{
         EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef,
     };
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     use switchboard_central_link::DialAddress;
     use switchboard_message_system::test_support::EnrolledFixtureMac;
     use switchboard_session_store_contracts::ProviderSessionRecord;

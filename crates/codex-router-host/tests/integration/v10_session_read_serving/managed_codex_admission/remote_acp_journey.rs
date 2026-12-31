@@ -18,7 +18,7 @@ use collaboration_protocol::{
         RemoteSessionAction, SessionRef as Address, WorkspaceSessionsInput,
     },
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     let root = stack.root.path();

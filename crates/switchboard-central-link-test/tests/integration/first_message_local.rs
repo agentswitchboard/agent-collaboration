@@ -10,6 +10,7 @@
     reason = "The integration fixture reports the exact unexpected wire or tool outcome."
 )]
 
+use router_clock::ClockNow as _;
 use std::{
     future::Future,
     pin::Pin,

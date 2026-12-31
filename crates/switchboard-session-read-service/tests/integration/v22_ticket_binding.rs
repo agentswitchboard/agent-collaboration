@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_session_calls::{SessionCallResponse, SessionReadEnding};
 use switchboard_session_ports::AdmittedTicketBinding;
 use switchboard_session_ports::FollowFrames;

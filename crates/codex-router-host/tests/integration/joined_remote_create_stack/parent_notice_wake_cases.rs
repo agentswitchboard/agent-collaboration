@@ -20,7 +20,7 @@ use collaboration_protocol::{
     ConversationLoadRequest, ConversationOperationSettlement, ConversationReopenRequest,
     OperationId, ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;

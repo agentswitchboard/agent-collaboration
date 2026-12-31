@@ -15,7 +15,7 @@ use fleet_identity_protocol::{
     HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreator,
     SessionKind,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::{
     CentralWorkOutcome, CloseReport, MessageSystemStatus,

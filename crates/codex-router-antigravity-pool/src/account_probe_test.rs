@@ -19,7 +19,7 @@ use provider_session_machines::{
         SessionOwnerReply,
     },
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use state_machine_core::TransitionError;
 use std::time::Duration;
 use std::{

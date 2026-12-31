@@ -397,7 +397,7 @@ impl InteractiveSessionCredentials {
             .credentials
             .lock()
             .await
-            .list_session_credentials()
+            .complete_session_credentials()
             .await
             .map_err(|_| InteractiveAdmissionFailure::Store)?;
         let enrollment = self.active_enrollment().await?;

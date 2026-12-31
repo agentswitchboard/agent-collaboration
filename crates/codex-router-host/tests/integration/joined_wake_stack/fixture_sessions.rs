@@ -18,7 +18,7 @@ use collaboration_central_tokio::test_support::MachineLinkFixture;
 use collaboration_service::collaboration_application::message_operations::{
     MessageSessionDirectory, MessageSessionPresence,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use switchboard_coordination_ports::wake_tools::{AdmittedLocalSession, WakeOperationFuture};
 use switchboard_message_custody::recipient_sessions::{

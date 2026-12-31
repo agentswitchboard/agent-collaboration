@@ -244,6 +244,7 @@ pub enum SettledReceiptOutcome {
 }
 
 pub struct SettledReceiptItem {
+    pub wake_changes: Vec<fleet_contracts::WakeChange>,
     pub message_id: MessageId,
     pub outcome: SettledReceiptOutcome,
 }

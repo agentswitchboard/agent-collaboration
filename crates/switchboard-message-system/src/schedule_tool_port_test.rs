@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
+use router_clock::ClockNow as _;
 use switchboard_coordination_ports::schedule_tools::OperationId;
 
 #[test]
@@ -139,4 +140,29 @@ fn schedule_lane_full_maps_to_central_busy() {
         ),
         Err(ScheduleToolRefusal::CentralBusy)
     );
+}
+#[test]
+fn schedule_preserves_queue_and_gate_refusals() {
+    let refused = |status| {
+        CentralWorkOutcome::RefusedByLink(crate::CentralWorkRefusal {
+            status,
+            reason: crate::MessageSystemReason::NoReason,
+        })
+    };
+    for (outcome, expected) in [
+        (
+            CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline),
+            ScheduleToolRefusal::WaitLineDeadline,
+        ),
+        (
+            refused(crate::CentralWorkRefusalStatus::LinkChanged),
+            ScheduleToolRefusal::LinkChanged,
+        ),
+        (
+            refused(crate::CentralWorkRefusalStatus::RunRetired),
+            ScheduleToolRefusal::RunRetired,
+        ),
+    ] {
+        assert_eq!(schedule_reply(outcome, LostAnswer::Read {}), Err(expected));
+    }
 }

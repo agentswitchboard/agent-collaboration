@@ -16,7 +16,7 @@ use central_link_protocol::{
     RequestStatusAnswer, RequestStatusQuery, decode_text, encode_text,
 };
 use hegel::{TestCase, generators};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use std::{
     collections::{BTreeMap, BTreeSet},

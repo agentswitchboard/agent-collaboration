@@ -29,40 +29,27 @@ use crate::{
 
 #[tokio::test]
 async fn closing_status_stream_stops_link_forwarder_without_cancelling_parent() {
-    use router_clock::RuntimeClock as _;
-
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
     let reconciliation = ReconciliationRun::new();
     reconciliation.start(&registrar).await.unwrap();
     // Let the initial database scan finish before closing the status stream.
-    let sweep = fixture
-        .clock
-        .monotonic_now()
-        .after(super::super::RECONCILE_INTERVAL);
     fixture
-        .drive(
-            async {
-                while !fixture.clock.has_not_due_check_now(sweep) {
-                    tokio::task::yield_now().await;
-                }
-            },
-            |call| {
-                let central_link_protocol::CentralCall::ListClosedMachineSessions(request) = call
-                else {
-                    panic!("only the connection's closed session walk should run")
-                };
-                central_link_protocol::CentralCallReply::ListClosedMachineSessions(
-                    fleet_rpc::Envelope {
-                        target: request.target.clone(),
-                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
-                            sessions: vec![],
-                            next: None,
-                        },
+        .drive(fixture.wait_for_walk(&registrar), |call| {
+            let central_link_protocol::CentralCall::ListClosedMachineSessions(request) = call
+            else {
+                panic!("only the connection's closed session walk should run")
+            };
+            central_link_protocol::CentralCallReply::ListClosedMachineSessions(
+                fleet_rpc::Envelope {
+                    target: request.target.clone(),
+                    body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                        sessions: vec![],
+                        next: None,
                     },
-                )
-            },
-        )
+                },
+            )
+        })
         .await;
 
     drop(reconciliation.observation);

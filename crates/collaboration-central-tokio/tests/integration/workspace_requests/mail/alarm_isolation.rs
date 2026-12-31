@@ -3,7 +3,7 @@ use super::super::{Statement, support::*};
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, StatementBatch,
 };
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use std::time::Duration;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Operation, CentralMailRequest,

@@ -7,7 +7,7 @@ use super::super::{Statement, support::*};
 use super::engine_probe_support::*;
 use central_storage::SqlValue;
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Operation, CentralMailRequest,
     CentralMailResult as Result,

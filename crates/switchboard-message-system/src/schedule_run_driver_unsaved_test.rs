@@ -325,7 +325,7 @@ impl Mac {
         let (stop, stopped) = watch::channel(false);
         let reached = central.clone();
         let driver = tokio::spawn(run_schedule_calls_with_reporter(
-            ChannelCalls(incoming),
+            (ChannelCalls(incoming), futures_util::stream::pending()),
             this_mac(),
             session.clone(),
             clock.clone(),
@@ -604,7 +604,7 @@ async fn a_stop_lets_a_slow_central_finish_its_answers() {
 }
 
 #[tokio::test]
-async fn an_end_nobody_takes_is_offered_again_at_a_pace() {
+async fn an_end_nobody_takes_waits_for_reconnect() {
     // Arrange: Central takes the start and nothing more, and the disk takes nothing.
     let mac = Mac::running().await;
     let start = hour_long(1);
@@ -618,9 +618,9 @@ async fn an_end_nobody_takes_is_offered_again_at_a_pace() {
     // Act: nothing changes for a minute.
     mac.pass_seconds(60).await;
 
-    // Assert: at most one offer for each round of five seconds.
+    // Assert: no idle retry.
     let again = mac.central.asked.load(Ordering::SeqCst) - asked;
-    assert!((1..=13).contains(&again), "{again} offers in a minute");
+    assert_eq!(again, 0);
     mac.stop().await;
 }
 

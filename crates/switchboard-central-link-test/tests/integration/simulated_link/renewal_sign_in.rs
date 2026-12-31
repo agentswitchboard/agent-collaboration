@@ -19,7 +19,7 @@ use std::{
 
 use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_tokio::test_support::MachineLinkFixture;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},

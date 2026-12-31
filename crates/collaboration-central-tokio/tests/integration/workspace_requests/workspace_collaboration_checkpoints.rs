@@ -9,7 +9,7 @@ use super::workspace_collaboration::{
 use central_storage::{SqlValue, Statement};
 use collaboration_central_core::WorkspaceCaller;
 use fleet_contracts::mail_link::{WelcomeDeliveryPage, WindowedDeliveryDecision};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::time::Duration;
 use workspace_ids::{
     MachineId, MessageId, PersonId, SessionRef, ThreadId, WorkspaceCollaborationId, WorkspaceId,

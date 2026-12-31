@@ -6,6 +6,7 @@ use central_storage::{
 };
 use collaboration_central_conformance::notice_recovery::{self as scenario, NoticeHost};
 use fleet_runtime::NoticeRead;
+use router_clock::RuntimeClock as _;
 
 impl NoticeHost for Fixture {
     fn workspace(&self) -> &m::WorkspaceId {

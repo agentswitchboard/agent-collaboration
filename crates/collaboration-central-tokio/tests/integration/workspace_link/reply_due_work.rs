@@ -16,7 +16,7 @@ use collaboration_central_core::engine_probe::SeedProbe;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, OrganizationStatementDigestReply};
 use fleet_runtime::PausePoint;
 use reqwest_websocket::WebSocket;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{CentralMailOperation, CentralMailRequest, NoticeCadence};
 
 #[tokio::test]

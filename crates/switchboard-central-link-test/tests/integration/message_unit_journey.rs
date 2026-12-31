@@ -1,4 +1,5 @@
 mod binding_replacement;
+mod rotation_restart;
 
 use std::{
     future::ready, os::unix::fs::DirBuilderExt as _, path::Path, pin::pin, sync::Arc,
@@ -8,7 +9,7 @@ use std::{
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::ReplyPayload;
 use collaboration_central_tokio::test_support::start_machine_link_fixture;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_central_link::{
     DialAddress,
     link_driver::{DriverSettings, LinkDriver},

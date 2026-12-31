@@ -12,7 +12,7 @@ use central_link_client::{
     RegisteredConnection, RequestStatusCommand, SubmitReceiptsCommand, WriteBatchCommand,
     WriteBatchDisposition,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use switchboard_machine_core_store::{
     InboxStore, MachineLocalOutbox, MachineLocalStore, OutboxCancellation, OutboxQueuedWrite,

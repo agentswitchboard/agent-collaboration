@@ -134,6 +134,42 @@ impl RegistrationFixture {
         }
     }
 
+    pub(super) async fn with_heartbeats(
+        enabled: bool,
+    ) -> (
+        Self,
+        Option<switchboard_central_link::link_driver::simulated_link::SimulatedLink>,
+    ) {
+        let mut fixture = Self::new().await;
+        if !enabled {
+            return (fixture, None);
+        }
+        let enrollment = &fixture.enrollment;
+        let link = switchboard_central_link::link_driver::simulated_link::SimulatedLink::start(
+            fixture.clock.clone(),
+            enrollment.clone(),
+        )
+        .await
+        .unwrap();
+        fixture.lane = link.calls();
+        fixture.attempt = fixture
+            .lane
+            .registered_work_link()
+            .unwrap()
+            .connection()
+            .clone();
+        fixture.port = CentralWorkPort::for_registered_test_lane(
+            fixture.lane.clone(),
+            EnrollmentPair::new(
+                enrollment.organization_id.as_str().parse().unwrap(),
+                "https://central.example/".parse().unwrap(),
+            )
+            .unwrap(),
+            enrollment.machine_id.clone(),
+        );
+        (fixture, Some(link))
+    }
+
     pub(super) async fn open_registrar(&self) -> ProviderSessionRegistration {
         ProviderSessionRegistration::new(
             self.port.clone(),
@@ -327,6 +363,20 @@ impl RegistrationFixture {
             .save_session_credential(&write, registrar.now_ms())
             .await
             .unwrap();
+    }
+
+    // The recovery worker runs on a separate task. Its lane does not wake the
+    // fixture's driver until we deliver the answer, so keep pumping until it settles.
+    pub(super) async fn wait_for_walk(&self, registrar: &ProviderSessionRegistration) {
+        let settled = registrar.walk_finished.notified();
+        tokio::pin!(settled);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut settled => return,
+                () = tokio::task::yield_now() => {}
+            }
+        }
     }
 
     pub(super) async fn drive<T>(

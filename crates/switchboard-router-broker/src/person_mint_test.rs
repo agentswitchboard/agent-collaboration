@@ -1,5 +1,6 @@
 use super::*;
 use crate::broker_wire::read_secret_frame;
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::time::Duration;
 fn id(n: u128) -> Uuid {

@@ -16,7 +16,7 @@ use central_person_link_client::{
 };
 use collaboration_central_conformance::signin_fixtures::ORGANIZATION;
 use log_capture_test_support::CapturedLog;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 
 use super::{

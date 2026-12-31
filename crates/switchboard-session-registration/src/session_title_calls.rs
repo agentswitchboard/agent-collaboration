@@ -22,11 +22,11 @@ impl ProviderSessionRegistration {
             .map_err(|_| TitleUpdateNotAnswered::NoLink)?;
         match self
             .calls
-            .call_on::<UpdateSessionTitleRpc>(
+            .call_on_with_budget::<UpdateSessionTitleRpc>(
                 &link,
                 link.enrollment().organization_id.clone(),
                 update.request().clone(),
-                self.clock.monotonic_now().after(CALL_BUDGET),
+                CALL_BUDGET,
             )
             .await
         {

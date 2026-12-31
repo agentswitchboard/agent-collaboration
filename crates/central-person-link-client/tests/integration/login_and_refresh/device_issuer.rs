@@ -20,7 +20,7 @@ use central_person_link_client::test_support::fixture_authority::{
     sha256_url, verify_dpop_key,
 };
 use collaboration_central_conformance::signin_fixtures::fresh_request_id;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde::Deserialize;
 use serde_json::json;
 

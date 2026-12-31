@@ -1,7 +1,7 @@
 //! Retry and receipt recovery through the running journal and the real log.
 use std::{sync::atomic::Ordering, time::Duration};
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogEventPayload};
 use tokio::sync::broadcast::error::TryRecvError;

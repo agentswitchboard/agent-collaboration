@@ -7,7 +7,6 @@ use crate::{
 use central_link_protocol::{CentralCall, CentralCallReply};
 use fleet_identity_protocol::EndedSessionsPage;
 use fleet_rpc::Envelope;
-use router_clock::RuntimeClock as _;
 use sqlx::Connection as _;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
@@ -20,7 +19,6 @@ use switchboard_session_store_contracts::{
 };
 
 const DAMAGED: &str = "damaged-registration";
-const INTERVAL: std::time::Duration = super::super::super::RECONCILE_INTERVAL;
 
 async fn change_binding(fixture: &RegistrationFixture, agent: &str, central: Option<&str>) {
     let mut db = fixture.provider_connection().await;
@@ -83,39 +81,32 @@ async fn reopen_mixed(fixture: &RegistrationFixture) -> ProviderSessionRegistrat
     fixture.open_registrar().await
 }
 
-// A sweep finishes only after its catch-up RPC and the next clock wait.
-// Pump the test lane while the spawned watcher owns that RPC.
-async fn completed_sweep(fixture: &RegistrationFixture) {
-    let deadline = fixture.clock.monotonic_now().after(INTERVAL);
+async fn completed_sweep(
+    fixture: &RegistrationFixture,
+    registrar: &crate::ProviderSessionRegistration,
+) {
     fixture
-        .drive(
-            async {
-                while !fixture.clock.has_not_due_check_now(deadline) {
-                    tokio::task::yield_now().await;
-                }
-            },
-            |call| {
-                if let CentralCall::ListClosedMachineSessions(request) = call {
-                    return CentralCallReply::ListClosedMachineSessions(Envelope {
-                        target: request.target.clone(),
-                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
-                            sessions: vec![],
-                            next: None,
-                        },
-                    });
-                }
-                let CentralCall::EndedSessionsSince(request) = call else {
-                    panic!("startup must not issue an End or Register for either row")
-                };
-                CentralCallReply::EndedSessionsSince(Envelope {
+        .drive(fixture.wait_for_walk(registrar), |call| {
+            if let CentralCall::ListClosedMachineSessions(request) = call {
+                return CentralCallReply::ListClosedMachineSessions(Envelope {
                     target: request.target.clone(),
-                    body: EndedSessionsPage {
-                        sessions: Vec::new(),
+                    body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                        sessions: vec![],
                         next: None,
                     },
-                })
-            },
-        )
+                });
+            }
+            let CentralCall::EndedSessionsSince(request) = call else {
+                panic!("startup must not issue an End or Register for either row")
+            };
+            CentralCallReply::EndedSessionsSince(Envelope {
+                target: request.target.clone(),
+                body: EndedSessionsPage {
+                    sessions: Vec::new(),
+                    next: None,
+                },
+            })
+        })
         .await;
 }
 
@@ -128,6 +119,31 @@ fn capture(path: &std::path::Path) -> tracing::subscriber::DefaultGuard {
             .with_writer(std::fs::File::create(path).unwrap())
             .finish(),
     )
+}
+
+async fn storage_id(fixture: &RegistrationFixture, session: &str) -> String {
+    let mut db = fixture.provider_connection().await;
+    let id: i64 =
+        sqlx::query_scalar("SELECT rowid FROM provider_session_records WHERE target_session_id=?")
+            .bind(session)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+    db.close().await.unwrap();
+    id.to_string()
+}
+
+fn assert_report(line: &str, mut ids: Vec<&str>) {
+    ids.sort_unstable();
+    let reason = if ids.is_empty() {
+        "recovered"
+    } else {
+        "invalid_registration"
+    };
+    assert!(line.contains("provider_session_records"));
+    assert!(line.contains(&format!("row_ids={ids:?}")));
+    assert!(line.contains(reason));
+    assert!(!line.contains(DAMAGED) && !line.contains("lead") && !line.contains("claude-local"));
 }
 
 fn reports(path: &std::path::Path) -> Vec<String> {
@@ -148,7 +164,7 @@ async fn restart_serves_only_the_valid_binding_and_retires_only_its_credential()
     let _capture = capture(&log);
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     let directory = registrar.saved_read_directory_for_test();
     assert_parent_binding(&directory, &fixture, true).await;
     let listed = registrar
@@ -210,30 +226,29 @@ async fn restart_serves_only_the_valid_binding_and_retires_only_its_credential()
     );
     let messages = reports(&log);
     assert_eq!(messages.len(), 1);
-    assert!(messages[0].contains(DAMAGED));
+    assert_report(&messages[0], vec![&storage_id(&fixture, DAMAGED).await]);
 }
 
 #[tokio::test]
 async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
-    let fixture = RegistrationFixture::new().await;
+    let mut fixture = RegistrationFixture::new().await;
     let registrar = reopen_mixed(&fixture).await;
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("sweeps.log");
     let _capture = capture(&log);
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     for _ in 0..2 {
-        fixture.clock.advance(INTERVAL).unwrap();
-        completed_sweep(&fixture).await;
+        fixture.disconnect();
+        fixture.connect();
+        completed_sweep(&fixture, &registrar).await;
     }
     let first = reports(&log);
     assert_eq!(first.len(), 1);
-    assert!(
-        first[0].contains("count=1")
-            && first[0].contains(DAMAGED)
-            && first[0].contains("claude-local")
-    );
+    let damaged = storage_id(&fixture, DAMAGED).await;
+    let parent = storage_id(&fixture, "lead").await;
+    assert_report(&first[0], vec![&damaged]);
     for (agent, id) in [
         ("lead", None),
         (DAMAGED, Some(CHILD_ID)),
@@ -241,17 +256,14 @@ async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
         ("lead", Some(PARENT_ID)),
     ] {
         change_binding(&fixture, agent, id).await;
-        fixture.clock.advance(INTERVAL).unwrap();
-        completed_sweep(&fixture).await;
+        fixture.disconnect();
+        fixture.connect();
+        completed_sweep(&fixture, &registrar).await;
     }
     run.stop().await;
     let lines = reports(&log);
     assert_eq!(lines.len(), 4);
-    assert!(
-        lines[1].contains("count=2") && lines[1].contains(DAMAGED) && lines[1].contains("lead")
-    );
-    assert!(
-        lines[2].contains("count=1") && lines[2].contains("lead") && !lines[2].contains(DAMAGED)
-    );
-    assert!(lines[3].contains("count=0"));
+    assert_report(&lines[1], vec![&damaged, &parent]);
+    assert_report(&lines[2], vec![&parent]);
+    assert_report(&lines[3], vec![]);
 }

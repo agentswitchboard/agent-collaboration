@@ -26,7 +26,7 @@ use central_link_protocol::{
 use central_person_link_client::approvals::ApprovalDecisionOutcome;
 use collaboration_central_conformance::approval_provider_scenarios::{ProviderAsk, provider_raise};
 use collaboration_protocol::SessionRef;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use runtime_primitives::SyncTime;
 use switchboard_coordination_ports::schedule_tools::{
     AdmittedLocalSession, ScheduleAnswer, ScheduleCoordinationPort as _, ScheduleCreateArguments,

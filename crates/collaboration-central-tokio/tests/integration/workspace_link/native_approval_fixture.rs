@@ -14,7 +14,7 @@ use collaboration_central_conformance::approval_link_scenarios::{
 };
 use fleet_runtime::PausePoint;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use super::super::fixture::{Fixture, INSTALLATION};
 use super::super::receipt_frames::{EnrollmentAtApply, stored_ending_batch};

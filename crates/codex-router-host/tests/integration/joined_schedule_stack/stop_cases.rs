@@ -2,7 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! What a stop of the Mac's link unit still brings to Central.
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::{Connection as _, Executor as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_coordination_ports::schedule_tools::{
     ScheduleEnd, ScheduleRunOutcome, ScheduleRunStateKind, ThreadOwnership, TimingRule,

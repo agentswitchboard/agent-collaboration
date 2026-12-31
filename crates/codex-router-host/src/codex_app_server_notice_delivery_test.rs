@@ -4,6 +4,7 @@
 //! Host text is proved against a native socket in collaboration-service.
 
 use super::*;
+use router_clock::ClockNow as _;
 use std::{sync::Mutex, time::Duration};
 
 use collaboration_protocol::DeliveryClientReceipt;

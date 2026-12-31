@@ -8,7 +8,7 @@ use central_storage::{
 
 use super::{JoinedScheduleStack, Timestamp, drive_alarm};
 use crate::joined_schedule_stack::{INITIAL_INSTRUCTION, finish, next_grid_mark};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::time::Duration;
 use switchboard_coordination_ports::schedule_tools::{ScheduleEnd, ThreadOwnership, TimingRule};
 

@@ -2,7 +2,7 @@
 use std::{fmt::Write as _, sync::Mutex};
 
 use central_storage::SqlValue;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_message_custody::custody_task::CustodyTaskEvent;
 use workspace_ids::MessageId;
 use workspace_model::Timestamp;

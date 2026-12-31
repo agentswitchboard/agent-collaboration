@@ -3,7 +3,7 @@ use super::support::Fixture;
 use central_storage::{SqlValue, Statement, StoreFailure};
 use collaboration_central_conformance::ConformanceResult as TestResult;
 use collaboration_central_conformance::signin_fixtures as signed;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use workspace_model as m;
 use workspace_model::central_mail::{

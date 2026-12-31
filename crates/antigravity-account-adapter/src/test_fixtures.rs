@@ -1,5 +1,6 @@
 //! Shared synthetic identities for this crate's unit tests.
 use crate::{AntigravityClock, ClockSleep};
+use router_clock::ClockNow as _;
 use router_clock::RuntimeClock;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{

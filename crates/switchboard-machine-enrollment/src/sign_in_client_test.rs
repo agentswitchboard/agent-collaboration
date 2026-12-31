@@ -8,6 +8,7 @@
 //! withheld body would never answer; the runner bounds these cases instead of a
 //! Tokio timer (`.config/nextest.toml`, AGENTS.md "Time").
 
+use router_clock::ClockNow as _;
 use std::{
     sync::Arc,
     time::{Duration, SystemTime},
