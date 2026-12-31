@@ -1,7 +1,7 @@
 //! Registered RPC calls carried by an authenticated Central link.
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
-    CorrelationId, FrameDirection, MachineLinkCloseCode,
+    CorrelationId, FrameDirection, MachineChangeNoticeRpc, MachineLinkCloseCode,
     approval_rpc::{
         ApprovalNoticeRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
         ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
@@ -393,6 +393,7 @@ register_calls! {
     "deliverRemotePromptOutcome" => DeliverRemotePromptOutcome(DeliverRemotePromptOutcomeRpc),
     "createSession" => CreateSession(ExecuteCreateSessionRpc),
     "sessionAdmissionApproved" => SessionAdmissionApproved(SessionAdmissionApprovedRpc),
+    "machineChangeNotice" => MachineChangeNotice(MachineChangeNoticeRpc),
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
 }
 
@@ -483,6 +484,7 @@ impl MacCall {
             }
             Self::CreateSession(_) => Some(crate::MacCallKind::CreateSession),
             Self::SessionAdmissionApproved(_) => Some(crate::MacCallKind::SessionAdmissionApproved),
+            Self::MachineChangeNotice(_) => Some(crate::MacCallKind::MachineChangeNotice),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }

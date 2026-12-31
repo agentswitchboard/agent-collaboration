@@ -43,6 +43,7 @@ workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
 reach-test-support.workspace = true
 sqlx.workspace = true

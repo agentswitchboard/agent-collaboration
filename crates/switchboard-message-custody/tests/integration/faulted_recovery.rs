@@ -4,7 +4,7 @@ use central_link_client::{
     BatchResultsError, CheckedBatchResults, CorrelatedRequestReply, LINK_LANE_SETTLEMENT_LIMIT,
     ReadyLinkLane, WriteBatchDisposition, WriteBatchMemberDisposition,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use runtime_primitives::SyncTime;
 use std::time::Duration;
 use switchboard_machine_core_store::{OutboxStorage, PendingWriteState};

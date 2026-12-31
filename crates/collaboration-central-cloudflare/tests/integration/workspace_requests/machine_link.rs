@@ -289,6 +289,7 @@ async fn baseline(
             machine_id,
             central_time,
             effective_expires_at,
+            ..
         } if machine_id.as_str() == MACHINE_ID
             && effective_expires_at.timestamp() == signed::NOW_SECONDS + 600
             && central_time.timestamp_millis() == fixture.clock.now().unix_millis() => {}

@@ -2,6 +2,7 @@
 
 use central_link_client::WelcomeClockAnchor;
 use central_link_protocol::ReceiptResult;
+use router_clock::ClockNow as _;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{DirectHandoff, DirectHandoffRow, InboxStore};

@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     MessageRoots, MessageSystem, MessageSystemEvents,
     interpreter::{MessageInputs, OpenedEnrollment},
-    message_unit::{MessageUnit, UnitLinkInputs},
+    message_unit::UnitLinkInputs,
 };
 
 pub use crate::status::StatusPublicationHold;
@@ -145,6 +145,36 @@ pub fn start_with_link_fixture<Run: Future<Output = ()> + Send + 'static>(
         impl Fn(FixtureDriver) -> Run + Send + Sync + 'static,
     >,
 ) -> MessageSystem {
+    start_with_rotation_store(
+        roots,
+        machine_id,
+        (store.clone(), store),
+        clock,
+        recipients,
+        events,
+        fixture,
+    )
+}
+
+/// Run with a controlled credential writer while retaining real enrollment
+/// metadata, supervisor, lease adapter and driver lifetimes.
+pub fn start_with_rotation_store<Run: Future<Output = ()> + Send + 'static>(
+    roots: MessageRoots,
+    machine_id: MachineId,
+    stores: (
+        MachineEnrollmentStore,
+        impl switchboard_machine_enrollment::CredentialStore + Clone + 'static,
+    ),
+    clock: Arc<dyn RuntimeClock>,
+    recipients: Arc<dyn RecipientSessionDirectory>,
+    events: MessageSystemEvents,
+    fixture: LinkFixture<
+        impl DiscoverySource + Clone + 'static,
+        impl RefreshSource + Clone + 'static,
+        impl Fn(FixtureDriver) -> Run + Send + Sync + 'static,
+    >,
+) -> MessageSystem {
+    let (store, rotation_store) = stores;
     let fixture = Arc::new(fixture);
     MessageSystem::start_with_parts(
         MessageInputs {
@@ -156,23 +186,17 @@ pub fn start_with_link_fixture<Run: Future<Output = ()> + Send + 'static>(
         Some(OpenedEnrollment::new(machine_id, store)),
         move |inputs| {
             let fixture = fixture.clone();
-            async move {
-                let refresh_owner = RefreshOwner::new(
-                    inputs.store.clone(),
-                    fixture.refresh.clone(),
-                    inputs.clock.clone(),
-                    inputs.context.clone(),
-                );
-                MessageUnit::assemble(
-                    inputs,
-                    UnitLinkInputs {
-                        discovery: fixture.discovery.clone(),
-                        refresh_owner,
-                        run_driver: |driver| (fixture.run_driver)(driver),
-                    },
-                )
-                .await
-            }
+            let refresh_owner = RefreshOwner::new(
+                rotation_store.clone(),
+                fixture.refresh.clone(),
+                inputs.clock.clone(),
+                inputs.context.clone(),
+            );
+            Ok(UnitLinkInputs {
+                discovery: fixture.discovery.clone(),
+                refresh_owner,
+                run_driver: move |driver| (fixture.run_driver)(driver),
+            })
         },
     )
 }

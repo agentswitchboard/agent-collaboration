@@ -77,7 +77,7 @@ where
                 return Ok(());
             }
             if admitted_lane.mac_calls.try_poll_dropped() {
-                log::debug!("closing Central link after a Mac call handler dropped its answer");
+                tracing::warn!(reason = "answer_dropped", "Closing Central link");
                 self.close(attempt, None);
                 return Ok(());
             }
@@ -144,6 +144,12 @@ where
                     continue;
                 }
                 Some(ClientAction::Reconnect { .. }) => {
+                    let reason = if self.state.renewal_deadline().is_some() {
+                        "heartbeat_timeout"
+                    } else {
+                        "welcome_timeout"
+                    };
+                    tracing::warn!(reason, "Central link response deadline elapsed");
                     self.close(attempt, None);
                     return Ok(());
                 }
@@ -233,6 +239,7 @@ where
                     let code = frame
                         .and_then(|frame| MachineLinkCloseCode::from_code(u16::from(frame.code)));
                     log::trace!("Central link received a close classified as {code:?}");
+                    tracing::warn!(?code, "Central link peer closed");
                     admitted_lane.observed_carrier_close(code);
                     self.close(attempt, code);
                     return Ok(());
@@ -264,7 +271,13 @@ where
                     }
                 }
                 SocketInput::Frame(Some(Ok(Message::Ping(_) | Message::Pong(_))), _) => {}
-                SocketInput::Frame(Some(Ok(_)) | Some(Err(_)) | None, _) => {
+                SocketInput::Frame(frame, _) => {
+                    let reason = match frame {
+                        None => "eof",
+                        Some(Err(_)) => "transport_error",
+                        Some(Ok(_)) => "unexpected_frame",
+                    };
+                    tracing::warn!(reason, "Central link receive failed");
                     self.close(attempt, None);
                     return Ok(());
                 }
@@ -318,7 +331,7 @@ where
                     }
                 }
                 SocketInput::MacCallDropped => {
-                    log::debug!("closing Central link after a Mac call handler dropped its answer");
+                    tracing::warn!(reason = "answer_dropped", "Closing Central link");
                     self.close(attempt, None);
                     return Ok(());
                 }
@@ -361,6 +374,10 @@ where
                                         .mark_local_fault(LinkLocalFault::DeliveryConsumerStalled);
                                 }
                                 if !matches!(result, Some(Ok(()))) {
+                                    tracing::warn!(
+                                        reason = "renewal_write",
+                                        "Closing Central link"
+                                    );
                                     self.close(attempt, None);
                                     return Ok(());
                                 }
@@ -371,12 +388,17 @@ where
                             }
                         }
                         Err(LeaseFailure::EnrollmentEnded) => {
+                            tracing::warn!(
+                                reason = "enrollment_ended",
+                                "Central link renewal lease failed"
+                            );
                             let _ = self.apply(LinkInput::LeaseEnded {
                                 binding: binding.clone(),
                             });
                             return Ok(());
                         }
-                        Err(LeaseFailure::Fault | LeaseFailure::Unavailable { .. }) => {
+                        Err(reason @ (LeaseFailure::Fault | LeaseFailure::Unavailable { .. })) => {
+                            tracing::warn!(?reason, "Central link renewal lease failed");
                             let _ = self.apply(LinkInput::RenewalUnavailable {
                                 attempt: attempt.clone(),
                             });

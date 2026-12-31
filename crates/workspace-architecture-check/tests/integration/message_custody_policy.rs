@@ -65,7 +65,7 @@ fn permitted_edge(kind: DependencyKind, name: &str, source: CustodyDependencySou
     match (kind, source) {
         (DependencyKind::Normal, Workspace) => CUSTODY_CONTRACTS.contains(&name),
         (DependencyKind::Normal, PinnedClock) => name == "runtime-primitives",
-        (DependencyKind::Normal, Registry) => matches!(name, "thiserror" | "tokio"),
+        (DependencyKind::Normal, Registry) => matches!(name, "thiserror" | "tokio" | "tracing"),
         (DependencyKind::Dev, Workspace) => matches!(name, "router-clock" | CUSTODY),
         (DependencyKind::Dev, Registry) => {
             matches!(name, "chrono" | "hegeltest" | "tempfile" | "tokio")

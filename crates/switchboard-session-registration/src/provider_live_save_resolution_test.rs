@@ -3,7 +3,7 @@ use crate::{
     registration_state::RegistrationEndDuty,
 };
 use central_link_protocol::CentralCall;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
 use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio_util::sync::CancellationToken;

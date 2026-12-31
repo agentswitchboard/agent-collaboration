@@ -29,6 +29,7 @@ pub enum CallEnding {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallNotReached {
     LaneFull,
+    WaitLineDeadline,
     InvalidFrame,
     Ended(CallEnding),
 }
@@ -132,7 +133,7 @@ impl StateMachine for CallPolicy {
             (Phase::Queued, Event::BeginWrite) => return Ok((Phase::Writing, vec![])),
             (Phase::Writing, Event::FlushCompleted) => return Ok((Phase::Written, vec![])),
             (Phase::InLine, Event::End(CallEnding::Deadline)) => {
-                Settlement::NotReached(CallNotReached::LaneFull)
+                Settlement::NotReached(CallNotReached::WaitLineDeadline)
             }
             (Phase::InLine | Phase::Queued, Event::End(cause)) => {
                 Settlement::NotReached(CallNotReached::Ended(cause))

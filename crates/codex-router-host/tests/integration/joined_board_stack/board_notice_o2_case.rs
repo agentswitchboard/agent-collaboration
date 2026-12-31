@@ -12,6 +12,7 @@
 //! Despite all three faults, `NEIGHBOUR`'s healthy `m55` board notice fires at its exact
 //! configured cadence (not the `m15` default), crosses the live link, records `Delivered` on
 //! Central, and hands over cleanly to `NEIGHBOUR` inside the exact same first eligible mark.
+use router_clock::ClockNow as _;
 use std::{
     path::Path,
     sync::{

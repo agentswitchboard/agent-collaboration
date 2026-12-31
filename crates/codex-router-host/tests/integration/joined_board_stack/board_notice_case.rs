@@ -11,7 +11,7 @@ use collaboration_client::{
     switchboard_coordination_ports::notice_tools::{NoticeCadence, NoticeCadenceSetArguments},
     switchboard_workspace_ports::link_tool_result::LinkToolResult,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use serde_json::json;
 use switchboard_message_custody::{

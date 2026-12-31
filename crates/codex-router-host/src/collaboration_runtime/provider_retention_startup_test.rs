@@ -7,7 +7,7 @@ use collaboration_protocol::{
     ProviderReconciliationState,
 };
 use collaboration_runtime::{SourceWaitProbe, WorkerObservation};
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 use switchboard_session_store_contracts::ProviderOperationRecord;
 

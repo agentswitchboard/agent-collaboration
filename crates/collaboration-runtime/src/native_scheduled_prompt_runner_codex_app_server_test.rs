@@ -6,6 +6,7 @@ use crate::CompositeScheduledPromptRunner;
 use codex_acp_adapter::test_support::native_approval_peer::NativeApprovalPeer;
 use codex_native_integration::NativeSchemaBundle;
 use futures_util::{SinkExt, StreamExt};
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::{
     env, fs,

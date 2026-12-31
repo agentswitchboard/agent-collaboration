@@ -12,7 +12,7 @@ use central_link_protocol::{
     CorrelationId, DataFrame, DeliveryMessage, DirectOfferBody, DirectOfferMessage, FrameDirection,
     LinkFrame, Receipt, ReceiptKind, ReceiptResult, TimeLeft, decode_text, encode_text,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use std::{
     future::Future,

@@ -132,7 +132,7 @@ async fn fresh_cancel_and_close_report_unavailable_for_retired_account() {
 #[tokio::test]
 async fn new_session_can_revive_an_unpinned_account_only_while_a_peer_is_live() {
     use collaboration_protocol::{ConversationPromptRequest, MessageDelivery};
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let (_root, mut history) = start_history!(2, true, 1);
     let account = history.accounts[1];
     assert!(!history.pins.values().any(|id| *id == account));

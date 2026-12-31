@@ -2,6 +2,7 @@
 //! commit boundary, and only the writer's own sleeps request clock advances.
 use super::*;
 use router_clock::ClockInstant;
+use router_clock::ClockNow as _;
 use runtime_primitives::{Clock, SyncTime};
 use std::pin::Pin;
 use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore};
@@ -20,7 +21,7 @@ impl Clock for WriterClock {
     }
 }
 
-impl RuntimeClock for WriterClock {
+impl router_clock::ClockNow for WriterClock {
     fn utc_now(&self) -> chrono::DateTime<chrono::Utc> {
         self.clock.utc_now()
     }
@@ -28,7 +29,9 @@ impl RuntimeClock for WriterClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for WriterClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         let sleep = self.clock.sleep_until(deadline);
         Box::pin(async move {

@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::watch,

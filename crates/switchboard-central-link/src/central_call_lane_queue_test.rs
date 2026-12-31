@@ -14,7 +14,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use futures_util::FutureExt;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 
 use super::super::{AcceptedCentralCall, RegisteredWorkLink};
@@ -360,7 +360,7 @@ async fn link_about_to_close_gives_no_more_places() {
 }
 
 #[tokio::test]
-async fn in_line_deadline_settles_as_lane_full_without_blocking_next_even_at_same_instant_as_written_deadline()
+async fn in_line_deadline_settles_as_wait_timeout_without_blocking_next_even_at_same_instant_as_written_deadline()
  {
     let (clock, calls, attempt, _) = setup_lane();
     let now = clock.monotonic_now();
@@ -392,7 +392,7 @@ async fn in_line_deadline_settles_as_lane_full_without_blocking_next_even_at_sam
     ready.await;
     assert!(matches!(
         in_line_short.resolve().await,
-        CallSettlement::NotReached(CallNotReached::LaneFull)
+        CallSettlement::NotReached(CallNotReached::WaitLineDeadline)
     ));
     assert!(matches!(
         receipts.remove(0).resolve().await,

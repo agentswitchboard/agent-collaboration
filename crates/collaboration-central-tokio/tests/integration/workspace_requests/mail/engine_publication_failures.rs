@@ -13,7 +13,7 @@ use collaboration_central_core::{
 };
 use fleet_contracts::AlarmNotPublished;
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind, PausePoint};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 /// A time with no later five-minute mark inside the portable range, yet far
 /// enough below it that a due batch's look-ahead horizon is still supported.

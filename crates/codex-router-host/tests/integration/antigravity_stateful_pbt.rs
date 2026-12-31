@@ -23,7 +23,7 @@ use collaboration_protocol::{
     SessionRef,
 };
 use hegel::generators as gs;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     fs,
     path::{Path, PathBuf},

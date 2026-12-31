@@ -8,7 +8,7 @@ use super::{
 use acp_client_runtime::{
     ApprovalPortOutcome, InteractionFuture, InteractionPort, RefusedApprovalOffer,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use session_event_model::{SessionEvent, SessionItem};
 use std::sync::atomic::{AtomicUsize, Ordering};

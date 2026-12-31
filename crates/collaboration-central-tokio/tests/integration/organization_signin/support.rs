@@ -275,7 +275,7 @@ impl Fixture {
         &self,
         session: &str,
     ) -> Result<(workspace_ids::WakeId, workspace_model::Timestamp)> {
-        use router_clock::RuntimeClock;
+        use router_clock::ClockNow;
         let now = self.clock.utc_now();
         let due = chrono::DateTime::from_timestamp((now.timestamp().div_euclid(300) + 1) * 300, 0)
             .ok_or("wake grid out of range")?;

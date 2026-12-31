@@ -8,7 +8,7 @@ use collaboration_central_core::engine_probe::{
     EngineReceipt, EngineRequestOutcome, ProbeEvent, ProbeState,
 };
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind, PausePoint};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 fn minutes(count: i64) -> chrono::Duration {
     chrono::Duration::minutes(count)

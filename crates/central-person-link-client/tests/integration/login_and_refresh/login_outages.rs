@@ -5,7 +5,7 @@ use central_person_link_client::{
     DeviceLoginProgress, FleetCredentialStore, FleetLoginError,
     test_support::fixture_authority::FixtureCredential,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use super::{DeviceIssuer, Reply, TestIssuer};
 

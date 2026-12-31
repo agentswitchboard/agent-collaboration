@@ -7,7 +7,6 @@ use fleet_identity_protocol::{
     SessionStartEligibility,
 };
 use fleet_rpc::Envelope;
-use router_clock::RuntimeClock;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
@@ -144,18 +143,10 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
     let recovery_calls = Cell::new(0);
     let caught_up = Cell::new(false);
     let closed_walks = Cell::new(0);
-    let first_sweep = fixture
-        .clock
-        .monotonic_now()
-        .after(super::RECONCILE_INTERVAL);
     let completed = fixture
         .drive(
             async {
-                // The separately scheduled watcher needs the in-process Central lane driven
-                // until it has processed every startup duty and armed its next sweep.
-                while !fixture.clock.has_not_due_check_now(first_sweep) && !tasks.is_empty() {
-                    tokio::task::yield_now().await;
-                }
+                fixture.wait_for_walk(&registrar).await;
                 !tasks.is_empty()
             },
             |call| {

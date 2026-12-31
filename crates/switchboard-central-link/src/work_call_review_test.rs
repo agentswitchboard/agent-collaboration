@@ -7,7 +7,7 @@ use central_link_protocol::{
     TypedCallResult, encode_text,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 

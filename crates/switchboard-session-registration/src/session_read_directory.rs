@@ -130,7 +130,7 @@ impl StoredSessionReadDirectory {
         let rows = sessions.list_registered_scopes().await.ok()?;
         let managed_ids = sessions.managed_session_ids().await.ok()?;
         let mut by_session = std::collections::BTreeMap::new();
-        for credential in credentials.list_session_credentials().await.ok()? {
+        for credential in credentials.complete_session_credentials().await.ok()? {
             let key = credential.agent_session_id.clone();
             if by_session.insert(key, credential).is_some() {
                 return None;

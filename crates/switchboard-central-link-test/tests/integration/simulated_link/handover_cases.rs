@@ -1,6 +1,7 @@
 use super::{
     DataFrame, FrameKind, LinkFrame, NetworkCustody, ReceiptKind, ReceiptResult, run_link_case,
 };
+use router_clock::ClockNow as _;
 use router_clock::{ClockInstant, RuntimeClock};
 use runtime_primitives::Clock;
 use std::sync::{

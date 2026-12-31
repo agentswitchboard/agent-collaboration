@@ -19,7 +19,7 @@ use collaboration_service::{
         message_operations::V0MessageAdmission, schedule_operations::ScheduleOperations,
     },
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use serde_json::{Value, json};
 use switchboard_central_link::DialAddress;

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::SessionAdmissionApprovedPort;
 use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply, SessionAdmissionApprovedReply,
 };
@@ -10,17 +11,12 @@ use switchboard_central_link::{
     link_lane::{IncomingMacCall, MacCallHandle},
 };
 use tokio::sync::watch;
-use workspace_ids::SessionApprovalId;
-
-/// Wake the local claimer. Central still authorizes each claim on the work link.
-pub trait SessionAdmissionApprovedPort: Send + Sync {
-    fn notify_approved(&self, approval_id: SessionApprovalId);
-}
 
 pub(crate) async fn run_session_admission_approved_calls(
     mac_calls: MacCallHandle,
     central_calls: CentralCallHandle,
     port: Arc<dyn SessionAdmissionApprovedPort>,
+    changes: crate::machine_change_notice_driver::MachineChangeNoticePort,
     mut shutdown: watch::Receiver<bool>,
 ) {
     loop {
@@ -29,7 +25,11 @@ pub(crate) async fn run_session_admission_approved_calls(
             _ = shutdown.wait_for(|stopped| *stopped) => break,
             incoming = mac_calls.next_call() => {
                 let Some(call) = incoming else { break };
-                receive_approval(call, &central_calls, port.as_ref());
+                if matches!(*call.request, MacCall::MachineChangeNotice(_)) {
+                    changes.receive(call, &central_calls, port.as_ref());
+                } else {
+                    receive_approval(call, &central_calls, port.as_ref());
+                }
             }
         }
     }

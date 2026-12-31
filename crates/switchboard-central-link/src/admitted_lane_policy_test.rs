@@ -35,7 +35,7 @@ fn admitted_connection() -> AdmittedConnection {
     }
 }
 
-fn write_request(member: u8) -> LinkRequest {
+pub(crate) fn write_request(member: u8) -> LinkRequest {
     let wire = format!(
         r#"{{"kind":"request","request":{{"correlationId":"{}","caller":{{"kind":"session","value":{{"machineId":"01890f2e-7b4c-7cc0-98c4-000000000002","sessionId":"s"}}}},"payload":{{"kind":"mail","request":{{"requestId":"01890f2e-7b4c-7cc0-98c4-00000000000{member}","operation":{{"kind":"setNoticeCadence","cadence":"m25"}}}}}}}}}}"#,
         String::from(correlation(member))

@@ -18,7 +18,7 @@ use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_tokio::test_support::{
     MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_machine_link_fixture,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_central_link::{
     DialAddress,

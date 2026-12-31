@@ -28,3 +28,5 @@ Pending session admission integration tests exercise rollback when replacing an
 approval, durability across reopen, both deletion keys, expiry, and rejection
 of invalid writes and damaged rows. Generated histories compare the store
 with a model of the pending work visible after each operation.
+
+The damaged-row integration cases reopen populated stores and check isolation of wrong SQLite storage classes and invalid domain data.

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_approval_ports::ApprovalCustodyPort as _;
 
 use super::{JoinedHarness, make_registered_connection, yield_turns};

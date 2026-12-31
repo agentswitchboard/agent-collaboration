@@ -85,6 +85,8 @@ mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
 pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
+mod machine_change_notice;
+pub use machine_change_notice::{CommittedMachineChangeNotice, MachineChangeTarget};
 pub use workspace_runtime::{CommittedSessionAdmissionApproval, WorkspaceRuntime};
 mod applying_request_failure;
 mod organization_workspace_plans;
@@ -122,14 +124,12 @@ pub use fleet_mail::{
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::S4aWakeCommand;
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::fail_receipt_batch_after_first_step;
 pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_batch_with_wakes,
 };
+#[cfg(feature = "test-support")]
+pub use s4a_wake_composition::{S4aWakeCommand, fail_receipt_batch_after_first_step};
 mod keep_warm_calls;
 mod s4a_wake_session_calls;
 pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};

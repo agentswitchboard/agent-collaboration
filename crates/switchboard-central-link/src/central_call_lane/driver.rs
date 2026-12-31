@@ -112,6 +112,9 @@ impl CentralCallHandle {
                         log::debug!("ignored Central session reply for a different machine");
                         return;
                     }
+                    if calls.check_admission(None).as_ref() == Ok(attempt) {
+                        self.0.owed.healthy(now);
+                    }
                     CallEvent::Answered(Box::new(checked))
                 }
                 Err(mismatch) => {

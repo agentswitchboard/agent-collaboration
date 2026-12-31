@@ -14,7 +14,7 @@ use central_person_link_client::{
         hung_successor_save::HungSuccessorSave,
     },
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{io, sync::Arc, time::Duration};
 use switchboard_machine_core_store::DaemonPeerGenerationStore;
 use switchboard_router_broker::{

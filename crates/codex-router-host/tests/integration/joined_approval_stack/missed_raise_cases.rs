@@ -19,7 +19,7 @@ use collaboration_central_conformance::{
 use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
 use fleet_identity_protocol::RegisterFleetSessionReply;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use runtime_primitives::SyncTime;
 use switchboard_machine_core_store::{InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore};
 use switchboard_message_custody::{

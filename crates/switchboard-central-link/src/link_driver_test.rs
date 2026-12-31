@@ -4,7 +4,7 @@ use central_link_client::{ClientAction, ConnectionAttempt, EnrollmentEnd, LinkCl
 use central_link_protocol::{DataFrame, LinkFrame};
 use futures_util::{FutureExt, sink::unfold};
 use hyper_util::client::legacy::connect::HttpConnector;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use workspace_ids::MachineId;
@@ -89,6 +89,7 @@ impl HeartbeatFixture {
             .receive(
                 &attempt,
                 LinkFrame::Data(DataFrame::Welcome {
+                    central_vocabulary: None,
                     machine_id: self.machine.clone(),
                     central_time: self.clock.utc_now(),
                     effective_expires_at: "2030-01-01T00:05:00Z".parse().unwrap(),
@@ -407,6 +408,7 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
     let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
     let welcome = encode_text(
         &LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: None,
             machine_id: fixture.machine.clone(),
             central_time: fixture.clock.utc_now(),
             effective_expires_at: "2030-01-01T00:05:00Z".parse().unwrap(),
@@ -488,4 +490,88 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
         Some(LinkLaneDisposition::AnswerLost),
         "the reply timer settles the written command within the published bound even during a blocked control write"
     );
+}
+#[tokio::test]
+async fn status_changes_are_observable_but_twelve_heartbeat_cycles_are_silent() {
+    use crate::{admitted_lane_socket::AdmittedSocketLane, link_lane::link_lane_channel};
+    let fixture = HeartbeatFixture::new();
+    let (mut driver, attempt) = fixture.welcomed_driver(&NoLeaseSource);
+    let (_settings, mut settings) = watch::channel(test_settings());
+    let (_shutdown, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let (_user, owner) = link_lane_channel();
+    let fence = WireWriteFence::new(fixture.clock.clone());
+    let mut lane = AdmittedSocketLane::new(&owner, &fence);
+    let mut socket = Box::pin(unfold((), |(), message| async move {
+        assert_eq!(message, Message::Text("ping".into()));
+        Ok::<(), ()>(())
+    }));
+    let events = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    #[derive(Clone)]
+    struct TraceBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for TraceBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("trace buffer poisoned"))?
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let output = TraceBuffer(events.clone());
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .try_init()
+        .unwrap();
+    log::trace!("bridge_capture");
+    driver.publish_status();
+    driver.publish_status();
+    let observed = String::from_utf8(std::mem::take(&mut *events.lock().unwrap())).unwrap();
+    assert!(observed.contains("bridge_capture"), "{observed}");
+    assert_eq!(observed.matches("Central link status changed").count(), 1);
+    assert!(
+        observed.contains("previous=Connecting") && observed.contains("status=NotEnrolled"),
+        "{observed}"
+    );
+
+    for _ in 0..12 {
+        fixture.clock.advance(Duration::from_secs(20)).unwrap();
+        assert_eq!(driver.client.poll_time(), Some(ClientAction::SendPing));
+        assert!(matches!(
+            driver
+                .write_heartbeat(&mut socket, &attempt, &mut control)
+                .await,
+            Ok(true)
+        ));
+        assert!(matches!(
+            driver.receive_text(&attempt, "pong", elapsed_tick(0), None, &mut lane, None),
+            super::receive::SocketReceive::Continue
+        ));
+        driver.publish_status();
+    }
+    assert!(events.lock().unwrap().is_empty());
+    assert!(matches!(
+        driver.receive_text(
+            &attempt,
+            "invalid-frame-canary",
+            elapsed_tick(0),
+            None,
+            &mut lane,
+            None
+        ),
+        super::receive::SocketReceive::Close
+    ));
+    let failure = String::from_utf8(events.lock().unwrap().clone()).unwrap();
+    assert!(failure.contains("frame_decode"));
+    assert!(!failure.contains("invalid-frame-canary"));
 }

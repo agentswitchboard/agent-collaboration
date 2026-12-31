@@ -1,6 +1,6 @@
 use super::support::*;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::{ClockNow, RuntimeClock};
 use serde_json::json;
 use std::time::Duration;
 

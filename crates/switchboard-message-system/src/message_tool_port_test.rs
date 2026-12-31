@@ -7,6 +7,19 @@ use super::submit_refusal;
 fn an_unadmitted_sender_keeps_its_own_code_apart_from_central_unavailable() {
     // Arrange
     let cases = [
+        (SubmitRefusal::LinkBusy, MessageSubmitRefusal::LinkBusy),
+        (
+            SubmitRefusal::SendWindowElapsed,
+            MessageSubmitRefusal::SendWindowElapsed,
+        ),
+        (
+            SubmitRefusal::RunNotRegistered,
+            MessageSubmitRefusal::RunNotRegistered,
+        ),
+        (
+            SubmitRefusal::InvalidFrame,
+            MessageSubmitRefusal::InvalidRequest,
+        ),
         (
             SubmitRefusal::SessionNotAdmitted,
             MessageSubmitRefusal::SessionNotAdmitted,
@@ -37,7 +50,7 @@ async fn delivery_status_uses_the_old_read_only_for_an_unsupported_call_with_tim
         message_wait_rpc::MessageStatusDetailReply, wake_rpc::SessionSecret,
     };
     use futures_util::FutureExt;
-    use router_clock::{ManualClock, RuntimeClock};
+    use router_clock::{ClockNow, ManualClock};
     use std::{cell::Cell, sync::Arc, time::Duration};
     use switchboard_central_link::central_call_lane::CentralCallHandle;
     use switchboard_message_custody::{

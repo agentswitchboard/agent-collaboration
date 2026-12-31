@@ -12,7 +12,7 @@ use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{CallFailure, Envelope, Rpc};
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 
 const REGISTER_OTHER_ORG: &str = "019f0000-0000-7000-8000-00000000cd10";

@@ -12,7 +12,7 @@ use switchboard_machine_enrollment_store::{
     test_support::{KeychainAccess, KeychainAccessError, KeychainDataKeyCustody},
 };
 
-async fn stop_lease(lease: &EnrollmentLeaseSource, clock: &dyn RuntimeClock) {
+async fn stop_lease(lease: &EnrollmentLeaseSource, clock: &dyn router_clock::RuntimeClock) {
     lease.seal_ending_reports();
     lease.request_stop_by(clock.monotonic_now().after(Duration::from_secs(5)));
     let joined = lease.join().await.unwrap();

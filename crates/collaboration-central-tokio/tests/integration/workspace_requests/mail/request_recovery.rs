@@ -2,7 +2,7 @@
 use super::super::{Statement, support::*};
 use central_storage::{ReadOutcome, StoreFailure};
 use collaboration_central_conformance::ConformanceResult as TestResult;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::sync::Arc;
 use workspace_model as m;
 use workspace_model::central_mail::{

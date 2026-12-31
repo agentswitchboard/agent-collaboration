@@ -17,6 +17,9 @@ use std::{
 };
 use worker::{State, send::SendWrapper};
 
+#[path = "machine_change_push/mod.rs"]
+mod machine_change;
+
 pub(super) struct SessionAdmissionPush {
     state: Arc<SendWrapper<State>>,
     clock: WorkspaceClock,
@@ -66,9 +69,23 @@ impl SessionAdmissionPush {
                     attachment
                         .mac_calls
                         .handles(MacCallKind::SessionAdmissionApproved)
+                        && !machine_change::accepts_changes(&attachment)
                 })
             })
         else {
+            return;
+        };
+        self.send_on_socket(&runtime, socket, call).await;
+    }
+
+    async fn send_on_socket(
+        &self,
+        runtime: &OrgRuntime,
+        socket: worker::WebSocket,
+        call: central_link_protocol::MacCall,
+    ) {
+        let address = MacCallAddress::from(&call);
+        let Some(organization) = address.organization_id().cloned() else {
             return;
         };
         let deadline = self.clock.now().after(TYPED_LINK_CALL_TIMEOUT);

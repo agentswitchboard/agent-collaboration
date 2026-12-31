@@ -13,7 +13,7 @@ use std::{
 
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::DeliveryMessage;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{BoardNoticeHandoff, InboxStore, MachineLocalStore};
 use tokio::sync::watch;
