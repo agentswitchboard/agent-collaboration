@@ -6,7 +6,7 @@ use central_storage::{
 };
 use collaboration_central_conformance::ConformanceResult;
 use collaboration_central_tokio::{ObjectStorage, TokioWorkspaceHost};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::sync::Arc;
 use workspace_model as m;
 use workspace_model::central_mail::{

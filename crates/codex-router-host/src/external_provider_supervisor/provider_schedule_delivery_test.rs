@@ -26,7 +26,7 @@ use collaboration_runtime::{
     NativeControlBackend, NativeScheduledPromptRunner, ScheduledPromptTierOutcome,
     UnmaterializedThreadHolder,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_coordination_ports::schedule_tools::StartFailureReason as Reason;
 use switchboard_session_store::ProviderOperationStore;

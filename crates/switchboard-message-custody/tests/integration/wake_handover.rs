@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 
 use central_link_client::{LinkLaneEvent, ValidatedDeliveryOffer};
 use central_link_protocol::{DeliveryMessage, Receipt, ReceiptKind, ReceiptResult};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::Clock;
 use switchboard_machine_core_store::{
     HandoffReceiptState, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore, WakeHandoff,

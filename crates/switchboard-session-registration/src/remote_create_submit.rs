@@ -295,6 +295,14 @@ impl ProviderSessionRegistration {
                 op_id,
                 endpoint,
             )),
+            CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+                Err(remote_failure(
+                    ConversationOperationFailureKind::Unavailable,
+                    "The queue wait timed out. Nothing was sent. Try again.",
+                    op_id,
+                    endpoint,
+                ))
+            }
             CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => Err(remote_failure(
                 ConversationOperationFailureKind::Unavailable,
                 "Central is busy. Nothing was sent. Try again.",

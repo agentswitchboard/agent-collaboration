@@ -57,3 +57,10 @@ pub struct OwnerApprovalScope {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) turn: provider_session_machines::session_turn_machine::TurnId,
 }
+
+impl ExternalProviderApprovalContext {
+    /// Look up the exact provider session's endpoint-local custody binding.
+    pub fn provider_session_id(&self) -> String {
+        String::from(self.target.session_id.clone())
+    }
+}

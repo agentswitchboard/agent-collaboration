@@ -1,6 +1,7 @@
 #![cfg(test)]
 //! Exercises the adapter at its public ports with synthetic identities.
 mod home_safety;
+mod keychain_timeout;
 mod native_cli;
 mod setup_token_restart;
 

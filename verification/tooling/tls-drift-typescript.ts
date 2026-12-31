@@ -7,8 +7,8 @@
  *   so is any other spelling of a Rust build executable (`/usr/bin/cargo`, `cargo.exe`,
  *   `cargo-<subcommand>`, `…/worker-build`) that starts an array or is a spawn call's first
  *   argument (Verifier O4); each is classified from its basename and the literals that follow;
- *   outside a `runGatedBuild(…)` call, an unclassifiable site fails;
- * - a file holding a compiling site outside `runGatedBuild(…)` may not import
+ *   outside `runGatedBuild(…)` or `runGatedBuildAsync(…)`, an unclassifiable site fails;
+ * - a file holding a compiling site outside either gate may not import
  *   `node:child_process`: it must hand its commands to a `CommandRunner`, whose production
  *   form is `process-command.ts`'s gated `runProcess`;
  * - an `exec`/`execSync` literal shell string is decoded as ECMAScript evaluates it (escapes,
@@ -225,7 +225,7 @@ function siteWords(code: string, literals: readonly Literal[], site: number): st
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 function shellRefusal(where: string, callee: string, what: string): string {
-  return `${where}: ${callee} runs ${what}; run it through runGatedBuild(…) or a CommandRunner`;
+  return `${where}: ${callee} runs ${what}; run it through runGatedBuild(…), runGatedBuildAsync(…) or a CommandRunner`;
 }
 
 /** How deep `sh -c '… sh -c …'` strings are followed before failing closed. */
@@ -343,7 +343,7 @@ function directSpawns(source: string, code: string, literals: readonly Literal[]
 export function typeScriptViolations(file: string, source: string): string[] {
   const violations: string[] = [];
   const { code, literals } = lexTypeScript(source);
-  const gated = callSpans(code, "runGatedBuild");
+  const gated = [...callSpans(code, "runGatedBuild"), ...callSpans(code, "runGatedBuildAsync")];
   const inGateCall = (offset: number) =>
     gated.some(([open, close]) => offset > open && offset < close);
   // An argv bound to a const counts as gated when every use of the const is inside a gate.
@@ -419,13 +419,13 @@ export function typeScriptViolations(file: string, source: string): string[] {
     const where = `${file}:${line}`;
     if (classification.kind === "unclassified" || (words.length < 2 && name === "cargo")) {
       violations.push(
-        `${where}: unclassifiable ${name} call site (${classification.reason}); build it inside runGatedBuild(…)`,
+        `${where}: unclassifiable ${name} call site (${classification.reason}); build it inside runGatedBuild(…) or runGatedBuildAsync(…)`,
       );
       continue;
     }
     if (classification.roles.length > 0 && importsChildProcess)
       violations.push(
-        `${where}: ${classification.kind} \`${words.slice(0, 3).join(" ")}\` in a file that spawns processes directly; run it through runGatedBuild(…) or a CommandRunner`,
+        `${where}: ${classification.kind} \`${words.slice(0, 3).join(" ")}\` in a file that spawns processes directly; run it through runGatedBuild(…), runGatedBuildAsync(…) or a CommandRunner`,
       );
   }
   return violations;

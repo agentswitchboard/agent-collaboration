@@ -47,7 +47,8 @@ mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
-const TOTAL_VARIANTS: usize = 87;
+const FIRST_V6_DOWNGRADE_VARIANT: usize = 87;
+const TOTAL_VARIANTS: usize = 89;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -309,6 +310,10 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
+            if *number < 6 && label == "callMac:machineChangeNotice" {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 6, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
             if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
@@ -585,7 +590,7 @@ fn stored_schema_diffs_are_covered_by_samples() {
 #[test]
 fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V5_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_V5_DOWNGRADE_VARIANT..FIRST_V6_DOWNGRADE_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(adapt_link_frame_for_number(&frame, 5), None, "{label}");
         let older = adapt_link_frame_for_number(&frame, 4).unwrap();

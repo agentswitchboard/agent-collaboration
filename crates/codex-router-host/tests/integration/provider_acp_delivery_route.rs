@@ -1,6 +1,7 @@
 //! Provider route decisions before any client effect.
 
 mod restored_mode_delivery;
+mod restored_model_and_effort;
 
 use crate::provider_fixture_launch;
 

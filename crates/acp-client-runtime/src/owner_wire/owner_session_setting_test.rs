@@ -119,6 +119,7 @@ fn settle_catalogue_reply(
 
     offered.settle(
         Some(Ok(json!({"configOptions": options}))),
+        false,
         &ConnectionCatalogueBehavior,
     );
 

@@ -1,4 +1,4 @@
-//! Real common Host startup fixture with a scripted external ACP bridge only.
+//! Real common Host startup fixture with a local SDK module that invokes the selected Claude CLI.
 
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
@@ -31,7 +31,7 @@ pub struct NativeExecutionReceipt {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AdapterDispatchReceipt {
+pub struct SdkDispatchReceipt {
     pub selected_executable: PathBuf,
     pub version_stdout: String,
 }
@@ -42,14 +42,14 @@ pub struct HarnessSelectionFixture {
     pub global_directory: PathBuf,
     pub global_executable: PathBuf,
     pub bundled_executable: PathBuf,
-    adapter_executable: PathBuf,
-    adapter_dispatch_receipt: PathBuf,
+    sdk: PathBuf,
+    sdk_dispatch_receipt: PathBuf,
     native_execution_receipt: PathBuf,
 }
 
 pub struct StartupObservation {
     pub availability: EndpointAvailability,
-    pub adapter_dispatch: Option<AdapterDispatchReceipt>,
+    pub sdk_dispatch: Option<SdkDispatchReceipt>,
     pub native_execution: Option<NativeExecutionReceipt>,
     pub published_channels: Vec<ChannelDescription>,
 }
@@ -77,14 +77,24 @@ impl HarnessSelectionFixture {
             Self::write_native_executable(&global_executable, "globalHarness", GLOBAL_VERSION);
         }
         Self::write_native_executable(&bundled_executable, "bundledHarness", BUNDLED_VERSION);
-        let adapter_executable = private_root.path().join("claude-agent-acp.ts");
-        node_test_fixture::write_node_fixture(
-            &adapter_executable,
-            "global-claude-adapter-agent.ts",
-            &serde_json::Value::Null,
-        )
-        .expect("scripted external ACP adapter");
-        let adapter_dispatch_receipt = private_root.path().join("adapter-dispatch.json");
+        let sdk = crate::provider_fixture_launch::sdk_package(
+            private_root.path(),
+            &format!(
+                r#"export * from {};
+                   import {{ execFileSync }} from "node:child_process";
+                   import {{ writeFileSync, realpathSync }} from "node:fs";
+                   const selected = process.env.CLAUDE_CODE_EXECUTABLE || {};
+                   const receipt = process.env.GLOBAL_HARNESS_FIXTURE_ADAPTER_RECEIPT;
+                   const record = version_stdout => writeFileSync(receipt, JSON.stringify({{
+                     selected_executable: realpathSync(selected), version_stdout
+                   }}));
+                   record("");
+                   record(execFileSync(selected, ["--version"], {{encoding:"utf8"}}).trim());"#,
+                serde_json::json!(crate::provider_fixture_launch::fake_sdk()),
+                serde_json::json!(bundled_executable),
+            ),
+        );
+        let sdk_dispatch_receipt = private_root.path().join("sdk-dispatch.json");
         let native_execution_receipt = private_root.path().join("native-execution.json");
         Self {
             _private_root: private_root,
@@ -92,8 +102,8 @@ impl HarnessSelectionFixture {
             global_directory,
             global_executable,
             bundled_executable,
-            adapter_executable,
-            adapter_dispatch_receipt,
+            sdk,
+            sdk_dispatch_receipt,
             native_execution_receipt,
         }
     }
@@ -118,11 +128,15 @@ impl HarnessSelectionFixture {
         additional_environment: Vec<(String, String)>,
     ) -> StartupObservation {
         let mut binding = ExternalProviderLaunchBinding::claude(
-            self.adapter_executable.clone(),
-            vec![self.bundled_executable.to_string_lossy().into_owned()],
+            node_test_fixture::node_executable().expect("fixture Node"),
+            Vec::new(),
         )
         .expect("fixture Claude binding");
         binding.launch.environment = vec![
+            (
+                "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+                self.sdk.to_string_lossy().into_owned(),
+            ),
             (
                 "PATH".to_owned(),
                 self.global_directory.to_string_lossy().into_owned(),
@@ -132,7 +146,7 @@ impl HarnessSelectionFixture {
             ("CLAUDE_CODE_EXECUTABLE".to_owned(), String::new()),
             (
                 "GLOBAL_HARNESS_FIXTURE_ADAPTER_RECEIPT".to_owned(),
-                self.adapter_dispatch_receipt.to_string_lossy().into_owned(),
+                self.sdk_dispatch_receipt.to_string_lossy().into_owned(),
             ),
             (
                 "GLOBAL_HARNESS_FIXTURE_NATIVE_RECEIPT".to_owned(),
@@ -152,7 +166,7 @@ impl HarnessSelectionFixture {
                 remote_control_server_name: None,
                 owner_human_id: None,
             },
-            vec![ExternalProviderStartup::Launch(binding)],
+            vec![ExternalProviderStartup::Launch(Box::new(binding))],
         )
         .await
         .expect("real common startup and provider storage");
@@ -175,12 +189,10 @@ impl HarnessSelectionFixture {
         runtime
             .shutdown()
             .await
-            .expect("owned runtime and adapter shutdown");
-        let adapter_dispatch = self.adapter_dispatch_receipt.exists().then(|| {
-            serde_json::from_slice(
-                &fs::read(&self.adapter_dispatch_receipt).expect("adapter receipt"),
-            )
-            .expect("typed adapter dispatch receipt")
+            .expect("owned runtime and SDK shutdown");
+        let sdk_dispatch = self.sdk_dispatch_receipt.exists().then(|| {
+            serde_json::from_slice(&fs::read(&self.sdk_dispatch_receipt).expect("SDK receipt"))
+                .expect("typed SDK dispatch receipt")
         });
         let native_execution = self.native_execution_receipt.exists().then(|| {
             serde_json::from_slice(
@@ -189,11 +201,11 @@ impl HarnessSelectionFixture {
             .expect("typed real native execution receipt")
         });
         eprintln!(
-            "global harness process receipts: availability={availability:?}; adapter={adapter_dispatch:?}; native={native_execution:?}"
+            "global harness process receipts: availability={availability:?}; sdk={sdk_dispatch:?}; native={native_execution:?}"
         );
         StartupObservation {
             availability,
-            adapter_dispatch,
+            sdk_dispatch,
             native_execution,
             published_channels,
         }

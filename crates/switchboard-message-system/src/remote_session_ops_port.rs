@@ -11,5 +11,9 @@ pub(crate) const REMOTE_SESSION_CALLS: [MacCallKind; 5] = [
 ];
 
 pub trait RemoteSessionOpsPort: Send + Sync {
-    fn execute(&self, call: MacCall) -> BoxFuture<'_, Result<MacCallReply, LinkCallRefusal>>;
+    fn execute(
+        &self,
+        call: MacCall,
+        permit: Option<crate::CatchUpPermit>,
+    ) -> BoxFuture<'_, Result<MacCallReply, LinkCallRefusal>>;
 }

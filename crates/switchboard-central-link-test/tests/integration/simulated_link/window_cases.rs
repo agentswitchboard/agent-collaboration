@@ -1,4 +1,5 @@
 use central_link_client::ReadyLinkLane;
+use router_clock::ClockNow as _;
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
 #[cfg(debug_assertions)]

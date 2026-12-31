@@ -48,7 +48,7 @@ cargo fmt --all -- --check
 env -u CC -u CXX SQLX_OFFLINE=true cargo gc clippy --workspace --all-targets -- -D warnings
 env -u CC -u CXX SQLX_OFFLINE=true cargo gc check --workspace --all-targets
 env -u CC -u CXX node verification/tooling/prepare-sqlx.ts --check
-node verification/tooling/check-rust-file-size.ts
+node verification/tooling/check-source-sizes.ts
 env -u CC -u CXX cargo gc nextest run --locked --profile ci -p workspace-architecture-check --test integration --run-ignored only --no-tests=fail -E 'test(module_cycles_do_not_grow)'
 ```
 

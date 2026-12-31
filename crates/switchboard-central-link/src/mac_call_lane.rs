@@ -246,10 +246,11 @@ pub(super) enum MacCallArrival {
     CloseConnection,
 }
 
-/// Per-connection table tracking every seen Central-to-Mac correlation ID and its open answers.
+/// Per-connection table tracking live calls and a bounded history of settled calls.
 #[derive(Default)]
 pub(super) struct MacCallTable {
     seen: BTreeMap<CorrelationId, MacCallPhase>,
+    settled_order: VecDeque<CorrelationId>,
     open_count: usize,
     /// The open calls that are `ApprovalNotice`s; never more than `MAX_OPEN_APPROVAL_NOTICES`.
     open_notices: BTreeSet<CorrelationId>,
@@ -270,6 +271,24 @@ impl MacCallTable {
             return false;
         };
         *phase = next;
+        if next == MacCallPhase::Written {
+            self.settled_order.push_back(correlation_id.clone());
+        }
+        true
+    }
+
+    fn make_room_for_call(&mut self) -> bool {
+        while self.seen.len() >= MAX_SEEN_MAC_CALLS {
+            let Some(oldest) = self.settled_order.pop_front() else {
+                return false;
+            };
+            if matches!(
+                self.seen.get(&oldest),
+                Some(MacCallPhase::Refused | MacCallPhase::Written)
+            ) {
+                self.seen.remove(&oldest);
+            }
+        }
         true
     }
 
@@ -283,6 +302,7 @@ impl MacCallTable {
         else {
             return MacCallArrival::CloseConnection;
         };
+        self.settled_order.push_back(correlation_id.clone());
         self.seen.insert(correlation_id, phase);
         MacCallArrival::Refuse(reason)
     }
@@ -292,10 +312,7 @@ impl MacCallTable {
         if self.seen.contains_key(&correlation_id) {
             return MacCallArrival::Duplicate;
         }
-        if self.seen.len() >= MAX_SEEN_MAC_CALLS {
-            log::debug!(
-                "closing Central link after reaching {MAX_SEEN_MAC_CALLS} seen Mac call correlations"
-            );
+        if !self.make_room_for_call() {
             return MacCallArrival::CloseConnection;
         }
         self.record_refused(correlation_id, LinkCallRefusal::UnknownCall)
@@ -318,10 +335,7 @@ impl MacCallTable {
         if self.seen.contains_key(&correlation_id) {
             return MacCallArrival::Duplicate;
         }
-        if self.seen.len() >= MAX_SEEN_MAC_CALLS {
-            log::debug!(
-                "closing Central link after reaching {MAX_SEEN_MAC_CALLS} seen Mac call correlations"
-            );
+        if !self.make_room_for_call() {
             return MacCallArrival::CloseConnection;
         }
         if !request

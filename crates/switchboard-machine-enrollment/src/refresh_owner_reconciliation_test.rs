@@ -401,3 +401,73 @@ fn exercise_later_durable_ending(unknown: bool) {
         assert_eq!(fixture.store.snapshot(), saved);
     }
 }
+#[tokio::test]
+async fn retired_rotation_does_not_restore_a_replaced_enrollment_after_caller_abort() {
+    let fixture = Fixture::new();
+    let owner = fixture
+        .owner
+        .clone()
+        .with_rotation_supervisor(tokio::runtime::Handle::current());
+    fixture.store.0.fail_write.store(true, SeqCst);
+    let caller = owner.clone();
+    let lease = tokio::spawn(async move { caller.lease(AccessRequest::Usable).await });
+    for seconds in [1, 2, 4, 8] {
+        use router_clock::ClockNow;
+        let delay = std::time::Duration::from_secs(seconds);
+        fixture
+            .clock
+            .not_due_check_now(fixture.clock.monotonic_now().after(delay))
+            .await;
+        if seconds == 1 {
+            lease.abort();
+        }
+        if seconds != 8 {
+            fixture.advance(seconds);
+        }
+    }
+    assert!(lease.await.unwrap_err().is_cancelled());
+    let old = binding(1, 0).key();
+    owner
+        .retirement_fence()
+        .request_definitive(&old, EnrollmentEnd::Revoked);
+    let mut replacement = binding(2, 1);
+    replacement.credential.enrollment_id = "019a0000-0000-7000-8000-000000000008".parse().unwrap();
+    let successor = replacement.key();
+    assert_eq!(
+        fixture
+            .store
+            .write(generation(1), StoredEnrollment::Active(replacement.clone())),
+        ConditionalWrite::Applied
+    );
+    fixture.store.0.fail_write.store(false, SeqCst);
+    let flight = owner
+        .state
+        .lock()
+        .await
+        .flight
+        .as_ref()
+        .unwrap()
+        .future
+        .clone();
+    fixture.advance(8);
+    let _ = flight.await;
+    assert_eq!(
+        fixture.store.snapshot(),
+        StoredEnrollment::Active(replacement)
+    );
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+    assert_eq!(fixture.store.0.replace_calls.load(SeqCst), 4);
+    assert_eq!(
+        owner
+            .lease_for(&successor, AccessRequest::Usable)
+            .await
+            .unwrap()
+            .key,
+        successor
+    );
+    assert_eq!(
+        fixture.server.sent(),
+        vec![refresh_secret(0), refresh_secret(1)]
+    );
+    owner.shutdown().await;
+}

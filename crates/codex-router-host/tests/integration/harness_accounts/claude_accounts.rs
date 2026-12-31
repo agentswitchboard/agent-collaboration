@@ -11,8 +11,7 @@ async fn claude_fixture() -> Fixture {
     f
 }
 
-/// What the Claude ACP adapter forwards under `_claude/rateLimit` when the SDK
-/// reports a rejected weekly window; it resets at 201 s (201_000 ms).
+/// The SDK reports a rejected weekly window that resets at 201 s (201_000 ms).
 const WEEKLY_REJECTION: &[u8] =
     br#"{"status":"rejected","resetsAt":201,"rateLimitType":"seven_day","utilization":1.0}"#;
 

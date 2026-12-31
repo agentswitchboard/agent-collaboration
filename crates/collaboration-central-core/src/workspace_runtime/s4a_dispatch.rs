@@ -42,6 +42,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 &subject,
                 async {
                     let applied = transactions.apply_due(work).await?;
+                    self.publish_wake_changes(applied.changes);
                     fired.store(applied.fired, Ordering::Relaxed);
                     Ok(applied.unit)
                 },
@@ -84,12 +85,15 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         else {
             return;
         };
-        let _ = transactions
+        if let Ok(changes) = transactions
             .settle_expired_mail(ExpiredWakeMail {
                 message_id,
                 clock: self.execution.shared_clock(),
                 ids: self.execution.shared_ids(),
             })
-            .await;
+            .await
+        {
+            self.publish_wake_changes(changes);
+        }
     }
 }

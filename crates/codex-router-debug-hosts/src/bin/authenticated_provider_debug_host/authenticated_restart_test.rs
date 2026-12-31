@@ -3,7 +3,9 @@ use crate::{launch_options::ProviderCommand, launch_provider, start_runtime};
 use central_storage::SqlValue;
 use clap::Parser as _;
 use collaboration_protocol::ServiceManifest;
-use collaboration_protocol::{EndpointAvailability, EndpointInventory};
+use collaboration_protocol::{
+    ChannelDescription, EndpointAvailability, EndpointInventory, ProviderTransport,
+};
 use serde_json::Value;
 
 #[test]
@@ -159,6 +161,14 @@ async fn check_provider_startup(
         ) {
             return Err(format!("{id} startup failed: {:?}", description.availability).into());
         }
+        let expected = if id == "claude-local" {
+            ProviderTransport::LocalProtocol
+        } else {
+            ProviderTransport::StdioAcp
+        };
+        assert!(description.channels.iter().any(|channel| matches!(
+            channel, ChannelDescription::ExternalProvider { transport, .. } if *transport == expected
+        )), "{id} must publish {expected:?}");
     }
     Ok(())
 }
@@ -169,6 +179,17 @@ async fn direct_claude_and_enrolled_antigravity_are_available_across_restart() -
     let directory = tempfile::tempdir_in("/tmp")?;
     let home = directory.path().canonicalize()?;
     let node = node_test_fixture::node_executable()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../providers/claude-sdk/fake-sdk.ts")
+        .canonicalize()?;
+    std::fs::write(
+        home.join("package.json"),
+        json!({"name": "@anthropic-ai/claude-agent-sdk", "version": "0.3.341"}).to_string(),
+    )?;
+    std::fs::write(
+        home.join("sdk.mjs"),
+        format!("export * from {};", json!(fixture)),
+    )?;
     let mut options = crate::Arguments::try_parse_from([
         "host",
         "--run-directory",
@@ -185,18 +206,8 @@ async fn direct_claude_and_enrolled_antigravity_are_available_across_restart() -
         &home.join("antigravity.json").display().to_string(),
         "--antigravity-acp-arguments",
         "http-mcp",
-        "--claude-acp-executable",
-        node.to_str().ok_or("node path")?,
-        "--claude-acp-arguments",
-        &node_test_fixture::fixture_program("permission-mode-agent.ts")
-            .display()
-            .to_string(),
-        "--claude-acp-arguments",
-        &home.join("claude.json").display().to_string(),
-        "--claude-acp-arguments",
-        "claude",
-        "--claude-acp-arguments",
-        "no-directories",
+        "--claude-sdk-path",
+        home.to_str().ok_or("SDK directory")?,
     ])?
     .validate(&home, None)?;
     options.run.push("run");

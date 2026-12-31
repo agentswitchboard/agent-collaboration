@@ -46,7 +46,22 @@ const MAX_REPORT_TASKS: usize = 32;
 /// How many reports are in the lane to Central at once: half of its eight places. The others wait
 /// for the next free one, and an agent's own call still finds the lane open during a burst.
 const REPORTS_IN_THE_LANE: usize = 4;
-const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
+fn schedule_reconnects(central: CentralCallHandle) -> impl futures_util::Stream<Item = ()> {
+    let registrations = crate::RegisteredLinkWatcher::for_unit(central);
+    futures_util::stream::unfold(registrations, |mut changes| async move {
+        changes.next_reconnect().await?;
+        Some(((), changes))
+    })
+}
+
+async fn retry_local_scan(clock: &dyn RuntimeClock) {
+    clock.sleep_for(Duration::from_secs(5)).await;
+}
+
+async fn wait_for_prune(clock: &dyn RuntimeClock, at: router_clock::ClockInstant) {
+    clock.sleep_until(at).await;
+}
+
 /// How long a stop keeps bringing outcomes to the disk or to Central. The whole link unit has five
 /// seconds to stop (`STOP_BUDGETS.driver`) and is cut off then; the link itself needs the rest.
 const STOP_BUDGET: Duration = Duration::from_secs(4);
@@ -62,7 +77,8 @@ pub(crate) async fn run_schedule_calls(
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     stop: watch::Receiver<bool>,
 ) {
-    let report_clock = clock.clone();
+    let reconnects = schedule_reconnects(central.clone());
+    let calls = (calls, central.clone());
     let report_target = this_mac.clone();
     let places = Arc::new(Semaphore::new(REPORTS_IN_THE_LANE));
     let make_reporter =
@@ -70,14 +86,13 @@ pub(crate) async fn run_schedule_calls(
             Arc::new(Reporter {
                 central: central.clone(),
                 places: places.clone(),
-                clock: report_clock.clone(),
                 target: report_target.clone(),
                 run_id,
                 attempt,
             })
         };
     run_schedule_calls_with_reporter(
-        calls,
+        (calls, reconnects),
         this_mac,
         executor,
         clock,
@@ -89,7 +104,7 @@ pub(crate) async fn run_schedule_calls(
 }
 
 async fn run_schedule_calls_with_reporter(
-    mut calls: impl MacCallSource,
+    (mut calls, reconnects): (impl MacCallSource, impl futures_util::Stream<Item = ()>),
     this_mac: ScheduleRunTarget,
     executor: Arc<dyn ScheduleRunExecutionPort>,
     clock: Arc<dyn RuntimeClock>,
@@ -98,11 +113,12 @@ async fn run_schedule_calls_with_reporter(
     make_reporter: impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
 ) {
     let mut driver = AttemptDriver::new(executor, clock, attempt_store);
+    driver.owed = calls.report_slot();
     let initial_store = driver.attempt_store.clone();
     let mut recovery = initial_store.accepted_without_terminal();
     let mut scanning = true;
     let mut next_prune = driver.clock.monotonic_now();
-    let mut next_resume = driver.clock.monotonic_now();
+    tokio::pin!(reconnects);
     loop {
         tokio::select! {
             biased;
@@ -113,13 +129,19 @@ async fn run_schedule_calls_with_reporter(
             }
             rows = &mut recovery, if scanning => {
                 match rows {
-                    Ok(rows)=>{driver.recover(rows); scanning=false;},
+                    Ok(rows) => {
+                        // The scan owns replay of already-saved acceptances. Start it before
+                        // recovery seeds the same keys in memory for tracking later outcomes.
+                        scanning = false;
+                        driver.resume_unacknowledged(&make_reporter);
+                        driver.recover(rows);
+                    }
                     Err(_)=> {
                         tracing::warn!("retrying scheduled recovery scan");
                         let clock=driver.clock.clone();
                         let store=initial_store.clone();
                         recovery=Box::pin(async move {
-                            clock.sleep_until(clock.monotonic_now().after(REPORT_RESUME_BACKOFF)).await;
+                            retry_local_scan(clock.as_ref()).await;
                             store.accepted_without_terminal().await
                         });
                     }
@@ -140,27 +162,48 @@ async fn run_schedule_calls_with_reporter(
             Some(joined) = driver.save_tasks.join_next(), if !driver.save_tasks.is_empty() => {
                 if let Ok(saved) = joined {
                     driver.finish_save(saved, &make_reporter);
+                    if driver.scan_pending {
+                        driver.resume_unacknowledged(&make_reporter);
+                    }
                 }
             }
             Some(joined) = driver.resume_scan_tasks.join_next(), if !driver.resume_scan_tasks.is_empty() => {
                 if let Ok(page) = joined {
                     driver.finish_resume_scan(page, &make_reporter);
+                    // Full pages may contain only damaged rows or active keys.
+                    if driver.scan_pending && driver.report_tasks.is_empty() {
+                        driver.resume_unacknowledged(&make_reporter);
+                    }
                 }
             }
             Some(_) = driver.prune_tasks.join_next(), if !driver.prune_tasks.is_empty() => {}
             Some(joined) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 if let Ok(done) = joined {
                     let progressed = driver.finish_report_task(done, &make_reporter);
-                    if progressed {
+                    if progressed || driver.scan_pending {
                         driver.resume_unacknowledged(&make_reporter);
                     }
                 }
             }
-            () = driver.clock.sleep_until(next_resume) => {
+            Some(()) = reconnects.next(), if !scanning => {
+                if let Some(owed) = &driver.owed {owed.clear_all();}
+                driver.pending_followup.extend(driver.active_reports.iter().cloned());
+                driver.resume_scan_tasks = JoinSet::new();
+                driver.resume_cursor = None;
                 driver.resume_unacknowledged(&make_reporter);
-                next_resume = driver.clock.monotonic_now().after(REPORT_RESUME_BACKOFF);
             }
-            () = driver.clock.sleep_until(next_prune) => {
+            due = async {
+                match &driver.owed {
+                    Some(slot) => slot.wait_due_or_fast(driver.clock.as_ref()).await,
+                    None => std::future::pending().await,
+                }
+            }, if !scanning => {
+                for key in due {
+                    driver.schedule_delivery_for(key, &make_reporter, Vec::new());
+                }
+                driver.resume_unacknowledged(&make_reporter);
+            }
+            () = wait_for_prune(driver.clock.as_ref(), next_prune) => {
                 driver.spawn_prune();
                 next_prune = driver.clock.monotonic_now().after(Duration::from_secs(86400));
             }
@@ -214,6 +257,7 @@ struct AttemptDriver {
     resume_scan_tasks: JoinSet<Result<PendingSchedulePage, ScheduleAttemptStoreError>>,
     prune_tasks: JoinSet<()>,
     report_tasks: JoinSet<ReportTaskDone>,
+    owed: Option<crate::OwedWorkSlot<ReportKey>>,
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
     kept: KeptOutcomes,
@@ -222,6 +266,7 @@ struct AttemptDriver {
     heard_tx: mpsc::UnboundedSender<HeardOutcome>,
     heard_rx: mpsc::UnboundedReceiver<HeardOutcome>,
     resume_cursor: Option<PendingScheduleCursor>,
+    scan_pending: bool,
 }
 
 impl AttemptDriver {
@@ -245,6 +290,7 @@ impl AttemptDriver {
             resume_scan_tasks: JoinSet::new(),
             prune_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
+            owed: None,
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
             kept: KeptOutcomes::default(),
@@ -253,6 +299,7 @@ impl AttemptDriver {
             heard_tx,
             heard_rx,
             resume_cursor: None,
+            scan_pending: false,
         }
     }
 
@@ -333,6 +380,9 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
         for (key, count) in saved {
+            if let Some(owed) = &self.owed {
+                owed.clear_owed(&key);
+            }
             if !self.revised.remove(&key) {
                 self.kept.saved(&key, count);
             }
@@ -355,7 +405,15 @@ impl AttemptDriver {
         self.active_reports.remove(&done.key);
         self.kept.told(&done.key, done.told);
         let had_followup = self.pending_followup.remove(&done.key);
-        if done.progressed && (had_followup || self.kept.untold(&done.key).is_some()) {
+        let retry_now = had_followup || (done.progressed && self.kept.untold(&done.key).is_some());
+        if let Some(owed) = &self.owed {
+            if done.outstanding && !retry_now {
+                owed.retry_after_event(done.key.clone(), self.clock.monotonic_now());
+            } else {
+                owed.clear_owed(&done.key);
+            }
+        }
+        if retry_now {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
         done.progressed
@@ -481,6 +539,7 @@ impl AttemptDriver {
             return;
         }
         if self.report_tasks.len() >= MAX_REPORT_TASKS {
+            self.scan_pending = true;
             return;
         }
         self.active_reports.insert(key.clone());
@@ -518,11 +577,14 @@ impl AttemptDriver {
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        // Keep all periodic SQLite work off the intake loop so StartScheduleRun intake stays
+        // Keep SQLite recovery work off the intake loop so StartScheduleRun intake stays
         // responsive even when SQLite is contended.
-        self.spawn_save();
+        if !self.scan_pending {
+            self.spawn_save();
+        }
         let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if total_free == 0 {
+            self.scan_pending = true;
             return;
         }
         self.prefer_kept_first = !self.prefer_kept_first;
@@ -537,6 +599,7 @@ impl AttemptDriver {
         let persisted_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if persisted_slots > 0 && self.resume_scan_tasks.is_empty() {
             let store = self.attempt_store.clone();
+            self.scan_pending = false;
             let cursor = self.resume_cursor;
             self.resume_scan_tasks
                 .spawn(async move { store.unacknowledged(persisted_slots, cursor.as_ref()).await });
@@ -557,10 +620,13 @@ impl AttemptDriver {
                         break;
                     }
                     let key = (item.run_id, item.attempt);
-                    if !self.active_reports.contains(&key) {
+                    if !self.active_reports.contains(&key)
+                        && !self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key))
+                    {
                         self.schedule_delivery_for(key, make_reporter, Vec::new());
                     }
                 }
+                self.scan_pending |= skipped || page.next_cursor.is_some();
                 if !skipped {
                     self.resume_cursor = page.next_cursor;
                 }
@@ -586,6 +652,9 @@ impl AttemptDriver {
             self.kept_cursor = Some(last.clone());
         }
         for key in keys {
+            if self.owed.as_ref().is_some_and(|slot| slot.is_waiting(&key)) {
+                continue;
+            }
             self.schedule_delivery_for(key, make_reporter, Vec::new());
         }
     }

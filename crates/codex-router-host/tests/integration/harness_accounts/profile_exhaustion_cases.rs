@@ -156,8 +156,8 @@ pub(in super::super) fn prompts_to(
         .collect()
 }
 
-/// The whole live path, nothing called by hand: real workers report rejections over
-/// ACP, the hub and the usage feed carry them to the controller, and the Host's own
+/// The SDK fixture emits rate-limit events through the embedded bridge.
+/// The hub and the usage feed carry them to the controller, and the Host's own
 /// notice bridge prompts the delegate's parent, itself a live managed session. The
 /// delegate's profile runs out first, while the parent's still serves; the parent's
 /// running out exhausts the pool, and the parent is told once however often the

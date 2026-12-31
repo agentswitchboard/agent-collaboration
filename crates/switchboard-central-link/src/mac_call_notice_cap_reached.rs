@@ -10,7 +10,7 @@ use super::{Arrival, SEEN_BOUND};
 #[derive(Debug, Default)]
 pub(super) struct Reached {
     pub(super) duplicate: usize,
-    pub(super) seen_bound_closed: usize,
+    pub(super) history_recycled: usize,
     pub(super) unannounced_refused: usize,
     pub(super) wrong_target_refused: usize,
     pub(super) notice_cap_refused: usize,
@@ -24,7 +24,9 @@ impl Reached {
     pub(super) fn record(&mut self, arrival: Arrival, outcome: MacCallArrival, seen: usize) {
         match outcome {
             MacCallArrival::Duplicate => self.duplicate += 1,
-            MacCallArrival::CloseConnection if seen >= SEEN_BOUND => self.seen_bound_closed += 1,
+            MacCallArrival::Refuse(LinkCallRefusal::UnknownCall) if seen == SEEN_BOUND => {
+                self.history_recycled += 1;
+            }
             MacCallArrival::CloseConnection => self.shared_cap_closed += 1,
             MacCallArrival::Refuse(LinkCallRefusal::UnknownCall) => self.unannounced_refused += 1,
             MacCallArrival::Refuse(LinkCallRefusal::WrongTarget) => self.wrong_target_refused += 1,

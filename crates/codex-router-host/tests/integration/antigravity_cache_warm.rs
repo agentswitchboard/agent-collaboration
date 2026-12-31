@@ -1,8 +1,8 @@
 //! The real Host's idle timers, account-epoch changes and ACP stdio receipts.
 
 use super::{
-    AntigravityAccountId, AsyncSqliteStateStore, ReauthResult, Rig, Running, RuntimeClock,
-    SessionRef, availability, child_pids, create_on, fs, kill_and_observe, new_identity,
+    AntigravityAccountId, AsyncSqliteStateStore, ReauthResult, Rig, Running, SessionRef,
+    availability, child_pids, create_on, fs, kill_and_observe, new_identity,
     provider_proxy_database_path, reauthenticate, submit_provider_prompt,
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
@@ -17,6 +17,7 @@ use collaboration_client::{
     CollaborationClient, ConversationOperationResult, ConversationSettlementDetail,
 };
 use collaboration_protocol::{EndpointAvailability, EndpointRef, SessionId};
+use router_clock::ClockNow as _;
 use router_clock::WaitRegistration;
 use serde::Deserialize;
 use std::{io, time::Duration};
@@ -58,7 +59,7 @@ impl Rig {
                     remote_control_server_name: None,
                     owner_human_id: None,
                 },
-                vec![ExternalProviderStartup::Launch(binding)],
+                vec![ExternalProviderStartup::Launch(Box::new(binding))],
                 self.clock.clone(),
             ),
         )

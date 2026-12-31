@@ -278,6 +278,17 @@ impl SessionStoreLaneWriter {
                 store.settle_session_operation(&operation, &record).await?;
                 Ok(SessionStoreSettlement::Activated)
             }
+            SessionStoreWrite::SaveSelection { model, effort } => {
+                store
+                    .record_session_selection(
+                        &self.target,
+                        model.as_deref(),
+                        effort.as_deref(),
+                        offered_at_ms,
+                    )
+                    .await?;
+                Ok(SessionStoreSettlement::SelectionSaved)
+            }
             SessionStoreWrite::SaveProviderResumeSessionId(id) => {
                 store
                     .record_provider_resume_session_id(&self.target, &id, offered_at_ms)

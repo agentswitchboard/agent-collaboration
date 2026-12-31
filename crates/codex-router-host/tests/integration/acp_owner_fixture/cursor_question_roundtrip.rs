@@ -134,13 +134,14 @@ async fn cursor_question_preserves_choice_ids_and_answer_shape() {
             arguments: vec![
                 ASK_QUESTION_FIXTURE.to_owned(),
                 receipt.to_string_lossy().into_owned(),
+                "cursor_login".to_owned(),
             ],
             environment: Vec::new(),
             persistence_target: ProviderPersistenceTarget::Unspecified,
         },
         port.clone(),
         Arc::new(NoopEventSink),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_provider_adapters::CursorAcpBehavior),
     )
     .await
     .expect("fixture initializes");

@@ -14,7 +14,7 @@ use central_storage::{
 use collaboration_central_core::{
     LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL, LIST_SHARED_THREADS_BY_INVITED_SQL,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::time::Duration;
 use workspace_ids::{MachineId, SessionRef, ThreadId, WorkspaceId};
 use workspace_model as m;

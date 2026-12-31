@@ -1,5 +1,5 @@
 //! A real Host started through startup composition with its one ManualClock,
-//! whose Claude endpoint runs the send-race fixture (`provider-steering-agent.ts`)
+//! whose Cursor endpoint runs the send-race fixture (`provider-steering-agent.ts`)
 //! with cache warm on at its default (55 minutes, 8 hours). The fixture records
 //! every frame it reads, so a test counts warm prompts per session, steers,
 //! loads and cancels from what the agent actually received.
@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider_conversation_submission::{submit_provider_create, submit_provider_load};
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use std::sync::Arc;
 
 /// The text of every warm prompt the Host sends.
@@ -76,16 +76,32 @@ pub(super) fn send_end(answer: &PromptAnswer) -> SendEnd {
 fn frames(receipt: &Path) -> Vec<Value> {
     std::fs::read(receipt)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+        .and_then(|bytes| {
+            serde_json::from_slice::<Vec<Value>>(&bytes)
+                .ok()
+                .or_else(|| {
+                    serde_json::Deserializer::from_slice(&bytes)
+                        .into_iter::<Value>()
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()
+                })
+        })
         .unwrap_or_default()
 }
 
 fn method_is(frame: &Value, method: &str) -> bool {
-    frame.get("method").and_then(Value::as_str) == Some(method)
+    match frame.get("method").and_then(Value::as_str) {
+        Some("prompt") => method == "session/prompt",
+        Some("interrupt") => method == "session/cancel",
+        observed => observed == Some(method),
+    }
 }
 
 fn session_is(frame: &Value, session: &SessionRef) -> bool {
-    frame.pointer("/params/sessionId").and_then(Value::as_str)
+    frame
+        .pointer("/params/sessionId")
+        .or_else(|| frame.get("sessionId"))
+        .and_then(Value::as_str)
         == Some(String::from(session.session_id.clone()).as_str())
 }
 
@@ -93,6 +109,7 @@ fn session_is(frame: &Value, session: &SessionRef) -> bool {
 fn carries_text(frame: &Value, text: &str) -> bool {
     frame
         .pointer("/params/prompt")
+        .or_else(|| frame.get("prompt"))
         .and_then(Value::as_array)
         .is_some_and(|parts| {
             parts
@@ -163,7 +180,7 @@ pub(super) fn human(id: &str) -> ProviderIdentity {
     serde_json::from_value(serde_json::json!({"kind":"human","humanId":id})).expect("human")
 }
 
-/// A real Host whose Claude endpoint is the send-race fixture with cache warm on.
+/// A real Host whose Cursor endpoint is the send-race fixture with cache warm on.
 pub(super) struct CacheWarmHost {
     root: tempfile::TempDir,
     pub(super) receipt: PathBuf,
@@ -193,19 +210,25 @@ impl CacheWarmHost {
             "send-race".to_owned(),
             receipt.display().to_string(),
         ];
+        arguments.push("cursor-login".into());
         arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let mut binding = ExternalProviderLaunchBinding::claude(
-            node_test_fixture::node_executable().expect("Node"),
-            arguments,
-        )
-        .expect("Claude binding")
-        .with_cache_warm(CacheWarmSetting::default());
-        codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-            root.path(),
-            &mut binding.launch.environment,
-        )
-        .expect("declare test-owned global Claude executable");
+        let (binding, endpoint_id) = if behaviours.contains(&"own-turns") {
+            (
+                crate::provider_fixture_launch::host_sdk(&receipt, "warm"),
+                "claude-local",
+            )
+        } else {
+            (
+                ExternalProviderLaunchBinding::cursor(
+                    node_test_fixture::node_executable().expect("Node"),
+                    arguments,
+                )
+                .expect("Cursor binding"),
+                "cursor-local",
+            )
+        };
+        let binding = binding.with_cache_warm(CacheWarmSetting::default());
         let runtime = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
                 CollaborationRuntimeInputs {
@@ -222,7 +245,7 @@ impl CacheWarmHost {
                             .expect("owner human id"),
                     ),
                 },
-                vec![ExternalProviderStartup::Launch(binding)],
+                vec![ExternalProviderStartup::Launch(Box::new(binding))],
                 clock.clone(),
             ),
         )
@@ -237,8 +260,8 @@ impl CacheWarmHost {
             .expect("endpoint inventory")
             .endpoints
             .into_iter()
-            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
-            .expect("Claude endpoint")
+            .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == endpoint_id)
+            .expect("cache warm endpoint")
             .endpoint;
         Self {
             root,
@@ -325,7 +348,7 @@ impl CacheWarmHost {
             .expect("working directory")
     }
 
-    /// Creates a Claude session through the API, after the Host started.
+    /// Creates a Cursor session through the API, after the Host started.
     pub(super) async fn create(&self) -> SessionRef {
         let operation_id = OperationId::generate();
         submit_provider_create(

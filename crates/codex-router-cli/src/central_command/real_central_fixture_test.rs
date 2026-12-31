@@ -31,7 +31,8 @@ const PERSON: FixturePerson = FixturePerson {
 /// machine starts with no workspaces: these tests own the directory.
 pub(super) struct RealCentralFixture {
     central: MachineLinkFixture,
-    signin: ApprovalSignIn,
+    pub(super) signin: ApprovalSignIn,
+    pub(super) clock: Arc<ManualClock>,
 }
 
 impl RealCentralFixture {
@@ -56,14 +57,19 @@ impl RealCentralFixture {
                 .await
                 .unwrap();
         }
-        let signin = ApprovalSignIn::start(clock, central.origin(), PERSON, move |now, _| {
-            let mut person = Person::owner(ORGANIZATION, now).unwrap();
-            person.second_factor_at = Some(now - 30);
-            configure(&mut person);
-            client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
-        })
-        .await;
-        Self { central, signin }
+        let signin =
+            ApprovalSignIn::start(clock.clone(), central.origin(), PERSON, move |now, _| {
+                let mut person = Person::owner(ORGANIZATION, now).unwrap();
+                person.second_factor_at = Some(now - 30);
+                configure(&mut person);
+                client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
+            })
+            .await;
+        Self {
+            central,
+            signin,
+            clock,
+        }
     }
 
     /// Publishes another person's active floor so they can be added to a workspace.

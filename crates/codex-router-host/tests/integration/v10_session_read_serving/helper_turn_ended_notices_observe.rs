@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use collaboration_protocol::SessionRef as HubSessionRef;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 
 use super::super::stack::V10Stack;
@@ -27,40 +27,17 @@ pub(super) fn finished_notice(helper: &HubSessionRef) -> String {
     )
 }
 
-/// Extracts the real `Authorization: Bearer ...` header issued to a session on its
-/// `router-session` MCP server from `behavior-agent`'s receipt (matching the first `session/new`
-/// on initial start, or `session/load` / `session/resume` for `session_id` after restart).
-pub(super) fn parent_session_authorization(receipt_path: &Path) -> String {
+/// A restart gives the parent a new session token. Read its latest launch.
+pub(super) fn parent_session_authorization(receipt_path: &Path, parent: &HubSessionRef) -> String {
+    let session_id = String::from(parent.session_id.clone());
     let content = std::fs::read_to_string(receipt_path).expect("read live agent receipt");
     content
         .lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|frame| {
-            matches!(
-                frame.get("method").and_then(Value::as_str),
-                Some("session/new" | "session/load" | "session/resume")
-            )
-        })
-        .and_then(|frame| {
-            frame
-                .pointer("/params/mcpServers")
-                .and_then(Value::as_array)
-                .and_then(|servers| {
-                    servers.iter().find(|server| {
-                        server.get("name").and_then(Value::as_str) == Some("router-session")
-                    })
-                })
-                .and_then(|server| server.get("headers").and_then(Value::as_array))
-                .and_then(|headers| {
-                    headers.iter().find(|header| {
-                        header.get("name").and_then(Value::as_str) == Some("Authorization")
-                    })
-                })
-                .and_then(|header| header.get("value").and_then(Value::as_str))
-                .map(str::to_owned)
-        })
-        .expect("parent session/new receipt carries router-session Authorization header")
+        .rfind(|frame| frame["method"] == "query" && frame["sessionId"] == session_id)
+        .and_then(|frame| frame["authorization"].as_str().map(str::to_owned))
+        .expect("parent SDK query carries router-session Authorization header")
 }
 
 /// Parses the tool name and exact JSON `target` argument straight out of a helper turn notice.

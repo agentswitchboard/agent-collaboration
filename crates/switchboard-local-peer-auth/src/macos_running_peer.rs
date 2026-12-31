@@ -23,24 +23,24 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::{null, null_mut};
 
 // XNU `bsd/sys/codesign.h` (`xnu-11215.1.10`).
-const CS_OPS_STATUS: u32 = 0;
-const CS_OPS_CDHASH: u32 = 5;
-const CS_OPS_ENTITLEMENTS_BLOB: u32 = 7;
-const CS_OPS_IDENTITY: u32 = 11;
-const CS_OPS_TEAMID: u32 = 14;
-const CS_OPS_DER_ENTITLEMENTS_BLOB: u32 = 16;
-const CS_OPS_VALIDATION_CATEGORY: u32 = 17;
+pub(crate) const CS_OPS_STATUS: u32 = 0;
+pub(crate) const CS_OPS_CDHASH: u32 = 5;
+pub(crate) const CS_OPS_ENTITLEMENTS_BLOB: u32 = 7;
+pub(crate) const CS_OPS_IDENTITY: u32 = 11;
+pub(crate) const CS_OPS_TEAMID: u32 = 14;
+pub(crate) const CS_OPS_DER_ENTITLEMENTS_BLOB: u32 = 16;
+pub(crate) const CS_OPS_VALIDATION_CATEGORY: u32 = 17;
 
 // XNU `osfmk/kern/cs_blobs.h` (`xnu-11215.1.10`).
-const CS_VALIDATION_CATEGORY_DEVELOPER_ID: u32 = 6;
-const CSMAGIC_EMBEDDED_ENTITLEMENTS: u32 = 0xfade_7171;
-const CSMAGIC_EMBEDDED_DER_ENTITLEMENTS: u32 = 0xfade_7172;
+pub(crate) const CS_VALIDATION_CATEGORY_DEVELOPER_ID: u32 = 6;
+pub(crate) const CSMAGIC_EMBEDDED_ENTITLEMENTS: u32 = 0xfade_7171;
+pub(crate) const CSMAGIC_EMBEDDED_DER_ENTITLEMENTS: u32 = 0xfade_7172;
 
 // Upper bounds for kernel-copied strings and empty entitlement blobs.
-const IDENTITY_BUFFER_LEN: usize = 512;
-const TEAM_ID_BUFFER_LEN: usize = 64;
+pub(crate) const IDENTITY_BUFFER_LEN: usize = 512;
+pub(crate) const TEAM_ID_BUFFER_LEN: usize = 64;
 const ENTITLEMENTS_BUFFER_LEN: usize = 1024;
-const BLOB_HEADER_LEN: usize = 8;
+pub(crate) const BLOB_HEADER_LEN: usize = 8;
 
 #[expect(unsafe_code, reason = "Darwin libSystem csops_audittoken ABI")]
 unsafe extern "C" {
@@ -177,7 +177,7 @@ fn verify_via_file_fallback(
     })
 }
 
-fn validation_category_unsupported(errno: i32) -> bool {
+pub(crate) fn validation_category_unsupported(errno: i32) -> bool {
     matches!(errno, libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
 }
 
@@ -258,7 +258,7 @@ fn read_blob_string(
     parse_blob_string(&buf).ok_or(libc::EINVAL)
 }
 
-fn parse_blob_string(buf: &[u8]) -> Option<String> {
+pub(crate) fn parse_blob_string(buf: &[u8]) -> Option<String> {
     let len_bytes: [u8; 4] = buf.get(4..BLOB_HEADER_LEN)?.try_into().ok()?;
     let total_len = usize::try_from(u32::from_be_bytes(len_bytes)).ok()?;
     if total_len <= BLOB_HEADER_LEN || total_len > buf.len() {
@@ -345,7 +345,7 @@ fn verify_empty_der_entitlements(pid: libc::pid_t, token: &[u32; 8]) -> Result<(
     is_empty_der_entitlements(payload).then_some(()).ok_or(())
 }
 
-fn parse_blob_header(buf: &[u8]) -> Option<(u32, usize)> {
+pub(crate) fn parse_blob_header(buf: &[u8]) -> Option<(u32, usize)> {
     let magic_bytes: [u8; 4] = buf.get(0..4)?.try_into().ok()?;
     let len_bytes: [u8; 4] = buf.get(4..BLOB_HEADER_LEN)?.try_into().ok()?;
     let magic = u32::from_be_bytes(magic_bytes);
@@ -382,10 +382,10 @@ fn is_empty_plist_dictionary(payload: &[u8]) -> bool {
 /// verified against macOS `codesign --entitlements` with `<dict/>`:
 /// APPLICATION 16 (`0x70`) length 5 containing `INTEGER 1` (`02 01 01`) and an
 /// empty CoreEntitlements dictionary (`b0 00`). Anything else fails closed.
-fn is_empty_der_entitlements(payload: &[u8]) -> bool {
+pub(crate) fn is_empty_der_entitlements(payload: &[u8]) -> bool {
     payload.is_empty() || payload == [0x70, 0x05, 0x02, 0x01, 0x01, 0xb0, 0x00]
 }
 
 #[cfg(test)]
 #[path = "macos_running_peer_test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -221,6 +221,9 @@ impl SessionOwnerPorts for ScenarioPorts {
                         provider_session_machines::harness_lifecycle::ReplayCompleteness::Complete,
                     ),
                     outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                        model: None,
+                        effort: None,
+                        fast_fallback_application: None,
                         catalogue: Arc::default(),
                         router_auto_requested: false,
                         mode: RestoredMode::Observed,

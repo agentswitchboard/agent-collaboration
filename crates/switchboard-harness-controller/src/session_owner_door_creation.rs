@@ -54,6 +54,36 @@ pub struct OwnerCreateReport {
     pub settings_failure: Option<CreatedSettingsFailure<ProviderSettingFailureReason>>,
 }
 
+impl OwnerCreateReport {
+    /// A partial start only confirms the settings the harness explicitly applied.
+    pub(crate) fn confirmed_selection(
+        &self,
+        selected_model: bool,
+        selected_effort: bool,
+    ) -> (Option<String>, Option<String>) {
+        use provider_session_machines::ProviderSettingKind::{Effort, Model};
+        let confirmed = |kind, effective: &Option<String>| match &self.settings_failure {
+            Some(CreatedSettingsFailure::Invalid(_)) => None,
+            Some(CreatedSettingsFailure::Partial { applied, .. }) => applied
+                .iter()
+                .find(|setting| setting.kind == kind)
+                .map(|setting| setting.value.clone()),
+            None => effective.clone(),
+        };
+        let model = if selected_model {
+            confirmed(Model, &self.effective_settings.model)
+        } else {
+            None
+        };
+        let effort = if selected_effort {
+            confirmed(Effort, &self.effective_settings.effort)
+        } else {
+            None
+        };
+        (model, effort)
+    }
+}
+
 pub enum OwnerCreateFailure {
     TransportUnavailable,
     Operation(String),
@@ -68,7 +98,14 @@ pub enum OwnerCreateFailure {
     RegistrationBeforeLaunch(RegistrationFailure),
 }
 
+type CreationReply = (
+    Result<OwnerCreateReport, OwnerCreateFailure>,
+    Option<crate::session_store_lane::SessionStoreTicket>,
+);
+
 struct ProvisionalCreate {
+    registered_selection: Option<RequestedProviderSettings>,
+    selection_write: Option<crate::session_store_lane::SessionStoreTicket>,
     reservation: Option<std::sync::Weak<dyn ReservationHandle>>,
     door: std::sync::Weak<SessionOwnerDoor>,
     endpoint: EndpointRef,
@@ -81,7 +118,7 @@ struct ProvisionalCreate {
     settings: Option<OwnerCreateReport>,
     adopted: Option<SessionOwnerExecution>,
     adoption: Option<oneshot::Sender<AdoptedOwner>>,
-    response: Option<oneshot::Sender<Result<OwnerCreateReport, OwnerCreateFailure>>>,
+    response: Option<oneshot::Sender<CreationReply>>,
     stop: CancellationToken,
     configuring: Option<CancellationToken>,
     registration: Option<ProviderLaunchRegistration>,
@@ -160,6 +197,8 @@ impl SessionOwnerDoor {
             door: Arc::downgrade(self),
             endpoint,
             operation,
+            registered_selection: registration.as_ref().map(|_| requested.clone()),
+            selection_write: None,
             input: Some((setup, requested)),
             work_roots,
             bound: Some(self.bind(&owner, stop.clone())),
@@ -216,9 +255,16 @@ impl SessionOwnerDoor {
                 };
                 OwnerCreateFailure::Operation(answer)
             })?;
-        result
+        let (result, selection_write) = result
             .await
-            .map_err(|_| OwnerCreateFailure::TransportUnavailable)?
+            .map_err(|_| OwnerCreateFailure::TransportUnavailable)?;
+        if let Some(ticket) = selection_write
+            && let Err(error) = ticket.wait().await
+        {
+            // A confirmed creation still has to be returned to its caller.
+            tracing::warn!(%error, "could not confirm the initial model and effort save");
+        }
+        result
     }
 }
 
@@ -487,7 +533,7 @@ impl ProvisionalCreate {
             }
         };
         if let Some(response) = self.response.take() {
-            caller_wakes.send(response, result);
+            caller_wakes.send(response, (result, self.selection_write.take()));
         }
         if self.adopted.is_none() {
             if let Some(door) = self.door.upgrade() {
@@ -558,6 +604,20 @@ impl SessionOwnerPorts for ProvisionalCreate {
                     catalogue: facts.catalogue.as_ref().clone().into_record(),
                     router_auto_requested: facts.router_auto_requested,
                 };
+                // Registration saved the row before configuration. Offer its selection on the
+                // same FIFO before activation can let a later user setting overtake it.
+                if let Some(request) = self.registered_selection.take() {
+                    let (model, effort) = settings
+                        .confirmed_selection(request.model.is_some(), request.effort.is_some());
+                    if model.is_some() || effort.is_some() {
+                        match ports.save_creation_selection(address, model, effort) {
+                            Ok(ticket) => self.selection_write = Some(ticket),
+                            Err(error) => {
+                                tracing::warn!(%error, "could not enqueue the initial model and effort save")
+                            }
+                        }
+                    }
+                }
                 let progress = match ports.activate(setup, accepted) {
                     Ok(()) => {
                         let retains_live_session = settings

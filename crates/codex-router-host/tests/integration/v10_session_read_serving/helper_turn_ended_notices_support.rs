@@ -1,5 +1,6 @@
 //! Shared helpers for the joined Host helper-turn-ended notice integration tests.
 
+use router_clock::ClockNow as _;
 use std::path::Path;
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
@@ -309,12 +310,12 @@ pub(super) fn prompts_sent_to_session(receipt_path: &Path, session_id: &str) -> 
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|frame| {
-            frame.get("method").and_then(Value::as_str) == Some("session/prompt")
-                && frame.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id)
+            frame.get("method").and_then(Value::as_str) == Some("prompt")
+                && frame.pointer("/sessionId").and_then(Value::as_str) == Some(session_id)
         })
         .map(|frame| {
             frame
-                .pointer("/params/prompt")
+                .pointer("/prompt")
                 .and_then(Value::as_array)
                 .map(|blocks| {
                     blocks

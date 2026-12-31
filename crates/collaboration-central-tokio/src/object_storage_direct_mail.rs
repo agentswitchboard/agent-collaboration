@@ -241,7 +241,7 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
     fn settle_expired_mail(
         &self,
         work: ExpiredWakeMail,
-    ) -> BoxFuture<'_, Result<(), StoreFailure>> {
+    ) -> BoxFuture<'_, Result<Vec<fleet_contracts::WakeChange>, StoreFailure>> {
         Box::pin(async move {
             match self
                 .storage
@@ -251,7 +251,7 @@ impl S4aWakeTransactions for NativeS4aWakeTransactions {
                 .await
                 .map_err(|_| StoreFailure::Unavailable)?
             {
-                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Continue(changes) => Ok(changes),
                 ControlFlow::Break(failure) => Err(failure),
             }
         })

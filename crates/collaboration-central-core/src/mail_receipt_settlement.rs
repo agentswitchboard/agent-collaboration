@@ -152,10 +152,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .reached_central(fleet_runtime::PausePoint::BeforeReceiptTransaction)
                 .await;
         }
-        let written = self
+        let mut written = self
             .direct_messages
             .apply_receipt_batch(batch, self.execution.shared_ids())
             .await;
+        if let Ok(ApplyReceiptBatch::Settled(items)) = &mut written {
+            for item in items {
+                self.publish_wake_changes(std::mem::take(&mut item.wake_changes));
+            }
+        }
         #[cfg(feature = "test-support")]
         if matches!(written, Ok(ApplyReceiptBatch::Settled(_)))
             && self

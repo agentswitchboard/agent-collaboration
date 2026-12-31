@@ -61,7 +61,7 @@ impl PendingCalls {
             return Err(crate::ClientError::DuplicateCorrelation);
         }
         if self.active.len() == MAX_PENDING_LINK_REQUESTS {
-            return Err(crate::ClientError::NeverReached);
+            return Err(crate::ClientError::PendingLimitReached);
         }
         self.active.insert(
             correlation.clone(),

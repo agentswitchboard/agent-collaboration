@@ -15,7 +15,7 @@ use std::{
 
 use central_link_protocol::ReplyPayload;
 use hegel::generators as gs;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{
     EndedWrite, InboxStore, MachineLocalStore, OutboxCancellation, OutboxWriteTarget,

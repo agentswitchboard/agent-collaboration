@@ -16,7 +16,7 @@ use workspace_ids::CentralSessionId;
 impl ProviderSessionRegistration {
     pub(super) async fn apply_remote_control<Retire, Close, Reopen>(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         scope: central_link_protocol::session_remote_ops_rpc::ControlSessionScope,
         retire: &impl Fn(SessionRef) -> Retire,
         close: &impl Fn(SessionRef) -> Close,
@@ -27,6 +27,7 @@ impl ProviderSessionRegistration {
         Close: Future<Output = ()>,
         Reopen: Future<Output = ()>,
     {
+        let link = permit.link();
         use central_link_protocol::session_remote_ops_rpc::ControlSessionScope;
         use switchboard_session_store_contracts::SessionDesiredState;
         let ControlSessionScope::Single {
@@ -35,7 +36,7 @@ impl ProviderSessionRegistration {
         } = scope
         else {
             return self
-                .sync_session_controls(link, retire, close, reopen)
+                .sync_session_controls(permit, retire, close, reopen)
                 .await;
         };
         let binding = self.control_binding(link, &central_session_id).await?;
@@ -44,7 +45,7 @@ impl ProviderSessionRegistration {
         }
         let _lease = self.session_controls.explicit(&binding.session).await;
         let observation = self
-            .read_control_states(link, &[central_session_id])
+            .read_control_states(permit, &[central_session_id])
             .await?
             .pop()
             .ok_or(Failure::OutcomeUnknown)?;
@@ -81,18 +82,19 @@ impl ProviderSessionRegistration {
 
     async fn read_control_states(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         ids: &[CentralSessionId],
     ) -> Result<Vec<SessionControlObservation>, Failure> {
+        let link = permit.link();
         let request = ReadMachineSessionControlState::new(ids.to_vec())
             .map_err(|_| Failure::OutcomeUnknown)?;
         let CentralWorkOutcome::Answered(reply) = self
             .calls
-            .call_on::<ReadMachineSessionControlStateRpc>(
-                link,
+            .catch_up::<ReadMachineSessionControlStateRpc>(
+                permit,
                 link.enrollment().organization_id.clone(),
                 request,
-                self.clock.monotonic_now().after(CALL_BUDGET),
+                CALL_BUDGET,
             )
             .await
         else {
@@ -127,7 +129,7 @@ impl ProviderSessionRegistration {
 
     pub(super) async fn confirm_session_controls<Retire, Close, Reopen>(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         mut pending: PendingReopens,
         retire: &impl Fn(SessionRef) -> Retire,
         close: &impl Fn(SessionRef) -> Close,
@@ -138,11 +140,12 @@ impl ProviderSessionRegistration {
         Close: Future<Output = ()>,
         Reopen: Future<Output = ()>,
     {
+        let link = permit.link();
         let ids: Vec<_> = pending.targets.keys().cloned().collect();
         let mut incomplete = false;
         let mut confirmed = Vec::new();
         for batch in ids.chunks(MAX_CONTROL_SESSION_IDS) {
-            for observation in self.read_control_states(link, batch).await? {
+            for observation in self.read_control_states(permit, batch).await? {
                 let id = observation.central_session_id;
                 let target = pending.targets.remove(&id).ok_or(Failure::OutcomeUnknown)?;
                 let Some(_lease) = self.session_controls.recovery(&pending.walk, &target).await

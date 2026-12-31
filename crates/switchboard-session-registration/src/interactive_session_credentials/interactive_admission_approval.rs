@@ -108,12 +108,8 @@ impl InteractiveSessionCredentials {
             }
             _ => return Err(InteractiveAdmissionFailure::CentralRefused),
         };
-        let current = self
-            .calls
-            .registered_link()
-            .map_err(|r| crate::machine_workspace_read::link_error(r.status))?;
-        if &current != link
-            || &approval.approval_id != id
+        crate::machine_workspace_read::require_current_link(&self.calls, link)?;
+        if &approval.approval_id != id
             || approval.machine_id != link.enrollment().machine_id
             || approval.enrollment_id != link.enrollment().enrollment_id
             || explicit.is_some_and(|workspace| workspace != &approval.workspace_id)

@@ -457,6 +457,10 @@ impl ProviderItemProjection {
         Ok(())
     }
 
+    pub(crate) fn emit_notice(&mut self, text: String) -> Result<(), ItemProjectionError> {
+        self.emit_once(SessionItemKind::Notice, text)
+    }
+
     fn emit_once(
         &mut self,
         kind: SessionItemKind,

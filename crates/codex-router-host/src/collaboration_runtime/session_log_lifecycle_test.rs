@@ -470,7 +470,7 @@ async fn stream_open_reply(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lands() {
-    use router_clock::{ManualClock, RuntimeClock as _};
+    use router_clock::{ClockNow as _, ManualClock};
     use switchboard_session_events::DRAFT_SAVE_TICK;
     use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore};
 
@@ -533,7 +533,7 @@ async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lan
 
 #[tokio::test]
 async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
-    use router_clock::{ManualClock, RuntimeClock as _};
+    use router_clock::{ClockNow as _, ManualClock};
     use switchboard_session_events::DRAFT_SAVE_TICK;
     use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore};
     let root = tempfile::tempdir().expect("private root");

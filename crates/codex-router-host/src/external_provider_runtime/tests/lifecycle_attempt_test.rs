@@ -402,6 +402,8 @@ async fn load_fixture_binding(
                     mcp_session_auth: None,
                 },
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             },
             Box::new(Reply(reply)),
             Arc::new(AcceptEvents),
@@ -488,6 +490,7 @@ async fn acp_activation_preserves_the_exact_held_and_active_attempts() {
                     catalogue: readback.catalogue,
                     router_auto_requested: readback.router_auto_requested,
                 },
+                &[],
             )
             .expect("prepare the exact held restore");
         assert_eq!(activate(&binding, run), Ok(()));

@@ -97,7 +97,7 @@ async fn assert_live_writer_receives_the_exact_reader_end(expected: OpeningReade
             router_auto_requested: false,
         };
         binding
-            .accept_settings(OpenAttempt::Restore(run), &accepted)
+            .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
             .expect("prepare the real restored SDK");
         let port = if expected == OpeningReaderEnd::IngressClosed {
             PortResponse::RejectInitialSkills

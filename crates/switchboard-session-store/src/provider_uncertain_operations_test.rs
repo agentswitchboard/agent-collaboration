@@ -132,24 +132,33 @@ async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_ski
         .admit_with_target(other, Some(&b), Some(5), None, || true)
         .await
         .unwrap();
-    for column in [
-        "operation_id",
-        "stage",
-        "binding_json",
-        "operation_kind",
-        "antigravity_account_id",
+    for damage in [
+        "operation_id='broken'",
+        "stage='broken'",
+        "binding_json='broken'",
+        "operation_kind='broken'",
+        "antigravity_account_id='broken'",
+        "operation_id=CAST(operation_id AS BLOB)",
+        "stage=CAST(stage AS BLOB)",
+        "binding_json=CAST(binding_json AS BLOB)",
+        "operation_kind=CAST(operation_kind AS BLOB)",
+        "antigravity_account_id=x'80'",
+        "target_service_id=CAST(target_service_id AS BLOB)",
+        "target_endpoint_id=CAST(target_endpoint_id AS BLOB)",
+        "target_session_id=CAST(target_session_id AS BLOB)",
     ] {
         sqlx::query("SAVEPOINT scoped")
             .execute(store.connection_mut().await.unwrap())
             .await
             .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE provider_operations SET {column}='broken' WHERE operation_id=?"
+        let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE provider_operations SET {damage} WHERE operation_id=?"
         )))
         .bind(prompt.operation_id.as_str())
         .execute(store.connection_mut().await.unwrap())
         .await
         .unwrap();
+        assert_eq!(changed.rows_affected(), 1, "{damage}");
         let rows = store.stored_uncertain_operations(&binding).await.unwrap();
         assert_eq!(rows.len(), 2);
         assert!(

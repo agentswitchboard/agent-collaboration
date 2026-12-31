@@ -43,35 +43,18 @@ fn configured_through_extra_work_roots(settings_root: &Path, extra: &Path) -> Ve
         .work_roots(Path::new("/home-unused"), Path::new("/tmp-unused"))
 }
 
-/// The Claude binding for the send-race fixture, which offers session/load,
-/// with these configured work roots.
 fn claude_with_load(receipt: &Path, work_roots: &[PathBuf]) -> ExternalProviderLaunchBinding {
-    ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().expect("Node"),
-        vec![
-            node_test_fixture::fixture_program("provider-steering-agent.ts")
-                .to_string_lossy()
-                .into_owned(),
-            "send-race".to_owned(),
-            receipt.display().to_string(),
-            "replay-on-load".to_owned(),
-        ],
-    )
-    .expect("Claude binding")
-    .with_work_roots(work_roots.to_vec())
+    crate::provider_fixture_launch::recording_sdk(receipt).with_work_roots(work_roots.to_vec())
 }
 
-/// The Router's layer (`_meta.codexRouter`) on the first `method` request the
-/// agent recorded.
-fn router_layer(receipt: &Path, method: &str) -> Value {
+fn sdk_options(receipt: &Path) -> Value {
     let frames: Vec<Value> =
-        serde_json::from_slice(&std::fs::read(receipt).expect("fixture receipt"))
-            .expect("fixture frames");
+        serde_json::from_slice(&std::fs::read(receipt).expect("receipt")).expect("frames");
     frames
         .into_iter()
-        .find(|frame| frame.get("method").and_then(Value::as_str) == Some(method))
-        .and_then(|frame| frame.pointer("/params/_meta/codexRouter").cloned())
-        .expect("the request reached the agent with the Router's layer")
+        .find(|f| f["method"] == "query")
+        .and_then(|f| f.get("params").cloned())
+        .expect("SDK query options")
 }
 
 /// Oracle: owner Decision 3, "write at create, read at resume to rebuild the
@@ -157,11 +140,13 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
         matches!(loaded, Ok(ConversationOperationResult::Completed { .. })),
         "the load completes: {loaded:?}"
     );
-    let created = router_layer(&created_receipt, "session/new");
-    let restored = router_layer(&loaded_receipt, "session/load");
-    assert_eq!(restored["startMode"], "auto", "{restored}");
-    assert!(restored["workRootSettings"].get("hooks").is_none());
-    let directories = restored["workRootSettings"]["permissions"]["additionalDirectories"]
+    let created = sdk_options(&created_receipt);
+    let restored = sdk_options(&loaded_receipt);
+    assert!(created["sessionId"].is_string());
+    assert_eq!(restored["resume"], created["sessionId"]);
+    assert_eq!(restored["permissionMode"], "auto", "{restored}");
+    assert!(restored["settings"].get("hooks").is_none());
+    let directories = restored["additionalDirectories"]
         .as_array()
         .expect("the restored layer names its directories")
         .iter()
@@ -173,7 +158,7 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
         "the configured and the named root come back: {directories:?}"
     );
     assert_eq!(
-        restored, created,
+        restored["additionalDirectories"], created["additionalDirectories"],
         "the load carries the layer its create did"
     );
     let shown = shown.expect("show answers");

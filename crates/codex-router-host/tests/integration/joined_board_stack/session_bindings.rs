@@ -9,7 +9,7 @@ use central_storage::{
 };
 use collaboration_central_tokio::test_support::MachineLinkFixture;
 use fleet_identity_protocol::RegisterFleetSessionReply;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use switchboard_message_custody::session_proof::{
     LocalSessionBindingFuture, RequestSessionProofFuture, RequestSessionProofProvider,

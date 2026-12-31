@@ -374,7 +374,7 @@ impl crate::external_provider_supervisor::harness_connection::HostConnection
 {
     fn attach_approval_custody(
         &self,
-        _: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+        _: crate::external_provider_supervisor::harness_connection::HostApprovalAttachment,
     ) {
     }
 }

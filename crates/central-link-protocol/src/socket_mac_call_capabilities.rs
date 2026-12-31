@@ -169,6 +169,7 @@ impl SocketMacCallState {
             MacCall::DeliverRemotePromptOutcome(_) => {
                 self.check_kind(MacCallKind::DeliverRemotePromptOutcome)
             }
+            MacCall::MachineChangeNotice(_) => self.check_kind(MacCallKind::MachineChangeNotice),
             MacCall::SessionAdmissionApproved(_) => {
                 self.check_kind(MacCallKind::SessionAdmissionApproved)
             }

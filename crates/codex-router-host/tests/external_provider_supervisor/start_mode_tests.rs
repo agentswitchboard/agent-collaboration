@@ -27,9 +27,7 @@ impl ModeFixture {
         let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = if profile == "cursor" {
             Arc::new(acp_provider_adapters::CursorAcpBehavior)
         } else {
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                acp_provider_adapters::ClaudeSkillSource::Annotated,
-            ))
+            Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior)
         };
         let runtime = ExternalProviderRuntime::initialize(
             launch(PERMISSION_MODE_AGENT, arguments),

@@ -214,6 +214,8 @@ async fn admit(
                         via: provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
                         setup: setup(),
                         requested_mode: None,
+                        requested_model: None,
+                        requested_effort: None,
                     },
                 ),
                 Request::Configure | Request::Mode | Request::FastOff => {
@@ -496,6 +498,7 @@ pub(super) async fn fixture_session() -> OwnerOpenedSession {
         behavior: Arc::new(ConnectionCatalogueBehavior),
         buffer: Arc::default(),
         projection: None,
+        restore_notices: Vec::new(),
         provisional_permission: None,
         observed_tool_calls: Arc::default(),
         opening_disposal: None,

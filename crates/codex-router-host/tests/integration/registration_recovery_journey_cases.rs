@@ -179,16 +179,18 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     assert!(
         matches!(replay, CentralWorkOutcome::Answered(EndFleetSessionReply::AlreadySettled { central_session_id: id, address, settlement: original }) if id == central_session_id && address == registered_address && original == settlement)
     );
+    let permit = call_port.subscribe_registered_link().next_reconnect().await.unwrap();
+    assert_eq!(permit.link(),&link);
     let CentralWorkOutcome::Answered(page) = call_port
-        .call_on::<EndedSessionsSinceRpc>(
-            &link,
+        .catch_up::<EndedSessionsSinceRpc>(
+            &permit,
             link.enrollment().organization_id.clone(),
             EndedSessionsSince {
                 since: "2000-01-01T00:00:00.000Z".to_owned().try_into().unwrap(),
                 after: None,
                 limit: Default::default(),
             },
-            stack.deadline(),
+            Duration::from_secs(5),
         )
         .await
     else {

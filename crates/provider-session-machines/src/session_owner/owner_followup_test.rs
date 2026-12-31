@@ -561,6 +561,9 @@ fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
             run,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
                 catalogue: Arc::default(),
                 router_auto_requested: false,
                 mode: RestoredMode::NotOffered {
@@ -589,7 +592,10 @@ fn report_restore_mode(
             run,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
-                catalogue: Arc::default(),
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
+                catalogue: auto_catalogue(),
                 router_auto_requested: false,
                 mode: RestoredMode::Reapply {
                     application,

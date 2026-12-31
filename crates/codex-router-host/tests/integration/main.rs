@@ -39,6 +39,10 @@ mod joined_wake_stack;
 mod journal_failure_isolation;
 #[cfg(debug_assertions)]
 mod known_session_admission_cases;
+#[cfg(target_os = "macos")]
+mod local_caller;
+#[cfg(test)]
+mod local_caller_history;
 mod maintenance_authority;
 mod managed_codex_admission;
 mod multi_account_cache_warm_fuzz;

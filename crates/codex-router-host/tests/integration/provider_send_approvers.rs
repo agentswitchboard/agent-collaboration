@@ -155,7 +155,7 @@ fn release(receipt: &Path) {
     node_test_fixture::release_fixture(receipt, ".release").expect("release the held turn");
 }
 
-fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
+fn cursor_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaunchBinding {
     let mut arguments = vec![
         node_test_fixture::fixture_program("provider-steering-agent.ts")
             .to_string_lossy()
@@ -163,12 +163,13 @@ fn claude_send_race(receipt: &Path, behaviours: &[&str]) -> ExternalProviderLaun
         "send-race".to_owned(),
         receipt.display().to_string(),
     ];
+    arguments.push("cursor-login".into());
     arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
-    ExternalProviderLaunchBinding::claude(
+    ExternalProviderLaunchBinding::cursor(
         node_test_fixture::node_executable().expect("Node"),
         arguments,
     )
-    .expect("Claude binding")
+    .expect("Cursor binding")
 }
 
 /// Oracle: D1 V22 (R12, C2) — "a same-process unknown failure whose completed
@@ -183,8 +184,8 @@ async fn send_right_after_an_unknown_steer_is_refused() {
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
     let host = ComposedHost::start(
-        claude_send_race(&receipt, &["first-steer-unknown"]),
-        "claude-local",
+        cursor_send_race(&receipt, &["first-steer-unknown"]),
+        "cursor-local",
     )
     .await;
     let owner = ComposedHost::human("race-owner");
@@ -271,11 +272,11 @@ async fn queued_entry_after_an_unknown_steer_ends_not_sent() {
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
     let host = ComposedHost::start(
-        claude_send_race(
+        cursor_send_race(
             &receipt,
             &["first-steer-before-turn-end", "second-steer-unknown"],
         ),
-        "claude-local",
+        "cursor-local",
     )
     .await;
     let owner = ComposedHost::human("race-owner");

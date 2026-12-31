@@ -3,6 +3,7 @@
 //! and the Host's collaboration runtime on one injected clock (Lead decision G13), which can be
 //! restarted over the same roots.
 
+use router_clock::ClockNow as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,7 +60,7 @@ const TAILSCALE_SERVE_AGENT: &str = concat!(
     "/../../verification/fixtures/tailscale-serve-agent.ts"
 );
 
-/// The ACP agent a live stack runs at `claude-local`: its lifecycle profile answers new,
+/// The ACP agent a live stack runs at `cursor-local`: its lifecycle profile answers new,
 /// prompt, close and load, replaying a session's own messages on load.
 const BEHAVIOR_AGENT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -135,7 +136,7 @@ pub(super) struct V10Stack {
     owner_human: message_board::HumanId,
     proofs: LocalOwnerProofAuthority,
     tailscale: Option<TestTailscaleExposure>,
-    /// The live agent's receipt file, when the stack runs one at `claude-local`.
+    /// The live agent's receipt file, when the stack starts a local fixture.
     live_agent: Option<PathBuf>,
     /// When true, the message system uses the Host's real recipient directory instead of a stub.
     real_recipients: bool,
@@ -265,7 +266,7 @@ impl V10Stack {
         Self::start_with_sessions(exposure, StackSessions::Saved).await
     }
 
-    /// A loopback stack that also runs a live agent at `claude-local`, whose sessions are
+    /// A loopback stack that also runs a live agent at `cursor-local`, whose sessions are
     /// created, prompted, closed and loaded through the runtime's own supervisor.
     pub(super) async fn start_live() -> Self {
         Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::SavedAndLiveAgent).await
@@ -291,11 +292,15 @@ impl V10Stack {
     }
 
     pub(super) async fn start_client_offers() -> Self {
+        Self::start_daily_acp("cursor-offers").await
+    }
+
+    pub(super) async fn start_daily_acp(receipt: &str) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let mut stack =
             Self::prepare_sessions(Exposure::LoopbackOnly, StackSessions::DailyCommands, clock)
                 .await;
-        stack.live_agent = Some(stack.work_directory().join("cursor-offers"));
+        stack.live_agent = Some(stack.work_directory().join(receipt));
         stack.start_runtime().await;
         stack
     }
@@ -318,17 +323,10 @@ impl V10Stack {
         };
         let node = node_test_fixture::node_executable().expect("Node");
         let binding = match endpoint {
-            "claude-local" => {
-                let mut binding =
-                    ExternalProviderLaunchBinding::claude(node, arguments("claude-offers"))
-                        .expect("scripted Claude");
-                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                    &stack.router_root,
-                    &mut binding.launch.environment,
-                )
-                .expect("test-owned global Claude executable");
-                binding
-            }
+            "claude-local" => crate::provider_fixture_launch::host_sdk(
+                &stack.router_root.join("offers"),
+                "offers",
+            ),
             "antigravity-local" => {
                 let mut binding = ExternalProviderLaunchBinding::antigravity(
                     node,
@@ -358,7 +356,7 @@ impl V10Stack {
             stack.clock.clone(),
             ticket_ready,
         );
-        let providers = vec![ExternalProviderStartup::Launch(binding)];
+        let providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
         stack
             .start_configured(fixture, providers, stack.clock.clone())
             .await;
@@ -554,7 +552,9 @@ impl V10Stack {
             ticket_ready,
         );
         let mut providers = stack.providers();
-        providers.push(codex_router_host::ExternalProviderStartup::Launch(provider));
+        providers.push(codex_router_host::ExternalProviderStartup::Launch(
+            Box::new(provider),
+        ));
         stack.start_configured(fixture, providers, clock).await;
         stack
     }
@@ -629,41 +629,34 @@ impl V10Stack {
                     ],
                 )
                 .expect("scripted Cursor");
-                return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
+                return vec![codex_router_host::ExternalProviderStartup::Launch(
+                    Box::new(binding),
+                )];
             }
-            let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
-                node_test_fixture::node_executable().expect("Node"),
-                vec![
-                    BEHAVIOR_AGENT.to_owned(),
-                    receipt.display().to_string(),
-                    if receipt.ends_with("daily-commands") {
-                        "daily-commands"
-                    } else {
-                        "lifecycle"
-                    }
-                    .to_owned(),
-                ],
-            )
-            .expect("live agent launch");
-            // A Claude launch starts only when a global `claude` is on its PATH; the stack
-            // declares its own, so `claude-local` gets its binding on a machine without Claude
-            // Code installed (Linux CI) exactly as on one with it.
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                &self.router_root,
-                &mut binding.launch.environment,
-            )
-            .expect("test-owned global Claude executable");
-            if self.real_recipients {
-                binding
-                    .launch
-                    .environment
-                    .push(("BEHAVIOR_MCP_HTTP".to_owned(), "1".to_owned()));
-                binding
-                    .launch
-                    .environment
-                    .push(("BEHAVIOR_PERSIST_SESSIONS".to_owned(), "1".to_owned()));
+            if self.real_recipients || receipt.ends_with("daily-commands") {
+                let scenario = if self.real_recipients {
+                    "notices"
+                } else {
+                    "daily"
+                };
+                providers.push(codex_router_host::ExternalProviderStartup::Launch(
+                    Box::new(crate::provider_fixture_launch::host_sdk(receipt, scenario)),
+                ));
+            } else {
+                let binding = codex_router_host::ExternalProviderLaunchBinding::cursor(
+                    node_test_fixture::node_executable().expect("Node"),
+                    vec![
+                        BEHAVIOR_AGENT.to_owned(),
+                        receipt.display().to_string(),
+                        "lifecycle".into(),
+                        "cursor_login".into(),
+                    ],
+                )
+                .expect("live ACP agent");
+                return vec![codex_router_host::ExternalProviderStartup::Launch(
+                    Box::new(binding),
+                )];
             }
-            providers.push(codex_router_host::ExternalProviderStartup::Launch(binding));
         }
         providers
     }
@@ -680,6 +673,18 @@ impl V10Stack {
         self.runtime.as_ref().expect("runtime is running")
     }
 
+    pub(super) fn live_endpoint(&self) -> &'static str {
+        if self
+            .live_agent
+            .as_ref()
+            .is_some_and(|p| p.ends_with("agent-receipt"))
+            && !self.real_recipients
+        {
+            "cursor-local"
+        } else {
+            "claude-local"
+        }
+    }
     pub(super) fn live_agent_receipt(&self) -> &Path {
         self.live_agent
             .as_deref()

@@ -17,7 +17,7 @@ fn wake(target: workspace_ids::SessionRef, due_at: workspace_model::Timestamp) -
 
 #[tokio::test]
 async fn timing_contract_refuses_off_grid_wake_and_seven_day_overflow() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let fixture = Fixture::new().await;
     let now = fixture.clock.utc_now();
     for (index, offset) in [60, 301, 604_800 + 300].into_iter().enumerate() {
@@ -155,8 +155,7 @@ async fn out_of_range_grid_and_horizon_refusals_write_nothing_and_seven_days_is_
             before
         );
     }
-    let last =
-        router_clock::RuntimeClock::utc_now(fixture.clock.as_ref()) + chrono::Duration::days(7);
+    let last = router_clock::ClockNow::utc_now(fixture.clock.as_ref()) + chrono::Duration::days(7);
     let result = fixture
         .host
         .request_central(
@@ -205,8 +204,8 @@ async fn unconvertible_stored_wake_due_fails_closed_on_actual_alarm() {
         .central(fixture.caller.organization_id())
         .await
         .unwrap();
-    let due = router_clock::RuntimeClock::utc_now(fixture.clock.as_ref())
-        + chrono::Duration::seconds(300);
+    let due =
+        router_clock::ClockNow::utc_now(fixture.clock.as_ref()) + chrono::Duration::seconds(300);
     let result = fixture
         .host
         .request_central(

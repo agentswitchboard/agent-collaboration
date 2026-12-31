@@ -6,6 +6,7 @@
 //! nothing. Every request goes through the Host's own `handle_operator_work`, on one
 //! injected clock; the whole-process run has only the system clock (Lead decision G13).
 
+use router_clock::ClockNow as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 

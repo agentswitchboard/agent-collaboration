@@ -108,7 +108,7 @@ function replayOldTurn(agent: AcpExchange, request: Record<string, unknown>): vo
   agent.respond(request, {});
 }
 
-/** What claude-agent-acp sends with the result of work that no prompt asked for. */
+/** The recorded ACP event sent with the result of work that no prompt asked for. */
 const ownWorkResult = {
   sessionUpdate: "usage_update",
   used: 1000,

@@ -5,7 +5,7 @@ use std::time::Duration;
 use approval_request_protocol::{
     DeliverEndingReply, RaiseReply, StopReceiptEnding, StopReply, StopRequest,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks as _, ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer,
     RunGateEvent,

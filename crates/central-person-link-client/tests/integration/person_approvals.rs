@@ -43,7 +43,7 @@ use collaboration_central_tokio::test_support::{
 };
 use fleet_runtime::PausePoint;
 use reqwest_websocket::WebSocket;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::{Value, json};
 use workspace_ids::CentralSessionId;
 use workspace_ids::RequestId;

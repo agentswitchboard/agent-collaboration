@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::test_support::{DriverWait, LeaseAcquisitions};

@@ -307,7 +307,7 @@ impl fleet_lent_transaction::CentralTransaction for DrainSnapshot<'_> {
 }
 
 pub(super) async fn assert_drain_parity(f: &Fixture) {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     use sqlx::Connection;
     let path = f
         .root

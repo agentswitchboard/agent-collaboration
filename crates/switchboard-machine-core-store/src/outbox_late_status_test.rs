@@ -7,7 +7,7 @@ use crate::{
     PendingWriteState, RowCorruptionReason, StoredSenderOutcome,
     outbox_receipt_profile::AnsweredWrite,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{collections::BTreeSet, time::Duration};
 use tempfile::TempDir;
 use workspace_model::central_mail::{CentralMailRefusal, MessageOutcome};

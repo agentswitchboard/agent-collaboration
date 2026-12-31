@@ -5,6 +5,7 @@ use super::engine_probe_support::*;
 use central_storage::{SqlValue, StoreFailure};
 use fleet_contracts::AlarmNotPublished;
 use fleet_runtime::EngineReadFault;
+use router_clock::ClockNow as _;
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
 use workspace_model::central_mail::{

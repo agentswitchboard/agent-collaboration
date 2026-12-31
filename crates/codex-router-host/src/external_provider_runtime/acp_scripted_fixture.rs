@@ -121,23 +121,12 @@ impl AcpFixtureScript {
     }
 
     #[cfg(test)]
-    pub(crate) fn respond_error(mut self, request_name: &str, code: i32) -> Self {
-        self.steps.push(json!({
-            "action": "respond_error",
-            "requestName": request_name,
-            "code": code,
-        }));
-        self
+    pub(crate) fn respond_error(self, request_name: &str, code: i32) -> Self {
+        self.respond_error_saying(request_name, code, "private provider text")
     }
 
     /// Refuse a request in the program's own words.
-    #[cfg(test)]
-    pub(crate) fn respond_error_saying(
-        mut self,
-        request_name: &str,
-        code: i32,
-        message: &str,
-    ) -> Self {
+    pub fn respond_error_saying(mut self, request_name: &str, code: i32, message: &str) -> Self {
         self.steps.push(json!({
             "action": "respond_error",
             "requestName": request_name,
@@ -171,8 +160,7 @@ impl AcpFixtureScript {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn exit(mut self) -> Self {
+    pub fn exit(mut self) -> Self {
         self.steps.push(json!({"action": "exit"}));
         self
     }
@@ -190,8 +178,7 @@ impl AcpFixtureScript {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn wait_for_socket_signal(mut self, path: &std::path::Path) -> Self {
+    pub fn wait_for_socket_signal(mut self, path: &std::path::Path) -> Self {
         self.steps
             .push(json!({"action": "wait_for_socket_signal", "socketPath": path}));
         self

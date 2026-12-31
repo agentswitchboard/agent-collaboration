@@ -54,7 +54,7 @@ async fn run_acceptance(root: &IsolatedAcceptanceRoot) -> Result<(), Box<dyn std
     let agent_sessions = workspace_binary("agent-sessions")?;
     let agent_collaboration = workspace_binary("agent-collaboration")?;
     require_real_client_on_path("claude")?;
-    require_real_client_on_path("claude-agent-acp")?;
+    require_real_client_on_path("node")?;
 
     let new_output = run_agent_sessions(
         &agent_sessions,
@@ -164,7 +164,7 @@ async fn run_acceptance(root: &IsolatedAcceptanceRoot) -> Result<(), Box<dyn std
         "sessionId": "00000000-0000-4000-8000-000000000021"
     })
     .to_string();
-    let acp_output = run_agent_collaboration(
+    let sdk_output = run_agent_collaboration(
         &agent_collaboration,
         root,
         [
@@ -193,14 +193,14 @@ async fn run_acceptance(root: &IsolatedAcceptanceRoot) -> Result<(), Box<dyn std
         ],
     )
     .await?;
-    assert_client_success(&acp_output, "real claude-agent-acp Host session")?;
-    assert_output_contains(&acp_output, ACCEPTANCE_RESPONSE_MARKER, "Host ACP response")?;
-    let acp_requests = take_phase_requests(&upstream, |request| request.contains_acp_prompt)?;
+    assert_client_success(&sdk_output, "real Claude Agent SDK Host session")?;
+    assert_output_contains(&sdk_output, ACCEPTANCE_RESPONSE_MARKER, "Host SDK response")?;
+    let sdk_requests = take_phase_requests(&upstream, |request| request.contains_acp_prompt)?;
     ensure(
-        acp_requests
+        sdk_requests
             .iter()
             .all(|request| !request.received_usage_limit),
-        "Host ACP session received an unexpected usage-limit response",
+        "Host SDK session received an unexpected usage-limit response",
     )?;
 
     upstream.return_usage_limit();
@@ -246,14 +246,14 @@ async fn run_acceptance(root: &IsolatedAcceptanceRoot) -> Result<(), Box<dyn std
         exhausted_prompt_requests
             .iter()
             .all(|request| !request.contains_acp_prompt),
-        "usage-limit request was unexpectedly routed through the ACP client",
+        "usage-limit request was unexpectedly routed through the SDK client",
     )?;
 
     for output in [
         &new_output,
         &list_output,
         &resume_output,
-        &acp_output,
+        &sdk_output,
         &exhausted_output,
     ] {
         assert_output_does_not_contain(output, SYNTHETIC_ACCOUNT_ACCESS)?;
@@ -408,7 +408,7 @@ async fn run_agent_collaboration<const N: usize>(
         .env("DISABLE_ERROR_REPORTING", "1");
     tokio::time::timeout(CLIENT_TIMEOUT, command.output())
         .await
-        .map_err(|_| "agent-collaboration real ACP command timed out")?
+        .map_err(|_| "agent-collaboration real SDK command timed out")?
         .map_err(Into::into)
 }
 

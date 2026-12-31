@@ -6,7 +6,8 @@ Run with the feature set used by the main workspace CI job:
 cargo nextest run --locked --profile ci -p codex-router-cli --features keychain-test-support
 ```
 
-`integration/main.rs` covers account and recovery commands, debug isolation and
+`integration/main.rs` covers Claude SDK discovery through doctor with real Node and a fixture SDK,
+account and recovery commands, debug isolation and
 logging, compiled enrollment help, argument refusal and read-only status with an open WAL,
 compiled Host lifecycle and proxy overload, and the compiled `central workspace`
 membership subcommands (help, role refusal, target read before any call). The retired
@@ -20,8 +21,9 @@ unit tests remain colocated.
 The colocated Central approvals and workspace membership tests exercise argument
 parsing, then run the command functions with an isolated TLS issuer and real Tokio Central. They
 capture text, wire JSON, exit classes and the operation ID flushed to stderr
-before a reply is lost. These tests use an in-memory credential store and
-a fixture TLS root.
+before a reply is lost. The workspace directory tests also hold the save of a rotated
+login past a command's deadline and check when the command returns and what the next
+one finds. These tests use an in-memory credential store and a fixture TLS root.
 
 Case expansions and fixture data retain their existing directories. The
 compiled Host child selector derives from `module_path!()`. The enrollment

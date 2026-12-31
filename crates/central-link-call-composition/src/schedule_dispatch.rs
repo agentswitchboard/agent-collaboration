@@ -90,6 +90,7 @@ where
         Ok(committed) => match committed.output {
             ScheduleApplied::Refused(reason) => Ok(TypedCallResult::Refused { reason }.into()),
             ScheduleApplied::Answered(reply) => Ok(CentralCallWork {
+                machine_change_notices: Vec::new(),
                 result: match committed.publication_failure {
                     None => Ok(TypedCallResult::Answered { reply: *reply }),
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),

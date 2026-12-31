@@ -48,7 +48,7 @@ async fn live_admission_refuses_revoked_expired_wrong_credential_and_archived_di
         name: name("Must not be written"),
         description: "Test description".to_owned().try_into().unwrap(),
     };
-    let now = router_clock::RuntimeClock::utc_now(f.clock.as_ref()).timestamp();
+    let now = router_clock::ClockNow::utc_now(f.clock.as_ref()).timestamp();
     let valid_token = signed::machine_token(
         organization().as_str(),
         &id::<workspace_ids::MachineId>(2).to_string(),

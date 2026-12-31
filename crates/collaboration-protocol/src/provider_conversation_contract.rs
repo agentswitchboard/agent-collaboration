@@ -53,6 +53,8 @@ pub struct ProviderRuntimeIdentity {
 pub enum ProviderTransport {
     #[serde(rename = "stdioAcp")]
     StdioAcp,
+    #[serde(rename = "localProtocol")]
+    LocalProtocol,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -492,6 +494,10 @@ pub struct InvalidProviderSetting {
     pub advertised: Vec<String>,
     pub session_disposition: InvalidSettingSessionDisposition,
 }
+
+#[cfg(test)]
+#[path = "provider_conversation_contract_test.rs"]
+mod tests;
 
 #[path = "provider_operation_contract.rs"]
 mod provider_operation_contract;

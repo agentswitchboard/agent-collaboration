@@ -49,6 +49,7 @@ mod coordination_schedule_tools;
 mod guarded_release;
 mod interaction_tools;
 mod link_tools;
+mod local_caller_observation;
 mod message_tools;
 mod named_caller;
 mod notice_tools;
@@ -447,14 +448,30 @@ impl ServerHandler for CollaborationMcpServer {
                 Ok(verified) => verified,
                 Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
             };
+        let is_bearerless = matches!(
+            verified,
+            collaboration_contracts::McpAuthenticatedCaller::Unproven
+        );
+        let caller_arg =
+            named_caller::caller_argument(self.surface.endpoint, request.name.as_ref());
         let authenticated = named_caller::resolve_named_caller(
             verified,
             self.trust,
-            named_caller::caller_argument(self.surface.endpoint, request.name.as_ref()),
+            caller_arg,
             request.arguments.as_ref(),
             self.mcp_token_authenticator.as_deref(),
             context.extensions.get_mut::<http::request::Parts>(),
         );
+        if is_bearerless && self.trust == ListenerTrust::AdmittedChats {
+            local_caller_observation::observe_bearerless_tool_call(
+                self,
+                &context,
+                &request,
+                caller_arg,
+                &authenticated,
+            )
+            .await;
+        }
         if matches!(self.surface.endpoint, McpEndpoint::Coordination)
             && coordination_approval_tools::is_approval_tool(request.name.as_ref())
             && let Err(refused) = caller_auth::require_verified_session_caller(

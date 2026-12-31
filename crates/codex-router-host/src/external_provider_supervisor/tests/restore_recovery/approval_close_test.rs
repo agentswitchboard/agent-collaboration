@@ -195,9 +195,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     let host_root = tempfile::tempdir().expect("host root");
     let provider = ExternalProviderRuntime::initialize(
         close_approval_script(host_root.path()),
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await

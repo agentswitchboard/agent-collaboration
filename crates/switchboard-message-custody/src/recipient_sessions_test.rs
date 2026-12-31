@@ -8,7 +8,7 @@ use crate::recipient_inbox::{InboxOfferResult, RecipientInbox};
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, DirectOfferMessage, TimeLeft};
 use hegel::generators as gs;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use std::{
     future::{Future, pending, ready},

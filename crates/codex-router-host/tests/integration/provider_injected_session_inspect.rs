@@ -106,7 +106,11 @@ for await (const line of createInterface({input:process.stdin})) {
   if (id === undefined) continue;
   let result = {};
   if (method === 'initialize') {
-    result = {protocolVersion:1, agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}}};
+    result = {protocolVersion:1, authMethods:[{id:'cursor_login',name:'Cursor login'}], agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}}};
+  } else if (method === 'authenticate') {
+    assert.equal(params.methodId,'cursor_login');
+  } else if (method === 'cursor/list_available_models') {
+    result = {models:[]};
   } else if (method === 'session/new') {
     servers = injected(params.mcpServers);
     result = {sessionId:'inspect-probe'};
@@ -243,16 +247,11 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     let executable = root.join("inspect-probe-agent.mjs");
     fs::write(&executable, PEER).expect("ACP probe");
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable probe");
-    let mut binding = ExternalProviderLaunchBinding::claude(
+    let binding = ExternalProviderLaunchBinding::cursor(
         node_test_fixture::node_executable().expect("Node"),
         vec![executable.display().to_string()],
     )
     .expect("binding");
-    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-        &root,
-        &mut binding.launch.environment,
-    )
-    .expect("test-owned Claude executable");
     let export = native_schema(&root).await;
     let inputs = || CollaborationRuntimeInputs {
         mcp_stdio_bridge: None,
@@ -269,7 +268,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     // The isolated fixture admits the seed create but cannot validate any HTTP bearer.
     let seed = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         inputs(),
-        vec![ExternalProviderStartup::Launch(binding.clone())],
+        vec![ExternalProviderStartup::Launch(Box::new(binding.clone()))],
     )
     .await
     .expect("seed runtime");
@@ -302,7 +301,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
         &client,
         ConversationCreateRequest {
             session_kind: None,
-            endpoint: endpoint("claude-local"),
+            endpoint: endpoint("cursor-local"),
             generation: None,
             operation_id: operation_id.clone(),
             work_roots: vec![],
@@ -345,7 +344,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     let backend = tokio::spawn(native_calls(listener, shutdown.clone()));
     let mut runtime = CollaborationRuntime::start_with_external_providers(
         inputs(),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .expect("authenticated Host");

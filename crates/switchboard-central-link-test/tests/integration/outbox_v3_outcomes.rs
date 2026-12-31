@@ -11,6 +11,7 @@
     reason = "The journey reports the exact unexpected wire or custody outcome."
 )]
 
+use router_clock::ClockNow as _;
 use std::{
     sync::{
         Arc, Mutex, PoisonError,
