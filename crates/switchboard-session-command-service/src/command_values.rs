@@ -63,6 +63,11 @@ pub(crate) enum QueueTrigger<'a> {
     TurnEnded(&'a TurnId),
 }
 
+pub(crate) enum DispatchSource {
+    Observation,
+    QueueEdit,
+}
+
 pub(crate) enum DeliveryOrigin<'a> {
     Immediate(&'a CommandReceipt, &'a ReleaseFence),
     Waiting {

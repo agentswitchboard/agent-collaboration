@@ -1,7 +1,9 @@
 use crate::command_core::{CommandCore, OwnerState};
 #[cfg(feature = "test-support")]
 use crate::command_steps::CommandStep;
-use crate::command_values::{Delivered, Delivery, DeliveryOrigin, QueueTrigger, command};
+use crate::command_values::{
+    Delivered, Delivery, DeliveryOrigin, DispatchSource, QueueTrigger, command,
+};
 use crate::owner_state_machine::GateEvent;
 use crate::queue_commands::RecordingBlocked;
 use switchboard_session_calls::CommandEnding;
@@ -13,11 +15,6 @@ use switchboard_session_payloads::{CommandRefusalCode, TurnId, WaitingReason};
 enum QueueWait {
     Reason(WaitingReason),
     AwaitingSnapshot(TurnId),
-}
-
-enum DispatchSource {
-    Observation,
-    QueueEdit,
 }
 
 enum QueuedDelivery {
