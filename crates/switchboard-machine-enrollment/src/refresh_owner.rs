@@ -15,8 +15,11 @@ use tokio::sync::Mutex;
 use crate::{
     AccessLease, AccessRequest, BindingGeneration, ConditionalWrite, CredentialStore,
     CredentialStoreError, EnrollmentBinding, EnrollmentContext, EnrollmentEnd, EnrollmentKey,
-    EnrollmentMetadata, KeyedEnrollment, LeaseConfigurationFault, LeaseUnavailable, RefreshAnswer,
-    RefreshCredential, RetirementFence, StoredEnrollment, TokenGrant,
+    EnrollmentMetadata, InvalidReason, KeyedEnrollment, LeaseConfigurationFault, LeaseUnavailable,
+    RefreshAnswer, RefreshCredential, RetirementFence, StoredEnrollment, TokenGrant,
+    refresh_telemetry::{
+        CustodyStep, log_custody_failure, log_refused_enrollment, refusal_kind, store_failure_kind,
+    },
     renewal_admission::{
         Admission, CompletionFacts, FlightAvailability, LeaseAdmission, LeaseSettlement,
         LeaseWindow, RenewalFacts, Settlement, StaleGrantRetry,
@@ -380,7 +383,17 @@ where
             .clock
             .monotonic_now()
             .after(ENDING_CLEANUP_LIMIT);
-        let observed = self.inputs.read_for_cleanup(deadline).await?;
+        let observed = self
+            .inputs
+            .read_for_cleanup(deadline)
+            .await
+            .inspect_err(|error| {
+                log_custody_failure(
+                    CustodyStep::RetireEnrollment,
+                    store_failure_kind(*error),
+                    Some(key.enrollment_id),
+                );
+            })?;
         // A direct replay reads the durable row independently of the fence.
         let RetirementEffect::Replay(answer) = read_effect(
             RetirementState::Unfenced,
@@ -435,14 +448,21 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         &self,
         requested: Option<&EnrollmentKey>,
     ) -> Result<EnrollmentBinding, LeaseUnavailable> {
+        let unreadable = |error: &CredentialStoreError| {
+            log_custody_failure(
+                CustodyStep::ReconcileRotation,
+                store_failure_kind(*error),
+                requested.map(|key| key.enrollment_id),
+            );
+        };
         let stored = match requested {
-            Some(key) => match self.store.read_for_key(key).await? {
+            Some(key) => match self.store.read_for_key(key).await.inspect_err(unreadable)? {
                 KeyedEnrollment::Snapshot(stored) => stored,
                 KeyedEnrollment::DifferentEnrollment => {
                     return Err(LeaseUnavailable::DifferentEnrollment);
                 }
             },
-            None => self.store.read().await?,
+            None => self.store.read().await.inspect_err(unreadable)?,
         };
         match stored {
             StoredEnrollment::Empty => Err(LeaseUnavailable::NotEnrolled),
@@ -483,7 +503,19 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                 self.commit_rotation(binding, next, grant, usable_until, state)
                     .await
             }
-            (FlightPhase::Retiring(why), _) => self.finish_binding(binding, why, state).await,
+            (FlightPhase::Retiring(why), _) => {
+                log_refused_enrollment(why, binding.credential.enrollment_id);
+                self.finish_binding(binding, why, state).await
+            }
+            (FlightPhase::Finished(outcome), RefreshAnswer::Rotated(_)) => {
+                // The only answer with a login that is not written: it is another enrollment's.
+                log_custody_failure(
+                    CustodyStep::SaveRotation,
+                    refusal_kind(InvalidReason::WrongEnrollment),
+                    Some(binding.credential.enrollment_id),
+                );
+                self.completed(outcome)
+            }
             (FlightPhase::Finished(outcome), _) => self.completed(outcome),
             _ => RefreshCompletion::Recheck,
         }
@@ -547,7 +579,18 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                         clock.monotonic_now().after(ROTATION_READ_TIMEOUT),
                         self.store.read_for_key(&key),
                     );
-                    let observed = progress.watch(clock, read).await.ok().and_then(Result::ok);
+                    let observed = progress
+                        .watch(clock, read)
+                        .await
+                        .unwrap_or(Err(CredentialStoreError::Read))
+                        .inspect_err(|error| {
+                            log_custody_failure(
+                                CustodyStep::ReconcileRotation,
+                                store_failure_kind(*error),
+                                Some(key.enrollment_id),
+                            );
+                        })
+                        .ok();
                     advance_flight(
                         phase,
                         RenewalEvent::ReconciliationRead {
@@ -594,6 +637,13 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         previous: BindingGeneration,
         replacement: &EnrollmentBinding,
     ) -> FlightPhase {
+        let not_saved = |failure_kind| {
+            log_custody_failure(
+                CustodyStep::SaveRotation,
+                failure_kind,
+                Some(key.enrollment_id),
+            );
+        };
         let clock = self.clock.as_ref();
         let deadline = clock.monotonic_now().after(ROTATION_WRITE_TIMEOUT);
         let Some(owner) = state.upgrade() else {
@@ -613,6 +663,9 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
             Err(_) => WriteAdmission::LockTimedOut,
         };
         drop(owner);
+        if admission == WriteAdmission::LockTimedOut {
+            not_saved("lock_error");
+        }
         let phase = advance_flight(FlightPhase::Writing, RenewalEvent::WriteAdmitted(admission));
         if phase != FlightPhase::Writing {
             return phase;
@@ -621,6 +674,11 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         let result = timeout_at(clock, deadline, self.store.replace(previous, replacement))
             .await
             .ok();
+        match result {
+            Some(Ok(_)) => {}
+            Some(Err(error)) => not_saved(store_failure_kind(error)),
+            None => not_saved("storage_error"),
+        }
         advance_flight(phase, RenewalEvent::WriteReturned(result))
     }
 
@@ -670,9 +728,20 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         state: &Mutex<RefreshState>,
     ) -> Result<ConditionalWrite, CredentialStoreError> {
         let deadline = started.after(ENDING_CLEANUP_LIMIT);
+        let not_retired = |failure_kind| {
+            log_custody_failure(
+                CustodyStep::RetireEnrollment,
+                failure_kind,
+                Some(key.enrollment_id),
+            );
+        };
+        let lock_timed_out = || {
+            not_retired("lock_error");
+            CredentialStoreError::CleanupTimedOut
+        };
         let _cleanup = timeout_at(self.clock.as_ref(), deadline, attempt.cleanup.lock())
             .await
-            .map_err(|_| CredentialStoreError::CleanupTimedOut)?;
+            .map_err(|_| lock_timed_out())?;
         if !self
             .retirements
             .pending_attempt(key)
@@ -681,7 +750,10 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
             return Ok(ConditionalWrite::Superseded);
         }
         let outcome = loop {
-            let observed = self.read_for_cleanup(deadline).await?;
+            let observed = self
+                .read_for_cleanup(deadline)
+                .await
+                .inspect_err(|error| not_retired(store_failure_kind(*error)))?;
             let RetirementEffect::Cleanup(decision) = read_effect(
                 RetirementState::pending(attempt.request),
                 RetirementEvent::InitialCleanupRead {
@@ -697,12 +769,13 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                 CleanupDecision::Remove(generation) => {
                     let observed = timeout_at(self.clock.as_ref(), deadline, state.lock())
                         .await
-                        .map_err(|_| CredentialStoreError::CleanupTimedOut)?
+                        .map_err(|_| lock_timed_out())?
                         .observe(generation);
                     if observed
                         && self
                             .end_binding(key, generation, attempt.request, started)
-                            .await?
+                            .await
+                            .inspect_err(|error| not_retired(store_failure_kind(*error)))?
                             == ConditionalWrite::Applied
                     {
                         break RetirementOutcome::Durable;

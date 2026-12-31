@@ -87,6 +87,21 @@ impl Reply {
         }
     }
 
+    /// Sends the status and some of the body, then drops the connection.
+    pub fn cut_off(status: StatusCode, first: String) -> Self {
+        let body = futures_util::stream::unfold(Some(first), |remaining| async move {
+            let Some(first) = remaining else {
+                // A pending body makes the server send what it has before the failure.
+                tokio::task::yield_now().await;
+                return Some((Err(std::io::ErrorKind::BrokenPipe.into()), None));
+            };
+            Some((Ok::<_, std::io::Error>(Bytes::from(first)), None))
+        });
+        let mut reply = Self::new(status, String::new());
+        reply.body = Body::from_stream(body);
+        reply
+    }
+
     pub fn hold(mut self) -> (Self, oneshot::Sender<()>) {
         let (release, held) = oneshot::channel();
         self.held = Some(held);
@@ -566,6 +581,13 @@ impl SignInScript {
         let (checkpoints, task) = AttemptCheckpoints::spawn(attempt, Arc::clone(&self.transport));
         self.attempt = Some(checkpoints);
         task
+    }
+
+    /// Later requests find no one listening.
+    pub async fn stop_listening(&mut self) {
+        self.server.abort();
+        let stopped = (&mut self.server).await;
+        assert!(stopped.is_err_and(|end| end.is_cancelled()));
     }
 
     pub async fn next_request(&mut self) -> Observation {
