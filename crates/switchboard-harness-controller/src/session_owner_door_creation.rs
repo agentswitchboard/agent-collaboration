@@ -27,9 +27,10 @@ use provider_session_machines::{
         OpenAttempt, OpenRequest, OpenSetup, OpeningFailure, PermissionModeReport,
         RequestedProviderSettings,
     },
+    session_lifecycle_machine::LoadAttempt,
     session_owner::{
         CreateOutcome, CreateProgress, CreatedSessionFacts, OwnerAddress, OwnerEffect, OwnerEvent,
-        PublicationBatch, RemoteEffect, SessionOwnerCommand, SessionOwnerRefusal,
+        PublicationBatch, RemoteEffect, RunAttempt, SessionOwnerCommand, SessionOwnerRefusal,
         SessionOwnerRejection, SessionWireRequest,
     },
 };
@@ -547,6 +548,14 @@ impl ProvisionalCreate {
 }
 
 impl SessionOwnerPorts for ProvisionalCreate {
+    fn silent_restore_message(
+        &self,
+        owner: OwnerAddress,
+        run: RunAttempt<LoadAttempt>,
+    ) -> Option<&'static str> {
+        self.adopted.as_ref()?.silent_restore_message(owner, run)
+    }
+
     fn execute_dispatch_mark(
         &mut self,
         address: OwnerAddress,

@@ -173,6 +173,7 @@ pub async fn restore(
                     ConversationOperationFailureKind::ProviderSessionNotFound
                 }
                 RestoreFailure::NoAnswer
+                | RestoreFailure::SilentRetryExhausted(_)
                 | RestoreFailure::Disconnected
                 | RestoreFailure::OutcomeUnknown => {
                     ConversationOperationFailureKind::OutcomeUnknown

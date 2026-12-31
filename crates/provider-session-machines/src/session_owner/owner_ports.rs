@@ -498,6 +498,7 @@ pub enum RestoreFailure {
     Disconnected,
     OutcomeUnknown,
     NoAnswer,
+    SilentRetryExhausted(&'static str),
     LocalPrerequisite {
         stage: PreparationStage,
     },
@@ -547,6 +548,7 @@ impl RestoreFailure {
             Self::OutcomeUnknown => {
                 "The provider did not confirm the restore. Check this session before retrying."
             }
+            Self::SilentRetryExhausted(message) => message,
             Self::NoAnswer => {
                 "the provider did not answer the restore in time, so retry this session"
             }
@@ -611,13 +613,22 @@ pub enum OwnerDeadline {
     DeliveryEvidence(DeliveryPlacement),
     ReadSetup(RunAttempt<LoadAttempt>),
     RestoreWire(RunAttempt<LoadAttempt>),
+    /// The same wire deadline, annotated on expiry after sampling the current load.
+    SilentRetryExhausted {
+        run: RunAttempt<LoadAttempt>,
+        message: &'static str,
+    },
     RestoreModel(RunAttempt<LoadAttempt>),
     RestoreEffort(RunAttempt<LoadAttempt>),
     RestoreMode(RunAttempt<LoadAttempt>),
     RestoreFastOff(RunAttempt<LoadAttempt>),
     HostPrepare(RunAttempt<LoadAttempt>),
-    DispatchMark { input: OwnerInput },
-    UndoStore { input: OwnerInput },
+    DispatchMark {
+        input: OwnerInput,
+    },
+    UndoStore {
+        input: OwnerInput,
+    },
     Close(RunAttempt<CloseAttempt>),
     SettingWire(OwnerSetting),
     SettingStore(OwnerSetting),

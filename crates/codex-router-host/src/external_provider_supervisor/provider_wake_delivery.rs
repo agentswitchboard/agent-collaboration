@@ -39,7 +39,7 @@ struct ManagedAcpWakeAdapter {
 }
 
 impl crate::external_provider_supervisor::HostSupervisor {
-    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn wake_delivery_tier(
         self: &Arc<Self>,
         machine: MachineId,

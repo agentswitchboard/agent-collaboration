@@ -307,6 +307,7 @@ impl OpenFrame {
                             request.meta = folders.meta;
                             RestoreLoad {
                                 run,
+                                attempt,
                                 tap,
                                 updates: restore_updates,
                                 config: &config,
@@ -419,6 +420,7 @@ async fn receive_created_handoff(
 }
 
 struct RestoreLoad<'a> {
+    attempt: LoadAttempt,
     run: crate::acp_transport::TransportRun,
     tap: switchboard_harness_shared_mechanics::opening::OpeningInstance,
     updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
@@ -465,7 +467,10 @@ impl RestoreLoad<'_> {
         if self.signals.stopping() || connection.is_incoming_closed() {
             return first.await;
         }
-        let Some(next) = self.updates.retry_if_silent(run, &self.tap) else {
+        let Some(next) =
+            self.updates
+                .retry_if_silent(run, &self.tap, self.attempt, policy.exhausted_message)
+        else {
             return first.await;
         };
         let stop = self.signals.shutdown.clone();

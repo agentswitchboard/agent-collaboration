@@ -337,3 +337,16 @@ fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
     ));
     assert!(!waits(-32_603, "Internal error"));
 }
+
+#[test]
+fn exhausted_silent_load_explains_how_to_reopen_the_chat() {
+    let retry = AntigravityAcpBehavior
+        .silent_restore_retry()
+        .expect("silent load retry");
+    assert_eq!(
+        retry.exhausted_message,
+        Some(
+            "Antigravity didn't answer for this chat. Other chats keep working. The chat isn't damaged; it opens again when Antigravity is started fresh on this Mac."
+        )
+    );
+}

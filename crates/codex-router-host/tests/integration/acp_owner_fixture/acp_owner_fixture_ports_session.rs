@@ -10,13 +10,23 @@ use provider_session_machines::session_owner::{
     SessionStoreResult, SessionWireRequest, SessionWireResult, TurnMembership,
 };
 use switchboard_harness_contracts::{
-    CancelDrainStart, CancelDrainWait, CancelReservationRefusal, HarnessBinding,
+    CancelDrainStart, CancelDrainWait, CancelReservationRefusal, HarnessBinding, LoadAttempt,
+    RunAttempt,
 };
 use switchboard_harness_controller::session_owner_task::{
     OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
 };
 
 impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
+    fn silent_restore_message(
+        &self,
+        owner: OwnerAddress,
+        run: RunAttempt<LoadAttempt>,
+    ) -> Option<&'static str> {
+        self.wire
+            .silent_restore_message(Self::transport_run(owner, run.generation), run.attempt)
+    }
+
     fn execute(
         &mut self,
         address: OwnerAddress,

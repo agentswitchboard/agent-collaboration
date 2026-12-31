@@ -59,6 +59,8 @@ pub trait ExtensionQuestionReplyCodec: Send + Sync {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SilentRestoreRetry {
     pub first_attempt_timeout: std::time::Duration,
+    /// Guidance for a load whose original request and retry both stayed silent.
+    pub exhausted_message: Option<&'static str>,
 }
 
 pub trait ProviderBehavior: Send + Sync {

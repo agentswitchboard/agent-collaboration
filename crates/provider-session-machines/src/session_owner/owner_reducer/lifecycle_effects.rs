@@ -666,7 +666,10 @@ impl OwnerTransition {
         remote: RemoteEffect,
         failure: RestoreFailure,
     ) -> OwnerResult {
-        let event = if failure == RestoreFailure::NoAnswer {
+        let event = if matches!(
+            failure,
+            RestoreFailure::NoAnswer | RestoreFailure::SilentRetryExhausted(_)
+        ) {
             SessionCellEvent::LoadUnanswered {
                 attempt: run.attempt,
             }

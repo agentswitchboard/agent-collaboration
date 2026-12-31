@@ -17,11 +17,12 @@ use lifecycle::lifecycle_settings;
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{ActivationSetup, ApprovalLease, Held, OpenAttempt, owner_event_for_close},
+    session_lifecycle_machine::LoadAttempt,
     session_owner::{
         AuthorizedWork, CancelDrainStart, CancelDrainWait, CancelReservationRefusal,
         DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent, OwnerInput,
         PreparationStage, PublicationBatch, PublicationFact, RefusedWorkMove, ReplyAdmission,
-        ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionStoreRequest,
+        ReservedWorkReply, RestorePreparation, RunAttempt, SessionOwnerReply, SessionStoreRequest,
         SessionWireRequest, SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin,
         TakeBackRefusal, TurnDispatchMark, TurnMembership, WorkOfferRefusal,
     },
@@ -288,6 +289,14 @@ impl SessionOwnerExecution {
 }
 
 impl SessionOwnerPorts for SessionOwnerExecution {
+    fn silent_restore_message(
+        &self,
+        _owner: OwnerAddress,
+        run: RunAttempt<LoadAttempt>,
+    ) -> Option<&'static str> {
+        self.binding.silent_restore_message(run)
+    }
+
     fn execute_dispatch_mark(
         &mut self,
         owner: OwnerAddress,

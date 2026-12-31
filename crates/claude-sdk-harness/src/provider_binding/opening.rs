@@ -45,7 +45,7 @@ fn failure(error: BridgeError) -> OpeningFailure {
         )),
         BridgeError::NotRestored(detail) => OpeningFailure::Refused(wire_failure(
             Kind::Recognized {
-                explanation: "not_restored: Claude did not apply the saved settings",
+                explanation: "Claude did not apply the saved settings",
             },
             -32002,
             &detail,

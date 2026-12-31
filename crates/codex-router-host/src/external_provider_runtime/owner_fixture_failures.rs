@@ -172,6 +172,7 @@ pub(crate) fn legacy_runtime_failure(
             target,
         ),
         error @ (ExternalProviderRuntimeError::RestoreNoAnswer
+        | ExternalProviderRuntimeError::SilentRetryExhausted(_)
         | ExternalProviderRuntimeError::RestoreDisconnected) => failure(
             ConversationOperationFailureKind::OutcomeUnknown,
             ConversationOperationFailureStage::Settlement,
@@ -369,7 +370,7 @@ fn legacy_load_error_outcome(
             let reason = match (error, phase) {
                 (ExternalProviderRuntimeError::SinkClosed | ExternalProviderRuntimeError::HistoryReplayUnavailable, RestorePhase::Attempted) =>
                     "the Router could not publish the restored session's replay or settings, so reconnect and retry this session".to_owned(),
-                (ExternalProviderRuntimeError::RestoreNoAnswer | ExternalProviderRuntimeError::RestoreDisconnected, _)
+                (ExternalProviderRuntimeError::RestoreNoAnswer | ExternalProviderRuntimeError::SilentRetryExhausted(_) | ExternalProviderRuntimeError::RestoreDisconnected, _)
                 | (_, RestorePhase::Preflight) => error.to_string(),
                 (_, RestorePhase::Attempted) => format!("{error}, so retry this session"),
             };

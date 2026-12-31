@@ -17,6 +17,13 @@ fn fixture_only_restore_wording_tracks_the_original_phases() {
             "the Router could not publish the restored session's replay or settings, so reconnect and retry this session",
         ),
         (
+            RestoreFailure::attempted(ExternalProviderRuntimeError::SilentRetryExhausted(
+                "Only this chat stalled.",
+            )),
+            RestorePhase::Attempted,
+            "Only this chat stalled.",
+        ),
+        (
             RestoreFailure::attempted(ExternalProviderRuntimeError::RestoreNoAnswer),
             RestorePhase::Attempted,
             "the provider did not answer the restore in time, so retry this session",
@@ -94,4 +101,23 @@ fn replay_failure_mapping_preserves_pre_and_post_dispatch_provenance() {
             assert!(String::from(failure.message).contains("before provider load"));
         }
     }
+}
+
+#[test]
+fn silent_retry_operation_preserves_guidance_and_uncertain_effect() {
+    let operation =
+        OperationId::try_from("019f0000-0000-7000-8000-000000000372".to_owned()).unwrap();
+    let message = "Only this chat stalled.";
+    let failure = legacy_runtime_failure(
+        operation,
+        None,
+        ExternalProviderRuntimeError::SilentRetryExhausted(message),
+    );
+    assert_eq!(String::from(failure.message), message);
+    assert_eq!(
+        failure.kind,
+        ConversationOperationFailureKind::OutcomeUnknown
+    );
+    assert_eq!(failure.stage, ConversationOperationFailureStage::Settlement);
+    assert_eq!(failure.effect, ProviderOperationEffect::Unknown);
 }

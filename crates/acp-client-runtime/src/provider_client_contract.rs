@@ -238,6 +238,8 @@ pub enum ExternalProviderRuntimeError {
     },
     #[error("the provider did not answer the restore in time, so retry this session")]
     RestoreNoAnswer,
+    #[error("{0}")]
+    SilentRetryExhausted(&'static str),
     #[error(
         "the provider disconnected before confirming the restore, so reconnect and retry this session"
     )]

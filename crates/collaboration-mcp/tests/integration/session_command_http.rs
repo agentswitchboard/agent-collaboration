@@ -831,6 +831,10 @@ async fn settings_explain_why_the_saved_session_could_not_load() {
     use switchboard_session_command_service::RestoreOutcome;
     for (lost, reason) in [
         (
+            false,
+            "Antigravity didn't answer for this chat. Other chats keep working. The chat isn't damaged; it opens again when Antigravity is started fresh on this Mac.",
+        ),
+        (
             true,
             "the provider did not answer the restore in time, so retry this session",
         ),

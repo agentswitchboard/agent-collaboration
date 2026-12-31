@@ -264,6 +264,10 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
                     ..
                 } => Err(ExternalProviderRuntimeError::SessionReleased),
                 RestoreDisposition::Retired {
+                    failure: RestoreFailure::SilentRetryExhausted(message),
+                    ..
+                } => Err(ExternalProviderRuntimeError::SilentRetryExhausted(message)),
+                RestoreDisposition::Retired {
                     failure: RestoreFailure::NoAnswer,
                     ..
                 } => Err(ExternalProviderRuntimeError::RestoreNoAnswer),

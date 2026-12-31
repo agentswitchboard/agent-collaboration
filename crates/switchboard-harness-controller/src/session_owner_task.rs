@@ -2,11 +2,12 @@
 
 use provider_session_machines::{
     SessionGeneration,
+    session_lifecycle_machine::LoadAttempt,
     session_owner::{
         ModelAuthorization, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation,
-        OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact, SessionOwnerCommand,
-        SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection, SessionPublication,
-        SessionSnapshot, SessionStoreRequest, TurnDispatchMark,
+        OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact, RunAttempt,
+        SessionOwnerCommand, SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection,
+        SessionPublication, SessionSnapshot, SessionStoreRequest, TurnDispatchMark,
     },
 };
 use router_clock::{ClockInstant, RuntimeClock};
@@ -334,6 +335,15 @@ fn owner_event_for_work_reply(reply: WorkReply) -> OwnerEvent {
 /// accepting work it will carry out separately. Synchronous results such as
 /// revoke are returned directly and reduced before reading another command.
 pub trait SessionOwnerPorts {
+    /// Sample wire progress only when the pending load reaches its original deadline.
+    fn silent_restore_message(
+        &self,
+        _owner: OwnerAddress,
+        _run: RunAttempt<LoadAttempt>,
+    ) -> Option<&'static str> {
+        None
+    }
+
     fn execute(
         &mut self,
         address: OwnerAddress,
@@ -550,10 +560,19 @@ impl SessionOwnerTask {
             if let Some(cut) = due.take_if(|cut| cut.messages == 0)
                 && self.machine.has_pending_deadline(&cut.alarm.deadline)
             {
+                let owner = cut.alarm.address;
+                let deadline = match cut.alarm.deadline {
+                    OwnerDeadline::RestoreWire(run)
+                        if let Some(message) = ports.silent_restore_message(owner, run) =>
+                    {
+                        OwnerDeadline::SilentRetryExhausted { run, message }
+                    }
+                    deadline => deadline,
+                };
                 self.process(
                     OwnerMailboxEvent {
-                        owner: cut.alarm.address,
-                        event: OwnerEvent::Deadline(cut.alarm.deadline),
+                        owner,
+                        event: OwnerEvent::Deadline(deadline),
                     },
                     None,
                     &mut ports,

@@ -286,6 +286,16 @@ impl OwnerAcpWire {
         )
     }
 
+    /// Sample the exact load at its owner's deadline, before retiring its tap.
+    #[must_use]
+    pub fn silent_restore_message(
+        &self,
+        run: TransportRun,
+        attempt: LoadAttempt,
+    ) -> Option<&'static str> {
+        self.restore_updates.silent_restore_message(run, attempt)
+    }
+
     pub fn restore(
         &self,
         run: TransportRun,

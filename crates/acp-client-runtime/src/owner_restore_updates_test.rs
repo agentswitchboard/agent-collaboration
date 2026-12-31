@@ -209,7 +209,9 @@ async fn late_fence_counts_only_idle_frames_and_releases_state_on_both_exits() {
             1,
         );
         let (first, mut receive) = updates.open(current, SAVED_SESSION.into());
-        let retry = updates.retry_if_silent(current, &first).expect("silent");
+        let retry = updates
+            .retry_if_silent(current, &first, LoadAttempt(current.incarnation.0), None)
+            .expect("silent");
         updates
             .ordered_reply(current, &retry, std::future::ready(Ok::<_, ()>(())))
             .await
@@ -270,5 +272,54 @@ async fn late_fence_counts_only_idle_frames_and_releases_state_on_both_exits() {
                 method
             ));
         }
+    }
+}
+
+#[test]
+fn exhausted_guidance_requires_both_pending_replies_and_no_replay_for_this_attempt() {
+    let id = Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0370);
+    let current = run(OwnerIncarnation(id), 1);
+    let attempt = LoadAttempt(id);
+    let other = LoadAttempt(Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0371));
+    let guidance = Some("Only this chat stalled.");
+    #[derive(Debug)]
+    enum Progress {
+        FirstReply,
+        RetryReply,
+        Replay,
+        Retired,
+        Replacement,
+    }
+    use Progress::{FirstReply, Replacement, Replay, Retired, RetryReply};
+    for progress in [FirstReply, RetryReply, Replay, Retired, Replacement] {
+        let updates = RestoreUpdates::default();
+        let (first, mut receive) = updates.open(current, SAVED_SESSION.into());
+        assert_eq!(updates.silent_restore_message(current, attempt), None);
+        let retry = updates
+            .retry_if_silent(current, &first, attempt, guidance)
+            .expect("retry");
+        assert_eq!(updates.silent_restore_message(current, attempt), guidance);
+        assert_eq!(updates.silent_restore_message(current, other), None);
+        match progress {
+            FirstReply => updates.reply_settled(current, &first),
+            RetryReply => updates.reply_settled(current, &retry),
+            Replay => assert!(!observed(
+                &updates,
+                current,
+                &first,
+                &mut receive,
+                SAVED_SESSION,
+                "session/update"
+            )),
+            Retired => updates.retire(current),
+            Replacement => {
+                let _replacement = updates.open(current, SAVED_SESSION.into());
+            }
+        }
+        assert_eq!(
+            updates.silent_restore_message(current, attempt),
+            None,
+            "{progress:?}"
+        );
     }
 }

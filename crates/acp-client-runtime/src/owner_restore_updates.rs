@@ -2,6 +2,7 @@
 
 use crate::acp_transport::{RestoreSelection, TransportRun};
 use agent_client_protocol::Dispatch;
+use provider_session_machines::session_lifecycle_machine::LoadAttempt;
 use session_event_model::session_profile_codec::STATE_METHOD;
 use std::sync::{Mutex, PoisonError};
 use switchboard_harness_shared_mechanics::opening::OpeningInstance;
@@ -21,8 +22,14 @@ struct RestoreUpdateTap {
     // The transport registration lives for the whole opening. Only the
     // second wire request gets a new stamp and inherits the original stream.
     registration: OpeningInstance,
-    retry_of: Option<OpeningInstance>,
+    retry: Option<PendingRetry>,
     overlap: Overlap,
+}
+
+struct PendingRetry {
+    first: OpeningInstance,
+    attempt: LoadAttempt,
+    exhausted_message: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -70,7 +77,7 @@ impl RestoreUpdates {
             own_turn: false,
             saw_replay: false,
             registration: stamp.clone(),
-            retry_of: None,
+            retry: None,
             overlap: Overlap::None,
         });
         receive
@@ -110,10 +117,12 @@ impl RestoreUpdates {
         &self,
         run: TransportRun,
         first: &OpeningInstance,
+        attempt: LoadAttempt,
+        exhausted_message: Option<&'static str>,
     ) -> Option<OpeningInstance> {
         let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let earlier = taps.iter_mut().find(|tap| tap.names(run, first))?;
-        if !earlier.awaiting_reply || earlier.saw_replay || earlier.retry_of.is_some() {
+        if !earlier.awaiting_reply || earlier.saw_replay || earlier.retry.is_some() {
             return None;
         }
         let updates = earlier.updates.take()?;
@@ -128,10 +137,31 @@ impl RestoreUpdates {
             own_turn: false,
             saw_replay: false,
             registration: first.clone(),
-            retry_of: Some(first.clone()),
+            retry: Some(PendingRetry {
+                first: first.clone(),
+                attempt,
+                exhausted_message,
+            }),
             overlap: Overlap::Replaying(Vec::new()),
         });
         Some(stamp)
+    }
+
+    pub(crate) fn silent_restore_message(
+        &self,
+        run: TransportRun,
+        attempt: LoadAttempt,
+    ) -> Option<&'static str> {
+        // Settling the first reply removes the retry link under this same lock.
+        let taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let tap = taps
+            .iter()
+            .find(|tap| tap.run == run && tap.updates.is_some())?;
+        let retry = tap.retry.as_ref()?;
+        if retry.attempt != attempt || !tap.awaiting_reply || tap.saw_replay {
+            return None;
+        }
+        retry.exhausted_message
     }
 
     // The SDK acknowledges an ordered reply in its final poll. Serialize
@@ -169,16 +199,16 @@ impl RestoreUpdates {
                     for frame in frames {
                         let _retired = updates.send(frame);
                     }
-                    if tap.retry_of.is_some() {
+                    if tap.retry.is_some() {
                         tap.overlap = Overlap::Fenced { dropped_frames: 0 };
                     }
                 }
             } else if tap
-                .retry_of
+                .retry
                 .as_ref()
-                .is_some_and(|first| first.is_same_as(stamp))
+                .is_some_and(|retry| retry.first.is_same_as(stamp))
             {
-                tap.retry_of = None;
+                tap.retry = None;
                 if let Overlap::Replaying(frames) = &mut tap.overlap {
                     if success {
                         tap.overlap = Overlap::EarlierRestoreSucceeded(std::mem::take(frames));

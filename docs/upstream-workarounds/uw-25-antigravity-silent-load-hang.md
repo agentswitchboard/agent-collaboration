@@ -22,6 +22,15 @@ establishes overlap behavior. An immediate retry during the actual stall
 still needs the affected Mac. Two separate workers also both loaded the
 same session successfully, so check terminal ownership before loading.
 
+## Follow-up probe on 2026-12-31
+
+One 36 MiB chat stalled twice on the same long-running `agy 1.6.6`
+worker, two minutes apart. A disposable copy of just that chat passed
+SQLite `PRAGMA integrity_check` (`ok`). In fresh `agy 1.6.7` trials, cold,
+concurrent and warm loads took 1.6–2.1 seconds. An immediate repeat on
+the warm worker took 0.46 seconds. Both the process and version changed,
+so these trials cannot distinguish a stuck worker from a 1.6.6 defect.
+
 ## What the Router does
 
 Only this adapter opts into one retry after ten seconds of complete
@@ -32,6 +41,14 @@ marks the end of its replay. Discard that prefix only if more replay
 follows. After the retry succeeds, suppress idle late frames until the
 first reply or the next prompt, whichever arrives first. Record the
 number suppressed when the fence closes.
+
+If both loads stay silent until the original deadline,
+`AntigravityAcpBehavior` supplies this guidance.
+
+> Antigravity didn't answer for this chat. Other chats keep working. The chat isn't damaged; it opens again when Antigravity is started fresh on this Mac.
+
+Automatic handoff to a fresh process is follow-up work. It needs a
+single writer for the chat even if the old worker eventually answers.
 
 ## Reproduction and removal check
 

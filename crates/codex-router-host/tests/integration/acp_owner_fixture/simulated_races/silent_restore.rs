@@ -68,6 +68,7 @@ struct Harness {
     client: Arc<AgentSessionClient<NoInteraction>>,
     history: Arc<RestoreObservations>,
     session: String,
+    exhausted_message: Option<&'static str>,
 }
 
 impl Harness {
@@ -76,6 +77,9 @@ impl Harness {
         let history = Arc::new(RestoreObservations::default());
         let (local, peer) = tokio::io::duplex(65536);
         let (agent, task) = ScriptedLineAgent::start(peer);
+        let exhausted_message = behavior
+            .silent_restore_retry()
+            .and_then(|retry| retry.exhausted_message);
         let client = Arc::new(
             AgentSessionClient::initialize_in_process(
                 local,
@@ -100,6 +104,7 @@ impl Harness {
             agent,
             client,
             history,
+            exhausted_message,
             session: "019f0000-0000-7000-8000-000000000369".to_owned(),
         }
     }
@@ -237,12 +242,39 @@ async fn second_silence_expires_on_original_deadline() {
     let load = spawn_load(&rig.client, &rig.session);
     rig.retry().await;
     rig.advance(20);
-    assert!(matches!(
-        load.await.expect("task"),
-        Err(ExternalProviderRuntimeError::RestoreNoAnswer)
-    ));
+    let failure = load
+        .await
+        .expect("task")
+        .expect_err("both loads stayed silent");
+    let message = failure.to_string();
+    assert_eq!(message, rig.exhausted_message.expect("adapter guidance"));
+    assert!(!message.contains("retry this session"));
+    assert!(!message.contains("restart the Router"));
     rig.agent.release_load_answers();
     rig.finish(2).await;
+}
+
+#[tokio::test]
+async fn ordinary_silence_keeps_the_generic_timeout() {
+    let rig = Harness::connect(Arc::new(acp_provider_adapters::StandardAcpBehavior), false).await;
+    rig.agent.hold_load_answers();
+    let load = spawn_load(&rig.client, &rig.session);
+    rig.agent.received_loads(1).await;
+    rig.clock
+        .not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(30)))
+        .await;
+    rig.advance(30);
+    let failure = load.await.expect("task").expect_err("load stayed silent");
+    assert!(matches!(
+        failure,
+        ExternalProviderRuntimeError::RestoreNoAnswer
+    ));
+    assert_eq!(
+        failure.to_string(),
+        "the provider did not answer the restore in time, so retry this session"
+    );
+    rig.agent.release_load_answers();
+    rig.finish(1).await;
 }
 
 #[tokio::test]
