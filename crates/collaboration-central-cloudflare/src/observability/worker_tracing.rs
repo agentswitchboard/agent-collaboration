@@ -42,6 +42,8 @@ impl Visit for SafeFields {
                 "skipping corrupt approval display lookup",
                 "skipping corrupt approval display row",
                 "skipping corrupt approval notice row during recovery",
+                "skipping corrupt reconnect schedule",
+                "schedule catch-up failed during Welcome",
             ]
             .into_iter()
             .find(|label| *label == value);
@@ -69,6 +71,7 @@ impl<Sink: Fn(Level, &str) + Send + Sync + 'static> Subscriber for WorkerDiagnos
         let target = match meta.target().split("::").next() {
             Some("collaboration_central_core") => "collaboration_central_core",
             Some("fleet_approvals") => "fleet_approvals",
+            Some("fleet_schedules") => "fleet_schedules",
             _ => "worker",
         };
         let message = fields.message.unwrap_or("diagnostic redacted");

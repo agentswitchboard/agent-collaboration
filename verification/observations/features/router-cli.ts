@@ -4,6 +4,7 @@ import { runtimeClock } from "../runtime/runtime-plan.ts";
 import type { Target } from "./target.ts";
 
 const callerSchema = z.looseObject({
+  serviceId: z.string().min(1),
   dmAddress: z.looseObject({ machineId: z.string(), sessionId: z.string() }),
 });
 const whoamiSchema = z.looseObject({
@@ -18,6 +19,7 @@ export interface SessionAddress {
 
 export interface Caller {
   readonly address: SessionAddress;
+  readonly serviceId: string;
   readonly routerVersion: string;
 }
 
@@ -62,7 +64,18 @@ export function refusalFrom(stdout: string, stderr: string): RouterRefusal {
 
 function callerEnvironment(callerSessionId: string | undefined): NodeJS.ProcessEnv {
   if (callerSessionId === undefined) return process.env;
-  return { ...process.env, SWITCHBOARD_SESSION_ID: callerSessionId };
+  const env: NodeJS.ProcessEnv = { ...process.env, SWITCHBOARD_SESSION_ID: callerSessionId };
+  for (const name of [
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CURSOR_CONVERSATION_ID",
+  ]) {
+    delete env[name];
+  }
+  return env;
 }
 
 export class RouterCli {
@@ -104,8 +117,9 @@ export class RouterCli {
 
   async caller(): Promise<Caller> {
     const answer = whoamiSchema.parse(await this.call(["whoami"]));
-    const { machineId, sessionId } = answer.result.record.dmAddress;
-    return { address: { machineId, sessionId }, routerVersion: answer.serviceVersion };
+    const { serviceId, dmAddress } = answer.result.record;
+    const { machineId, sessionId } = dmAddress;
+    return { address: { machineId, sessionId }, serviceId, routerVersion: answer.serviceVersion };
   }
 }
 

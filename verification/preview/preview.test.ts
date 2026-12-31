@@ -266,6 +266,7 @@ test("a lasting home keeps what a sign-in wrote and gets this run's ports", () =
 
 test("the target is one that the feature checks accept, with each program's own start", () => {
   const target = targetSchema.parse(featureTarget(addresses(), "/checkout/agent-collaboration"));
+  assert.equal(target.callerEndpointId, "claude-local");
   const starts = Object.fromEntries(target.programs.map((one) => [one.name, one]));
   assert.equal(starts["Codex"]?.asking, undefined);
   assert.deepEqual(starts["Codex"]?.auto, { mode: "auto", model: "gpt-6-luna", effort: "low" });

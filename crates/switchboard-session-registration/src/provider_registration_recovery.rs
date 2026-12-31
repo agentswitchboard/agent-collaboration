@@ -85,10 +85,7 @@ impl ProviderSessionRegistration {
         #[cfg(any(test, feature = "test-support"))]
         self.after_scope_install.reached().await;
         self.forward_link_changes(link_watcher, scope_notifier, forward_stop.clone(), tasks);
-        self.start_side_recovery(forward_stop.child_token(), tasks, move |target| {
-            retire(target)
-        })
-        .await;
+        let side_stop = forward_stop.child_token();
         let forward_guard = forward_stop.drop_guard();
         let (snapshot, initial_scan) = match self.load_startup_snapshot().await {
             Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
@@ -105,6 +102,8 @@ impl ProviderSessionRegistration {
                 ) => {},
             }
         });
+        self.start_side_recovery(side_stop, tasks, move |target| retire(target))
+            .await;
         initial_scan
     }
 

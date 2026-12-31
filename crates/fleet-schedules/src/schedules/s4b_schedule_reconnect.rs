@@ -60,7 +60,12 @@ where
                         Ok(Some(candidate)) => candidate,
                         Ok(None) => continue,
                         Err(StoreFailure::Corrupt { reason }) => {
-                            tracing::warn!(machine_id=machine.as_str(),schedule_id=%after,field=?reason,"skipping corrupt reconnect schedule");
+                            tracing::warn!(
+                                machine_id = machine.as_str(),
+                                schedule_id = %after,
+                                field = ?reason,
+                                message = "skipping corrupt reconnect schedule"
+                            );
                             continue;
                         }
                         Err(error) => return Err(error),

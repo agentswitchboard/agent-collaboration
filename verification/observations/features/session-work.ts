@@ -111,6 +111,15 @@ export function finishedTurn(answer: unknown): FinishedTurn {
   return { session: prompt.target, answer: detail.output?.text ?? "" };
 }
 
+async function callerArguments(cli: RouterCli): Promise<string[]> {
+  const endpointId = cli.target.callerEndpointId;
+  if (endpointId === undefined) return [];
+  // Even when the child runs on another Mac, the caller belongs to this Router.
+  const { serviceId, address } = await cli.caller();
+  const from: SessionRef = { endpoint: { serviceId, endpointId }, sessionId: address.sessionId };
+  return ["--from", JSON.stringify(from)];
+}
+
 export async function startAndAsk(
   cli: RouterCli,
   program: AgentProgram,
@@ -126,6 +135,7 @@ export async function startAndAsk(
         "conversation",
         "prompt",
         "--new",
+        ...(await callerArguments(cli)),
         "--endpoint",
         program.endpoint,
         ...settingArguments(settings),
@@ -174,6 +184,7 @@ export async function askAgain(
     [
       "conversation",
       "prompt",
+      ...(await callerArguments(cli)),
       "--to",
       JSON.stringify(session),
       ...folderAgain,
@@ -198,6 +209,7 @@ export async function startWithoutMessage(
     [
       "conversation",
       "create",
+      ...(await callerArguments(cli)),
       "--endpoint",
       program.endpoint,
       ...settingArguments(settings),
@@ -221,6 +233,7 @@ export async function startOnOtherMac(
     [
       "conversation",
       "create",
+      ...(await callerArguments(cli)),
       "--endpoint",
       program.endpoint,
       "--target-machine-id",
@@ -253,7 +266,10 @@ export async function closeSession(
   session: SessionRef,
   targetMachineId?: string,
 ): Promise<void> {
-  await cli.call(closeSessionArguments(session, targetMachineId));
+  await cli.call([
+    ...closeSessionArguments(session, targetMachineId),
+    ...(await callerArguments(cli)),
+  ]);
 }
 
 export async function sendMessage(cli: RouterCli, to: SessionAddress, body: string): Promise<void> {

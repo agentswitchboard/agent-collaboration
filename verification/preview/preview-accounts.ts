@@ -451,6 +451,7 @@ export function featureTarget(addresses: Addresses, cli: string): Target {
     cli,
     serviceDirectory: macA.serviceDirectory,
     callerSessionId: addresses.callerSessionId,
+    callerEndpointId: "claude-local",
     workspaceId: addresses.workspaceId,
     areaId: addresses.areaId,
     folder: macA.folder,
