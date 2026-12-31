@@ -502,6 +502,17 @@ async fn deferred_report_waits_for_reconnect_instead_of_tight_looping() {
 }
 
 /// Lets the driver take one outcome and give the disk its turn.
+async fn hear_and_save(
+    driver: &mut AttemptDriver,
+    key: &ReportKey,
+    outcome: ScheduleRunOutcome,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+) {
+    driver.hear((key.clone(), outcome));
+    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
+    driver.finish_save(saved, make_reporter);
+}
+
 #[path = "schedules/schedule_resume_order_test.rs"]
 mod resume_order;
 

@@ -197,7 +197,7 @@ impl FaceHost {
     async fn redial(&self) {
         let calls = self.stack.mac.system.central_calls();
         let previous = self.stack.registered_link();
-        use router_clock::RuntimeClock as _;
+        use router_clock::ClockNow as _;
         use switchboard_message_system::test_support::DriverWait;
         let mut waits = self.stack.mac.driver_waits.clone();
         waits.borrow_and_update();

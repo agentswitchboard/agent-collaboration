@@ -1,5 +1,5 @@
 use super::*;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::time::Duration;
 #[tokio::test]
 async fn enqueue_after_shutdown_returns_closed_degraded() {

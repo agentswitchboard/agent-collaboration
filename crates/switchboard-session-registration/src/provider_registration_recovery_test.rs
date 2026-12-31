@@ -487,8 +487,9 @@ async fn recovery_refuses_foreign_enrollment_and_unsettled_or_ended_managed_crea
 mod managed_creator;
 
 #[tokio::test]
-async fn failed_control_walk_retries_only_at_the_next_sweep() {
-    use router_clock::RuntimeClock as _;
+async fn unanswered_control_walk_retries_once_after_five_seconds_then_stays_idle() {
+    use router_clock::ClockNow as _;
+    use std::time::Duration;
     use switchboard_message_system::{
         MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
     };
@@ -517,38 +518,40 @@ async fn failed_control_walk_retries_only_at_the_next_sweep() {
         tokio::task::yield_now().await;
     };
     assert!(matches!(failed, CentralCall::ListClosedMachineSessions(_)));
-    for expected in [0, 1, 0] {
-        let deadline = fixture
-            .clock
-            .monotonic_now()
-            .after(super::RECONCILE_INTERVAL);
-        let mut walks = 0;
-        fixture
-            .drive(
-                async {
-                    while !fixture.clock.has_not_due_check_now(deadline) {
-                        tokio::task::yield_now().await;
-                    }
+    fixture.wait_for_walk(&registrar).await;
+    let delay = Duration::from_secs(5);
+    let deadline = fixture.clock.monotonic_now().after(delay);
+    assert!(fixture.clock.has_not_due_check_now(deadline));
+    fixture.clock.advance(Duration::from_secs(4)).unwrap();
+    fixture
+        .drive(tokio::task::yield_now(), no_central_call)
+        .await;
+    assert!(fixture.expire_unanswered_call().is_none());
+
+    fixture.clock.advance(Duration::from_secs(1)).unwrap();
+    let mut walks = 0;
+    fixture
+        .drive(fixture.wait_for_walk(&registrar), |call| {
+            let CentralCall::ListClosedMachineSessions(request) = call else {
+                panic!("unexpected call")
+            };
+            walks += 1;
+            CentralCallReply::ListClosedMachineSessions(Envelope {
+                target: request.target.clone(),
+                body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                    sessions: vec![],
+                    next: None,
                 },
-                |call| {
-                    let CentralCall::ListClosedMachineSessions(request) = call else {
-                        panic!("unexpected call")
-                    };
-                    walks += 1;
-                    assert!(walks <= expected);
-                    CentralCallReply::ListClosedMachineSessions(Envelope {
-                        target: request.target.clone(),
-                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
-                            sessions: vec![],
-                            next: None,
-                        },
-                    })
-                },
-            )
-            .await;
-        assert_eq!(walks, expected);
-        fixture.clock.advance(super::RECONCILE_INTERVAL).unwrap();
-    }
+            })
+        })
+        .await;
+    assert_eq!(walks, 1);
+    assert!(fixture.clock.active_waits().is_empty());
+    fixture.clock.advance(Duration::from_secs(30)).unwrap();
+    fixture
+        .drive(tokio::task::yield_now(), no_central_call)
+        .await;
+    assert!(fixture.expire_unanswered_call().is_none());
     stopped.cancel();
     tasks.close();
     tasks.wait().await;

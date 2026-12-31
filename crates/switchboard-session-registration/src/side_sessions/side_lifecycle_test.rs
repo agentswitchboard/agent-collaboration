@@ -193,7 +193,7 @@ async fn definite_refusal_rearms_only_an_unfollowed_child() {
 
 #[tokio::test]
 async fn side_timer_disposes_only_after_ten_unfollowed_minutes_offline() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow as _;
     use tokio_util::{sync::CancellationToken, task::TaskTracker};
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
@@ -292,7 +292,7 @@ async fn idle_recovery_never_arms_a_clock_wait_or_sweeps_again() {
 
 #[tokio::test]
 async fn disconnect_arms_one_exact_expiry_and_store_wake_interrupts_it() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow as _;
     let fixture = RegistrationFixture::new().await;
     fixture.disconnect();
     let registrar = fixture.open_registrar().await;

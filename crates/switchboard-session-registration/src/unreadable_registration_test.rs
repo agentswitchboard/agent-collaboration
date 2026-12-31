@@ -7,6 +7,7 @@ use crate::{
 use central_link_protocol::{CentralCall, CentralCallReply};
 use fleet_identity_protocol::EndedSessionsPage;
 use fleet_rpc::Envelope;
+use router_clock::ClockNow as _;
 use sqlx::Connection as _;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
@@ -330,7 +331,7 @@ async fn damaged_registered_side_does_not_withhold_healthy_reads() {
     let _capture = capture(&path);
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     assert_parent_binding(&registrar.saved_read_directory_for_test(), &fixture, true).await;
     assert!(
         std::fs::read_to_string(path)
@@ -357,10 +358,8 @@ async fn failed_side_restart_still_restricts_reads_and_runs_registration_watcher
     let run = ReconciliationRun::new();
     run.start(&registrar).await.unwrap();
     assert_parent_binding(&directory, &fixture, false).await;
-    // Observe both independent waits while disconnected. Advance past the side
-    // retry so the earlier registration deadline cannot satisfy completed_sweep.
+    // Side cleanup retries on its own clock while registration waits for reconnect.
     let now = fixture.clock.monotonic_now();
-    fixture.clock.not_due_check_now(now.after(INTERVAL)).await;
     fixture
         .clock
         .not_due_check_now(now.after(std::time::Duration::from_secs(1)))
@@ -374,7 +373,7 @@ async fn failed_side_restart_still_restricts_reads_and_runs_registration_watcher
         .advance(std::time::Duration::from_secs(1))
         .unwrap();
     fixture.connect();
-    completed_sweep(&fixture).await;
+    completed_sweep(&fixture, &registrar).await;
     let expiry = fixture
         .clock
         .monotonic_now()

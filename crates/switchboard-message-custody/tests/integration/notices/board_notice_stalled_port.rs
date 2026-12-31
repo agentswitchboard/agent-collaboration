@@ -1,5 +1,5 @@
 use super::{Arc, Duration, Mutex, OfferedNotice, RuntimeClock};
-use router_clock::{ClockInstant, ManualClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use switchboard_message_custody::{
     handover::NoticeWriteOutcome,
     handover_notice::{

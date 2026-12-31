@@ -1,14 +1,4 @@
 use super::*;
-async fn hear_and_save(
-    driver: &mut AttemptDriver,
-    key: &ReportKey,
-    outcome: ScheduleRunOutcome,
-    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
-) {
-    driver.hear((key.clone(), outcome));
-    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
-    driver.finish_save(saved, make_reporter);
-}
 
 /// A driver whose run was claimed and accepted, with the report of that held on the wire.
 async fn driver_with_held_acceptance(
