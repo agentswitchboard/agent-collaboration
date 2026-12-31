@@ -149,7 +149,7 @@ async fn boot(
         },
         clock(),
         accounts.then(|| root.clone()),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

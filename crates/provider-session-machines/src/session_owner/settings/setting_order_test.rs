@@ -156,7 +156,14 @@ fn restore(
     else {
         panic!("load")
     };
-    load.catalogue = Arc::new(catalogue(OPEN, [None; 4]));
+    let mut opening = catalogue(OPEN, [None; 4]);
+    opening.config_options[0]
+        .choices
+        .push(crate::ProviderSettingChoice {
+            value: "default".into(),
+            label: "Manual".into(),
+        });
+    load.catalogue = Arc::new(opening);
     load.fast_on = Some(fast);
     load.mode = RestoredMode::Reapply {
         application: mode,

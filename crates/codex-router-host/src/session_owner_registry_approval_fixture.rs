@@ -305,6 +305,9 @@ impl SessionOwnerPorts for BarrierClosePorts {
                     run,
                     replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
                     outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                        model: None,
+                        effort: None,
+                        fast_fallback_application: None,
                         catalogue: Arc::default(),
                         router_auto_requested: false,
                         mode: RestoredMode::Observed,

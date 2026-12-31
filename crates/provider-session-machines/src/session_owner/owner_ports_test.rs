@@ -1,12 +1,8 @@
 use super::*;
 
 fn close_outcome(effects: &[OwnerEffect], run: RunAttempt<CloseAttempt>, outcome: CloseOutcome) {
-    assert!(
-        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::CloseFinished {
-            run,
-            outcome
-        }))
-    );
+    let reply = SessionOwnerReply::CloseFinished { run, outcome };
+    assert!(effects.contains(&OwnerEffect::Reply(reply)));
 }
 
 #[test]
@@ -16,12 +12,10 @@ fn t7_confirmed_close_is_applied_and_releases_the_run() {
     let closing = start_close(&mut state, run.generation, 2);
     let effects = apply(&mut state, close_reply(closing, WireOutcome::Confirmed(())));
     close_outcome(&effects, closing, CloseOutcome::Confirmed);
-    assert_eq!(
-        state.snapshot().lifecycle,
-        SessionLifecycle::NotLoaded {
-            last: run.generation
-        }
-    );
+    let expected = SessionLifecycle::NotLoaded {
+        last: run.generation,
+    };
+    assert_eq!(state.snapshot().lifecycle, expected);
 }
 
 #[test]
@@ -544,7 +538,10 @@ fn t5_late_restore_mode_correlation_releases_only_its_own_fence() {
             run: first,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
-                catalogue: Arc::default(),
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
+                catalogue: auto_catalogue(),
                 router_auto_requested: false,
                 mode: RestoredMode::Reapply {
                     application,
@@ -696,6 +693,9 @@ fn time_out_restore_fast_off(
             run,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
                 catalogue: fast_catalogue(true),
                 router_auto_requested: false,
                 mode: RestoredMode::Observed,

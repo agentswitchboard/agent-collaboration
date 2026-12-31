@@ -433,6 +433,8 @@ pub enum OwnerDeadline {
     DeliveryEvidence(DeliveryPlacement),
     ReadSetup(RunAttempt<LoadAttempt>),
     RestoreWire(RunAttempt<LoadAttempt>),
+    RestoreModel(RunAttempt<LoadAttempt>),
+    RestoreEffort(RunAttempt<LoadAttempt>),
     RestoreMode(RunAttempt<LoadAttempt>),
     RestoreFastOff(RunAttempt<LoadAttempt>),
     HostPrepare(RunAttempt<LoadAttempt>),
@@ -494,6 +496,7 @@ pub enum OwnerEffect {
     CallbackMembership(TurnMembership),
     Store(SessionStoreRequest),
     PrepareHost {
+        restore_notices: Vec<String>,
         run: RunAttempt<LoadAttempt>,
         catalogue: Arc<ProviderSettingsCatalog>,
     },

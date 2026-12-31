@@ -3,7 +3,8 @@ import { AcpExchange } from "./acp-exchange.ts";
 
 const receipt = requireArgument(2);
 const agent = new AcpExchange();
-await agent.initialize("question-fixture");
+if (process.argv[3] === "cursor_login") await agent.initializeCursor("question-fixture");
+else await agent.initialize("question-fixture");
 await agent.newSession();
 const prompt = await agent.read("session/prompt");
 agent.update({

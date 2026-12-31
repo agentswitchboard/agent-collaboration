@@ -1,109 +1,40 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { linkSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  evaluateGuard,
   githubClient,
   guardSettings,
   loadLedger,
   main,
-  measureJobs,
   runGuard,
-  type GitHubGuardClient,
   type GuardJob,
   type GuardLedger,
 } from "./runner-cap-guard.ts";
 
-const nowMs = Date.parse("2026-12-19T12:00:00Z");
-const standard = "ubicloud-standard-8";
+import {
+  evaluateJobs,
+  invalidLedgerInputs,
+  ledgerFiles,
+  priorTrip,
+  writeEnv,
+  apiEnv,
+  settings,
+  usageFor,
+  exercise,
+  nowMs,
+  standard,
+  updatedAt,
+  ciRun,
+  job,
+  queued,
+  inventory,
+  jobPage,
+} from "./runner-cap-guard.fixtures.ts";
+
 const x64Runners = ["ubicloud-standard-2", "ubicloud-standard-4", standard, "ubicloud-standard-16"];
 const runnerChange = ["TEST_BUILDER_RUNNER", "ubuntu-latest"];
 const monthChange = ["UBICLOUD_CAP_TRIPPED_MONTH", "2026-12"];
-const writeEnv = { CAP_GUARD_GH_TOKEN: "variable-fixture", UBICLOUD_TEST_BUILDER_RUNNER: standard };
-const apiEnv = { ...writeEnv, GITHUB_REPOSITORY: "example/repo", GITHUB_TOKEN: "actions-fixture" };
-const settings = guardSettings(writeEnv);
-const priorTrip = {
-  ...writeEnv,
-  UBICLOUD_TEST_BUILDER_RUNNER: "ubuntu-latest",
-  UBICLOUD_PREFERRED_RUNNER: standard,
-  UBICLOUD_CAP_TRIPPED_MONTH: "2026-11",
-};
-const updatedAt = "2026-12-18T12:00:00Z";
-
-function ciRun(id: number, status = "completed", updated_at = updatedAt, event = "pull_request") {
-  const path = ".github/workflows/ci.yml";
-  return { id, status, event, created_at: updated_at, updated_at, path };
-}
-
-function usageFor(jobs: GuardJob[], now = nowMs, config = settings) {
-  return {
-    ...measureJobs(jobs, now, config),
-    stuckMergeGroupRunIds: [],
-    ledger: loadLedger(undefined, now),
-    partialBackfill: false,
-  };
-}
-
-function evaluateJobs(jobs: GuardJob[], now: number, config: typeof settings) {
-  return evaluateGuard(usageFor(jobs, now, config), now, config);
-}
-
-function job(seconds: number, overrides: Partial<GuardJob> = {}): GuardJob {
-  const start = new Date(nowMs - seconds * 1000).toISOString();
-  return {
-    run_id: 17,
-    labels: [standard],
-    status: "completed",
-    conclusion: "success",
-    created_at: start,
-    started_at: start,
-    completed_at: new Date(nowMs).toISOString(),
-    ...overrides,
-  };
-}
-
-function queued(age: number, runId = 17): GuardJob {
-  return job(age, {
-    run_id: runId,
-    status: "queued",
-    started_at: null,
-    completed_at: null,
-    conclusion: null,
-    labels: ["linux", standard],
-  });
-}
-
-async function exercise(
-  source: GuardJob[] | typeof fetch,
-  env: NodeJS.ProcessEnv = writeEnv,
-  failOn?: "UBICLOUD_CAP_TRIPPED_MONTH" | number,
-) {
-  const calls: (string | number)[][] = [];
-  const client: GitHubGuardClient = {
-    listMonthlyUsage:
-      typeof source === "function"
-        ? githubClient(apiEnv, () => nowMs, source).listMonthlyUsage
-        : async (now, config) => {
-            assert.equal(now, nowMs);
-            return usageFor(source, now, config);
-          },
-    async setVariable(name, value) {
-      calls.push([name, value]);
-      if (name === failOn) throw new Error("unavailable");
-    },
-    async deleteVariable(name) {
-      calls.push(["delete", name]);
-    },
-    async cancelAndRerun(runId) {
-      calls.push(["recover", runId]);
-      if (runId === failOn) throw new Error("pending cancellation");
-    },
-  };
-  const result = await runGuard(client, nowMs, guardSettings(env));
-  return { ...result, calls };
-}
 
 test("rounds each started job up separately, including partial minutes and active jobs", () => {
   const cost = (...jobs: GuardJob[]) => evaluateJobs(jobs, nowMs, settings).estimatedMtdUsd;
@@ -578,7 +509,9 @@ test("failed reads or writes cannot trigger a blind cancellation or disclose cre
 });
 
 test("a failed month marker alerts but still recovers a stuck run after failover", async () => {
-  const result = await exercise([atCap, queued(300, 19)], writeEnv, "UBICLOUD_CAP_TRIPPED_MONTH");
+  const result = await exercise([atCap, queued(300, 19)], writeEnv, {
+    failOn: "UBICLOUD_CAP_TRIPPED_MONTH",
+  });
   assert.deepEqual(result.calls, [runnerChange, monthChange, ["recover", 19]]);
   assert.equal(result.exitCode, 1);
   assert.match(result.summary, /Could not record UBICLOUD_CAP_TRIPPED_MONTH/);
@@ -602,7 +535,7 @@ test("the API never reruns a completed success or a still-pending cancellation",
 });
 
 test("a failed rerun alerts with manual recovery and does not strand the other stuck runs", async () => {
-  const result = await exercise([queued(300), queued(310, 21)], writeEnv, 17);
+  const result = await exercise([queued(300), queued(310, 21)], writeEnv, { failOn: 17 });
   assert.deepEqual(result.calls, [runnerChange, ["recover", 17], ["recover", 21]]);
   assert.equal(result.exitCode, 1);
   assert.match(result.summary, /gh run rerun 17/);
@@ -630,49 +563,21 @@ test("read-only budget alerts stop on fallback unless a job is stuck", async () 
   }
 });
 
-function inventory(
-  runs: ReturnType<typeof ciRun>[],
-  jobs: (id: number) => Response,
-  remaining = 1000,
-) {
-  const fetched: number[] = [];
-  const request: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    assert.equal(init?.method, "GET");
-    const page = Number(url.searchParams.get("page"));
-    if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
-      const created = url.searchParams.get("created") ?? "";
-      const [from, to] = created.replace(/^>=/, "").split("..");
-      const window = runs.filter(
-        (run) => run.created_at >= (from ?? "") && (!to || run.created_at <= to),
-      );
-      const workflow_runs = window.slice((page - 1) * 100, page * 100);
-      return inventoryPage({ total_count: window.length, workflow_runs }, remaining);
-    }
-    const match = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
-    assert.ok(match);
-    assert.equal(url.searchParams.get("filter"), "all");
-    const id = Number(match[1]);
-    fetched.push(id);
-    return jobs(id);
-  };
-  return { request, fetched };
-}
-
-function inventoryPage(body: object, remaining: number): Response {
-  return Response.json(body, { headers: { "x-ratelimit-remaining": String(remaining) } });
-}
-
-function jobPage(jobs: GuardJob[], remaining = 1000, total = jobs.length): Response {
-  return inventoryPage({ total_count: total, jobs }, remaining);
-}
-
 test("workflow runs require a non-empty string event before recovery", async (): Promise<void> => {
   for (const event of [undefined, "", 42]) {
     const run = { ...ciRun(17, "queued"), event };
     const request = async (): Promise<Response> =>
       Response.json({ total_count: 1, workflow_runs: [run] });
     await assert.rejects(exercise(request), /Invalid workflow run/);
+  }
+});
+
+test("workflow runs reject malformed attempt numbers before reading jobs", async () => {
+  for (const run_attempt of [null, false, "2", 0, -1, 1.5, 2 ** 53]) {
+    const run = { ...ciRun(17), run_attempt };
+    const { request, fetched } = inventory([run], () => jobPage([]));
+    await assert.rejects(exercise(request), /Invalid workflow run/);
+    assert.deepEqual(fetched, []);
   }
 });
 
@@ -759,10 +664,8 @@ test("1,000 settled CI runs need only two job reads for two new runs and one for
 });
 
 test("active runs precede newest backfill, the floor stops reads, and an alert saves progress", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { root, summary } = ledgerFiles(t);
   const path = join(root, "guard-ledger", "ledger.json");
-  const summary = join(root, "summary.md");
   const runs = [
     ciRun(21, "completed", "2026-12-02T00:00:00Z"),
     ciRun(5),
@@ -803,11 +706,8 @@ test("active runs precede newest backfill, the floor stops reads, and an alert s
 });
 
 test("the soft deadline atomically saves settled runs and the next tick finishes the ledger", async (t): Promise<void> => {
-  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "ledger.json");
+  const { root, path, summary } = ledgerFiles(t);
   const original = join(root, "original.json");
-  const summary = join(root, "summary.md");
   const initial = JSON.stringify(loadLedger(undefined, nowMs));
   writeFileSync(path, initial);
   // In-place writes would also overwrite the previous ledger through this hard link.
@@ -945,46 +845,25 @@ test("configured floor prevents another page without settling a partial job inve
 });
 
 test("invalid, corrupt or prior-month ledgers reset as a whole", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "guard-ledger-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "ledger.json");
-  const entry = { updatedAt, microUsd: 1250, warnings: [] };
-  const valid = { version: 1, month: "2026-12", settledRuns: { 1: entry } };
+  const { path } = ledgerFiles(t);
   const empty = { version: 1, month: "2026-12", settledRuns: {} };
-  for (const raw of [
-    "{",
-    "null",
-    JSON.stringify({ ...valid, month: "2026-11" }),
-    JSON.stringify({ ...valid, version: 2 }),
-    JSON.stringify({ ...valid, settledRuns: [] }),
-    JSON.stringify({ ...valid, settledRuns: { "01": entry } }),
-    ...[
-      { microUsd: -1 },
-      { microUsd: 1.1 },
-      { microUsd: 2 ** 53 },
-      { updatedAt: "invalid" },
-      { warnings: [123] },
-      { extra: 1 },
-    ].map((bad) =>
-      JSON.stringify({ ...valid, settledRuns: { 1: entry, 2: { ...entry, ...bad } } }),
-    ),
-  ]) {
+  for (const raw of invalidLedgerInputs()) {
     writeFileSync(path, raw);
     assert.deepEqual(loadLedger(path, nowMs), empty);
   }
 });
 
-test("three historical 503 responses fail the guard but atomically retain the first settled run", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "guard-retry-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const output = join(root, "ledger.json"),
-    original = join(root, "original"),
-    summary = join(root, "summary");
+test("a forbidden attempt after three 503s fails the guard but atomically retains settled runs", async (t) => {
+  const { root, path: output, summary } = ledgerFiles(t);
+  const original = join(root, "original");
   writeFileSync(output, "prior");
   linkSync(output, original);
   const { request, fetched } = inventory(
     [ciRun(1, "completed", "2026-12-19T00:00:00Z"), ciRun(2)],
-    (id) => (id === 1 ? jobPage([job(60, { run_id: id })]) : new Response(null, { status: 503 })),
+    (id, attempt) =>
+      id === 1
+        ? jobPage([job(60, { run_id: id })])
+        : new Response(null, { status: attempt === 1 ? 403 : 503 }),
   );
   const code = await main(
     { ...apiEnv, UBICLOUD_GUARD_LEDGER_OUT: output, GITHUB_STEP_SUMMARY: summary },
@@ -993,8 +872,123 @@ test("three historical 503 responses fail the guard but atomically retain the fi
     async () => {},
   );
   assert.equal(code, 1);
-  assert.deepEqual(fetched, [1, 2, 2, 2]);
+  assert.deepEqual(fetched, [1, 2, 2, 2, 2]);
   assert.equal(readFileSync(original, "utf8"), "prior");
   assert.deepEqual(Object.keys(loadLedger(output, nowMs).settledRuns), ["1"]);
-  assert.match(readFileSync(summary, "utf8"), /guard failed.*HTTP 503.*Saved partial ledger/s);
+  assert.match(readFileSync(summary, "utf8"), /guard failed.*HTTP 403.*Saved partial ledger/s);
+});
+
+test("a persistent filter=all 502 recovers every attempt and page exactly once", async (): Promise<void> => {
+  const run = { ...ciRun(17), run_attempt: 5 };
+  const reads: (number | undefined)[] = [];
+  const { request } = inventory([run], (_, attempt, page) => {
+    reads.push(attempt);
+    if (!attempt) return new Response(null, { status: 502 });
+    return jobPage([job(attempt * 60)], 1000, attempt === 1 && page === 1 ? 2 : 1);
+  });
+  const result = await exercise(request);
+  assert.deepEqual(reads, [undefined, undefined, undefined, 1, 1, 2, 3, 4, 5]);
+  assert.equal(result.microUsd, 80_000);
+  assert.deepEqual(result.ledger.settledRuns[17], { updatedAt, microUsd: 80_000, warnings: [] });
+  assert.equal(result.partialBackfill, false);
+});
+
+test("persistent 502s block restoration across ledger reloads while older runs settle", async (t) => {
+  const { path } = ledgerFiles(t);
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const { request, fetched } = inventory([run, ciRun(16), ciRun(15)], (id, attempt) => {
+    if (id !== 17 || attempt === 1) return jobPage([job(60, { run_id: id })]);
+    return new Response(null, { status: 502 });
+  });
+  const result = await exercise(request, priorTrip);
+  assert.deepEqual(fetched, [17, 17, 17, 17, 17, 17, 17, 16, 15]);
+  writeFileSync(path, JSON.stringify(result.ledger));
+  const previous = loadLedger(path, nowMs);
+  assert.deepEqual(previous, result.ledger);
+  const next = await exercise(request, priorTrip, { previous });
+  for (const tick of [result, next]) {
+    assert.equal(tick.restore, false);
+    assert.deepEqual(tick.calls, []);
+    assert.equal(tick.partialBackfill, false);
+    assert.deepEqual(tick.skippedRunIds, [17]);
+    assert.match(tick.summary, /incomplete estimate.*automatic restoration is paused/s);
+    assert.doesNotMatch(tick.summary, /healthy|Remaining:/);
+    assert.match(tick.summary, /Warning: Skipped unreadable run 17 after retries: .*HTTP 502/);
+    assert.equal(tick.microUsd, 15_000);
+    assert.deepEqual(tick.ledger.settledRuns[17], {
+      updatedAt,
+      microUsd: 5000,
+      incomplete: true,
+      warnings: tick.warnings,
+    });
+  }
+  assert.equal(next.summary, result.summary);
+  assert.deepEqual(fetched.slice(9), [17, 17, 17, 17, 17, 17, 17]);
+});
+
+test("a skipped run retries after new work and heals before restoration", async () => {
+  const previous = loadLedger(undefined, nowMs);
+  previous.settledRuns[17] = { updatedAt, microUsd: 5000, warnings: ["skipped"], incomplete: true };
+  const { request, fetched } = inventory([ciRun(17), ciRun(16)], (id) =>
+    jobPage([job(61, { run_id: id })]),
+  );
+  const result = await exercise(request, priorTrip, { previous });
+  assert.deepEqual(fetched, [16, 17]);
+  assert.deepEqual(result.ledger.settledRuns[17], { updatedAt, microUsd: 10000, warnings: [] });
+  assert.deepEqual(result.skippedRunIds, []);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.microUsd, 20000);
+  assert.equal(result.restore, true);
+  assert.deepEqual(result.calls, [
+    ["TEST_BUILDER_RUNNER", standard],
+    ["delete", "UBICLOUD_CAP_TRIPPED_MONTH"],
+  ]);
+});
+
+test("readable attempts alone can trip the cap even when attempt two fails", async () => {
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const { request } = inventory([run], (_, attempt) =>
+    attempt === 1
+      ? jobPage([job(2720 * 60, { labels: ["ubicloud-unknown"] })])
+      : new Response(null, { status: 502 }),
+  );
+  const result = await exercise(request);
+  assert.equal(result.microUsd, 27_200_000);
+  assert.match(result.warnings.join(" "), /Unknown Ubicloud.*HTTP 502/);
+  assert.deepEqual(result.skippedRunIds, [17]);
+  assert.deepEqual(result.calls, [runnerChange, monthChange]);
+  const outage = inventory([run], () => new Response(null, { status: 504 }));
+  const retry = await exercise(outage.request, writeEnv, { previous: result.ledger });
+  assert.deepEqual(retry.ledger, result.ledger);
+  assert.deepEqual(retry.calls, [runnerChange, monthChange]);
+});
+
+test("per-attempt fallback counts carried jobs once by numeric ID", async () => {
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const carried = { ...job(60), id: 101 };
+  const other = { ...job(60), id: 102 };
+  const { request } = inventory([run], (_, attempt) => {
+    if (!attempt) return new Response(null, { status: 503 });
+    return jobPage(attempt === 1 ? [carried] : [carried, other]);
+  });
+  assert.equal((await exercise(request)).microUsd, 10000);
+});
+
+test("quota exhaustion during fallback leaves the whole run unsettled", async (): Promise<void> => {
+  const run = { ...ciRun(17), run_attempt: 2 };
+  const { request, fetched } = inventory([run], (_, attempt) =>
+    attempt ? jobPage([job(60)], 199) : new Response(null, { status: 504 }),
+  );
+  const result = await exercise(request, priorTrip);
+  assert.deepEqual(fetched, [17, 17, 17, 17]);
+  assert.equal(result.partialBackfill, true);
+  assert.equal(result.restore, false);
+  assert.deepEqual(result.ledger.settledRuns, {});
+  const previous = loadLedger(undefined, nowMs);
+  previous.settledRuns[17] = { updatedAt, microUsd: 2500, warnings: ["skipped"], incomplete: true };
+  const retry = await exercise(request, priorTrip, { previous });
+  assert.equal(retry.partialBackfill, true);
+  assert.deepEqual(retry.skippedRunIds, [17]);
+  assert.deepEqual(retry.ledger, previous);
+  assert.equal(retry.restore, false);
 });

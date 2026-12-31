@@ -58,7 +58,7 @@ impl Rig {
                     remote_control_server_name: None,
                     owner_human_id: None,
                 },
-                vec![ExternalProviderStartup::Launch(binding)],
+                vec![ExternalProviderStartup::Launch(Box::new(binding))],
                 self.clock.clone(),
             ),
         )

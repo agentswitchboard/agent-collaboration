@@ -362,7 +362,7 @@ impl V10Stack {
             stack.clock.clone(),
             ticket_ready,
         );
-        let providers = vec![ExternalProviderStartup::Launch(binding)];
+        let providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
         stack
             .start_configured(fixture, providers, stack.clock.clone())
             .await;

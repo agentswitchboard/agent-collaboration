@@ -161,7 +161,7 @@ async fn start_child(
             remote_control_server_name: None,
             owner_human_id: Some(OWNER.to_owned().try_into().expect("owner")),
         },
-        vec![ExternalProviderStartup::Launch(launch)],
+        vec![ExternalProviderStartup::Launch(Box::new(launch))],
         MessageSystemTestStart {
             router_root: root.to_owned(),
             message_system: message_system(root.to_owned(), inputs, ready),

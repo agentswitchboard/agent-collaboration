@@ -120,7 +120,8 @@ impl OwnerOpenings {
                 via,
                 setup,
                 requested_mode,
-                ..
+                requested_model,
+                requested_effort,
             } if owner == self.owner => self.open_restore(
                 RestoreOpening {
                     run,
@@ -129,6 +130,8 @@ impl OwnerOpenings {
                     setup,
                     requested_mode,
                 },
+                requested_model,
+                requested_effort,
                 reply,
                 events,
                 retired,

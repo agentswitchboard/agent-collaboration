@@ -8,16 +8,6 @@ pub(super) fn mode_change(
     reported_mode: &str,
     config_first: bool,
 ) -> crate::provider_test_support::AcpFixtureScript {
-    let options = |mode: &str, model: &str, effort: &str| {
-        json!([
-            {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":mode,
-             "options":[{"value":"plan","name":"Plan"},{"value":"default","name":"Manual"}]},
-            {"id":"model","name":"Model","category":"model","type":"select","currentValue":model,
-             "options":[{"value":"sonnet","name":"Sonnet"},{"value":"haiku","name":"Haiku"}]},
-            {"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":effort,
-             "options":[{"value":"high","name":"High"},{"value":"default","name":"Default"}]}
-        ])
-    };
     script = script
         .respond(
             "load",
@@ -385,5 +375,71 @@ async fn a_lost_answer_releases_its_reports_at_the_wire_deadline_on_a_live_conne
     );
     assert!(seen.borrow().settings_block_input);
     assert_eq!(runtime.pending_settings(), Some(0));
+    fixture.supervisor.shutdown().await.unwrap();
+}
+
+fn options(mode: &str, model: &str, effort: &str) -> serde_json::Value {
+    json!([
+        {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":mode,
+         "options":[{"value":"plan","name":"Plan"},{"value":"default","name":"Manual"}]},
+        {"id":"model","name":"Model","category":"model","type":"select","currentValue":model,
+         "options":[{"value":"sonnet","name":"Sonnet"},{"value":"haiku","name":"Haiku"}]},
+        {"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":effort,
+         "options":[{"value":"high","name":"High"},{"value":"default","name":"Default"}]}
+    ])
+}
+
+#[tokio::test]
+async fn model_restore_keeps_interleaved_effort_before_reapplying_mode() {
+    let id = "reopen-settings";
+    let session = StoredSession::new(id, ProviderKind::ClaudeCode, Some("default")).await;
+    let mut store = ProviderOperationStore::open(&session.root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let mut record = store
+        .session_record(&session.target)
+        .await
+        .unwrap()
+        .unwrap();
+    record.resume.requested_model = Some("haiku".into());
+    record.resume.requested_effort = Some("default".into());
+    store.record_session(&record).await.unwrap();
+    drop(store);
+
+    // The notification already satisfies effort. An older companion in the
+    // model reply must not cause another effort write before the mode setter.
+    let script = crate::provider_test_support::AcpFixtureScript::new()
+        .expect_request("init", "initialize", json!({"protocolVersion":1}))
+        .respond("init", json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}))
+        .expect_request("load", "session/load", json!({"sessionId":id}))
+        .respond("load", json!({"configOptions":options("plan","sonnet","high")}))
+        .expect_request("model","session/set_config_option",json!({"sessionId":id,"configId":"model","value":"haiku"}))
+        .send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,
+            "update":{"sessionUpdate":"config_option_update","configOptions":options("plan","sonnet","default")}
+        }}))
+        .respond("model",json!({"configOptions":options("plan","haiku","high")}))
+        .expect_request("mode","session/set_config_option",json!({"sessionId":id,"configId":"mode","value":"default"}))
+        .respond("mode",json!({"configOptions":options("default","haiku","default")}));
+    let fixture = session
+        .connect(script, Arc::new(acp_provider_adapters::StandardAcpBehavior))
+        .await;
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .unwrap();
+    let snapshot = owner.snapshots().borrow().clone();
+    let current = snapshot.effective_settings();
+    assert_eq!(current.model.as_deref(), Some("haiku"));
+    assert_eq!(current.effort.as_deref(), Some("default"));
+    assert_eq!(current.mode.as_deref(), Some("default"));
+    let frames = &snapshot.settings_catalogue.as_ref().unwrap().reported_at;
+    use provider_session_machines::ProviderSettingKind::{Effort, Mode, Model};
+    assert!(frames[&Effort] < frames[&Model] && frames[&Model] < frames[&Mode]);
+    assert_eq!(
+        latest_hub_model(&fixture.hub, fixture.board_session)
+            .await
+            .as_deref(),
+        Some("haiku")
+    );
     fixture.supervisor.shutdown().await.unwrap();
 }

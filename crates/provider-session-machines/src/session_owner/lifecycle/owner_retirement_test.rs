@@ -257,6 +257,7 @@ fn input_waits_for_owner_commit_and_failed_preparation_never_waits_for_a_turn() 
     let prepared = apply(&mut state, restore_reply(run));
     assert!(prepared.contains(&OwnerEffect::PrepareHost {
         run,
+        restore_notices: Vec::new(),
         catalogue: Arc::default(),
     }));
     assert!(!prepared.contains(&OwnerEffect::Store(

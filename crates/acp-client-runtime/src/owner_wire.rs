@@ -147,7 +147,6 @@ pub struct OwnerAcpWire {
     readers: Mutex<BTreeMap<TransportRun, PromptTerminalSender>>,
     restore_updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
     pub(crate) declined_tools: Mutex<BTreeMap<TransportRun, std::collections::BTreeSet<String>>>,
-    cursor_plans: Arc<crate::provider_cursor_plan_items::CursorPlanItems>,
     behavior: Arc<dyn crate::ProviderBehavior>,
     owner_events: Mutex<BTreeMap<OwnerIncarnation, Weak<AcpOwnerEvents>>>,
     #[cfg(feature = "test-observation")]
@@ -197,7 +196,6 @@ impl OwnerAcpWire {
                 opening_test: Default::default(),
                 readers: Mutex::default(),
                 restore_updates: restore_updates.clone(),
-                cursor_plans: Arc::default(),
                 declined_tools: Mutex::default(),
                 behavior,
                 owner_events: Mutex::default(),
@@ -431,13 +429,6 @@ impl OwnerAcpWire {
                 },
                 Some(turn),
             );
-            self.cursor_plans.forget_turn(
-                TransportRun {
-                    incarnation: owner,
-                    generation: run,
-                },
-                turn,
-            );
         }
         if let TurnMembership::Retire(generation) = change {
             let run = TransportRun {
@@ -451,7 +442,6 @@ impl OwnerAcpWire {
 
     fn clear_run_resources(&self, run: TransportRun) {
         self.pickups.end(run, None);
-        self.cursor_plans.forget_run(run);
         self.declined_tools
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -460,12 +450,6 @@ impl OwnerAcpWire {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&run);
-    }
-
-    pub(crate) fn cursor_plan_items(
-        &self,
-    ) -> Arc<crate::provider_cursor_plan_items::CursorPlanItems> {
-        self.cursor_plans.clone()
     }
 
     pub(crate) fn register_reader(&self, run: TransportRun) -> PromptTerminalReceiver {

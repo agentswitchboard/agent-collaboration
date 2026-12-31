@@ -235,3 +235,31 @@ async fn later_auth_change_publishes_capabilities_and_logged_out_status() {
     assert_eq!(report.auth_status, ProviderAuthStatus::LoggedOut);
     assert_eq!(second_report.auth_status, ProviderAuthStatus::LoggedOut);
 }
+
+#[tokio::test]
+async fn standard_agent_ignores_undeclared_connection_auth() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let client = AgentSessionClient::initialize(
+        ExternalProviderLaunch {
+            env_policy: Default::default(),
+            executable: PathBuf::from("node"),
+            arguments: vec![AUTH_FIXTURE.to_owned()],
+            environment: Vec::new(),
+            persistence_target: ProviderPersistenceTarget::Unspecified,
+        },
+        Arc::new(NoopInteractionPort),
+        Arc::new(NoopEventSink),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+    )
+    .await
+    .expect("fixture initializes");
+    let session = client
+        .create_session(root.path().to_path_buf())
+        .await
+        .expect("session opens");
+    assert_eq!(
+        client.capability_report(&session).await.auth_status,
+        ProviderAuthStatus::NotReported
+    );
+    client.shutdown().await;
+}

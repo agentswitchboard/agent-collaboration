@@ -27,6 +27,12 @@ impl OwnerTransition {
             PendingRestore::Wire { .. } => {
                 self.fail_loading(run, RestoreFailureStage::Wire, RemoteEffect::Unknown)
             }
+            PendingRestore::Model { via, .. } => {
+                self.restore_selection_timeout(run, via, crate::ProviderSettingKind::Model)
+            }
+            PendingRestore::Effort { via, .. } => {
+                self.restore_selection_timeout(run, via, crate::ProviderSettingKind::Effort)
+            }
             PendingRestore::Mode { via, .. } => {
                 self.record_restore_mode(None, Some(ObservationCause::NoAnswer));
                 self.after_restore_mode(run, via, false)
@@ -150,6 +156,7 @@ impl OwnerTransition {
         remote: RemoteEffect,
         failure: RestoreFailure,
     ) {
+        self.clear_restore_settings();
         self.settle_restore(RestoreResult {
             attempt: run,
             phase: if stage == RestoreFailureStage::Setup || failure == RestoreFailure::NotEnqueued

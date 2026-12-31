@@ -177,7 +177,7 @@ pub(super) async fn boot_in(
         },
         clock.clone(),
         accounts.then(|| root.clone()),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

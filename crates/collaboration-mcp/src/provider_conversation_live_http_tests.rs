@@ -190,7 +190,9 @@ async fn live_provider_create_and_prompt_through_stateless_http() {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![codex_router_host::ExternalProviderStartup::Launch(binding)],
+        vec![codex_router_host::ExternalProviderStartup::Launch(
+            Box::new(binding),
+        )],
         {
             #[cfg(target_os = "macos")]
             {

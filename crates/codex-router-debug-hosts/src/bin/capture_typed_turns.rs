@@ -137,7 +137,7 @@ async fn capture_turns() -> CaptureResult<()> {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
         own_program_policy,
     )
     .await?;

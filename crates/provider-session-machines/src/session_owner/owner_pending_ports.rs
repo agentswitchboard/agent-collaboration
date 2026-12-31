@@ -18,6 +18,7 @@ use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{CapabilityReport, SessionSettings};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use switchboard_harness_contracts::{RestoredMode, RestoredSetting, SettingApplication};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,6 +143,13 @@ pub(in crate::session_owner) struct PendingPorts {
     pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
+    pub restore_model: Option<RestoredSetting>,
+    pub restore_effort: Option<RestoredSetting>,
+    pub restore_mode: Option<RestoredMode>,
+    pub restore_fast_fallback: Option<SettingApplication>,
+    pub restore_active_model: Option<SettingValueId>,
+    pub restore_active_effort: Option<SettingValueId>,
+    pub restore_notices: Vec<String>,
     pub fast_reapply: Option<OwnerSetting>,
     pub close_support: Option<(RunAttempt<CloseAttempt>, bool)>,
     pub steer_replacement: Option<OwnerInput>,
@@ -189,6 +197,13 @@ impl PendingPorts {
             model_fast_readback: None,
             model_fast_after: None,
             restore_setting_fences: BTreeMap::new(),
+            restore_model: None,
+            restore_effort: None,
+            restore_mode: None,
+            restore_fast_fallback: None,
+            restore_active_model: None,
+            restore_active_effort: None,
+            restore_notices: Vec::new(),
             fast_reapply: None,
             close_support: None,
             steer_replacement: None,

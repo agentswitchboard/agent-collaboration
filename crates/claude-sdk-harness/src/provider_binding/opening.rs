@@ -285,6 +285,9 @@ impl Owner {
                 let fast_on = (catalogue.fast_observed() == FastObserved::On)
                     .then(|| SettingApplication(Uuid::now_v7()));
                 let readback = RestoreLoadReadback {
+                    model: None,
+                    effort: None,
+                    fast_fallback_application: None,
                     catalogue: catalogue.into_record(),
                     router_auto_requested: held.settings.permission_mode == "auto",
                     mode: RestoredMode::Observed,
@@ -417,10 +420,12 @@ impl<C: Send + 'static> OwnerHarnessBinding<SessionHarnessPayloads<C>>
         &self,
         attempt: OpenAttempt,
         accepted: &AcceptedRunSettings,
+        _restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
-        let Effect::Settings(report) = self
-            .owner
-            .step(attempt, Command::AcceptSettings(accepted.clone()))?
+        let Effect::Settings(report) = self.owner.step(
+            attempt,
+            Command::AcceptSettings(accepted.clone(), Vec::new()),
+        )?
         else {
             return Err(LifecycleRefusal::OpeningNotHeld);
         };
