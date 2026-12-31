@@ -271,8 +271,9 @@ where
     ) -> LeaseResult {
         let mut retry = StaleGrantRetry::Initial;
         loop {
+            let binding = self.inputs.read_binding(key).await?;
+            let enrollment_id = binding.credential.enrollment_id;
             let flight = {
-                let binding = self.inputs.read_binding(key).await?;
                 let mut state = self.state.lock().await;
                 if !state.observe(binding.generation) {
                     continue;
@@ -354,7 +355,16 @@ where
                 let snapshot = match snapshot {
                     Ok(Ok(binding)) => Ok(binding),
                     Ok(Err(error)) if !matches!(error, LeaseUnavailable::Store(_)) => Err(error),
-                    _ => Err(LeaseUnavailable::Ended { why }),
+                    // `read_binding` logged why the store gave no answer.
+                    Ok(Err(_)) => Err(LeaseUnavailable::Ended { why }),
+                    Err(_) => {
+                        log_custody_failure(
+                            CustodyStep::ReconcileRotation,
+                            store_failure_kind(CredentialStoreError::CleanupTimedOut),
+                            Some(enrollment_id),
+                        );
+                        Err(LeaseUnavailable::Ended { why })
+                    }
                 };
                 (snapshot, state)
             } else {

@@ -2,11 +2,16 @@
 
 use std::{sync::atomic::Ordering::SeqCst, task::Poll};
 
-use log_capture_test_support::CapturedLog;
-
 use crate::{AccessRequest, ConditionalWrite, CredentialStoreError, EnrollmentEnd};
 
-use super::{Fixture, access_secret, binding, expect_lease, poll_once, refresh_secret};
+use captured_log::CapturedLog;
+
+use super::{
+    Fixture, LeaseUnavailable, access_secret, binding, expect_lease, poll_once, refresh_secret,
+};
+
+#[path = "../tests/integration/captured_log.rs"]
+mod captured_log;
 
 const READ: CredentialStoreError = CredentialStoreError::Read;
 const DECODE: CredentialStoreError = CredentialStoreError::Decode;
@@ -149,6 +154,47 @@ fn an_enrollment_that_cannot_be_retired_logs_which_part_failed() {
     );
     expected.push(line("machine_retire_enrollment", "lock_error"));
 
+    assert_eq!(log.steps(), expected);
+    assert_no_secret_logged(&log);
+}
+
+/// A supervisor retires the refused login, and the caller only reads what is saved now.
+#[test]
+fn a_refused_login_whose_last_read_gives_no_answer_logs_that_read_once() {
+    let log = CapturedLog::install_for_process();
+    let mut expected = Vec::new();
+    let key = binding(1, 0).key();
+    for (unreadable, logged) in [(None, "storage_error"), (Some(READ), "read_error")] {
+        let fixture = Fixture::new();
+        fixture.owner.supervise_retirement();
+        fixture.server.revision.store(9, SeqCst);
+        fixture.server.block.store(true, SeqCst);
+        let mut lease = std::pin::pin!(fixture.owner.lease_for(&key, AccessRequest::Usable));
+        assert!(poll_once(lease.as_mut()).is_pending());
+        match unreadable {
+            Some(error) => {
+                fixture.store.0.fail_read.store(true, SeqCst);
+                *fixture.store.0.fails_with.lock().expect("fake store") = Some(error);
+            }
+            None => fixture.store.0.hold_read.store(true, SeqCst),
+        }
+        fixture.server.block.store(false, SeqCst);
+        let mut refused = poll_once(lease.as_mut());
+        if unreadable.is_none() {
+            assert!(refused.is_pending());
+            fixture.advance(2);
+            refused = poll_once(lease.as_mut());
+        }
+
+        assert_eq!(
+            refused,
+            Poll::Ready(Err(LeaseUnavailable::Ended {
+                why: EnrollmentEnd::RefreshRefused
+            }))
+        );
+        expected.push(line("machine_retire_enrollment", "grant_refused"));
+        expected.push(line("machine_reconcile_rotation", logged));
+    }
     assert_eq!(log.steps(), expected);
     assert_no_secret_logged(&log);
 }

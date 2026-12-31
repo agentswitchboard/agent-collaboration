@@ -4,6 +4,7 @@
 )]
 
 mod attempt_checkpoint;
+mod captured_log;
 mod device_login_journey;
 mod enrollment_install_races;
 mod scripted_sign_in;

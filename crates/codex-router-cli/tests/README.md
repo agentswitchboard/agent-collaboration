@@ -25,7 +25,9 @@ before a reply is lost. The workspace directory tests also hold the save of a ro
 login past a command's deadline and check when the command returns and that
 the next one gets the same successor. The login tests check that gateways are told of a
 saved login before the owner is, and that a missing or unsafe broker directory never fails
-the login; the marker tests check its logged outcomes and its injected-clock generation. These tests use an in-memory credential store and a fixture TLS root.
+the login. The marker tests write into real temporary directories: a private broker directory
+gets one owner-only file holding a UUIDv7 from the injected clock, a missing one is not created,
+and one that is shared or a symlink is refused. They also check each logged outcome. These tests use an in-memory credential store and a fixture TLS root.
 
 Case expansions and fixture data retain their existing directories. The
 compiled Host child selector derives from `module_path!()`. The enrollment

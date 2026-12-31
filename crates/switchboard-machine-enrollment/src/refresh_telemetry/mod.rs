@@ -42,7 +42,8 @@ pub(crate) const fn refusal_kind(reason: InvalidReason) -> &'static str {
 pub(crate) enum CustodyStep {
     /// Saving the login Sign-in rotated to.
     SaveRotation,
-    /// Reading which login is saved, before a refresh or after an unconfirmed save.
+    /// Reading which login is saved: before a refresh, after an unconfirmed save, or after
+    /// Sign-in refused the login.
     ReconcileRotation,
     /// Ending the enrollment that Sign-in refused or Central removed.
     RetireEnrollment,

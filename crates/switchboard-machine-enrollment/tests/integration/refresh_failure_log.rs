@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use log_capture_test_support::CapturedLog;
 use switchboard_machine_enrollment::AccessRequest;
 
 use super::{
+    captured_log::CapturedLog,
     refresh_reply_identity::enrolled_store,
     scripted_sign_in::{
         ENROLLMENT_ID, INITIAL_REFRESH, ROTATED_ACCESS, ROTATED_REFRESH, Reply, SignInScript,
