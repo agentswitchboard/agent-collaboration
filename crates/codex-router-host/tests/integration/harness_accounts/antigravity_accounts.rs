@@ -80,9 +80,10 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
         Some("1")
     );
     assert_eq!(
-        spec.arguments[..3],
+        spec.arguments[..4],
         [
             "acp",
+            "--process-per-session",
             "--gemini-dir",
             f.root.join(".gemini").to_str().unwrap()
         ]

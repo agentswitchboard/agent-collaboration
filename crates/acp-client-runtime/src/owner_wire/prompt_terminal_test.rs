@@ -295,3 +295,33 @@ async fn reader_close_collects_publication_from_an_already_granted_terminal_perm
         "the reader must settle a terminal published across close while a sender clone still lives",
     );
 }
+
+#[test]
+fn a_prompt_that_met_a_lost_session_says_when_the_session_went() {
+    use crate::LostSession;
+    use provider_session_machines::session_owner::ProviderWireFailureKind as Kind;
+    for (lost_session, kind) in [
+        (Some(LostSession::BeforeThePrompt), Kind::SessionNotFound),
+        (
+            Some(LostSession::DuringTheTurn),
+            Kind::SessionLostDuringTurn,
+        ),
+        // A file of the prompt that the agent cannot find ends no session.
+        (None, Kind::ResourceNotFound),
+    ] {
+        let (terminal, mut receipt) = terminal(Some(Err(Error::resource_not_found(None))));
+
+        terminal
+            .with_lost_session(lost_session)
+            .finish(String::new(), None);
+
+        assert!(
+            matches!(
+                receipt.try_recv().expect("the terminal settled its reply"),
+                WorkReply::Dispatch(DispatchResult::PromptFailed { failure, .. })
+                    if failure.kind == kind
+            ),
+            "{lost_session:?}"
+        );
+    }
+}

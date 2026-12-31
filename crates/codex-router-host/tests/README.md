@@ -285,6 +285,8 @@ and in a helper that Antigravity starts; a person's Codex chat in the shared ser
 three programs in a terminal, the plain set. Where the name of the program above counts, the test runs
 itself again through a link with the name `codex-router`. `collaboration_api_serving` in the unit tests
 checks each kind of chain with such links instead of the installed programs.
+It also ends the process of one Antigravity session: the other session goes on, and the lost one can be
+loaded again.
 
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
