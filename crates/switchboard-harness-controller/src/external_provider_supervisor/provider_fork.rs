@@ -11,6 +11,8 @@ impl ExternalProviderSupervisor {
         &self,
         mut record: ProviderSessionRecord,
     ) -> Option<ProviderSessionRecord> {
+        // The child inherits a history even before its first local prompt.
+        record.resume.empty_unprompted = false;
         let provider = self.provider_kind_for(&record.target.endpoint)?;
         let mode = record.resume.requested_mode.as_deref()?;
         if collaboration_contracts::is_full_access_mode(provider, mode) {

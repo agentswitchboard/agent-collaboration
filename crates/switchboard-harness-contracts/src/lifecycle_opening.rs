@@ -140,6 +140,8 @@ pub enum OpenRequest {
         requested_mode: Option<String>,
         requested_model: Option<String>,
         requested_effort: Option<String>,
+        /// The saved record proves a fresh session with no history or reset.
+        recreate_if_empty: bool,
     },
 }
 

@@ -409,7 +409,10 @@ async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility()
             .fetch_all(&mut db)
             .await?;
     db.close().await?;
-    assert_eq!(installed, [versions, vec![20261230000001]].concat());
+    assert_eq!(
+        installed,
+        [versions, vec![20261230000001, 20261231000001]].concat()
+    );
     let mut reopened = ProviderOperationStore::open(&path).await?;
     let saved = reopened
         .session_record(&outer)
@@ -474,4 +477,58 @@ async fn filled_store_preserves_outer_session_and_round_trips_latest_inner_conve
         let good = target("registered").unwrap();
         assert!(rows.iter().any(|r| r.target == good));
     }
+}
+
+#[tokio::test]
+async fn an_upgrade_never_authorizes_recreating_existing_histories() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("before-empty-flag.sqlite");
+    let versions = write_rows_at(&path, 20261230000001).await.unwrap();
+    assert_eq!(versions.last(), Some(&20261230000001));
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    for id in ["registered", "legacy"] {
+        let record = store
+            .session_record(&target(id).unwrap())
+            .await
+            .unwrap()
+            .expect("existing session missing");
+        assert_eq!(record, expected_record(id).unwrap());
+        assert!(!record.resume.empty_unprompted);
+    }
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_empty_proof_refuses_the_saved_session() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("invalid-flag.sqlite");
+    write_rows_at(&path, 20261231000001).await.unwrap();
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints=ON")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let damaged = sqlx::query(
+        "UPDATE provider_session_records SET empty_unprompted=2 WHERE target_session_id='legacy'",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    assert!(matches!(
+        store.session_record(&target("legacy").unwrap()).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    assert!(
+        store
+            .session_record(&target("registered").unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    store.close().await.unwrap();
 }

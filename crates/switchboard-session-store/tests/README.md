@@ -43,5 +43,10 @@ The filled-store selection case upgrades two saved sessions from migration
 `20261228000002`, checks their original values and verifies model and effort
 persistence through both the shared guard and a fresh store. The provider
 state cost test checks the actual SQLite plans and counts VM steps for
-selection reads, updates, launches and settlements with 100 and 5,000
-unrelated records.
+selection reads, updates, launches, settlements, dispatch and turn completion
+with 100 and 5,000 unrelated records.
+
+The empty-session cases upgrade populated stores from `20261230000001`,
+check creation and registration, and reopen immediately after dispatch
+without a terminal write. They verify that only a fresh, unprompted session
+can remain eligible for recreation and that later writes cannot restore eligibility.

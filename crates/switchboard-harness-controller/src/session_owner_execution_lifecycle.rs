@@ -122,6 +122,8 @@ impl SessionOwnerExecution {
         let completion = completions
             .reserve(owner)?
             .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
+        let recreate_if_empty =
+            saved.resume.empty_unprompted && saved.resume.provider_resume_session_id.is_none();
         let restore_session = saved
             .resume
             .provider_resume_session_id
@@ -145,6 +147,7 @@ impl SessionOwnerExecution {
                     requested_mode,
                     requested_model: saved.resume.requested_model,
                     requested_effort: saved.resume.requested_effort,
+                    recreate_if_empty,
                 },
                 completion,
                 events,

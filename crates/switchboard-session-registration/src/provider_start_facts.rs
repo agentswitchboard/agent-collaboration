@@ -92,6 +92,7 @@ impl ProviderSessionRegistration {
         };
         let (_, prepared) = self.prepare_start(admitted).await?;
         let mut child = record.clone();
+        child.resume.empty_unprompted = false;
         child.desired_state = switchboard_session_store_contracts::SessionDesiredState::Open;
         let mut opening = prepared.with_record(move |target, now| {
             child.target = target;

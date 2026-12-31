@@ -233,6 +233,7 @@ async fn run_sequence(steps: Vec<u8>) {
                 let (reply, response) = oneshot::channel();
                 let result = binding.open(
                     OpenRequest::Restore {
+                        recreate_if_empty: false,
                         owner,
                         run,
                         setup,

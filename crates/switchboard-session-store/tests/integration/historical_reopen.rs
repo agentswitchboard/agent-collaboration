@@ -79,6 +79,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             resume: ProviderSessionResumeInputs {
                 requested_model: None,
                 requested_effort: None,
+                empty_unprompted: false,
                 provider_resume_session_id: None,
                 requested_mode: Some("auto".into()),
                 work_roots: Some(vec![
@@ -102,6 +103,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             resume: ProviderSessionResumeInputs {
                 requested_model: None,
                 requested_effort: None,
+                empty_unprompted: false,
                 provider_resume_session_id: None,
                 requested_mode: None,
                 work_roots: None,
@@ -197,7 +199,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 11);
+    assert_eq!(after.len(), before.len() + 12);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -216,6 +218,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261228000002, true),
             (20261229000001, true),
             (20261230000001, true),
+            (20261231000001, true),
         ]
     );
     assert_eq!(
@@ -315,7 +318,7 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .last()
             .unwrap()
             .version,
-        20261230000001
+        20261231000001
     );
 }
 
@@ -478,7 +481,7 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
             .last()
             .unwrap()
             .version,
-        20261230000001
+        20261231000001
     );
     let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
     assert_eq!(
@@ -490,4 +493,157 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
         vec![other, first]
     );
     reopened.close().await.unwrap();
+}
+
+fn operation_for(
+    kind: ProviderOperationKind,
+    n: u8,
+) -> TestResult<switchboard_session_store_contracts::ProviderOperationAdmission> {
+    Ok(
+        switchboard_session_store_contracts::ProviderOperationAdmission {
+            operation_id: format!("019abcde-f001-7a23-8b45-6789abcdef{n:02x}").try_into()?,
+            operation_kind: kind,
+            binding: expected_operation()?.binding,
+            admitted_at_ms: 1,
+        },
+    )
+}
+
+async fn settle(
+    store: &mut ProviderOperationStore,
+    session: &ProviderSessionRecord,
+    kind: ProviderOperationKind,
+    n: u8,
+) -> TestResult {
+    let admission = operation_for(kind, n)?;
+    let id = admission.operation_id.clone();
+    let target = (kind != ProviderOperationKind::ConversationCreate).then_some(&session.target);
+    store
+        .admit_with_target(admission, target, Some(2), None, || true)
+        .await?
+        .ok_or("admission revoked")?;
+    store.settle_session_operation(&id, session).await?;
+    Ok(())
+}
+
+async fn eligible(store: &mut ProviderOperationStore, target: &SessionRef) -> TestResult<bool> {
+    Ok(store
+        .session_record(target)
+        .await?
+        .ok_or("missing session")?
+        .resume
+        .empty_unprompted)
+}
+
+#[tokio::test]
+async fn only_a_fresh_create_can_enable_recreation_and_dispatch_survives_a_crash() {
+    use ProviderOperationKind::{
+        ConversationCreate, ConversationLoad, ConversationPrompt, ConversationResume,
+    };
+    for queued in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("prompt.sqlite");
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        let [mut fresh, mut imported] = expected_sessions().unwrap();
+        fresh.resume.empty_unprompted = true;
+        imported.resume.empty_unprompted = true;
+        store.record_session(&imported).await.unwrap();
+        assert!(!eligible(&mut store, &imported.target).await.unwrap());
+        settle(&mut store, &fresh, ConversationCreate, 1)
+            .await
+            .unwrap();
+        assert!(eligible(&mut store, &fresh.target).await.unwrap());
+        let mut stale = fresh.clone();
+        stale.resume.empty_unprompted = false;
+        settle(&mut store, &stale, ConversationLoad, 2)
+            .await
+            .unwrap();
+        assert!(eligible(&mut store, &fresh.target).await.unwrap());
+        let prompt = operation_for(ConversationPrompt, 3).unwrap();
+        let id = prompt.operation_id.clone();
+        if queued {
+            store
+                .admit_queued_prompt_at_dispatch(prompt, &fresh.target, 3)
+                .await
+                .unwrap();
+        } else {
+            store
+                .admit_with_target(prompt, Some(&fresh.target), None, None, || true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                store
+                    .mark_may_have_dispatched_if(&id, 3, || false)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(eligible(&mut store, &fresh.target).await.unwrap());
+            store
+                .mark_may_have_dispatched_if(&id, 3, || true)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // Lose the process immediately after COMMIT, without a turn or a terminal write.
+        drop(store);
+        let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
+        assert_eq!(
+            reopened.inspect(&id).await.unwrap().unwrap().stage,
+            ProviderOperationStage::MayHaveDispatched
+        );
+        assert_eq!(
+            reopened
+                .last_real_turn_ended_at(&fresh.target)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(!eligible(&mut reopened, &fresh.target).await.unwrap());
+        reopened.unmark_undispatched(&id, 4).await.unwrap();
+        settle(&mut reopened, &fresh, ConversationResume, 4)
+            .await
+            .unwrap();
+        reopened.record_session(&fresh).await.unwrap();
+        assert!(!eligible(&mut reopened, &fresh.target).await.unwrap());
+        reopened.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn real_turn_and_transcript_reset_independently_disable_recreation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&root.path().join("history.sqlite"))
+        .await
+        .unwrap();
+    let [mut ended, mut reset] = expected_sessions().unwrap();
+    for (n, record) in [(1, &mut ended), (2, &mut reset)] {
+        record.resume.empty_unprompted = true;
+        settle(
+            &mut store,
+            record,
+            ProviderOperationKind::ConversationCreate,
+            n,
+        )
+        .await
+        .unwrap();
+        assert!(eligible(&mut store, &record.target).await.unwrap());
+    }
+    store
+        .record_last_real_turn_ended_at(&ended.target, 20)
+        .await
+        .unwrap();
+    assert!(!eligible(&mut store, &ended.target).await.unwrap());
+    assert!(eligible(&mut store, &reset.target).await.unwrap());
+    store
+        .record_provider_resume_session_id(
+            &reset.target,
+            &"new-transcript".to_owned().try_into().unwrap(),
+            21,
+        )
+        .await
+        .unwrap();
+    assert!(!eligible(&mut store, &reset.target).await.unwrap());
+    store.close().await.unwrap();
 }

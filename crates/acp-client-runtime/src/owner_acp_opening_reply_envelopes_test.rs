@@ -206,6 +206,7 @@ async fn admit(
                 Request::Restore => (
                     ReplyId::Restore(restore.attempt.0),
                     OpenRequest::Restore {
+                        recreate_if_empty: false,
                         owner,
                         run: restore,
                         session: switchboard_harness_contracts::HarnessSessionId(

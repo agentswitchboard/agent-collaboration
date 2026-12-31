@@ -154,6 +154,7 @@ async fn a_lost_receipt_and_a_stopped_writer_do_not_offer_same_binding_reopen() 
         };
         let result = openings.open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run,
                 session: HarnessSessionId("saved-session".into()),
@@ -257,6 +258,7 @@ async fn the_retired_task_cannot_clean_up_a_reused_opening_stamp() {
         openings
             .open(
                 OpenRequest::Restore {
+                    recreate_if_empty: false,
                     owner,
                     run,
                     session: HarnessSessionId("saved-session".into()),
@@ -347,6 +349,7 @@ fn pending_load(
     openings
         .open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner: openings.owner,
                 run,
                 session: HarnessSessionId("saved-session".into()),

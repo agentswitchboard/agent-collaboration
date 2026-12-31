@@ -723,3 +723,6 @@ mod outcomes;
 
 #[path = "claude_sdk_attachments_test.rs"]
 mod attachments;
+
+#[path = "claude_sdk_empty_restore_test.rs"]
+mod empty_restore;

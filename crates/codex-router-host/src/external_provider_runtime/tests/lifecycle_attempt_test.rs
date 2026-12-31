@@ -391,6 +391,7 @@ async fn load_fixture_binding(
     binding
         .open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run,
                 session: HarnessSessionId("reactive-session-1".into()),

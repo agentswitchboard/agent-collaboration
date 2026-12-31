@@ -24,6 +24,9 @@ pub struct ProviderSessionRecord {
 /// fallback: no Router allowance, every request asks the approver.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSessionResumeInputs {
+    /// Only a fresh Router create establishes this fact. Operation retention
+    /// prunes prompt rows and forks inherit history without any prompt rows.
+    pub empty_unprompted: bool,
     /// Inner conversation to load after a provider reset. The Router target stays unchanged.
     pub provider_resume_session_id: Option<collaboration_protocol::SessionId>,
     pub requested_mode: Option<String>,

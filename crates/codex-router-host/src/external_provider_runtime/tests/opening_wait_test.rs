@@ -143,6 +143,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
     assert_eq!(
         binding.open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run: RunAttempt {
                     generation: SessionGeneration::from_number(1),

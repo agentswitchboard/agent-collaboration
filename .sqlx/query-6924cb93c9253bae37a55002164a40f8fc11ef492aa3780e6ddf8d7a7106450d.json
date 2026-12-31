@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO provider_session_records (\n    target_service_id,target_endpoint_id,target_session_id,\n    working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,\n    requested_mode,requested_model,requested_effort,work_roots_json,scratch_folder,provider_resume_session_id,empty_unprompted,antigravity_account_id\n) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?\nWHERE NOT EXISTS (\n    SELECT 1 FROM provider_session_records\n    WHERE target_session_id=? AND registration_phase IS NOT NULL\n)\nON CONFLICT(target_service_id,target_endpoint_id,target_session_id) DO UPDATE SET\n    working_directory=excluded.working_directory,\n    requested_policy_json=excluded.requested_policy_json,\n    approver_json=excluded.approver_json,\n    updated_at_ms=excluded.updated_at_ms,\n    requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),\n    requested_model=COALESCE(excluded.requested_model,provider_session_records.requested_model),\n    requested_effort=CASE\n        WHEN excluded.requested_model IS NOT NULL\n         AND excluded.requested_model IS NOT provider_session_records.requested_model\n        THEN excluded.requested_effort\n        ELSE COALESCE(excluded.requested_effort,provider_session_records.requested_effort)\n    END,\n    work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),\n    empty_unprompted=CASE WHEN excluded.provider_resume_session_id IS NULL\n        THEN provider_session_records.empty_unprompted ELSE 0 END,\n    provider_resume_session_id=COALESCE(excluded.provider_resume_session_id,provider_session_records.provider_resume_session_id),\n    scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),\n    antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)\n WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": []
+  },
+  "hash": "6924cb93c9253bae37a55002164a40f8fc11ef492aa3780e6ddf8d7a7106450d"
+}

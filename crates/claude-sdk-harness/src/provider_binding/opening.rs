@@ -75,7 +75,7 @@ impl Owner {
             return Err(LifecycleRefusal::ConnectionRetired);
         }
         let stopped = self.stop.child_token();
-        let (attempt, setup, settings, kind, session) = match request {
+        let (attempt, setup, settings, kind, session, recreate_if_empty) = match request {
             OpenRequest::Create {
                 owner,
                 attempt,
@@ -92,6 +92,7 @@ impl Owner {
                     requested,
                     "create",
                     attempt.0.to_string(),
+                    false,
                 )
             }
             OpenRequest::Restore {
@@ -103,6 +104,7 @@ impl Owner {
                 requested_mode,
                 requested_model,
                 requested_effort,
+                recreate_if_empty,
             } => {
                 if owner != self.address {
                     return Err(LifecycleRefusal::AttemptMismatch);
@@ -122,12 +124,17 @@ impl Owner {
                         "resume"
                     },
                     session.0,
+                    recreate_if_empty,
                 )
             }
         };
         let mut payload = (self.config.setup)(&setup);
         let params = payload.as_object_mut().ok_or(LifecycleRefusal::Encoding)?;
 
+        params.remove("recreateIfEmpty");
+        if recreate_if_empty {
+            params.insert("recreateIfEmpty".into(), json!(true));
+        }
         params.insert("kind".into(), json!(kind));
         params.insert("cwd".into(), json!(setup.cwd));
         params.insert("sessionId".into(), json!(session));

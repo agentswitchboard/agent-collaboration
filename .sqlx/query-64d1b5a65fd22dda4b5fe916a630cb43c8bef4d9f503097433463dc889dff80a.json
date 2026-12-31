@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT desired_state, closed_at_ms, closed_count, registration_phase, attachment_generation,\n       registration_attachment_json, registration_launch_json, central_session_id,\n       central_settlement_json, working_directory, requested_policy_json, created_by_json,\n       approver_json, updated_at_ms, requested_mode, requested_model, requested_effort, work_roots_json, scratch_folder, provider_resume_session_id,\n       antigravity_account_id\nFROM provider_session_records\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n",
+  "query": "SELECT desired_state, closed_at_ms, closed_count, registration_phase, attachment_generation,\n       registration_attachment_json, registration_launch_json, central_session_id,\n       central_settlement_json, working_directory, requested_policy_json, created_by_json,\n       approver_json, updated_at_ms, requested_mode, requested_model, requested_effort, work_roots_json, scratch_folder, provider_resume_session_id, empty_unprompted,\n       antigravity_account_id\nFROM provider_session_records\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n",
   "describe": {
     "columns": [
       {
@@ -224,8 +224,19 @@
         }
       },
       {
-        "name": "antigravity_account_id",
+        "name": "empty_unprompted",
         "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "empty_unprompted"
+          }
+        }
+      },
+      {
+        "name": "antigravity_account_id",
+        "ordinal": 21,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -259,8 +270,9 @@
       true,
       true,
       true,
+      false,
       true
     ]
   },
-  "hash": "ecdc69f9fb12f0e0cecaad0dcc2297da4806138108d3bf2f5d846e7f267fb020"
+  "hash": "64d1b5a65fd22dda4b5fe916a630cb43c8bef4d9f503097433463dc889dff80a"
 }

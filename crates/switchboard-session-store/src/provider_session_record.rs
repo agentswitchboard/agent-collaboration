@@ -23,6 +23,7 @@ struct StoredResumeInputs {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    empty_unprompted: i64,
     provider_resume_session_id: Option<String>,
 }
 
@@ -37,6 +38,9 @@ impl StoredResumeInputs {
             .transpose()
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
+            empty_unprompted: i64::from(
+                resume.empty_unprompted && resume.provider_resume_session_id.is_none(),
+            ),
             provider_resume_session_id: resume.provider_resume_session_id.clone().map(String::from),
             requested_mode: resume.requested_mode.clone(),
             requested_model: resume.requested_model.clone(),
@@ -67,6 +71,11 @@ impl StoredResumeInputs {
             })
             .transpose()?;
         Ok(ProviderSessionResumeInputs {
+            empty_unprompted: match self.empty_unprompted {
+                0 => false,
+                1 => true,
+                _ => return Err(ProviderOperationStoreError::InvalidRecord),
+            },
             provider_resume_session_id: self
                 .provider_resume_session_id
                 .map(SessionId::try_from)
@@ -169,6 +178,8 @@ impl ProviderOperationStore {
             resume.work_roots_json,
             resume.scratch_folder,
             resume.provider_resume_session_id,
+            operation.operation_kind == ProviderOperationKind::ConversationCreate
+                && resume.empty_unprompted == 1,
             record.antigravity_account_id.map(|id| id.to_string()),
             target_session_id,
             target_service_id,
@@ -239,7 +250,7 @@ impl ProviderOperationStore {
         let resume = String::from(resume_session_id.clone());
         let updated = sqlx::query!(
             "UPDATE provider_session_records
-             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             SET empty_unprompted=0, provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND (registration_phase IS NULL OR registration_phase='registered')",
             resume,
@@ -416,6 +427,7 @@ struct ExactSessionRow {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    empty_unprompted: i64,
     provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,
@@ -462,6 +474,7 @@ impl ExactSessionRow {
                 approver,
                 updated_at_ms: self.updated_at_ms,
                 resume: StoredResumeInputs {
+                    empty_unprompted: self.empty_unprompted,
                     requested_mode: self.requested_mode,
                     requested_model: self.requested_model,
                     requested_effort: self.requested_effort,
@@ -514,6 +527,7 @@ impl ListedSessionRow {
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
             updated_at_ms: self.updated_at_ms,
             resume: StoredResumeInputs {
+                empty_unprompted: self.empty_unprompted,
                 requested_mode: self.requested_mode,
                 requested_model: self.requested_model,
                 requested_effort: self.requested_effort,
@@ -547,6 +561,7 @@ struct ListedSessionRow {
     requested_effort: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
+    empty_unprompted: i64,
     provider_resume_session_id: Option<String>,
     antigravity_account_id: Option<String>,
     registration_phase: Option<String>,

@@ -24,6 +24,7 @@ const server = z.union([
 ]);
 const open = z.object({
   kind: z.enum(["create", "load", "resume"]),
+  recreateIfEmpty: z.boolean().default(false),
   cwd: text,
   sessionId: text.optional(),
   model: text.optional(),

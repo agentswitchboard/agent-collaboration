@@ -434,6 +434,7 @@ fn take_open(
             (
                 OpenAttempt::Restore(run),
                 OpenRequest::Restore {
+                    recreate_if_empty: false,
                     owner,
                     run,
                     session,
