@@ -1,3 +1,8 @@
+mod login_ready_marker;
+
+pub use login_ready_marker::{
+    LoginReadyMarkerOutcome, PERSON_LOGIN_READY_FILENAME, write_person_login_ready,
+};
 use rustix::{
     fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, mkdirat, openat, statat, unlinkat},
     io::{Errno, FdFlags, fcntl_getfd},
@@ -56,6 +61,17 @@ fn check_private(dir: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
+fn open_broker_directory(router_root: &OwnedFd) -> io::Result<OwnedFd> {
+    let directory = openat(
+        router_root,
+        "broker",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    check_private(&directory)?;
+    Ok(directory)
+}
+
 fn stream_socket() -> io::Result<OwnedFd> {
     #[cfg(target_vendor = "apple")]
     let flags = SocketFlags::empty();
@@ -109,13 +125,7 @@ impl BrokerSocketPaths {
             Ok(()) | Err(Errno::EXIST) => (),
             Err(error) => return Err(error.into()),
         }
-        let parent = openat(
-            &base,
-            "broker",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        check_private(&parent)?;
+        let parent = open_broker_directory(&base)?;
         Ok(Self {
             root: router_root.join("broker"),
             parent,
@@ -140,6 +150,11 @@ impl BrokerSocketPaths {
     }
     pub fn broker(&self) -> PathBuf {
         self.root.join("broker.sock")
+    }
+
+    /// The file that each finished login replaces.
+    pub fn person_login_ready(&self) -> PathBuf {
+        self.root.join(PERSON_LOGIN_READY_FILENAME)
     }
 
     pub(crate) fn bind(&self, name: &'static str) -> io::Result<BoundSocket> {

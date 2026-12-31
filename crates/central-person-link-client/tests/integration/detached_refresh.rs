@@ -1,7 +1,7 @@
 //! A login refresh outlives the caller that started it: what Sign-in issued is saved, the
-//! next caller uses it, and the old refresh token is never sent twice.
+//! next caller uses it, and no second refresh is needed.
 //!
-//! These Sign-in fixtures have no Central, so `MintRefused(503)` means that Sign-in accepted
+//! These Sign-in fixtures have no Central, so `MintRefused` with `503` means that Sign-in accepted
 //! the caller's access token.
 
 use std::{
@@ -39,7 +39,10 @@ use super::{PERSON, test_issuer::TestIssuer};
 const REFRESH_BUDGET: Duration = Duration::from_secs(30);
 
 fn accepted_by_signin() -> PersonLinkError {
-    PersonLinkError::MintRefused(StatusCode::SERVICE_UNAVAILABLE)
+    PersonLinkError::MintRefused {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error: None,
+    }
 }
 
 /// Asks for a gateway credential and returns how that ended.

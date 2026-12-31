@@ -1,0 +1,430 @@
+//! What each answer to a login refresh does to the saved login. Only Sign-in's
+//! `400 invalid_grant` ends it; after anything else the same login still works.
+//!
+//! These Sign-in fixtures have no Central, so `MintRefused` with `503` means that Sign-in
+//! accepted the caller's access token.
+
+use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
+
+use axum::http::StatusCode;
+use central_person_link_client::{
+    FleetCredentialError, FleetCredentialStore, MintErrorCode, OAuthTokenError, PersonLinkError,
+    RefreshUncertainty, TokenExchangeError,
+    test_support::{
+        fixture_authority::{EXPIRED_INITIAL_ACCESS, FixtureCredential, INITIAL_SECONDS},
+        fixture_signin::TestSignIn,
+        scripted_refusal::ScriptedRefusal,
+    },
+};
+use hegel::generators as gs;
+use reach_test_support::ReachTracker;
+use serde_json::{Value, json};
+
+use super::test_issuer::TestIssuer;
+
+mod failure_log;
+
+fn accepted_by_signin() -> PersonLinkError {
+    PersonLinkError::MintRefused {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error: None,
+    }
+}
+
+const fn exchange_failed(error: TokenExchangeError) -> PersonLinkError {
+    PersonLinkError::Credential(FleetCredentialError::Exchange(error))
+}
+
+const fn refused(status: StatusCode, oauth_error: Option<OAuthTokenError>) -> PersonLinkError {
+    exchange_failed(TokenExchangeError::Refused {
+        status,
+        oauth_error,
+    })
+}
+
+const GRANT_REFUSED: PersonLinkError =
+    PersonLinkError::Credential(FleetCredentialError::GrantRefused);
+const ALREADY_ENDED: PersonLinkError = PersonLinkError::Credential(
+    FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor),
+);
+
+fn grant_refusal() -> ScriptedRefusal {
+    ScriptedRefusal::naming(StatusCode::BAD_REQUEST, "invalid_grant")
+}
+
+/// One command of a new process that shares the saved login.
+async fn call(issuer: &TestIssuer, store: &Arc<FixtureCredential>) -> PersonLinkError {
+    let mut client = issuer.client(store.clone());
+    client.list_workspaces().await.unwrap_err()
+}
+
+/// Every answer that does not end the login, with the failure its caller sees.
+fn passing_failures() -> Vec<(ScriptedRefusal, PersonLinkError)> {
+    let bad_request = StatusCode::BAD_REQUEST;
+    let mut failures = vec![
+        (bad_request.into(), refused(bad_request, None)),
+        (
+            ScriptedRefusal::with_body(bad_request, "<html>invalid_grant</html>"),
+            refused(bad_request, None),
+        ),
+        (
+            ScriptedRefusal::with_body(bad_request, r#"{"message":"invalid_grant"}"#),
+            refused(bad_request, None),
+        ),
+        (
+            ScriptedRefusal::with_body(StatusCode::OK, r#"{"access_token":""}"#),
+            exchange_failed(TokenExchangeError::InvalidResponse),
+        ),
+    ];
+    for (code, parsed) in [
+        ("invalid_dpop_proof", OAuthTokenError::InvalidDpopProof),
+        ("invalid_client", OAuthTokenError::InvalidClient),
+        ("invalid_request", OAuthTokenError::InvalidRequest),
+        ("invalid_target", OAuthTokenError::InvalidTarget),
+        (
+            "temporarily_unavailable",
+            OAuthTokenError::TemporarilyUnavailable,
+        ),
+        ("slow_down", OAuthTokenError::Other),
+    ] {
+        failures.push((
+            ScriptedRefusal::naming(bad_request, code),
+            refused(bad_request, Some(parsed)),
+        ));
+    }
+    // The code counts only on a 400: a proxy's 503 or a 401 cannot end the login by naming it.
+    for status in [401, 403, 404, 429, 500, 501, 502, 503, 504, 511] {
+        let status = StatusCode::from_u16(status).unwrap();
+        failures.push((status.into(), refused(status, None)));
+        failures.push((
+            ScriptedRefusal::naming(status, "invalid_grant"),
+            refused(status, None),
+        ));
+    }
+    failures
+}
+
+#[tokio::test]
+async fn a_failure_other_than_invalid_grant_leaves_the_login_for_the_next_call() {
+    for (answer, failure) in passing_failures() {
+        let mut issuer = TestIssuer::new().await;
+        let store = FixtureCredential::new();
+        let saved = store.load().unwrap().unwrap();
+        let signin = issuer.refresh_routes(store.clone());
+        signin.refuse_next_refresh(answer.clone());
+
+        assert_eq!(call(&issuer, &store).await, failure, "{answer:?}");
+        assert!(
+            store.load().unwrap().unwrap().as_slice() == saved.as_slice(),
+            "{answer:?} changed the saved login"
+        );
+        assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+        assert!(signin.rotation_saved());
+        assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_drops_after_the_request_leaves_the_login_for_the_next_call() {
+    let store = FixtureCredential::new();
+    let saved = store.load().unwrap().unwrap();
+    let mut dropping = TestIssuer::new().await;
+    dropping.hang_up_on_every_request();
+
+    assert_eq!(
+        call(&dropping, &store).await,
+        exchange_failed(TokenExchangeError::Transport)
+    );
+    assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
+
+    let mut issuer = TestIssuer::new().await;
+    let signin = issuer.refresh_routes(store.clone());
+    assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+    assert!(signin.rotation_saved());
+}
+
+#[tokio::test]
+async fn invalid_grant_ends_the_login_and_its_token_is_not_sent_again() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+    signin.refuse_next_refresh(grant_refusal());
+
+    assert_eq!(call(&issuer, &store).await, GRANT_REFUSED);
+
+    let item = store.document();
+    let attempt: uuid::Uuid = item["refresh_attempt"].as_str().unwrap().parse().unwrap();
+    assert_eq!(attempt.get_version_num(), 7);
+    assert_eq!(
+        item,
+        json!({"state":"loginRequired", "refresh_attempt":attempt.to_string()})
+    );
+    assert_eq!(call(&issuer, &store).await, ALREADY_ENDED);
+    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+}
+
+/// `codex-router central login` saves a new login while Sign-in refuses the old one's refresh.
+/// Returns what the refreshing command saw and the item that login saved.
+async fn log_in_during_a_grant_refusal(
+    issuer: &TestIssuer,
+    signin: &TestSignIn,
+    store: &Arc<FixtureCredential>,
+    access_seconds: i64,
+) -> (PersonLinkError, Vec<u8>) {
+    let gate = signin.hold_next_refresh();
+    signin.refuse_next_refresh(grant_refusal());
+    tokio::join!(call(issuer, store), async {
+        gate.committed.notified().await;
+        let old = store.load().unwrap().unwrap();
+        let newer = signin.log_in_again(access_seconds);
+        store.compare_and_save(Some(&old), &newer).unwrap();
+        gate.release.notify_one();
+        newer
+    })
+}
+
+#[tokio::test]
+async fn a_login_saved_while_the_old_one_is_refused_stays_and_serves_that_same_call() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+
+    let (seen, newer) = log_in_during_a_grant_refusal(&issuer, &signin, &store, 300).await;
+
+    assert_eq!(seen, accepted_by_signin());
+    assert!(store.load().unwrap().unwrap().as_slice() == newer.as_slice());
+    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+}
+
+#[tokio::test]
+async fn a_login_saved_meanwhile_that_needs_its_own_refresh_is_not_reported_as_ended() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+
+    let (seen, newer) = log_in_during_a_grant_refusal(&issuer, &signin, &store, 60).await;
+
+    assert_eq!(
+        seen,
+        PersonLinkError::Credential(FleetCredentialError::Changed)
+    );
+    assert!(store.load().unwrap().unwrap().as_slice() == newer.as_slice());
+    assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+    assert!(signin.rotation_saved());
+}
+
+/// The bytes v0.1.279 wrote, its fields in its order.
+fn ready_item_from_v0_1_279(login: &FixtureCredential) -> String {
+    let item = login.document();
+    let saved = |field| item.get(field).and_then(Value::as_str).unwrap();
+    format!(
+        r#"{{"state":"ready","private_key":"{}","refresh_token":"{}","access":{{"token":"{EXPIRED_INITIAL_ACCESS}","expires_at_seconds":{INITIAL_SECONDS}}}}}"#,
+        saved("private_key"),
+        saved("refresh_token"),
+    )
+}
+
+#[tokio::test]
+async fn items_saved_by_v0_1_279_are_refreshed_or_ask_for_a_login_as_before() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+    let fixture_item = store.load().unwrap().unwrap();
+    let older = ready_item_from_v0_1_279(&store);
+    store
+        .compare_and_save(Some(&fixture_item), older.as_bytes())
+        .unwrap();
+
+    assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+    assert!(signin.rotation_saved());
+
+    // That release wrote this before each refresh, so a crash could leave it behind.
+    let refreshed = store.load().unwrap().unwrap();
+    let marker =
+        r#"{"state":"loginRequired","refresh_attempt":"019f0000-0000-7000-8000-00000000b201"}"#;
+    store
+        .compare_and_save(Some(&refreshed), marker.as_bytes())
+        .unwrap();
+    assert_eq!(call(&issuer, &store).await, ALREADY_ENDED);
+    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+}
+
+#[tokio::test]
+async fn a_token_refused_twice_reports_sign_ins_reason_after_one_replacement() {
+    let unauthorized = StatusCode::UNAUTHORIZED;
+    for (answer, error) in [
+        (
+            ScriptedRefusal::naming(unauthorized, "session-required"),
+            Some(MintErrorCode::SessionRequired),
+        ),
+        (
+            ScriptedRefusal::naming(unauthorized, "proof-refused"),
+            Some(MintErrorCode::ProofRefused),
+        ),
+        (
+            ScriptedRefusal::naming(unauthorized, "organization-refused"),
+            Some(MintErrorCode::OrganizationRefused),
+        ),
+        (
+            ScriptedRefusal::naming(unauthorized, "something-new"),
+            Some(MintErrorCode::Other),
+        ),
+        (ScriptedRefusal::with_body(unauthorized, "not JSON"), None),
+    ] {
+        let mut issuer = TestIssuer::new().await;
+        let store = FixtureCredential::new();
+        let signin = issuer.refresh_routes(store.clone());
+        signin.refuse_next_mints(2, answer);
+
+        assert_eq!(
+            call(&issuer, &store).await,
+            PersonLinkError::MintRefused {
+                status: unauthorized,
+                error,
+            }
+        );
+        let evidence = signin.evidence.lock().unwrap();
+        // The saved access token had expired: one refresh for that, one replacement.
+        assert_eq!((evidence.refreshes, evidence.rejected_mints), (2, 2));
+        assert_eq!(store.document()["state"], "ready");
+    }
+}
+
+/// What a person can tell about a saved login, kept apart from the client's code.
+struct LoginModel {
+    signed_in: bool,
+    /// Sign-in rotated the token, and this Mac never saved the successor.
+    owed_a_successor: bool,
+    refreshes: usize,
+    replays: usize,
+}
+
+impl LoginModel {
+    fn sign_in_answers_the_refresh(&mut self) {
+        if self.owed_a_successor {
+            self.replays += 1;
+        } else {
+            self.refreshes += 1;
+        }
+    }
+}
+
+async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let signin = issuer.refresh_routes(store.clone());
+    let failures = passing_failures();
+    let mut model = LoginModel {
+        signed_in: true,
+        owed_a_successor: false,
+        refreshes: 0,
+        replays: 0,
+    };
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(8)) {
+        // Long past the access token's life, so every call needs a refresh.
+        let asleep = case.draw(gs::integers::<u64>().min_value(300).max_value(600_000));
+        issuer.clock.advance(Duration::from_secs(asleep)).unwrap();
+        let step = case.draw(gs::integers::<u8>().max_value(11));
+        if step == 0 || (!model.signed_in && step < 5) {
+            let old = store.load().unwrap().unwrap();
+            let newer = signin.log_in_again(1);
+            store.compare_and_save(Some(&old), &newer).unwrap();
+            reach.mark(if model.signed_in {
+                "logged in over a working login"
+            } else {
+                "logged in after the login ended"
+            });
+            model.signed_in = true;
+            model.owed_a_successor = false;
+            continue;
+        }
+        if !model.signed_in {
+            assert_eq!(call(&issuer, &store).await, ALREADY_ENDED);
+            reach.mark("called after the login ended");
+        } else {
+            match step {
+                1..=4 => {
+                    let (answer, failure) = case.draw(gs::sampled_from(failures.clone()));
+                    signin.refuse_next_refresh(answer);
+                    assert_eq!(call(&issuer, &store).await, failure);
+                    reach.mark("refresh failed and the login stayed");
+                }
+                5 | 6 => {
+                    let gate = signin.hold_next_refresh();
+                    let (seen, ()) = tokio::join!(call(&issuer, &store), async {
+                        gate.committed.notified().await;
+                        issuer.clock.advance(Duration::from_secs(30)).unwrap();
+                    });
+                    assert_eq!(seen, PersonLinkError::Deadline);
+                    model.sign_in_answers_the_refresh();
+                    model.owed_a_successor = true;
+                    reach.mark("answer lost");
+                }
+                7 | 8 => {
+                    store.refuse_successor.store(true, Ordering::SeqCst);
+                    let seen = call(&issuer, &store).await;
+                    store.refuse_successor.store(false, Ordering::SeqCst);
+                    assert_eq!(
+                        seen,
+                        PersonLinkError::Credential(FleetCredentialError::Save)
+                    );
+                    model.sign_in_answers_the_refresh();
+                    model.owed_a_successor = true;
+                    reach.mark("successor not saved");
+                }
+                9 => {
+                    signin.refuse_next_refresh(grant_refusal());
+                    assert_eq!(call(&issuer, &store).await, GRANT_REFUSED);
+                    model.signed_in = false;
+                    reach.mark("login ended");
+                }
+                _ => {
+                    assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+                    model.sign_in_answers_the_refresh();
+                    reach.mark(if model.owed_a_successor {
+                        "refresh worked after its successor was missed"
+                    } else {
+                        "refresh worked"
+                    });
+                    model.owed_a_successor = false;
+                }
+            }
+        }
+        let evidence = signin.evidence.lock().unwrap();
+        assert_eq!(
+            (evidence.refreshes, evidence.replays),
+            (model.refreshes, model.replays)
+        );
+        assert_eq!(
+            store.document().get("state") == Some(&json!("ready")),
+            model.signed_in,
+            "the saved item and the model disagree about being signed in"
+        );
+    }
+}
+
+#[test]
+fn any_history_of_refresh_answers_ends_the_login_only_when_sign_in_ended_it() {
+    let mut reach = ReachTracker::new(&[
+        "refresh worked",
+        "refresh worked after its successor was missed",
+        "refresh failed and the login stayed",
+        "answer lost",
+        "successor not saved",
+        "login ended",
+        "called after the login ended",
+        "logged in after the login ended",
+        "logged in over a working login",
+    ]);
+    hegel::Hegel::new(|case| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_generated_history(&case, &mut reach));
+    })
+    .settings(hegel::Settings::new().test_cases(96).seed(Some(279)))
+    .run();
+    eprintln!("{reach:?}");
+    reach.assert_all_reached();
+}

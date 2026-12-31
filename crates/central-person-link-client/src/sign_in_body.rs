@@ -1,5 +1,6 @@
 //! Bound each response before decoding. Keep interrupted transfers distinct from invalid sizes.
 use reqwest::Response;
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -20,4 +21,17 @@ pub(crate) async fn read_bounded_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// The `error` code a refusal's JSON body names, or `None` when it names none. Reading it
+/// never fails the caller, who already has the status.
+pub(crate) async fn read_error_code(response: &mut Response) -> Option<String> {
+    #[derive(Deserialize)]
+    struct RefusalBody {
+        error: String,
+    }
+    let body = read_bounded_body(response).await.ok()?;
+    serde_json::from_slice(&body)
+        .ok()
+        .map(|RefusalBody { error }| error)
 }

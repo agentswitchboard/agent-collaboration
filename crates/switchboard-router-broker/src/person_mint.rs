@@ -8,7 +8,8 @@ use crate::{
     rate_limiter::{AcceptRateLimiter, Limits},
 };
 use central_person_link_client::{
-    FleetCredentialError, FleetTarget, GatewayUpgrade, PersonLinkClient, PersonLinkError,
+    FleetCredentialError, FleetTarget, GatewayUpgrade, MintErrorCode, PersonLinkClient,
+    PersonLinkError, TokenExchangeError,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
@@ -50,14 +51,35 @@ impl PersonMintPort for PersonLinkClient {
 }
 
 fn mint_refusal(error: PersonLinkError) -> Reason {
+    let reason = refusal_reason(&error);
+    tracing::warn!(
+        step = "broker_mint",
+        failure_kind = error.failure_kind(),
+        http_status = error.http_status(),
+        broker_reason = reason.log_name(),
+        "a person mint was refused"
+    );
+    reason
+}
+
+/// `LoginRequired` only when nothing but a new `codex-router central login` helps: it makes
+/// the gateway stop and ask the owner.
+fn refusal_reason(error: &PersonLinkError) -> Reason {
     match error {
         PersonLinkError::Credential(
             FleetCredentialError::Missing
+            | FleetCredentialError::GrantRefused
             | FleetCredentialError::SignInAgain(_)
             | FleetCredentialError::InvalidStoredCredential,
         ) => Reason::LoginRequired,
-        PersonLinkError::MintRefused(status) if status.as_u16() == 401 => Reason::LoginRequired,
-        PersonLinkError::MintRefused(status) if status.as_u16() == 429 => Reason::RateLimited,
+        PersonLinkError::MintRefused {
+            status,
+            error: Some(MintErrorCode::SessionRequired),
+        } if status.as_u16() == 401 => Reason::LoginRequired,
+        PersonLinkError::MintRefused { status, .. }
+        | PersonLinkError::Credential(FleetCredentialError::Exchange(
+            TokenExchangeError::Refused { status, .. },
+        )) if status.as_u16() == 429 => Reason::RateLimited,
         _ => Reason::ProviderUnavailable,
     }
 }

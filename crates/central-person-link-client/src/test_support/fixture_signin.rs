@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -40,6 +40,7 @@ use super::fixture_authority::{
     ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, IssuerKey, authority_claims,
     fleet_claims, fresh_request_id, verify_dpop,
 };
+use super::scripted_refusal::ScriptedRefusal;
 use crate::FleetCredentialStore;
 
 /// Audience of the bearer this fixture mints for central's `/ws/cli` route.
@@ -140,7 +141,9 @@ pub struct ObservedAllowanceCall {
 pub struct SignInEvidence {
     pub refresh_attempts: usize,
     pub refreshes: usize,
-    /// CLI-token requests refused by `reject_next_access_tokens`.
+    /// Refreshes that sent a rotated token again before its successor was used.
+    pub replays: usize,
+    /// CLI-token requests answered with a scripted refusal.
     pub rejected_mints: usize,
     pub mints: usize,
     pub recovery_mints: usize,
@@ -155,6 +158,7 @@ pub struct SignInEvidence {
     pub ticket_subscriptions: Vec<workspace_ids::TicketAuthoritySyncId>,
     pub dropped_decisions: usize,
     refresh_expected: String,
+    refresh_predecessor: Option<String>,
     access_issued: Option<String>,
     used_proofs: HashSet<uuid::Uuid>,
     minted_bearers: HashSet<String>,
@@ -175,8 +179,8 @@ pub struct TestSignIn {
     approval_fault: Mutex<Option<ApprovalRelayFault>>,
     refresh_gate: Mutex<Option<Arc<RefreshGate>>>,
     next_upgrade_refusal: Mutex<Option<StatusCode>>,
-    next_refresh_refusal: Mutex<Option<StatusCode>>,
-    access_rejections_left: Mutex<usize>,
+    next_refresh_refusal: Mutex<Option<ScriptedRefusal>>,
+    next_mint_refusals: Mutex<VecDeque<ScriptedRefusal>>,
     access_rejection_gate: Mutex<Option<Arc<RefreshGate>>>,
 }
 
@@ -327,6 +331,7 @@ impl TestSignIn {
             evidence: Mutex::new(SignInEvidence {
                 refresh_attempts: 0,
                 refreshes: 0,
+                replays: 0,
                 rejected_mints: 0,
                 mints: 0,
                 recovery_mints: 0,
@@ -340,6 +345,7 @@ impl TestSignIn {
                 ticket_subscriptions: Vec::new(),
                 dropped_decisions: 0,
                 refresh_expected,
+                refresh_predecessor: None,
                 access_issued: None,
                 used_proofs: HashSet::new(),
                 minted_bearers: HashSet::new(),
@@ -351,7 +357,7 @@ impl TestSignIn {
             refresh_gate: Mutex::new(None),
             next_upgrade_refusal: Mutex::new(None),
             next_refresh_refusal: Mutex::new(None),
-            access_rejections_left: Mutex::new(0),
+            next_mint_refusals: Mutex::default(),
             access_rejection_gate: Mutex::new(None),
         })
     }
@@ -384,20 +390,25 @@ impl TestSignIn {
         );
     }
 
-    /// The next refresh request is refused with `status` without rotating the token.
-    pub fn refuse_next_refresh(&self, status: StatusCode) {
+    /// The next refresh request gets `refusal` and rotates nothing.
+    pub fn refuse_next_refresh(&self, refusal: impl Into<ScriptedRefusal>) {
         assert!(
             self.next_refresh_refusal
                 .lock()
                 .unwrap()
-                .replace(status)
+                .replace(refusal.into())
                 .is_none()
         );
     }
 
     /// The next `count` CLI-token requests answer `401`, whatever access token they carry.
     pub fn reject_next_access_tokens(&self, count: usize) {
-        *self.access_rejections_left.lock().unwrap() = count;
+        self.refuse_next_mints(count, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The next `count` CLI-token requests get `refusal`, whatever access token they carry.
+    pub fn refuse_next_mints(&self, count: usize, refusal: impl Into<ScriptedRefusal>) {
+        *self.next_mint_refusals.lock().unwrap() = vec![refusal.into(); count].into();
     }
 
     /// The next CLI-token request answers `401` once the gate is released.
@@ -406,6 +417,30 @@ impl TestSignIn {
         let gate = Arc::new(RefreshGate::default());
         *self.access_rejection_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    /// Signs in again for the same key, as `codex-router central login` does, and returns the
+    /// item to save. The earlier login ends. The access token lasts `access_seconds`.
+    pub fn log_in_again(&self, access_seconds: i64) -> Vec<u8> {
+        let now = self.clock.utc_now().timestamp();
+        let mut claims = fleet_claims(self.person, &self.origin, now, &self.credential.jkt);
+        claims
+            .as_object_mut()
+            .unwrap()
+            .insert("exp".to_owned(), json!(now + access_seconds));
+        let access = self.signing.sign("at+jwt", &claims);
+        let refresh = fresh_request_id(now);
+        let item = json!({
+            "state":"ready",
+            "private_key":self.credential.private_key,
+            "refresh_token":refresh,
+            "access":{"token":access, "expires_at_seconds":now + access_seconds},
+        });
+        let mut evidence = self.evidence.lock().unwrap();
+        evidence.refresh_expected = refresh;
+        evidence.refresh_predecessor = None;
+        evidence.access_issued = Some(access);
+        serde_json::to_vec(&item).unwrap()
     }
 
     pub fn rotation_saved(&self) -> bool {
@@ -458,53 +493,84 @@ async fn refresh(
     State(signin): State<Arc<TestSignIn>>,
     headers: HeaderMap,
     Form(form): Form<RefreshForm>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, ScriptedRefusal> {
     signin.evidence.lock().unwrap().refresh_attempts += 1;
-    if let Some(status) = signin.next_refresh_refusal.lock().unwrap().take() {
-        return Err(status);
-    }
-    let now = signin.clock.utc_now().timestamp();
-    let invalid = StatusCode::UNAUTHORIZED;
-    let proof = verify_dpop(
-        header(&headers, "dpop").ok_or(invalid)?,
-        &signin.credential,
-        "POST",
-        &format!("{}{TOKEN_PATH}", signin.origin),
-        now,
-        None,
-    )
-    .ok_or(invalid)?;
-    let response = {
-        let mut evidence = signin.evidence.lock().unwrap();
-        if form.grant_type != "refresh_token"
-            || form.client_id != CLIENT_ID
-            || form.resource != ADMIN_AUDIENCE
-            || form.refresh_token != evidence.refresh_expected
-            || !evidence.used_proofs.insert(proof)
-        {
-            return Err(invalid);
-        }
-
-        let mut claims = fleet_claims(signin.person, &signin.origin, now, &signin.credential.jkt);
-        if signin.approval_bearer.is_some() {
-            let claims = claims.as_object_mut().unwrap();
-            claims.remove("second_factor_at");
-            claims.remove("second_factor_method");
-        }
-        let access = signin.signing.sign("at+jwt", &claims);
-        evidence.refresh_expected = fresh_request_id(now);
-        evidence.refreshes += 1;
-        evidence.access_issued = Some(access.clone());
-        Json(json!({
-            "access_token":access,"token_type":"DPoP","refresh_token":evidence.refresh_expected,
-        }))
+    let scripted = signin.next_refresh_refusal.lock().unwrap().take();
+    let answer = match scripted {
+        Some(refusal) => Err(refusal),
+        None => rotate(
+            &signin,
+            &mut signin.evidence.lock().unwrap(),
+            &headers,
+            &form,
+        ),
     };
     let gate = signin.refresh_gate.lock().unwrap().take();
     if let Some(gate) = gate {
         gate.committed.notify_one();
         gate.release.notified().await;
     }
-    Ok(response)
+    answer
+}
+
+/// Rotates the login. A rotated token that is sent again gets the same successor until that
+/// successor is used; after that, or when it was never issued, the grant is refused.
+fn rotate(
+    signin: &TestSignIn,
+    evidence: &mut SignInEvidence,
+    headers: &HeaderMap,
+    form: &RefreshForm,
+) -> Result<Json<Value>, ScriptedRefusal> {
+    let now = signin.clock.utc_now().timestamp();
+    let invalid = || ScriptedRefusal::naming(StatusCode::BAD_REQUEST, "invalid_dpop_proof");
+    let proof = verify_dpop(
+        header(headers, "dpop").ok_or_else(invalid)?,
+        &signin.credential,
+        "POST",
+        &format!("{}{TOKEN_PATH}", signin.origin),
+        now,
+        None,
+    )
+    .ok_or_else(invalid)?;
+    if form.grant_type != "refresh_token"
+        || form.client_id != CLIENT_ID
+        || form.resource != ADMIN_AUDIENCE
+    {
+        return Err(ScriptedRefusal::naming(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ));
+    }
+    if !evidence.used_proofs.insert(proof) {
+        return Err(invalid());
+    }
+    let replayed = evidence.refresh_predecessor.as_ref() == Some(&form.refresh_token);
+    if !replayed && form.refresh_token != evidence.refresh_expected {
+        return Err(ScriptedRefusal::naming(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        ));
+    }
+
+    let mut claims = fleet_claims(signin.person, &signin.origin, now, &signin.credential.jkt);
+    if signin.approval_bearer.is_some() {
+        let claims = claims.as_object_mut().unwrap();
+        claims.remove("second_factor_at");
+        claims.remove("second_factor_method");
+    }
+    let access = signin.signing.sign("at+jwt", &claims);
+    if replayed {
+        evidence.replays += 1;
+    } else {
+        let successor = fresh_request_id(now);
+        let used = std::mem::replace(&mut evidence.refresh_expected, successor);
+        evidence.refresh_predecessor = Some(used);
+        evidence.refreshes += 1;
+    }
+    evidence.access_issued = Some(access.clone());
+    Ok(Json(json!({
+        "access_token":access,"token_type":"DPoP","refresh_token":evidence.refresh_expected,
+    })))
 }
 
 async fn mint_cli_token(
@@ -513,23 +579,18 @@ async fn mint_cli_token(
     Path(organization): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, ScriptedRefusal> {
     let now = signin.clock.utc_now().timestamp();
     let invalid = StatusCode::UNAUTHORIZED;
-    let rejected = {
-        let mut rejections_left = signin.access_rejections_left.lock().unwrap();
-        let rejected = *rejections_left > 0;
-        *rejections_left = rejections_left.saturating_sub(1);
-        rejected
-    };
-    if rejected {
+    let scripted = signin.next_mint_refusals.lock().unwrap().pop_front();
+    if let Some(refusal) = scripted {
         signin.evidence.lock().unwrap().rejected_mints += 1;
         let gate = signin.access_rejection_gate.lock().unwrap().take();
         if let Some(gate) = gate {
             gate.committed.notify_one();
             gate.release.notified().await;
         }
-        return Err(invalid);
+        return Err(refusal);
     }
     let gateway = uri.path().ends_with("/tui-gateway-token");
     let pin = if gateway {
@@ -538,7 +599,7 @@ async fn mint_cli_token(
             .and_then(Value::as_str)
             .ok_or(StatusCode::BAD_REQUEST)?;
         if body != json!({"targetMachineId":machine}) {
-            return Err(StatusCode::BAD_REQUEST);
+            return Err(StatusCode::BAD_REQUEST.into());
         }
         Some(machine.to_owned())
     } else {
@@ -548,13 +609,13 @@ async fn mint_cli_token(
         _ if gateway => false,
         body if body == json!({}) => false,
         body if body == json!({"previousAttempt":"not-opened"}) => true,
-        _ => return Err(StatusCode::BAD_REQUEST),
+        _ => return Err(StatusCode::BAD_REQUEST.into()),
     };
     if ["origin", "sec-fetch-site", "sec-fetch-mode"]
         .iter()
         .any(|name| headers.contains_key(*name))
     {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     let token = header(&headers, "authorization")
         .and_then(|value| value.strip_prefix("DPoP "))
@@ -580,12 +641,12 @@ async fn mint_cli_token(
         || headers.contains_key("cookie")
         || !signin.rotation_saved()
     {
-        return Err(invalid);
+        return Err(invalid.into());
     }
     {
         let mut evidence = signin.evidence.lock().unwrap();
         if evidence.access_issued.as_deref() != Some(token) || !evidence.used_proofs.insert(proof) {
-            return Err(invalid);
+            return Err(invalid.into());
         }
     }
 

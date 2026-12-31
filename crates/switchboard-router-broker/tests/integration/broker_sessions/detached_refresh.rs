@@ -1,5 +1,7 @@
 //! The mint socket in front of the real person client, whose Sign-in answers a login
 //! refresh late, after its caller left, or while the broker shuts down.
+mod refused_mints;
+
 use super::{
     LOCAL, MACHINE, MACHINE_LOCAL_DATABASE, ORG, PERSON, UPSTREAM, local_enrollment::enrolled_mac,
     private_root, read_secret_frame, write_control,
@@ -169,7 +171,7 @@ impl GatewayBroker {
         let gate = self.signin.hold_next_refresh();
         let socket = self.ask().await;
         gate.committed.notified().await;
-        assert_eq!(self.login.document()["state"], "loginRequired");
+        assert_eq!(self.login.document()["state"], "ready");
         (socket, gate)
     }
 
@@ -295,7 +297,7 @@ async fn shutdown_waits_for_a_save_that_already_outlived_its_refresh() {
         stopped = &mut gateway.broker => panic!("stopped with a save running: {stopped:?}"),
         () = gateway.clock.not_due_check_now(drain_deadline) => {}
     }
-    assert_eq!(gateway.login.document()["state"], "loginRequired");
+    assert_eq!(gateway.login.document()["state"], "ready");
     release.send(()).unwrap();
     (&mut gateway.broker).await.unwrap().unwrap();
 

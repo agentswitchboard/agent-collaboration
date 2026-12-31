@@ -41,6 +41,8 @@ pub(super) fn fresh_request_id(now: i64) -> String {
 /// file, so their refreshes contend on a real `flock`.
 pub struct FixtureCredential {
     stored: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    /// The key of the login the item starts with; empty when it starts without one.
+    pub(super) private_key: String,
     pub refuse_successor: AtomicBool,
     pub public_key: Vec<u8>,
     pub jkt: String,
@@ -65,24 +67,31 @@ impl FixtureCredential {
             "y":B64.encode(public.get(33..65).unwrap()),
         });
         let jkt = sha256_url(&serde_json::to_vec(&coordinates).unwrap());
+        let private_key = B64.encode(pkcs8.as_ref());
         let stored = json!({
             "state":"ready",
-            "private_key":B64.encode(pkcs8.as_ref()),
+            "private_key":private_key,
             "refresh_token":fresh_request_id(INITIAL_SECONDS),
             "access":{"token":EXPIRED_INITIAL_ACCESS, "expires_at_seconds":INITIAL_SECONDS},
         });
         Self::holding(
             Some(Zeroizing::new(serde_json::to_vec(&stored).unwrap())),
+            private_key,
             public.to_vec(),
             jkt,
         )
     }
 
     pub fn empty() -> Arc<Self> {
-        Self::holding(None, Vec::new(), String::new())
+        Self::holding(None, String::new(), Vec::new(), String::new())
     }
 
-    fn holding(stored: Option<Zeroizing<Vec<u8>>>, public_key: Vec<u8>, jkt: String) -> Arc<Self> {
+    fn holding(
+        stored: Option<Zeroizing<Vec<u8>>>,
+        private_key: String,
+        public_key: Vec<u8>,
+        jkt: String,
+    ) -> Arc<Self> {
         // A UUIDv7 stamped at the fixture's fixed instant, never the system clock;
         // its random bits keep concurrent fixtures apart.
         let lock_directory = std::env::temp_dir().join(format!(
@@ -91,6 +100,7 @@ impl FixtureCredential {
         ));
         Arc::new(Self {
             stored: Mutex::new(stored),
+            private_key,
             refuse_successor: AtomicBool::new(false),
             public_key,
             jkt,

@@ -16,6 +16,10 @@ pub mod person_mint;
 mod rate_limiter;
 pub mod session_binding;
 
+pub use broker_sockets::{
+    LoginReadyMarkerOutcome, PERSON_LOGIN_READY_FILENAME, write_person_login_ready,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BrokerRole {
     Gateway,

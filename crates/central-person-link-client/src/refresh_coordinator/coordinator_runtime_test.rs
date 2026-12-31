@@ -48,7 +48,7 @@ async fn refresh_lock(clock: &ManualClock) -> RefreshLock {
 
 /// A Keychain call that reports when it runs and then blocks until the test releases it.
 fn held_call() -> (
-    impl FnOnce() + Send + 'static,
+    impl FnOnce() -> Result<(), FleetCredentialError> + Send + 'static,
     oneshot::Receiver<()>,
     mpsc::Sender<()>,
 ) {
@@ -58,6 +58,7 @@ fn held_call() -> (
         started.send(()).unwrap();
         // A test that fails first drops the sender, which also ends this wait.
         let _ = released.recv();
+        Ok(())
     };
     (call, has_started, release)
 }

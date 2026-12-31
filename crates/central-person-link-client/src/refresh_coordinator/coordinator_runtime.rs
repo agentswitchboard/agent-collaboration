@@ -11,12 +11,17 @@ use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use state_machine_core::StateMachine;
 use tokio::sync::{Notify, futures::OwnedNotified, watch};
 
-use super::coordinator_machine::{
-    RefreshCoordinatorEffect as Effect, RefreshCoordinatorEvent as Event,
-    RefreshCoordinatorMachine as Machine, RefreshCoordinatorState as State,
+use super::{
+    coordinator_machine::{
+        RefreshCoordinatorEffect as Effect, RefreshCoordinatorEvent as Event,
+        RefreshCoordinatorMachine as Machine, RefreshCoordinatorState as State,
+    },
+    refresh_telemetry::{
+        KeychainAction, RefreshFailure, log_keychain_timeout, log_late_keychain_call,
+    },
 };
 use crate::{
-    error::PersonLinkError,
+    error::{FleetCredentialError, PersonLinkError},
     fleet_credential::{AccessDemand, FleetAccessGrant},
     refresh_lock::RefreshLockGuard,
 };
@@ -254,7 +259,6 @@ impl Drop for FlightSettlement {
 pub(crate) enum KeychainStep {
     LoadCredential,
     MarkLoginRequired,
-    RestoreUnspentLogin,
     SaveSuccessor,
 }
 
@@ -262,27 +266,33 @@ impl KeychainStep {
     const fn entered(self, op_id: u64) -> Event {
         match self {
             Self::LoadCredential => Event::EnterBlockingLoad { op_id },
-            Self::MarkLoginRequired | Self::RestoreUnspentLogin | Self::SaveSuccessor => {
+            Self::MarkLoginRequired | Self::SaveSuccessor => {
                 Event::EnterSaving { save_op_id: op_id }
             }
         }
     }
 
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::LoadCredential => "load_credential",
             Self::MarkLoginRequired => "mark_login_required",
-            Self::RestoreUnspentLogin => "restore_unspent_login",
             Self::SaveSuccessor => "save_successor",
         }
     }
 
-    const fn late_str(self) -> &'static str {
+    pub(super) const fn late_str(self) -> &'static str {
         match self {
             Self::LoadCredential => "load_credential_late",
             Self::MarkLoginRequired => "mark_login_required_late",
-            Self::RestoreUnspentLogin => "restore_unspent_login_late",
             Self::SaveSuccessor => "save_successor_late",
+        }
+    }
+
+    /// The failure of a call whose thread ended without an answer.
+    const fn unanswered(self) -> FleetCredentialError {
+        match self {
+            Self::LoadCredential => FleetCredentialError::Read,
+            Self::MarkLoginRequired | Self::SaveSuccessor => FleetCredentialError::Save,
         }
     }
 }
@@ -291,8 +301,8 @@ impl KeychainStep {
 pub(crate) enum KeychainStepFailure {
     /// The call still runs, holding the refresh lock. What it did is not known yet.
     TimedOut,
-    /// The call's thread ended without an answer.
-    NoAnswer,
+    /// The call failed, or its thread ended without an answer.
+    Refused(FleetCredentialError),
 }
 
 /// What the flight's own task may do with the coordinator.
@@ -320,12 +330,13 @@ impl RefreshFlight {
         timeout_at(self.clock.as_ref(), self.deadline, late_op)
             .await
             .map_err(|_| {
-                tracing::warn!(
-                    step = "wait_late_keychain_io",
-                    failure_kind = "late_io_timeout",
-                    keychain_action = "unknown_timeout",
-                    "person login refresh gave up waiting for an earlier Keychain call"
-                );
+                RefreshFailure {
+                    step: "wait_late_keychain_io",
+                    failure_kind: "late_io_timeout",
+                    http_status: None,
+                    keychain_action: KeychainAction::UnknownTimeout,
+                }
+                .log();
                 PersonLinkError::Deadline
             })
     }
@@ -335,44 +346,44 @@ impl RefreshFlight {
         &self,
         step: KeychainStep,
         lock: &Arc<RefreshLockGuard>,
-        call: impl FnOnce() -> Answer + Send + 'static,
+        call: impl FnOnce() -> Result<Answer, FleetCredentialError> + Send + 'static,
     ) -> Result<Answer, KeychainStepFailure> {
         let op_id = {
             let mut cell = self.shared.lock();
             let op_id = cell.next_ordinal();
             self.shared
                 .apply(&mut cell, step.entered(op_id))
-                .ok_or(KeychainStepFailure::NoAnswer)?;
+                .ok_or(KeychainStepFailure::Refused(step.unanswered()))?;
             op_id
         };
         let settlement = KeychainCallSettlement {
             shared: self.shared.clone(),
             op_id,
             step,
+            ended: Err(step.unanswered()),
         };
         let held_lock = lock.clone();
         let mut running = tokio::task::spawn_blocking(move || {
             // Locals drop in reverse: the lock is released before the call is settled, so
             // whoever the settlement wakes finds the lock free.
-            let _settlement = settlement;
+            let mut settlement = settlement;
             let _held_lock = held_lock;
-            call()
+            let answer = call();
+            settlement.ended = answer.as_ref().map(|_| ()).map_err(|error| *error);
+            answer
         });
         let answered = match timeout_at(self.clock.as_ref(), self.deadline, &mut running).await {
             Ok(answered) => answered,
             Err(_) if self.gave_up_on(op_id) => {
-                tracing::warn!(
-                    step = step.as_str(),
-                    failure_kind = "keychain_call_timeout",
-                    keychain_action = "unknown_timeout",
-                    "a Keychain call of the person login refresh is still running at its deadline"
-                );
+                log_keychain_timeout(step);
                 return Err(KeychainStepFailure::TimedOut);
             }
             // The call finished before the timeout was recorded, so its answer stands.
             Err(_) => running.await,
         };
-        answered.map_err(|_| KeychainStepFailure::NoAnswer)
+        answered
+            .unwrap_or(Err(step.unanswered()))
+            .map_err(KeychainStepFailure::Refused)
     }
 
     fn gave_up_on(&self, op_id: u64) -> bool {
@@ -388,6 +399,7 @@ struct KeychainCallSettlement {
     shared: Arc<CoordinatorShared>,
     op_id: u64,
     step: KeychainStep,
+    ended: Result<(), FleetCredentialError>,
 }
 
 impl Drop for KeychainCallSettlement {
@@ -402,10 +414,7 @@ impl Drop for KeychainCallSettlement {
             .flatten()
             .any(|effect| matches!(effect, Effect::LogLateSettlement { .. }))
         {
-            tracing::warn!(
-                step = self.step.late_str(),
-                "a Keychain call of the person login refresh ended after its deadline"
-            );
+            log_late_keychain_call(self.step, self.ended);
         }
     }
 }

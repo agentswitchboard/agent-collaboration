@@ -141,6 +141,76 @@ async fn a_failed_first_write_spends_the_jti_and_upstream_refusals_stay_distinct
     }
 }
 
+/// Wrong behavior rejected: a gateway stops and asks the owner to log in for a failure that
+/// passes by itself, or keeps retrying one that only a new login ends.
+#[test]
+fn only_an_unusable_login_and_an_ended_session_ask_for_a_new_login() {
+    use FleetCredentialError as Credential;
+    use axum::http::StatusCode;
+    use central_person_link_client::{OAuthTokenError, RefreshUncertainty};
+    let mint = |status, error| PersonLinkError::MintRefused { status, error };
+    let refresh = |status, oauth_error| {
+        PersonLinkError::Credential(Credential::Exchange(TokenExchangeError::Refused {
+            status,
+            oauth_error,
+        }))
+    };
+    let exchange = |error| PersonLinkError::Credential(Credential::Exchange(error));
+    let limited = StatusCode::TOO_MANY_REQUESTS;
+    let refused = StatusCode::UNAUTHORIZED;
+    let cases = [
+        (
+            Reason::LoginRequired,
+            vec![
+                Credential::Missing.into(),
+                Credential::GrantRefused.into(),
+                Credential::SignInAgain(RefreshUncertainty::NoSavedSuccessor).into(),
+                Credential::InvalidStoredCredential.into(),
+                mint(refused, Some(MintErrorCode::SessionRequired)),
+            ],
+        ),
+        (
+            Reason::RateLimited,
+            vec![mint(limited, None), refresh(limited, None)],
+        ),
+        (
+            Reason::ProviderUnavailable,
+            vec![
+                mint(refused, Some(MintErrorCode::ProofRefused)),
+                mint(refused, Some(MintErrorCode::OrganizationRefused)),
+                mint(refused, Some(MintErrorCode::Other)),
+                mint(refused, None),
+                mint(StatusCode::FORBIDDEN, Some(MintErrorCode::SessionRequired)),
+                mint(StatusCode::BAD_GATEWAY, None),
+                refresh(refused, None),
+                refresh(StatusCode::SERVICE_UNAVAILABLE, None),
+                refresh(
+                    StatusCode::BAD_REQUEST,
+                    Some(OAuthTokenError::InvalidDpopProof),
+                ),
+                exchange(TokenExchangeError::Unreached),
+                exchange(TokenExchangeError::Transport),
+                exchange(TokenExchangeError::InvalidResponse),
+                exchange(TokenExchangeError::Binding),
+                Credential::Read.into(),
+                Credential::Save.into(),
+                Credential::Changed.into(),
+                Credential::RefreshLock.into(),
+                Credential::Proof.into(),
+                PersonLinkError::Deadline,
+                PersonLinkError::MintTransport,
+                PersonLinkError::InvalidMintResponse,
+                PersonLinkError::ConnectionState,
+            ],
+        ),
+    ];
+    for (reason, errors) in cases {
+        for error in errors {
+            assert_eq!(refusal_reason(&error), reason, "{error:?}");
+        }
+    }
+}
+
 fn limited(result: Result<(), Response>, expected_ms: u64) {
     assert!(matches!(result, Err(Response::Refused {
         reason: Reason::RateLimited, retry_after_ms: Some(ms), ..
@@ -216,9 +286,10 @@ fn only_admissions_evict_the_least_recently_charged_of_64_targets() {
 #[tokio::test]
 async fn upstream_rate_limit_cools_down_all_targets_for_ten_seconds() {
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let refusal = mint_refusal(PersonLinkError::MintRefused(
-        axum::http::StatusCode::TOO_MANY_REQUESTS,
-    ));
+    let refusal = mint_refusal(PersonLinkError::MintRefused {
+        status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+        error: None,
+    });
     assert_eq!(refusal, Reason::RateLimited);
     let service = PersonMintService::new(
         Some(Arc::new(Provider(Err(refusal)))),

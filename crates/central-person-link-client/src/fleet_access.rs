@@ -1,5 +1,5 @@
-//! Reuses the saved access token, or spends the saved single-use refresh token
-//! for a new one while holding the item's cross-process refresh lock.
+//! Reuses the saved access token, or sends the saved refresh token for a new one while
+//! holding the item's cross-process refresh lock.
 //!
 //! The refresh runs as the coordinator's detached flight. A caller that times out or
 //! goes away leaves it running, so the successor Sign-in issued still gets saved.
@@ -12,15 +12,15 @@ use zeroize::Zeroizing;
 
 use crate::{
     FleetCredentialError, FleetCredentialStore, FleetTarget, PersonLinkError, RefreshUncertainty,
-    TokenExchangeError, clock_uuid,
+    clock_uuid,
     dpop_proof::{DpopKey, ProofRequest},
     fleet_credential::{
         AccessDemand, CachedFleetAccess, FleetAccessGrant, StoredFleetCredential, decode_item,
         encode_item, encode_login, exchange_token, load_item,
     },
     refresh_coordinator::{
-        FlightAdmission, FlightOutcome, KeychainStep, KeychainStepFailure, RefreshCoordinator,
-        RefreshFlight,
+        FlightAdmission, FlightOutcome, KeychainAction, KeychainStep, KeychainStepFailure,
+        RefreshCoordinator, RefreshFailure, RefreshFlight, log_successor_saved,
     },
     refresh_lock::{RefreshLockGuard, acquire_refresh_lock},
 };
@@ -68,17 +68,15 @@ async fn saved_access(
     clock: &dyn RuntimeClock,
     demand: &AccessDemand,
 ) -> Result<Option<FleetAccessGrant>, PersonLinkError> {
-    let Some(loaded) = load_item(store).await? else {
-        return Ok(None);
-    };
-    match decode_item(&loaded) {
-        Ok(StoredFleetCredential::Ready {
+    let loaded = load_item(store).await.map_err(not_loaded)?;
+    match loaded.as_deref().map(|item| decode_item(item)) {
+        Some(Ok(StoredFleetCredential::Ready {
             private_key,
             access,
             ..
-        }) if demand.accepts(&access, clock) => Ok(Some(FleetAccessGrant::new(
+        })) if demand.accepts(&access, clock) => Ok(Some(FleetAccessGrant::new(
             access,
-            DpopKey::import(&private_key)?,
+            import_key(&private_key)?,
         ))),
         _ => Ok(None),
     }
@@ -91,35 +89,45 @@ async fn refresh_saved_login(
     mut flight: RefreshFlight,
 ) -> FlightOutcome {
     flight.wait_for_late_keychain_call().await?;
-    // Another process may hold the lock mid-refresh with its marker saved. Waiting
-    // here and reading again lets this process use that refresh's successor.
-    let lock = Arc::new(
-        acquire_refresh_lock(
-            login.store.refresh_lock_path(),
-            flight.clock(),
-            flight.deadline(),
-        )
-        .await?,
-    );
-    let store = login.store.clone();
-    let loaded = flight
-        .run_keychain_step(KeychainStep::LoadCredential, &lock, move || store.load())
+    // Another process may hold the lock mid-refresh. Waiting here and reading again lets
+    // this process use that refresh's successor.
+    let locked = acquire_refresh_lock(
+        login.store.refresh_lock_path(),
+        flight.clock(),
+        flight.deadline(),
+    )
+    .await;
+    let lock = Arc::new(locked.inspect_err(|error| {
+        RefreshFailure {
+            step: "acquire_refresh_lock",
+            failure_kind: match error {
+                PersonLinkError::Deadline => "lock_timeout",
+                other => other.failure_kind(),
+            },
+            http_status: None,
+            keychain_action: KeychainAction::Unchanged,
+        }
+        .log();
+    })?);
+    let loaded = load_while_locked(&login, &flight, &lock)
         .await
         .map_err(|failure| match failure {
             KeychainStepFailure::TimedOut => PersonLinkError::Deadline,
-            KeychainStepFailure::NoAnswer => FleetCredentialError::Read.into(),
-        })??
-        .ok_or(FleetCredentialError::Missing)?;
+            KeychainStepFailure::Refused(error) => not_loaded(error).into(),
+        })?
+        .ok_or_else(|| not_loaded(FleetCredentialError::Missing))?;
     let StoredFleetCredential::Ready {
         private_key,
         refresh_token,
         access,
-    } = decode_item(&loaded)?
+    } = decode_item(&loaded).map_err(not_loaded)?
     else {
-        // Nobody holds the lock, so this marker is a refresh that may have spent the token.
-        return Err(FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor).into());
+        return Err(not_loaded(FleetCredentialError::SignInAgain(
+            RefreshUncertainty::NoSavedSuccessor,
+        ))
+        .into());
     };
-    let key = DpopKey::import(&private_key)?;
+    let key = import_key(&private_key)?;
     if demand.accepts(&access, flight.clock()) {
         return Ok(Arc::new(FleetAccessGrant::new(access, key)));
     }
@@ -127,6 +135,7 @@ async fn refresh_saved_login(
         &login,
         &flight,
         &lock,
+        &demand,
         SavedLogin {
             loaded,
             private_key,
@@ -145,10 +154,15 @@ struct SavedLogin {
     key: DpopKey,
 }
 
+/// Sends the saved refresh token and leaves the item alone until Sign-in has answered.
+///
+/// Sign-in accepts that token again until its successor is used, so after a lost answer or
+/// a failed save the next refresh continues with the item as it is.
 async fn refresh_while_locked(
     login: &FleetLogin,
     flight: &RefreshFlight,
     lock: &Arc<RefreshLockGuard>,
+    demand: &AccessDemand,
     saved: SavedLogin,
 ) -> Result<FleetAccessGrant, PersonLinkError> {
     let SavedLogin {
@@ -158,68 +172,47 @@ async fn refresh_while_locked(
         key,
     } = saved;
     let (clock, deadline) = (flight.clock(), flight.deadline());
-    let proof = key.proof(
-        ProofRequest::TokenEndpoint,
-        &login.target.token_url(),
-        clock,
-    )?;
-    let thumbprint = key.thumbprint()?;
+    let proof = key
+        .proof(
+            ProofRequest::TokenEndpoint,
+            &login.target.token_url(),
+            clock,
+        )
+        .map_err(not_signed)?;
+    let thumbprint = key.thumbprint().map_err(not_signed)?;
+    let not_exchanged = |failure_kind, http_status| {
+        RefreshFailure {
+            step: "token_exchange",
+            failure_kind,
+            http_status,
+            keychain_action: KeychainAction::Preserved,
+        }
+        .log();
+    };
     if clock.monotonic_now() >= deadline {
+        not_exchanged("deadline", None);
         return Err(PersonLinkError::Deadline);
     }
 
-    // Only the process that installs this marker may send the predecessor or save its successor.
-    let marker = encode_item(&StoredFleetCredential::LoginRequired {
-        refresh_attempt: clock_uuid(clock.now().unix_millis()),
-    })?;
-    let save = |step, expected, replacement| {
-        save_while_locked(login, flight, lock, step, expected, replacement)
+    let exchange = exchange_token(
+        &login.http,
+        &login.target,
+        &refresh_token,
+        proof,
+        &thumbprint,
+    );
+    let Ok(exchanged) = timeout_at(clock, deadline, exchange).await else {
+        not_exchanged("deadline", None);
+        return Err(PersonLinkError::Deadline);
     };
-    save(
-        KeychainStep::MarkLoginRequired,
-        loaded.clone(),
-        marker.clone(),
-    )
-    .await
-    .map_err(|failure| match failure {
-        // Nothing was sent. The next flight waits for this save and reads what it left.
-        SaveFailure::TimedOut => PersonLinkError::Deadline,
-        SaveFailure::Refused(error) => error.into(),
-    })?;
-
-    let exchanged = timeout_at(
-        clock,
-        deadline,
-        exchange_token(
-            &login.http,
-            &login.target,
-            &refresh_token,
-            proof,
-            &thumbprint,
-        ),
-    )
-    .await;
     let tokens = match exchanged {
-        Ok(Ok(tokens)) => tokens,
-        Ok(Err(TokenExchangeError::Unreached)) => {
-            // No request byte left this process, so the predecessor is still unspent.
-            save(KeychainStep::RestoreUnspentLogin, marker, loaded)
-                .await
-                .map_err(|failure| match failure {
-                    SaveFailure::TimedOut => FleetCredentialError::Save,
-                    SaveFailure::Refused(_) => {
-                        FleetCredentialError::SignInAgain(RefreshUncertainty::Save)
-                    }
-                })?;
-            return Err(FleetCredentialError::Exchange(TokenExchangeError::Unreached).into());
-        }
-        Ok(Err(error)) => {
-            return Err(
-                FleetCredentialError::SignInAgain(RefreshUncertainty::Exchange(error)).into(),
-            );
-        }
-        Err(_) => {
-            return Err(FleetCredentialError::SignInAgain(RefreshUncertainty::Deadline).into());
+        Ok(tokens) => tokens,
+        Err(error) => {
+            not_exchanged(error.failure_kind(), error.http_status());
+            if error.is_definite_grant_refusal() {
+                return retire_refused_login(login, flight, lock, demand, loaded).await;
+            }
+            return Err(FleetCredentialError::Exchange(error).into());
         }
     };
 
@@ -230,24 +223,101 @@ async fn refresh_while_locked(
         },
         key,
     );
-    let replacement = encode_login(private_key, tokens)
-        .map_err(|_| FleetCredentialError::SignInAgain(RefreshUncertainty::Save))?;
-    save(KeychainStep::SaveSuccessor, marker, replacement)
-        .await
-        .map_err(|failure| match failure {
-            // The successor may still be saved. The next flight waits for that and reads it,
-            // so this caller must not be told that the login is gone.
-            SaveFailure::TimedOut => FleetCredentialError::Save,
-            SaveFailure::Refused(FleetCredentialError::Changed) => FleetCredentialError::Changed,
-            SaveFailure::Refused(_) => FleetCredentialError::SignInAgain(RefreshUncertainty::Save),
-        })?;
-    Ok(grant)
+    let successor = encode_login(private_key, tokens).inspect_err(|_| not_encoded())?;
+    let step = KeychainStep::SaveSuccessor;
+    match save_while_locked(login, flight, lock, step, loaded, successor).await {
+        Ok(()) => {
+            log_successor_saved();
+            Ok(grant)
+        }
+        Err(KeychainStepFailure::Refused(error @ FleetCredentialError::Changed)) => {
+            not_saved(step, error.failure_kind(), KeychainAction::PreservedChanged);
+            Err(error.into())
+        }
+        Err(KeychainStepFailure::Refused(_)) => {
+            not_saved(
+                step,
+                FleetCredentialError::Save.failure_kind(),
+                KeychainAction::Preserved,
+            );
+            Err(FleetCredentialError::Save.into())
+        }
+        // The successor may still be saved. The next flight waits for that and reads it.
+        Err(KeychainStepFailure::TimedOut) => Err(FleetCredentialError::Save.into()),
+    }
 }
 
-enum SaveFailure {
-    /// The save still runs and may yet replace the item.
-    TimedOut,
-    Refused(FleetCredentialError),
+/// Sign-in refused the grant for good. Marks the item so nobody sends its token again, unless
+/// a new login replaced it meanwhile: that login stays, and serves this caller if it can.
+async fn retire_refused_login(
+    login: &FleetLogin,
+    flight: &RefreshFlight,
+    lock: &Arc<RefreshLockGuard>,
+    demand: &AccessDemand,
+    refused: Zeroizing<Vec<u8>>,
+) -> Result<FleetAccessGrant, PersonLinkError> {
+    let refusal = FleetCredentialError::GrantRefused;
+    let marker = encode_item(&StoredFleetCredential::LoginRequired {
+        refresh_attempt: clock_uuid(flight.clock().now().unix_millis()),
+    })
+    .map_err(|_| {
+        not_encoded();
+        refusal
+    })?;
+    let step = KeychainStep::MarkLoginRequired;
+    match save_while_locked(login, flight, lock, step, refused, marker).await {
+        Ok(()) => {
+            RefreshFailure {
+                step: step.as_str(),
+                failure_kind: refusal.failure_kind(),
+                http_status: refusal.http_status(),
+                keychain_action: KeychainAction::MarkedLoginRequired,
+            }
+            .log();
+            Err(refusal.into())
+        }
+        Err(KeychainStepFailure::Refused(changed @ FleetCredentialError::Changed)) => {
+            let newer = load_while_locked(login, flight, lock).await.ok().flatten();
+            not_saved(
+                step,
+                changed.failure_kind(),
+                match newer {
+                    Some(_) => KeychainAction::PreservedNewerLogin,
+                    None => KeychainAction::PreservedChanged,
+                },
+            );
+            match newer.as_deref().map(|item| decode_item(item)) {
+                Some(Ok(StoredFleetCredential::Ready {
+                    private_key,
+                    access,
+                    ..
+                })) if demand.accepts(&access, flight.clock()) => {
+                    Ok(FleetAccessGrant::new(access, import_key(&private_key)?))
+                }
+                _ => Err(changed.into()),
+            }
+        }
+        Err(KeychainStepFailure::Refused(_)) => {
+            not_saved(
+                step,
+                FleetCredentialError::Save.failure_kind(),
+                KeychainAction::Failed,
+            );
+            Err(refusal.into())
+        }
+        Err(KeychainStepFailure::TimedOut) => Err(FleetCredentialError::Save.into()),
+    }
+}
+
+async fn load_while_locked(
+    login: &FleetLogin,
+    flight: &RefreshFlight,
+    lock: &Arc<RefreshLockGuard>,
+) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainStepFailure> {
+    let store = login.store.clone();
+    flight
+        .run_keychain_step(KeychainStep::LoadCredential, lock, move || store.load())
+        .await
 }
 
 async fn save_while_locked(
@@ -257,16 +327,66 @@ async fn save_while_locked(
     step: KeychainStep,
     expected: Zeroizing<Vec<u8>>,
     replacement: Zeroizing<Vec<u8>>,
-) -> Result<(), SaveFailure> {
+) -> Result<(), KeychainStepFailure> {
     let store = login.store.clone();
     flight
         .run_keychain_step(step, lock, move || {
             store.compare_and_save(Some(&expected), &replacement)
         })
         .await
-        .map_err(|failure| match failure {
-            KeychainStepFailure::TimedOut => SaveFailure::TimedOut,
-            KeychainStepFailure::NoAnswer => SaveFailure::Refused(FleetCredentialError::Save),
-        })?
-        .map_err(SaveFailure::Refused)
+}
+
+fn import_key(private_key: &str) -> Result<DpopKey, FleetCredentialError> {
+    DpopKey::import(private_key).inspect_err(|_| {
+        RefreshFailure {
+            step: "sign_dpop_proof",
+            failure_kind: "invalid_private_key",
+            http_status: None,
+            keychain_action: KeychainAction::Preserved,
+        }
+        .log();
+    })
+}
+
+/// Logs why the saved item cannot be used, and returns that reason.
+fn not_loaded(error: FleetCredentialError) -> FleetCredentialError {
+    RefreshFailure {
+        step: KeychainStep::LoadCredential.as_str(),
+        failure_kind: error.failure_kind(),
+        http_status: None,
+        keychain_action: KeychainAction::Unchanged,
+    }
+    .log();
+    error
+}
+
+fn not_signed(error: FleetCredentialError) -> FleetCredentialError {
+    RefreshFailure {
+        step: "sign_dpop_proof",
+        failure_kind: error.failure_kind(),
+        http_status: None,
+        keychain_action: KeychainAction::Preserved,
+    }
+    .log();
+    error
+}
+
+fn not_encoded() {
+    RefreshFailure {
+        step: "encode_credential",
+        failure_kind: "encode_error",
+        http_status: None,
+        keychain_action: KeychainAction::Preserved,
+    }
+    .log();
+}
+
+fn not_saved(step: KeychainStep, failure_kind: &'static str, keychain_action: KeychainAction) {
+    RefreshFailure {
+        step: step.as_str(),
+        failure_kind,
+        http_status: None,
+        keychain_action,
+    }
+    .log();
 }
