@@ -97,6 +97,23 @@ export const LEDGER_BASE = {
 
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
+  // D83 retires both callbacks. Keep the original keys in the frozen base.
+  ["crates/acp-client-runtime/src/agent_session_client/provider_cursor_create_plan.rs", []],
+  ["crates/acp-client-runtime/src/provider_cursor_plan_items.rs", []],
+  [
+    "crates/acp-client-runtime/src/agent_session_client/provider_cursor_question.rs",
+    [
+      "crates/acp-client-runtime/src/agent_session_client/provider_extension_question.rs",
+      "crates/acp-provider-adapters/src/cursor/question_extension.rs",
+    ],
+  ],
+  [
+    "crates/acp-provider-adapters/src/cursor_behavior.rs",
+    [
+      "crates/acp-provider-adapters/src/cursor/mod.rs",
+      "crates/acp-provider-adapters/src/cursor/cursor_behavior.rs",
+    ],
+  ],
   [
     "crates/codex-router-host/src/external_provider_supervisor.rs",
     [

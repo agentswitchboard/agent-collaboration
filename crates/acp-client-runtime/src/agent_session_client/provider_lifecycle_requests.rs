@@ -230,7 +230,7 @@ async fn apply_fork_mode<F: Future<Output = Result<(), ForkReply>> + Send>(
     mut set: impl FnMut(SetSessionModeRequest) -> F,
 ) -> Result<(), ForkReply> {
     let Some(modes) = &response.modes else {
-        // Claude may return only the child ID. The first load reapplies the bounded mode through restore_setting_plan.
+        // An agent may return only the child ID. The first load reapplies the bounded mode through restore_setting_plan.
         return Ok(());
     };
     let advertised: Vec<_> = modes

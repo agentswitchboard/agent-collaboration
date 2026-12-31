@@ -92,7 +92,7 @@ async fn assert_terminal_custody(exit: ReaderExit) {
             router_auto_requested: false,
         };
         binding
-            .accept_settings(OpenAttempt::Restore(run), &accepted)
+            .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
             .expect("prepare the actual restored reader");
         (ActivationSetup::Restored(run), accepted)
     };

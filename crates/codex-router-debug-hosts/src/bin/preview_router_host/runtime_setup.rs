@@ -461,7 +461,7 @@ fn provider_startup(
     if provider == ProviderKind::Antigravity {
         binding.antigravity_root = Some(router_root.to_path_buf());
     }
-    Ok(ExternalProviderStartup::Launch(binding))
+    Ok(ExternalProviderStartup::Launch(Box::new(binding)))
 }
 
 #[cfg(test)]

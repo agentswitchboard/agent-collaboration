@@ -360,6 +360,7 @@ impl WholeWay {
                 },
                 providers
                     .into_iter()
+                    .map(Box::new)
                     .map(ExternalProviderStartup::Launch)
                     .collect(),
                 MessageSystemTestStart {

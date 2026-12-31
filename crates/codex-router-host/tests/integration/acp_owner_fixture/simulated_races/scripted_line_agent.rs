@@ -337,11 +337,28 @@ impl ScriptedLineAgent {
         let todo = self.request_callback("stale-todo", "cursor/update_todos", json!({
             "toolCallId":tool_id,"todos":[{"id":"stale","content":"expired restore todo sentinel","status":"pending"}],"merge":false,
         })).await;
-        assert_eq!(todo.get("result"), Some(&json!({})));
+        assert_eq!(todo.pointer("/error/code"), Some(&json!(-32601)));
         let plan = self.request_callback("stale-plan", "cursor/create_plan", json!({
             "toolCallId":tool_id,"name":"expired restore plan sentinel","plan":"do not apply",
         })).await;
-        assert_eq!(plan.get("result"), Some(&json!({"outcome":"cancelled"})));
+        assert_eq!(plan.pointer("/error/code"), Some(&json!(-32601)));
+        let question = self.request_question("stale-question", tool_id).await;
+        assert_eq!(
+            question.get("result"),
+            Some(&json!({"outcome":{"outcome":"cancelled"}}))
+        );
+    }
+
+    pub(super) async fn request_question(&self, request_id: &str, tool_id: &str) -> Value {
+        self.request_callback(
+            request_id,
+            "cursor/ask_question",
+            json!({
+                "toolCallId":tool_id, "questions":[{"id":"choice","prompt":"Proceed?",
+                    "options":[{"id":"yes","label":"Yes"}]}]
+            }),
+        )
+        .await
     }
 
     pub(super) async fn send_notification(&self, method: &str, params: Value) {
@@ -488,7 +505,12 @@ impl ScriptedLineAgent {
                     "protocolVersion": 1,
                     "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"close": {}, "resume": {}}},
                     "agentInfo": {"name": "scripted-line-agent", "version": "1"},
+                    "authMethods":[{"id":"cursor_login","name":"Cursor login"}],
                 }}),
+                "authenticate" => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+                "cursor/list_available_models" => {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"models":[]}})
+                }
                 "session/new" => {
                     let number = self.sessions.fetch_add(1, Ordering::SeqCst) + 1;
                     let session_id = if number == 1 {

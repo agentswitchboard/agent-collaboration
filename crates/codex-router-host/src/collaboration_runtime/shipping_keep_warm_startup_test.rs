@@ -308,7 +308,7 @@ fn scripted_cursor_provider(warm_wire: &Path) -> ExternalProviderStartup {
         ],
     )
     .unwrap_or_else(|error| panic!("fixture: {error:?}"));
-    ExternalProviderStartup::Launch(binding)
+    ExternalProviderStartup::Launch(Box::new(binding))
 }
 
 /// The Cursor fixture agent must have started and still be bound before the test loads it.

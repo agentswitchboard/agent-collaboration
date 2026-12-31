@@ -12,14 +12,6 @@ use super::{
     ExternalProviderPermissionOutcome, ExternalProviderToolCall,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
-    fn retired_operation_error(&self) -> ExternalProviderRuntimeError {
-        if self.sink_closed.is_cancelled() {
-            ExternalProviderRuntimeError::SinkClosed
-        } else {
-            ExternalProviderRuntimeError::TransportFailure
-        }
-    }
-
     #[must_use]
     pub fn admission(&self) -> &ExternalProviderAdmission {
         &self.admission
@@ -131,8 +123,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         self.commands
             .send(ProviderCommand::List { cwd, reply })
             .await
-            .map_err(|_| self.retired_operation_error())?;
-        result.await.map_err(|_| self.retired_operation_error())?
+            .map_err(|_| ExternalProviderRuntimeError::TransportFailure)?;
+        result
+            .await
+            .map_err(|_| ExternalProviderRuntimeError::TransportFailure)?
     }
 
     pub async fn shutdown(&self) {

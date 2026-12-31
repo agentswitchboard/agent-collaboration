@@ -291,13 +291,15 @@ fn launch_beside_the_settings_in(
     .with_personal_settings(switchboard_harness_setup::PersonalSettings::in_home(
         home.to_owned(),
     ))
-    .with_external_provider_startup(codex_router_host::ExternalProviderStartup::Launch(claude));
+    .with_external_provider_startup(codex_router_host::ExternalProviderStartup::Launch(
+        Box::new(claude),
+    ));
     let Some(codex_router_host::ExternalProviderStartup::Launch(launch)) =
         config.provider_launches().pop()
     else {
         panic!("the configured Claude is launched");
     };
-    launch
+    *launch
 }
 
 /// The person's own Claude settings have the Router's tools too, without a token. A session

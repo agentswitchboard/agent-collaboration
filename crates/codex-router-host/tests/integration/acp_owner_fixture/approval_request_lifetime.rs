@@ -13,7 +13,6 @@ use switchboard_harness_contracts::{
 #[derive(Clone, Copy)]
 enum Callback {
     Permission,
-    Plan,
     Question,
     Elicitation,
 }
@@ -28,10 +27,6 @@ impl Callback {
                     "toolCall":{"toolCallId":"fixture-tool","title":"Inspect fixture", "kind":"other"},
                     "options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
                 }),
-            ),
-            Self::Plan => (
-                "cursor/create_plan",
-                json!({"toolCallId":"fixture-tool","name":"Plan","overview":"Overview","plan":"# Steps","todos":[]}),
             ),
             Self::Question => (
                 "cursor/ask_question",
@@ -51,7 +46,6 @@ impl Callback {
     fn cancelled(self) -> Value {
         match self {
             Self::Permission | Self::Question => json!({"outcome":{"outcome":"cancelled"}}),
-            Self::Plan => json!({"outcome":"cancelled"}),
             Self::Elicitation => json!({"action":"cancel"}),
         }
     }
@@ -129,7 +123,6 @@ async fn policy_refusals_decline_each_new_wire_request_without_cancel_or_redecis
     let mut expected_calls = Vec::new();
     for callback in [
         Callback::Permission,
-        Callback::Plan,
         Callback::Question,
         Callback::Elicitation,
     ] {

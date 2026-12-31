@@ -514,7 +514,7 @@ async fn an_unanswered_load_retires_its_queue_and_allows_a_same_session_retry() 
         let observations = Arc::new(RestoreObservations::default());
         let (client, agent, session) = closed_session_with_sink(
             clock.clone(),
-            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+            Arc::new(acp_provider_adapters::CursorAcpBehavior),
             observations.clone(),
         )
         .await;

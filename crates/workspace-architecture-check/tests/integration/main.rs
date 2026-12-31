@@ -1,5 +1,6 @@
 //! Original test roots retain their case namespaces.
 
+mod acp_runtime_neutrality;
 mod approval_port_alignment;
 mod broker_shipping_policy;
 mod crate_layers;

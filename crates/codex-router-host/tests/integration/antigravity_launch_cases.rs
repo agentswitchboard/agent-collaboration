@@ -102,7 +102,7 @@ async fn start_isolated_host(path: &Path) -> (CollaborationRuntime, Collaboratio
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

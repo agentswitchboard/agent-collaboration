@@ -120,6 +120,17 @@ impl ProviderSessionRegistration {
             .map_err(|_| RegistrationFailure::Store)?;
         self.read_custody.install(&mut rows);
         self.local_records.seed_from_rows(&rows);
+        drop(store);
+        for (target, state) in &rows {
+            if let ProviderRegistrationState::Registered {
+                attachment,
+                binding,
+            } = state
+            {
+                self.ensure_session_header(target, attachment, &binding.central_session_id)
+                    .await;
+            }
+        }
         Ok(rows
             .into_iter()
             .filter_map(StartupRegistration::from_row)
@@ -401,7 +412,15 @@ impl ProviderSessionRegistration {
                                 .await
                         };
                         match reopened_credential {
-                            Ok(Some(_)) => None,
+                            Ok(Some(_)) => {
+                                self.ensure_session_header(
+                                    target,
+                                    attachment,
+                                    &expected.central_session_id,
+                                )
+                                .await;
+                                None
+                            }
                             Ok(None) => {
                                 self.end_unreadable_binding(
                                     link,

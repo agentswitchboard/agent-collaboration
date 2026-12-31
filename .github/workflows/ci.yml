@@ -132,12 +132,126 @@ jobs:
           else
             echo "Sufficient runner disk available (${avail_gb} GiB >= 45 GiB); skipping cleanup."
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          set -euo pipefail
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+          node_26_11_bin="$(dirname "$(command -v node)")"
+          test -x "$node_26_11_bin/node"
+          echo "NODE_26_11_BIN=$node_26_11_bin" >> "$GITHUB_ENV"
+          echo "Pinned verification Node: $(node -v) ($node_26_11_bin)"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      # TUI and the Claude SDK bridge import packages from verification/node_modules.
+      - name: Install TypeScript verification dependencies
+        run: |
+          pnpm --dir verification install --frozen-lockfile
+          # Stopped-root fixtures retain the declared macOS-shaped staging path.
+          # Ubuntu lacks its parent; children still enforce private ownership.
+          sudo install -d -m 1777 /private/tmp
+      # Join only disk cleanup here. A later wait would block Clippy on the scripts.
+      - name: Wait for runner disk cleanup
+        wait-all:
+      - if: needs.plan.outputs.run_rust == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      # Start TUI on Node 26.13.0 during Rust setup so its PTY deadline
+      # has less exposure to CPU contention from Clippy.
+      - name: Check Quota and Sessions verification TypeScript
+        id: tui_verification
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          echo "TUI verification Node: $(node -v)"
+          pnpm --dir scripts/verification/tui install --frozen-lockfile
+          pnpm --dir scripts/verification/tui typecheck
+          pnpm --dir scripts/verification/tui lint
+          pnpm --dir scripts/verification/tui format:check
+          pnpm --dir scripts/verification/tui test
+      - name: Test cargo debug signing runner
+        background: true
+        run: bash scripts/tests/test_cargo_debug_signing_runner.sh
+      - name: Check embedded Claude SDK bridge
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          export PATH="$NODE_26_11_BIN:$PATH"
+          pnpm --dir providers/claude-sdk install --frozen-lockfile
+          pnpm --dir providers/claude-sdk check
+          pnpm --dir providers/claude-sdk lint
+          pnpm --dir providers/claude-sdk format:check
+          pnpm --dir providers/claude-sdk test
+          pnpm --dir providers/claude-sdk build:check
+      - name: Check review checks package
+        background: true
+        run: |
+          export PATH="$NODE_26_11_BIN:$PATH"
+          pnpm --dir review install --frozen-lockfile
+          pnpm --dir review run check
+          pnpm --dir review run lint
+          pnpm --dir review run format:check
+          pnpm --dir review test
+      - name: Test release cache pruning
+        background: true
+        run: bash scripts/tests/test_release_cache_pruning.sh
+      - name: Test main cache pruning
+        background: true
+        run: bash scripts/tests/test_main_cache_pruning.sh
+      - name: Check agent skills and CLI guidance drift
+        if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          export PATH="$NODE_26_11_BIN:$PATH"
+          node verification/tooling/check-agent-skills-drift.ts
       - if: needs.plan.outputs.run_rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
+      # Release fixtures invoke Cargo, so start after Rust setup on Node 26.11.1.
+      # SCHED_IDLE and nice 19 can starve child processes with 5s or 10s deadlines
+      # on slower runners. Use nice 10, two test workers and idle I/O on Rust plans.
+      - name: Check and test TypeScript verification harness
+        id: verification_tests
+        background: true
+        env:
+          RUN_RUST: ${{ needs.plan.outputs.run_rust }}
+        run: |
+          export PATH="$NODE_26_11_BIN:$PATH"
+          echo "Verification harness Node: $(node -v)"
+          if [[ "${RUN_RUST:-}" == "true" ]]; then
+            export NODE_TEST_CONCURRENCY=2
+          fi
+          run_harness() {
+            local cmd=("$@")
+            if [[ "${RUN_RUST:-}" == "true" ]]; then
+              if command -v ionice >/dev/null 2>&1 && ionice -c 3 true 2>/dev/null; then
+                cmd=(ionice -c 3 "${cmd[@]}")
+              fi
+              cmd=(nice -n 10 "${cmd[@]}")
+            fi
+            "${cmd[@]}"
+          }
+          run_harness pnpm --dir verification run check
+          run_harness pnpm --dir verification run lint
+          run_harness pnpm --dir verification run format:check
+          run_harness pnpm --dir verification test
       - if: needs.plan.outputs.run_rust == 'true'
         uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
@@ -162,102 +276,11 @@ jobs:
         uses: ./.github/actions/install-ci-tools
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: verification/package.json
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: verification/package.json
-      - name: Locate pnpm store
-        id: store
-        run: |
-          store_path="$(pnpm store path --silent)"
-          test -n "$store_path"
-          echo "path=$store_path" >> "$GITHUB_OUTPUT"
-      - name: Restore pnpm store
-        id: pnpm_cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
-      - name: Check agent skills and CLI guidance drift
-        if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'
-        run: node verification/tooling/check-agent-skills-drift.ts
-      - name: Check TypeScript verification harness
-        run: |
-          pnpm --dir verification install --frozen-lockfile
-          pnpm --dir verification run check
-          pnpm --dir verification run lint
-          pnpm --dir verification run format:check
-      # Finish Node suites before Rust background work so TUI's process
-      # qualification keeps its 10 s test deadline without CPU contention.
-      - name: Test TypeScript tooling, fixtures and observations
-        id: verification_tests
-        run: |
-          # Stopped-root fixtures retain the declared macOS-shaped staging path.
-          # Ubuntu lacks its parent; children still enforce private ownership.
-          sudo install -d -m 1777 /private/tmp
-          pnpm --dir verification test
-      - name: Check embedded Claude SDK bridge
-        if: needs.plan.outputs.run_rust == 'true'
-        run: |
-          pnpm --dir providers/claude-sdk install --frozen-lockfile
-          pnpm --dir providers/claude-sdk check
-          pnpm --dir providers/claude-sdk lint
-          pnpm --dir providers/claude-sdk format:check
-          pnpm --dir providers/claude-sdk test
-          pnpm --dir providers/claude-sdk build:check
-      - name: Check review checks package
-        run: |
-          pnpm --dir review install --frozen-lockfile
-          pnpm --dir review run check
-          pnpm --dir review run lint
-          pnpm --dir review run format:check
-          pnpm --dir review test
-      # Complete verification on its declared Node before switching to TUI's.
-      - if: needs.plan.outputs.run_rust == 'true'
-        uses: actions/setup-node@v5
-        with:
-          node-version: '26.13.0'
-          package-manager-cache: false
-      - name: Check Quota and Sessions verification TypeScript
-        id: tui_verification
-        if: needs.plan.outputs.run_rust == 'true'
-        run: |
-          pnpm --dir scripts/verification/tui install --frozen-lockfile
-          pnpm --dir scripts/verification/tui typecheck
-          pnpm --dir scripts/verification/tui lint
-          pnpm --dir scripts/verification/tui format:check
-          pnpm --dir scripts/verification/tui test
-      - name: Test main cache pruning
-        run: bash scripts/tests/test_main_cache_pruning.sh
-      - name: Test release cache pruning
-        run: bash scripts/tests/test_release_cache_pruning.sh
-      - name: Test cargo debug signing runner
-        run: bash scripts/tests/test_cargo_debug_signing_runner.sh
-      - name: Wait for runner disk cleanup
-        wait-all:
       - name: Check Rust formatting
         id: format
         if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: cargo fmt --all -- --check
-      - name: Early warning for shipping test-support closure (Linux host, Apple Silicon target)
-        id: shipping_support_early_warning
-        if: needs.plan.outputs.run_rust == 'true'
-        background: true
-        run: |
-          set -euo pipefail
-          production_graph="$(cargo tree --locked --color never --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration -e normal,build,features)"
-          if grep -Eq -- '-test-support v[0-9]|feature "test-support"' <<< "$production_graph"; then
-            echo 'production dependency graph includes a test-support crate or feature' >&2
-            exit 1
-          fi
-      - name: Enforce dependency policy
-        id: dependency_policy
-        if: needs.plan.outputs.run_rust == 'true'
-        background: true
-        run: cargo deny check
       - name: Audit dependency vulnerabilities
         id: dependency_audit
         if: needs.plan.outputs.run_rust == 'true'
@@ -282,6 +305,11 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
+      - name: Enforce dependency policy
+        id: dependency_policy
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: cargo deny check
       - name: Enforce source size limits
         id: rust_file_size
         if: needs.plan.outputs.run_rust == 'true'
@@ -304,6 +332,17 @@ jobs:
             node verification/tooling/check-source-sizes.ts "$BASE_SHA"
           else
             node verification/tooling/check-source-sizes.ts
+          fi
+      - name: Early warning for shipping test-support closure (Linux host, Apple Silicon target)
+        id: shipping_support_early_warning
+        if: needs.plan.outputs.run_rust == 'true'
+        background: true
+        run: |
+          set -euo pipefail
+          production_graph="$(cargo tree --locked --color never --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration -e normal,build,features)"
+          if grep -Eq -- '-test-support v[0-9]|feature "test-support"' <<< "$production_graph"; then
+            echo 'production dependency graph includes a test-support crate or feature' >&2
+            exit 1
           fi
       - name: Lint Rust workspace
         id: rust_lint

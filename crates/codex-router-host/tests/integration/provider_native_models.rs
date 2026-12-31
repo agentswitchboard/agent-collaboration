@@ -71,7 +71,7 @@ async fn start_model_fixture_on_clock(
         peer_registry_directory: None,
         remote_control_server_name: None,
     };
-    let providers = vec![ExternalProviderStartup::Launch(
+    let providers = vec![ExternalProviderStartup::Launch(Box::new(
         ExternalProviderLaunchBinding::cursor(
             PathBuf::from("node"),
             vec![
@@ -85,7 +85,7 @@ async fn start_model_fixture_on_clock(
                 "cursor_login".into(),
             ],
         )?,
-    )];
+    ))];
     let runtime = if let Some(clock) = clock {
         CollaborationRuntime::runtime_test_start_with_provider_clock(inputs, providers, clock)
             .await?

@@ -21,6 +21,8 @@ impl OwnerOpenings {
     pub(super) fn open_restore(
         &self,
         opening: RestoreOpening,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
         reply: LifecycleReply<OpeningFact>,
         events: SessionLifecyclePort,
         retired: RunRetirement,
@@ -147,11 +149,21 @@ impl OwnerOpenings {
                     None
                 };
                 let RestoreSettingPlan {
+                    model,
+                    effort,
+                    fast_fallback_application,
                     mode,
                     accepted_mode_fallback,
                     fast_off,
-                } = session.restore_setting_plan(requested_mode.as_deref());
+                } = session.restore_setting_plan(
+                    requested_mode.as_deref(),
+                    requested_model,
+                    requested_effort,
+                );
                 let readback = RestoreLoadReadback {
+                    model,
+                    effort,
+                    fast_fallback_application,
                     catalogue: session.catalog().clone().into_record(),
                     router_auto_requested: requested_mode.as_deref()
                         == Some(crate::AUTO_PERMISSION_MODE),

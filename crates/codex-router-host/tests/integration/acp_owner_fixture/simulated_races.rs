@@ -60,7 +60,7 @@ impl InteractionPort for NoInteraction {
         _turn_cancellation: acp_client_runtime::FixtureCancellation,
         _agent_cancellation: acp_client_runtime::FixtureCancellation,
     ) -> InteractionFuture<'_, session_event_model::QuestionResponse> {
-        Box::pin(async { session_event_model::QuestionResponse::Cancelled })
+        Box::pin(async { session_event_model::QuestionResponse::Declined })
     }
     fn record_refusal(
         &self,

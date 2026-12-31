@@ -232,7 +232,11 @@ async fn managed_notice_fixture(
         identity,
         script.launch(),
         Arc::new(Mutex::new(store)),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        if matches!(notices, NoticeScript::DirectWithLoggedOutReport) {
+            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior)
+        } else {
+            Arc::new(acp_provider_adapters::StandardAcpBehavior)
+        },
         clock,
     )
     .await

@@ -33,9 +33,9 @@ fn items_for_tool(observations: &RestoreObservations, tool_id: &str) -> Vec<Sess
 }
 
 #[derive(Default)]
-struct CountApprovals(AtomicUsize);
+struct CountInteractions(AtomicUsize);
 
-impl InteractionPort for CountApprovals {
+impl InteractionPort for CountInteractions {
     type Context = ();
     type OperationId = u64;
 
@@ -65,6 +65,7 @@ impl InteractionPort for CountApprovals {
         _turn: acp_client_runtime::FixtureCancellation,
         _agent: acp_client_runtime::FixtureCancellation,
     ) -> InteractionFuture<'_, session_event_model::QuestionResponse> {
+        self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { session_event_model::QuestionResponse::Cancelled })
     }
 
@@ -84,7 +85,7 @@ impl InteractionPort for CountApprovals {
 #[tokio::test]
 async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
     let observations = Arc::new(RestoreObservations::default());
-    let approvals = Arc::new(CountApprovals::default());
+    let approvals = Arc::new(CountInteractions::default());
     let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
     let (agent, agent_task) = ScriptedLineAgent::start(agent_end);
     let client = AgentSessionClient::initialize_in_process(
@@ -92,7 +93,7 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
         agent_task,
         approvals.clone(),
         observations.clone(),
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_provider_adapters::CursorAcpBehavior),
         restore_clock(),
     )
     .await
@@ -134,21 +135,19 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
     tool_item_observed(&observations, "unique-control", "Provisional tool").await;
     assert_eq!(items_for_tool(&observations, shared).len(), 2);
     let control = agent
-        .request_callback(
-            "unique-plan",
-            "cursor/create_plan",
-            json!({
-                "toolCallId": "unique-control", "name": "unique plan", "plan": "control"
-            }),
-        )
+        .request_question("unique-question", "unique-control")
         .await;
-    assert_eq!(control.get("result"), Some(&json!({"outcome":"cancelled"})));
+    assert_eq!(
+        control.get("result"),
+        Some(&json!({"outcome":{"outcome":"cancelled"}}))
+    );
     assert_eq!(approvals.0.load(Ordering::SeqCst), 1);
 
     client
         .close_session(first)
         .await
         .expect("retire A while B is running");
+    let late_question = agent.request_question("shared-question", shared).await;
     let late_plan = agent
         .request_callback(
             "shared-plan",
@@ -166,10 +165,11 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
     input.await.expect("B completes its original input");
 
     assert_eq!(
-        late_plan.get("result"),
-        Some(&json!({"outcome":"cancelled"}))
+        late_question.get("result"),
+        Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
-    assert_eq!(late_todo.get("result"), Some(&json!({})));
+    assert_eq!(late_plan.pointer("/error/code"), Some(&json!(-32601)));
+    assert_eq!(late_todo.pointer("/error/code"), Some(&json!(-32601)));
     assert_eq!(
         approvals.0.load(Ordering::SeqCst),
         1,
@@ -227,7 +227,7 @@ async fn an_idle_resume_drops_the_expired_restores_tool_frames_before_input() {
     let observations = Arc::new(RestoreObservations::default());
     let (client, agent, session) = closed_session_with_sink(
         clock.clone(),
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_provider_adapters::CursorAcpBehavior),
         observations.clone(),
     )
     .await;
@@ -283,7 +283,7 @@ async fn replay_after_a_resume_refreshes_the_tool_owner_through_its_next_turn() 
     let observations = Arc::new(RestoreObservations::default());
     let (client, agent, session) = closed_session_with_sink(
         clock,
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_provider_adapters::CursorAcpBehavior),
         observations.clone(),
     )
     .await;

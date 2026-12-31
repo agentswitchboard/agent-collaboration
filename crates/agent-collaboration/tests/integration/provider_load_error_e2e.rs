@@ -91,7 +91,7 @@ async fn acp_load_failure_correlation_matches_direct_route_result() {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 node_test_fixture::node_executable().expect("Node"),
                 vec![
@@ -102,7 +102,7 @@ async fn acp_load_failure_correlation_matches_direct_route_result() {
                 ],
             )
             .expect("Cursor ACP binding"),
-        )],
+        ))],
     ))
     .await
     .expect("real Host startup");
