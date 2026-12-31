@@ -336,16 +336,16 @@ impl ResponseKind {
                     turns.primary_lost(key);
                     completion.send(WorkReply::ConnectionLost);
                 } else {
-                    let session_not_found = matches!(&reply, Some(Err(error))
-                    if behavior.prompt_error_means_session_not_found(
-                        error.code.into(),
-                        &error.message,
-                    ));
+                    let lost_session = match &reply {
+                        Some(Err(error)) => behavior
+                            .prompt_error_means_session_lost(error.code.into(), &error.message),
+                        _ => None,
+                    };
                     if let Some((terminal, reader)) = turns.primary_settled(
                         key,
                         PromptTerminal::new(turn, compact, authorization, reply, completion)
                             .with_quota(quota)
-                            .with_session_not_found(session_not_found),
+                            .with_lost_session(lost_session),
                         reader,
                     ) {
                         terminal.route(reader);

@@ -8,9 +8,9 @@ use crate::session_owner::{
 };
 use crate::session_owner::{
     EffectOutcome, InputWait, LastLiveTurn, OwnerInput, PendingPrompt, PromptAdmission,
-    PromptCompletion, ProviderWireFailureKind, RemoteEffect, RouteRetirement, SessionDeadline,
-    SessionOwnerEffect, SessionOwnerRefusal, SessionOwnerReply, SessionPublication,
-    SessionStoreRequest, SteerOrigin, TurnDispatchMark, UndoProgress, WireOutcome,
+    PromptCompletion, RemoteEffect, RouteRetirement, SessionDeadline, SessionOwnerEffect,
+    SessionOwnerRefusal, SessionOwnerReply, SessionPublication, SessionStoreRequest, SteerOrigin,
+    TurnDispatchMark, UndoProgress, WireOutcome,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::{InputId, TurnLostReason, TurnOutcome};
@@ -571,10 +571,18 @@ impl OwnerTransition {
             return self.finish_previous_prompt(input, previous, outcome);
         }
         self.prompt_sequence(input, InputWait::Wire)?;
-        if self.cancel_unconfirmed_for(input) {
+        // A turn cannot go on in a session that the agent has lost: nothing is left to confirm.
+        if self.cancel_unconfirmed_for(input) && !self.agent_lost_the_session() {
             return self.reconcile_cancelled_prompt(input, outcome);
         }
         self.finish_observed_prompt(input, outcome)
+    }
+
+    fn agent_lost_the_session(&self) -> bool {
+        matches!(
+            &self.completing_prompt,
+            Some((_, Err(failure))) if failure.lost_the_open_session()
+        )
     }
 
     pub(super) fn finish_observed_prompt(
@@ -582,10 +590,7 @@ impl OwnerTransition {
         input: &OwnerInput,
         outcome: WireOutcome<PromptCompletion>,
     ) -> OwnerResult {
-        let agent_lost_the_session = matches!(
-            &self.completing_prompt,
-            Some((_, Err(failure))) if failure.kind == ProviderWireFailureKind::SessionNotFound
-        );
+        let agent_lost_the_session = self.agent_lost_the_session();
         let (outcome, observed) = match outcome {
             WireOutcome::Confirmed(completion) => {
                 let observed = TurnOutcome::Ended {

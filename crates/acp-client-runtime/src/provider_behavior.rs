@@ -156,11 +156,11 @@ pub trait ProviderBehavior: Send + Sync {
         false
     }
 
-    /// Whether an error reply to a prompt says that the agent no longer knows the session,
-    /// while its connection goes on. The Router then ends the session's run, and the next
-    /// message loads it again. The default knows no such reply.
-    fn prompt_error_means_session_not_found(&self, _code: i32, _message: &str) -> bool {
-        false
+    /// Whether an error reply to a prompt says that the agent has lost the open session,
+    /// while its connection goes on. The Router then ends the session's run, so that it can
+    /// be loaded again. The default knows no such reply.
+    fn prompt_error_means_session_lost(&self, _code: i32, _message: &str) -> Option<LostSession> {
+        None
     }
 
     /// What a person can do about a refused start or restore, when this agent's typed
@@ -217,6 +217,15 @@ pub enum OwnTurnSignal {
     Works,
     /// The agent's result of that work.
     Ended,
+}
+
+/// How an agent lost an open session that it still has on disk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LostSession {
+    /// It was gone before the prompt came, which therefore had no effect.
+    BeforeThePrompt,
+    /// It went while the agent worked on the prompt. What was done by then is not known.
+    DuringTheTurn,
 }
 
 /// How a steer reaches an agent's running turn.

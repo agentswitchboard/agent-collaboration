@@ -338,7 +338,7 @@ fn current_prompt_cannot_credit_a_still_pending_steer_from_an_ended_turn() {
     end_turn(&mut state, successor);
 }
 
-/// A prompt on the wire and a second one behind it, when the agent refuses the first with `kind`.
+/// A session with one prompt on the wire, after the agent has refused it with `kind`.
 fn after_a_refused_prompt(
     kind: ProviderWireFailureKind,
 ) -> (
@@ -365,28 +365,35 @@ fn after_a_refused_prompt(
 }
 
 #[test]
-fn a_session_that_the_agent_no_longer_knows_is_unloaded_and_can_be_loaded_again() {
-    let (mut owner, lost, effects) =
-        after_a_refused_prompt(ProviderWireFailureKind::SessionNotFound);
+fn a_session_that_the_agent_has_lost_is_unloaded_and_can_be_loaded_again() {
+    for (kind, remote) in [
+        (ProviderWireFailureKind::SessionNotFound, RemoteEffect::None),
+        (
+            ProviderWireFailureKind::SessionLostDuringTurn,
+            RemoteEffect::Unknown,
+        ),
+    ] {
+        let (mut owner, lost, effects) = after_a_refused_prompt(kind);
 
-    assert!(
-        effects.iter().any(|effect| matches!(
-            effect,
-            OwnerEffect::Reply(SessionOwnerReply::PromptFailed {
-                remote: RemoteEffect::None,
-                failure,
-                ..
-            }) if failure.kind == ProviderWireFailureKind::SessionNotFound
-        )),
-        "the sender hears that nothing was sent: {effects:?}"
-    );
-    assert!(!matches!(
-        owner.snapshot().lifecycle,
-        SessionLifecycle::Live { .. }
-    ));
-    let restored = restore_live(&mut owner, 3);
-    assert_ne!(restored.generation, lost);
-    send_prompt(&mut owner, &input(restored.generation, 4));
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                OwnerEffect::Reply(SessionOwnerReply::PromptFailed {
+                    remote: told,
+                    failure,
+                    ..
+                }) if failure.kind == kind && *told == remote
+            )),
+            "the sender hears what became of the prompt: {effects:?}"
+        );
+        assert!(!matches!(
+            owner.snapshot().lifecycle,
+            SessionLifecycle::Live { .. }
+        ));
+        let restored = restore_live(&mut owner, 3);
+        assert_ne!(restored.generation, lost);
+        send_prompt(&mut owner, &input(restored.generation, 4));
+    }
 }
 
 #[test]

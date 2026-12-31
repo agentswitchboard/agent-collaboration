@@ -297,26 +297,31 @@ async fn reader_close_collects_publication_from_an_already_granted_terminal_perm
 }
 
 #[test]
-fn a_prompt_refused_for_a_lost_session_says_that_the_session_is_not_found() {
+fn a_prompt_that_met_a_lost_session_says_when_the_session_went() {
+    use crate::LostSession;
     use provider_session_machines::session_owner::ProviderWireFailureKind as Kind;
-    let refused = || Some(Err(Error::resource_not_found(None)));
-    let kind = |terminal: PromptTerminal, mut receipt: oneshot::Receiver<WorkReply>| {
-        terminal.finish(String::new(), None);
-        match receipt.try_recv().expect("the terminal settled its reply") {
-            WorkReply::Dispatch(DispatchResult::PromptFailed { failure, .. }) => failure.kind,
-            other => panic!("expected a failed prompt, got {other:?}"),
-        }
-    };
+    for (lost_session, kind) in [
+        (Some(LostSession::BeforeThePrompt), Kind::SessionNotFound),
+        (
+            Some(LostSession::DuringTheTurn),
+            Kind::SessionLostDuringTurn,
+        ),
+        // A file of the prompt that the agent cannot find ends no session.
+        (None, Kind::ResourceNotFound),
+    ] {
+        let (terminal, mut receipt) = terminal(Some(Err(Error::resource_not_found(None))));
 
-    let (lost, receipt) = terminal(refused());
-    assert_eq!(
-        kind(lost.with_session_not_found(true), receipt),
-        Kind::SessionNotFound
-    );
-    // A file of the prompt that the agent cannot find ends no session.
-    let (missing_file, receipt) = terminal(refused());
-    assert_eq!(
-        kind(missing_file.with_session_not_found(false), receipt),
-        Kind::ResourceNotFound
-    );
+        terminal
+            .with_lost_session(lost_session)
+            .finish(String::new(), None);
+
+        assert!(
+            matches!(
+                receipt.try_recv().expect("the terminal settled its reply"),
+                WorkReply::Dispatch(DispatchResult::PromptFailed { failure, .. })
+                    if failure.kind == kind
+            ),
+            "{lost_session:?}"
+        );
+    }
 }

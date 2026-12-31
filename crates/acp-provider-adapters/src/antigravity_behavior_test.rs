@@ -340,20 +340,21 @@ fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
 
 #[test]
 fn only_agys_own_words_for_a_lost_session_mean_that_it_has_to_be_loaded_again() {
-    // agy 1.6.7 with --process-per-session, a prompt after the session's process had ended.
-    let lost = "Session not found: 895e0a00-9c05-46be-afd8-3cb5dc94643c";
-    let means_lost = |code, message: &str| {
-        AntigravityAcpBehavior.prompt_error_means_session_not_found(code, message)
-    };
+    use acp_client_runtime::LostSession;
+    // agy 1.6.7 with --process-per-session, after the session's own process was killed: the
+    // turn that ran, and the next prompt.
+    let died = "The Antigravity process serving this session exited unexpectedly";
+    let unknown = "Session not found: 895e0a00-9c05-46be-afd8-3cb5dc94643c";
+    let lost =
+        |code, message: &str| AntigravityAcpBehavior.prompt_error_means_session_lost(code, message);
 
-    assert!(means_lost(-32_002, lost));
-    assert!(!means_lost(-32_603, lost));
-    assert!(!means_lost(
-        -32_002,
-        "Resource not found: file:///picture.png"
-    ));
-    assert!(!means_lost(
-        -32_603,
-        "The process serving this session exited unexpectedly"
-    ));
+    assert_eq!(lost(-32_603, died), Some(LostSession::DuringTheTurn));
+    assert_eq!(lost(-32_002, unknown), Some(LostSession::BeforeThePrompt));
+    assert_eq!(lost(-32_603, unknown), None);
+    assert_eq!(lost(-32_002, died), None);
+    assert_eq!(lost(-32_603, "Internal error"), None);
+    assert_eq!(
+        lost(-32_002, "Resource not found: file:///picture.png"),
+        None
+    );
 }

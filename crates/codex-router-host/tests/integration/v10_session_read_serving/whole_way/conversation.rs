@@ -108,7 +108,7 @@ impl WholeWay {
         }
         let planned = calls.len();
         self.model.plan(calls);
-        let ended = self.prompt(program, target).await;
+        let ended = self.prompt(program, target, OperationId::generate()).await;
         self.keep(target);
         assert!(
             matches!(ended, Ok(ConversationOperationResult::Completed { .. })),
@@ -126,14 +126,15 @@ impl WholeWay {
         }
     }
 
-    /// The Lead's prompt `go`, however it ends.
+    /// The Lead's prompt `go`, however it ends. Codex names its turns itself.
     pub(super) async fn prompt(
         &self,
         program: &str,
         target: &SessionRef,
+        operation: OperationId,
     ) -> Result<ConversationOperationResult, ConversationClientError> {
         let input = ConversationPromptInput {
-            operation_id: (program != "codex").then(OperationId::generate),
+            operation_id: (program != "codex").then_some(operation),
             target: target.clone(),
             working_directory: (program == "codex").then(|| self.work.clone()),
             requested_by: self.lead.clone().into(),

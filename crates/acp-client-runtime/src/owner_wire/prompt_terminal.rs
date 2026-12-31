@@ -1,6 +1,6 @@
 //! Complete the exact prompt reply through the reader or its fallback.
 
-use crate::provider_prompt_result_codec::decode_prompt_result;
+use crate::{LostSession, provider_prompt_result_codec::decode_prompt_result};
 use agent_client_protocol::Error;
 use provider_session_machines::{
     session_owner::{
@@ -28,8 +28,8 @@ struct PromptReply {
     authorization: DispatchAuthorization,
     wire_result: Option<Result<serde_json::Value, Error>>,
     completion: ReservedWorkReply,
-    /// The agent refused the prompt because it no longer knows the session.
-    session_not_found: bool,
+    /// The agent's error reply says that it has lost the open session.
+    lost_session: Option<LostSession>,
 }
 
 impl PromptTerminal {
@@ -48,14 +48,14 @@ impl PromptTerminal {
                 authorization,
                 wire_result,
                 completion,
-                session_not_found: false,
+                lost_session: None,
             }),
         }
     }
 
-    pub(super) fn with_session_not_found(mut self, session_not_found: bool) -> Self {
+    pub(super) fn with_lost_session(mut self, lost_session: Option<LostSession>) -> Self {
         if let Some(reply) = &mut self.owned_reply {
-            reply.session_not_found = session_not_found;
+            reply.lost_session = lost_session;
         }
         self
     }
@@ -94,7 +94,7 @@ impl PromptTerminal {
     ) -> Self {
         if let Some(reply) = self.owned_reply.as_mut() {
             reply.wire_result = Some(wire_result);
-            reply.session_not_found = false;
+            reply.lost_session = None;
         }
         self
     }
@@ -191,8 +191,14 @@ impl PromptReply {
                 crate::provider_acp_error_mapping::acp_operation_error(error.clone())
                     .coded_wire_failure()
         {
-            if self.session_not_found {
-                failure.kind = ProviderWireFailureKind::SessionNotFound;
+            match self.lost_session {
+                Some(LostSession::BeforeThePrompt) => {
+                    failure.kind = ProviderWireFailureKind::SessionNotFound;
+                }
+                Some(LostSession::DuringTheTurn) => {
+                    failure.kind = ProviderWireFailureKind::SessionLostDuringTurn;
+                }
+                None => {}
             }
             self.completion
                 .send(WorkReply::Dispatch(DispatchResult::PromptFailed {

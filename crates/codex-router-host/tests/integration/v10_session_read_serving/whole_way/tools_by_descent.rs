@@ -16,8 +16,9 @@ use collaboration_client::{
     CollaborationClient, ConversationClient, ConversationLoadInput, ConversationOperationResult,
 };
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, ConversationReopenRequest,
-    OperationId, RouterAccess, SessionRef,
+    ConversationCloseRequest, ConversationOperationReconcileRequest, ConversationOperationSnapshot,
+    ConversationOperationWaitRequest, ConversationReopenRequest, OperationId,
+    ProviderReconciliationState, RouterAccess, SessionRef,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use interactive_session_token_file::InteractiveSessionTokenFiles;
@@ -203,6 +204,17 @@ fn without_signs(server: &str) -> &str {
 }
 
 impl WholeWay {
+    async fn reconcile(&self, operation_id: OperationId) -> ConversationOperationSnapshot {
+        CollaborationClient::connect(&self.service, "tools-by-descent", "1")
+            .await
+            .expect("the Host")
+            .reconcile_provider_conversation_operation(ConversationOperationReconcileRequest {
+                operation_id,
+            })
+            .await
+            .expect("reconcile")
+    }
+
     /// Closes the session, opens it again and lets the program load it from its own files.
     async fn load_again(&self, target: &SessionRef) {
         let root = self.service.parent().expect("the Router's folder");
@@ -368,10 +380,19 @@ async fn an_antigravity_session_whose_process_has_ended_can_be_loaded_again() {
         .await
         .expect("kill");
     assert!(killed.success());
-    let refused = way.prompt("antigravity", &lost).await;
+    // agy refuses the prompt, or it says that the process ended while it worked on it. In the
+    // second case nobody knows what was done, and the Host asks to settle that first.
+    let met = OperationId::generate();
+    let refused = way.prompt("antigravity", &lost, met.clone()).await;
     assert!(
         !matches!(refused, Ok(ConversationOperationResult::Completed { .. })),
         "{refused:?}"
+    );
+    let settled = way.reconcile(met).await;
+    assert_ne!(
+        settled.reconciliation,
+        ProviderReconciliationState::Unresolved,
+        "{refused:?}; {settled:?}"
     );
     way.turn("antigravity", &other, Vec::new()).await;
 
