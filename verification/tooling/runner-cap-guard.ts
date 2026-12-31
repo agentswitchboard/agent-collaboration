@@ -33,6 +33,7 @@ export interface GuardLedgerEntry {
   readonly updatedAt: string;
   readonly microUsd: number;
   readonly warnings: readonly string[];
+  readonly incomplete?: true;
 }
 
 export interface GuardLedger {
@@ -44,6 +45,7 @@ export interface GuardLedger {
 interface MonthlyUsage {
   readonly ledger: GuardLedger;
   readonly partialBackfill: boolean;
+  readonly skippedRunIds: readonly number[];
   readonly microUsd: number;
   readonly stuckRunIds: readonly number[];
   readonly stuckMergeGroupRunIds: readonly number[];
@@ -181,6 +183,7 @@ export function evaluateGuard(usage: MonthlyUsage, nowMs: number, settings: Guar
   const restore =
     !tripReason &&
     !usage.partialBackfill &&
+    usage.skippedRunIds.length === 0 &&
     settings.hasWriteToken &&
     settings.currentRunner === fallbackRunner &&
     preferredAllowed &&
@@ -208,17 +211,22 @@ export async function runGuard(
   const decision = evaluateGuard(usage, nowMs, settings);
   const { currentMonth, estimatedMtdUsd, tripReason, stuckRunIds, warnings, restore } = decision;
   const remaining = Math.max(0, settings.monthlyCapUsd - estimatedMtdUsd);
+  const incomplete = usage.skippedRunIds.length > 0;
   const status = decision.invalidRunnerConfig
     ? "invalid runner configuration"
     : usage.partialBackfill
       ? "partial backfill"
-      : "healthy";
+      : incomplete
+        ? "incomplete estimate"
+        : "healthy";
   const lines = [
     `## Ubicloud runner guard — ${tripReason ?? status}`,
     `UTC ${currentMonth} MTD estimate: $${estimatedMtdUsd.toFixed(5)} of $${settings.monthlyCapUsd}.`,
     usage.partialBackfill
       ? `Warning: Partial backfill: soft deadline (${settings.softDeadlineSeconds}s) or request limit reached. Spend is a lower bound and automatic restoration is paused.`
-      : `Remaining: $${remaining.toFixed(5)}.`,
+      : incomplete
+        ? `Warning: Unreadable runs (${usage.skippedRunIds.join(", ")}) leave an incomplete estimate. Spend is a lower bound and automatic restoration is paused.`
+        : `Remaining: $${remaining.toFixed(5)}.`,
     `Guard threshold: $${(settings.monthlyCapUsd * settings.guardFraction).toFixed(2)}.`,
     ...warnings.map((warning) => `Warning: ${warning}`),
   ];
@@ -296,7 +304,9 @@ function isUtcTimestamp(value: unknown): value is string {
 function isLedgerEntry(value: unknown): value is GuardLedgerEntry {
   return (
     isRecord(value) &&
-    Object.keys(value).length === 3 &&
+    (Object.hasOwn(value, "incomplete")
+      ? value.incomplete === true && Object.keys(value).length === 4
+      : Object.keys(value).length === 3) &&
     isUtcTimestamp(value.updatedAt) &&
     typeof value.microUsd === "number" &&
     Number.isSafeInteger(value.microUsd) &&
@@ -399,6 +409,10 @@ interface CiRun {
   readonly updatedAt: string;
 }
 
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 async function listCiRuns(
   get: GetJson,
   startMs: number,
@@ -425,9 +439,8 @@ async function listCiRuns(
   for (const run of runs) {
     if (
       !isRecord(run) ||
-      typeof run.id !== "number" ||
-      !Number.isSafeInteger(run.id) ||
-      run.id <= 0 ||
+      !isPositiveSafeInteger(run.id) ||
+      (run.run_attempt !== undefined && !isPositiveSafeInteger(run.run_attempt)) ||
       !isUtcTimestamp(run.updated_at) ||
       typeof run.event !== "string" ||
       run.event.length === 0 ||
@@ -438,11 +451,9 @@ async function listCiRuns(
     }
     if (run.path && run.path !== ".github/workflows/ci.yml" && run.name !== "Validate changes")
       continue;
-    const attempt = run.run_attempt;
     summaries.push({
       id: run.id,
-      runAttempt:
-        typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1,
+      runAttempt: run.run_attempt ?? 1,
       event: run.event,
       status: run.status,
       updatedAt: run.updated_at,
@@ -451,25 +462,47 @@ async function listCiRuns(
   return summaries;
 }
 
-class ExhaustedGatewayRead extends Error {}
+class ExhaustedGatewayRead extends Error {
+  readonly readableJobs: readonly GuardJob[];
+
+  constructor(message: string, readableJobs: readonly GuardJob[] = []) {
+    super(message);
+    this.readableJobs = readableJobs;
+  }
+}
 
 async function listHistoricalJobs(
   get: GetJson,
   run: CiRun,
   allowPage: () => boolean,
-): Promise<unknown[] | null> {
+): Promise<GuardJob[] | null> {
   const base = `/actions/runs/${run.id}`;
   try {
-    return await listPages(get, `${base}/jobs?filter=all`, "jobs", allowPage);
+    const rows = await listPages(get, `${base}/jobs?filter=all`, "jobs", allowPage);
+    return rows && rows.map((row) => readJob(row, run.id));
   } catch (error) {
     if (!(error instanceof ExhaustedGatewayRead)) throw error;
   }
   // Start over so pages fetched before the gateway failure aren't counted twice.
-  const jobs: unknown[] = [];
+  const jobs: GuardJob[] = [];
+  const seenJobIds = new Set<number>();
   for (let attempt = 1; attempt <= run.runAttempt; attempt++) {
-    const rows = await listPages(get, `${base}/attempts/${attempt}/jobs`, "jobs", allowPage);
+    let rows: unknown[] | null;
+    try {
+      rows = await listPages(get, `${base}/attempts/${attempt}/jobs`, "jobs", allowPage);
+    } catch (error) {
+      if (!(error instanceof ExhaustedGatewayRead)) throw error;
+      throw new ExhaustedGatewayRead(error.message, jobs);
+    }
     if (!rows) return null;
-    jobs.push(...rows);
+    for (const row of rows) {
+      const job = readJob(row, run.id);
+      if (isRecord(row) && typeof row.id === "number") {
+        if (seenJobIds.has(row.id)) continue;
+        seenJobIds.add(row.id);
+      }
+      jobs.push(job);
+    }
   }
   return jobs;
 }
@@ -497,6 +530,7 @@ async function listMonthlyUsage(
   const activeJobs: GuardJob[] = [];
   const activeMergeGroupRunIds = new Set<number>();
   const pending: CiRun[] = [];
+  const retrySkipped: CiRun[] = [];
   for (const run of unique.values()) {
     const saved = previous.settledRuns[run.id];
     if (run.status !== "completed") {
@@ -506,6 +540,7 @@ async function listMonthlyUsage(
       activeJobs.push(...rows.map((row) => readJob(row, run.id)));
     } else if (previous.month === ledger.month && saved?.updatedAt === run.updatedAt) {
       ledger.settledRuns[run.id] = saved;
+      if (saved.incomplete) retrySkipped.push(run);
     } else {
       pending.push(run);
     }
@@ -529,47 +564,51 @@ async function listMonthlyUsage(
   let partialBackfill = false;
   pending.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id);
   try {
-    for (const run of pending) {
-      let rows: unknown[] | null;
+    for (const run of [...pending, ...retrySkipped]) {
+      let jobs: readonly GuardJob[] | null;
+      let failure: ExhaustedGatewayRead | undefined;
       try {
-        rows = await listHistoricalJobs(get, run, allowBackfillPage);
+        jobs = await listHistoricalJobs(get, run, allowBackfillPage);
       } catch (error) {
         if (!(error instanceof ExhaustedGatewayRead)) throw error;
-        if (budgetExhausted()) {
-          partialBackfill = true;
-          break;
-        }
-        ledger.settledRuns[run.id] = {
-          updatedAt: run.updatedAt,
-          microUsd: 0,
-          warnings: [
-            `Skipped unreadable run ${run.id} after retries: ${error.message}. Spend is a lower bound.`,
-          ],
-        };
-        continue;
+        failure = error;
+        jobs = budgetExhausted() ? null : error.readableJobs;
       }
-      if (!rows) {
+      if (!jobs) {
         partialBackfill = true;
         break;
       }
-      const { microUsd, warnings } = measureJobs(
-        rows.map((row) => readJob(row, run.id)),
-        nowMs,
-        settings,
-      );
-      ledger.settledRuns[run.id] = { updatedAt: run.updatedAt, microUsd, warnings };
+      const { microUsd, warnings } = measureJobs(jobs, nowMs, settings);
+      if (failure) {
+        // A retry may reach fewer attempts. Keep the stronger bound for this unchanged run.
+        const saved = ledger.settledRuns[run.id];
+        if (saved && saved.microUsd > microUsd) continue;
+        warnings.push(
+          `Skipped unreadable run ${run.id} after retries: ${failure.message}. Spend is a lower bound.`,
+        );
+        ledger.settledRuns[run.id] = {
+          updatedAt: run.updatedAt,
+          microUsd,
+          warnings,
+          incomplete: true,
+        };
+      } else {
+        ledger.settledRuns[run.id] = { updatedAt: run.updatedAt, microUsd, warnings };
+      }
     }
   } catch (error) {
     if (Object.keys(ledger.settledRuns).length > 0) throw new PartialBackfillError(ledger, error);
     throw error;
   }
   const usage = measureJobs(activeJobs, nowMs, settings);
-  for (const entry of Object.values(ledger.settledRuns)) {
+  const skippedRunIds: number[] = [];
+  for (const [id, entry] of Object.entries(ledger.settledRuns)) {
+    if (entry.incomplete) skippedRunIds.push(Number(id));
     usage.microUsd += entry.microUsd;
     usage.warnings.push(...entry.warnings);
   }
   const stuckMergeGroupRunIds = usage.stuckRunIds.filter((id) => activeMergeGroupRunIds.has(id));
-  return { ...usage, stuckMergeGroupRunIds, ledger, partialBackfill };
+  return { ...usage, stuckMergeGroupRunIds, ledger, partialBackfill, skippedRunIds };
 }
 
 export function githubClient(
