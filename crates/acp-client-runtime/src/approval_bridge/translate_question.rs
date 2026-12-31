@@ -1,78 +1,54 @@
-//! Lossless translation for Cursor `cursor/ask_question` asks and replies.
+//! Preserve question and option identity across approval custody.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::{ExtensionQuestionReplyCodec, ExtensionQuestionRequest};
 use approval_request_protocol::{
     ChoiceOption, ChoiceOptions, Description, HolderEnding, Label, MAX_OFFERED_OPTIONS,
     MAX_QUESTION_FIELDS, MultiChoiceSelection, OfferedOptionId, QuestionAnswer,
     QuestionAnswerValue, QuestionField, QuestionFieldId, QuestionFields, QuestionOffer,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+use std::sync::Arc;
 use switchboard_approval_ports::{
     ProviderAskEnding, ProviderAskOffer, ReplyKind, UncarriableAsk, UncarriableShape,
 };
 
 use super::ReplyTranslationFault;
 
-/// Wire parameters of Cursor's `cursor/ask_question` request.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CursorAskQuestionWire {
-    pub tool_call_id: String,
-    pub title: Option<String>,
-    pub questions: Vec<CursorQuestionWire>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CursorQuestionWire {
-    pub id: String,
-    pub prompt: String,
-    pub options: Vec<CursorChoiceWire>,
-    #[serde(default)]
-    pub allow_multiple: bool,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct CursorChoiceWire {
-    pub id: String,
-    pub label: String,
-}
-
-/// Per-wait ordered mapping from protocol ordinals back to Cursor question and option IDs.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CursorQuestionReplyTable {
-    questions: Vec<CursorQuestionMapping>,
+/// The originating codec stays with the ordinals for this exact wait.
+pub struct ExtensionQuestionReplyTable {
+    codec: Arc<dyn ExtensionQuestionReplyCodec>,
+    questions: Vec<ExtensionQuestionMapping>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CursorQuestionMapping {
+struct ExtensionQuestionMapping {
     field_id: QuestionFieldId,
     question_id: String,
     allow_multiple: bool,
     option_ids: Vec<String>,
 }
 
-/// Translates Cursor's `cursor/ask_question` payload losslessly into `ProviderAskOffer::ProviderQuestion`.
-pub fn translate_cursor_question_request(
-    cursor: &CursorAskQuestionWire,
-) -> Result<(ProviderAskOffer, CursorQuestionReplyTable), UncarriableAsk> {
+/// Validate the decoded fields before handing them to custody.
+pub fn translate_extension_question_request(
+    request: &ExtensionQuestionRequest,
+) -> Result<(ProviderAskOffer, ExtensionQuestionReplyTable), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
-    if cursor.questions.is_empty() {
+    if request.questions.is_empty() {
         return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NoFields));
     }
-    if cursor.questions.len() > MAX_QUESTION_FIELDS {
+    if request.questions.len() > MAX_QUESTION_FIELDS {
         return Err(UncarriableAsk::InvalidOffer(
             UncarriableShape::TooManyFields {
-                count: cursor.questions.len(),
+                count: request.questions.len(),
                 maximum: MAX_QUESTION_FIELDS,
             },
         ));
     }
 
     let prompt = Description::new(
-        cursor
+        request
             .title
             .clone()
             .unwrap_or_else(|| "Answer questions".to_owned()),
@@ -80,10 +56,10 @@ pub fn translate_cursor_question_request(
     .map_err(|_| invalid())?;
 
     let mut seen_questions = BTreeSet::new();
-    let mut fields = Vec::with_capacity(cursor.questions.len());
-    let mut mappings = Vec::with_capacity(cursor.questions.len());
+    let mut fields = Vec::with_capacity(request.questions.len());
+    let mut mappings = Vec::with_capacity(request.questions.len());
 
-    for (q_idx, question) in cursor.questions.iter().enumerate() {
+    for (q_idx, question) in request.questions.iter().enumerate() {
         if question.id.is_empty() {
             return Err(UncarriableAsk::InvalidOffer(
                 UncarriableShape::UnsupportedDetail {
@@ -165,7 +141,7 @@ pub fn translate_cursor_question_request(
             }
         };
         fields.push(field);
-        mappings.push(CursorQuestionMapping {
+        mappings.push(ExtensionQuestionMapping {
             field_id,
             question_id: question.id.clone(),
             allow_multiple: question.allow_multiple,
@@ -181,16 +157,17 @@ pub fn translate_cursor_question_request(
         })?;
     Ok((
         ProviderAskOffer::ProviderQuestion { offer },
-        CursorQuestionReplyTable {
+        ExtensionQuestionReplyTable {
+            codec: Arc::clone(&request.codec),
             questions: mappings,
         },
     ))
 }
 
-/// Encodes a started custody reply back into Cursor's exact JSON response.
+/// Encodes a started custody reply back into the originating extension's response.
 /// Any missing or unknown question/option ID is a hard fault, never a fallback.
-pub fn encode_cursor_question_reply(
-    table: &CursorQuestionReplyTable,
+pub fn encode_extension_question_reply(
+    table: &ExtensionQuestionReplyTable,
     reply: ReplyKind,
 ) -> Result<Value, ReplyTranslationFault> {
     match reply {
@@ -230,27 +207,24 @@ pub fn encode_cursor_question_reply(
                             .ok_or(ReplyTranslationFault::UnknownOptionOrdinal)?;
                         mapped_ids.push(agent_opt.clone());
                     }
-                    answers.push(json!({
-                        "questionId": question.question_id,
-                        "selectedOptionIds": mapped_ids,
-                    }));
+                    answers.push((question.question_id.clone(), mapped_ids));
                 }
                 if !by_field.is_empty() {
                     return Err(ReplyTranslationFault::UnknownFieldOrdinal);
                 }
-                Ok(json!({"outcome": {"outcome": "answered", "answers": answers}}))
+                Ok(table.codec.encode_answered(&answers))
             }
             HolderEnding::Decided {
                 answer: QuestionAnswer::Declined {},
                 ..
-            } => Ok(json!({"outcome": {"outcome": "skipped"}})),
+            } => Ok(table.codec.encode_declined()),
             HolderEnding::Cancelled { .. } | HolderEnding::TimedOut {} => {
-                Ok(json!({"outcome": {"outcome": "cancelled"}}))
+                Ok(table.codec.encode_cancelled())
             }
         },
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { .. }) => {
             Err(ReplyTranslationFault::WrongEndingKind)
         }
-        ReplyKind::LocalRefusal(_) => Ok(json!({"outcome": {"outcome": "cancelled"}})),
+        ReplyKind::LocalRefusal(_) => Ok(table.codec.encode_cancelled()),
     }
 }

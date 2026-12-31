@@ -205,7 +205,7 @@ async fn serve_provider_only(
             peer_registry_directory: Some(peer_registry),
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(provider)],
+        vec![ExternalProviderStartup::Launch(Box::new(provider))],
         own_program_policy,
     )
     .await?;

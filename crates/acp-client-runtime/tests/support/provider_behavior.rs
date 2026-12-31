@@ -6,6 +6,20 @@ use session_event_model::{PromptContent, ProviderSubmission};
 
 pub struct TestProviderBehavior;
 impl ProviderBehavior for TestProviderBehavior {
+    fn decode_connection_auth_status(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<session_event_model::ProviderAuthStatus> {
+        if method != "_auth/status_update" {
+            return None;
+        }
+        session_event_model::session_profile_codec::decode_connection_auth_status(params.clone())
+            .ok()
+    }
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        Some(&TestQuestionExtension)
+    }
     fn initialization_authentication(
         &self,
     ) -> acp_client_runtime::ProviderInitializationAuthentication {
@@ -95,6 +109,9 @@ pub struct NoAnswerCarrierBehavior {
     pub question: NoAnswerCarrier,
 }
 impl ProviderBehavior for NoAnswerCarrierBehavior {
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        Some(&TestQuestionExtension)
+    }
     fn no_answer_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
         match ask {
             UnansweredAskKind::Permission => self.permission,
@@ -132,5 +149,74 @@ impl ProviderBehavior for NoAnswerCarrierBehavior {
     }
     fn compact(&self) -> Result<PreparedCompact, ProviderError> {
         TestProviderBehavior.compact()
+    }
+}
+
+pub struct TestQuestionExtension;
+
+impl acp_client_runtime::ProviderQuestionExtension for TestQuestionExtension {
+    fn method(&self) -> &'static str {
+        "test/ask_question"
+    }
+    fn decode_request(
+        &self,
+        params: &serde_json::Value,
+    ) -> Option<acp_client_runtime::ExtensionQuestionRequest> {
+        decode_test_question(params.clone())
+    }
+}
+
+pub fn decode_test_question(
+    params: serde_json::Value,
+) -> Option<acp_client_runtime::ExtensionQuestionRequest> {
+    use acp_client_runtime::{
+        ExtensionChoiceOption, ExtensionQuestionItem, ExtensionQuestionRequest,
+    };
+    let questions = params
+        .get("questions")?
+        .as_array()?
+        .iter()
+        .map(|item| {
+            let options = item
+                .get("options")?
+                .as_array()?
+                .iter()
+                .map(|option| {
+                    Some(ExtensionChoiceOption {
+                        id: option.get("id")?.as_str()?.into(),
+                        label: option.get("label")?.as_str()?.into(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(ExtensionQuestionItem {
+                id: item.get("id")?.as_str()?.into(),
+                prompt: item.get("prompt")?.as_str()?.into(),
+                allow_multiple: item
+                    .get("allowMultiple")
+                    .map_or(Some(false), serde_json::Value::as_bool)?,
+                options,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ExtensionQuestionRequest {
+        tool_call_id: params.get("toolCallId")?.as_str()?.into(),
+        title: params
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        questions,
+        codec: std::sync::Arc::new(TestQuestionExtension),
+    })
+}
+
+impl acp_client_runtime::ExtensionQuestionReplyCodec for TestQuestionExtension {
+    fn encode_answered(&self, answers: &[(String, Vec<String>)]) -> serde_json::Value {
+        serde_json::json!(answers)
+    }
+    fn encode_declined(&self) -> serde_json::Value {
+        serde_json::json!("declined")
+    }
+    fn encode_cancelled(&self) -> serde_json::Value {
+        serde_json::json!({"outcome":{"outcome":"cancelled"}})
     }
 }

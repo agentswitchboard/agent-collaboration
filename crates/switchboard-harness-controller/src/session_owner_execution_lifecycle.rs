@@ -263,6 +263,7 @@ impl SessionOwnerExecution {
         owner: OwnerAddress,
         run: RunAttempt<LoadAttempt>,
         catalogue: Arc<ProviderSettingsCatalog>,
+        restore_notices: &[String],
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         #[cfg(not(any(test, feature = "test-support")))]
@@ -274,10 +275,18 @@ impl SessionOwnerExecution {
                 .get(&run.generation)
                 .is_some_and(|route| route.router_auto_requested),
         };
-        let preparation = match self
-            .binding
-            .accept_settings(OpenAttempt::Restore(run), &accepted)
-        {
+        if !restore_notices.is_empty() {
+            tracing::warn!(
+                ?run,
+                count = restore_notices.len(),
+                "saved settings were not fully restored"
+            );
+        }
+        let preparation = match self.binding.accept_settings(
+            OpenAttempt::Restore(run),
+            &accepted,
+            restore_notices,
+        ) {
             Ok(report) => RestorePreparation::HostReady {
                 run,
                 capabilities: report.capabilities,
@@ -411,6 +420,9 @@ fn restore_reply(
                             readback.catalogue,
                         )),
                         router_auto_requested: readback.router_auto_requested,
+                        model: readback.model,
+                        effort: readback.effort,
+                        fast_fallback_application: readback.fast_fallback_application,
                         mode: readback.mode,
                         fast_on: readback.fast_on,
                     },

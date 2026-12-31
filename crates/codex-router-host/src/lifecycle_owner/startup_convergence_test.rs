@@ -116,10 +116,10 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_sdk_launc
     let router_observed_token = std::fs::read_to_string(&router_token_observation_path)
         .expect("Router process reads the provisioned token before serving");
     let configured = crate::claude_provider_launch_environment::configure_claude_provider_launches(
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
                 .expect("Claude SDK launch binding"),
-        )],
+        ))],
         router_endpoint,
         Some(&secret_root),
     )

@@ -164,7 +164,7 @@ async fn run_sequence(steps: Vec<u8>) {
                     router_auto_requested: false,
                 };
                 let accepted =
-                    binding.accept_settings(identity, settings.as_ref().unwrap_or(&empty));
+                    binding.accept_settings(identity, settings.as_ref().unwrap_or(&empty), &[]);
                 if !model.stopped && before == ModelOpening::Held {
                     accepted.expect("held row has the reader needed to prepare settings");
                     model.opening = ModelOpening::Prepared;

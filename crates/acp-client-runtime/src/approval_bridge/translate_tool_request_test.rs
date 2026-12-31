@@ -17,8 +17,7 @@ use serde_json::json;
 use switchboard_approval_ports::{ProviderAskOffer, UncarriableAsk};
 
 use crate::approval_bridge::{
-    CursorAskQuestionWire, translate_cursor_question_request, translate_form_request,
-    translate_permission_request,
+    translate_extension_question_request, translate_form_request, translate_permission_request,
 };
 
 fn allow_once_option() -> Vec<PermissionOption> {
@@ -237,7 +236,7 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
     );
 
     // Questions with labels > 200 and prompts > 2,000 fit within QUESTION_OFFER_MAX_BYTES.
-    let long_label_wire: CursorAskQuestionWire = serde_json::from_value(json!({
+    let long_label_wire = crate::test_behavior::decode_test_question(json!({
         "toolCallId": "tool-q-long",
         "title": "p".repeat(2_500),
         "questions": [{
@@ -248,14 +247,14 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
         }]
     }))
     .expect("wire");
-    let (q_offer, _) = translate_cursor_question_request(&long_label_wire).expect("fits");
+    let (q_offer, _) = translate_extension_question_request(&long_label_wire).expect("fits");
     let ProviderAskOffer::ProviderQuestion { offer: q_offer } = q_offer else {
         panic!("expected ProviderQuestion");
     };
     assert_eq!(q_offer.prompt().as_str().len(), 2_500);
 
     // Over QUESTION_OFFER_MAX_BYTES returns TooLarge.
-    let huge_question_wire: CursorAskQuestionWire = serde_json::from_value(json!({
+    let huge_question_wire = crate::test_behavior::decode_test_question(json!({
         "toolCallId": "tool-q-huge",
         "title": "q".repeat(QUESTION_OFFER_MAX_BYTES + 100),
         "questions": [{
@@ -266,8 +265,9 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
         }]
     }))
     .expect("wire");
-    let q_err = translate_cursor_question_request(&huge_question_wire)
-        .expect_err("over QUESTION_OFFER_MAX_BYTES must return TooLarge");
+    let q_err = translate_extension_question_request(&huge_question_wire)
+        .err()
+        .expect("over QUESTION_OFFER_MAX_BYTES must return TooLarge");
     assert!(
         matches!(
             q_err,
@@ -435,7 +435,7 @@ fn before_and_after_on_5000_char_command_unlisted_args_diff_and_long_question_la
     // 4. Question with > 200-char label: rejected by 0.1.257's 200-char cap, carried whole now.
     let long_label = "l".repeat(250);
     assert!(long_label.chars().count() > approval_request_protocol::OLDER_MAC_LABEL_MAX_CHARACTERS);
-    let q_wire: CursorAskQuestionWire = serde_json::from_value(json!({
+    let q_wire = crate::test_behavior::decode_test_question(json!({
         "toolCallId": "tool-q-250",
         "title": "Pick one",
         "questions": [{
@@ -447,7 +447,8 @@ fn before_and_after_on_5000_char_command_unlisted_args_diff_and_long_question_la
     }))
     .unwrap();
     let (ProviderAskOffer::ProviderQuestion { offer: q_offer }, _) =
-        translate_cursor_question_request(&q_wire).expect("question with 250-char label now fits")
+        translate_extension_question_request(&q_wire)
+            .expect("question with 250-char label now fits")
     else {
         panic!("expected ProviderQuestion");
     };

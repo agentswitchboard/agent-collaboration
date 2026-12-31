@@ -388,7 +388,19 @@ async fn preserved_setting(definite: bool, repeat: bool) {
         if !definite {
             script = setter(script).respond("change", catalogue("new"));
         }
-        prompt_script(load_script(script))
+        let mut restored = load_script(script);
+        if !definite {
+            // The explicit set that cleared the hold was saved. A later
+            // load reports "old", so it must reapply "new" before prompting.
+            restored = restored
+                .expect_request(
+                    "reapply",
+                    "session/set_config_option",
+                    json!({"sessionId":"recovery","configId":"model","value":"new"}),
+                )
+                .respond("reapply", catalogue("new"));
+        }
+        prompt_script(restored)
     })
     .await;
     let mut owner = rig.restore().await;

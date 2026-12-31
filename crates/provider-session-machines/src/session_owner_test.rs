@@ -132,11 +132,26 @@ pub(super) fn open_wire(state: &mut SessionOwnerState, number: u64) -> RunAttemp
     run
 }
 
+pub(super) fn auto_catalogue() -> Arc<ProviderSettingsCatalog> {
+    Arc::new(ProviderSettingsCatalog::from_record(
+        crate::ProviderSettingsCatalogRecord {
+            modes: vec![crate::ProviderSettingChoice {
+                value: "auto".into(),
+                label: "Automatic".into(),
+            }],
+            ..Default::default()
+        },
+    ))
+}
+
 fn restore_reply(run: RunAttempt<LoadAttempt>) -> OwnerEvent {
     OwnerEvent::Wire(SessionWireResult::Restore {
         run,
         replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
         outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+            model: None,
+            effort: None,
+            fast_fallback_application: None,
             catalogue: Arc::default(),
             router_auto_requested: false,
             mode: RestoredMode::Observed,

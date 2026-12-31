@@ -198,8 +198,10 @@ impl<Port: AcpRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<Port::
         &self,
         attempt: OpenAttempt,
         accepted: &AcceptedRunSettings,
+        restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
-        self.openings.accept_settings(attempt, accepted)
+        self.openings
+            .accept_settings(attempt, accepted, restore_notices)
     }
 
     fn activate(

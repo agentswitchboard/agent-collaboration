@@ -17,6 +17,10 @@ const INVALID_REQUEST: i32 = -32600;
 const FOLDER_NOT_TRUSTED: &str = "Cursor does not trust this folder yet. Open it once in Cursor's own terminal program and trust it, then start the session again.";
 
 impl ProviderBehavior for CursorAcpBehavior {
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        Some(self)
+    }
+
     fn explain_session_refusal(
         &self,
         code: i32,
@@ -53,6 +57,16 @@ impl ProviderBehavior for CursorAcpBehavior {
     ) -> bool {
         // Cursor's shared model manager lets another Session change model/effort.
         kind == provider_session_machines::ProviderSettingKind::Mode
+    }
+    fn setting_shared_across_sessions(
+        &self,
+        kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        matches!(
+            kind,
+            provider_session_machines::ProviderSettingKind::Model
+                | provider_session_machines::ProviderSettingKind::Effort
+        )
     }
     fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
         acp_client_runtime::ModelMetadataSource::ConnectionRequest {
