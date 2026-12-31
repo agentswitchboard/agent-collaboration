@@ -297,6 +297,7 @@ async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_lo
     let (mut recipient, fake, request) = pane_recipient().await;
     let target = request.session.clone();
     let mut services = RexServices {
+        nudge_enabled: true,
         registry: RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
         process: fake.clone(),
@@ -306,7 +307,6 @@ async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_lo
     };
     RexBindingRegistrar {
         services: services.clone(),
-        enabled: true,
     }
     .bind(request)
     .await

@@ -9,7 +9,8 @@ use switchboard_credentials_store::{EnrollmentRowChange, EnrollmentRowWrite, Sto
 use switchboard_message_system::{CentralWorkPort, EnrollmentPair};
 use switchboard_rex_delivery::{
     LiveTerminalPresence as Presence,
-    domain::{OpenChat, RexUnavailableReason as Failure},
+    binding_registry::RexChatState,
+    domain::{OpenChat, RexNudgeOutcome, RexUnavailableReason as Failure},
     ports::RexSessionKind,
 };
 use switchboard_session_registration::InteractiveSessionCredentials;
@@ -91,7 +92,7 @@ fn compose(
     )
     .unwrap()
     .unwrap();
-    assert!(!binding.registrar.enabled && binding.fallback.is_none());
+    assert!(!binding.registrar.services.nudge_enabled && binding.fallback.is_none());
     let services = &mut binding.registrar.services;
     services.delivery = fake.clone();
     services.process = fake.clone();
@@ -137,6 +138,11 @@ async fn managed_pane_blocks_sleeping_delivery_across_restart_without_enabling_n
     let restarted = compose(&mut recipient, &fake, &sessions);
     for service in [&registrar.services, &restarted.services] {
         assert_eq!(service.live_terminal_status(&target).await, Presence::Live);
+        assert!(service.registry.get(&target).is_none());
+        assert!(
+            matches!(service.registry.report().as_slice(), [(saved, chat)]
+            if saved == &target && matches!(chat.state,RexChatState::NotBound(RexNudgeOutcome::Unavailable(Failure::NotAdmitted))))
+        );
         install_terminal(&mut recipient, service.clone());
         assert!(matches!(
             recipient.notice().ready(&target).await,
@@ -170,6 +176,11 @@ async fn inherited_pane_environment_never_establishes_presence() {
 #[tokio::test]
 async fn transient_pane_checks_defer_both_visits_without_a_load() {
     for (source, reason) in [
+        ("reply", Failure::ProtocolError("reply")),
+        ("api", Failure::RexTooOld),
+        ("permissions", Failure::InvalidSocketPermissions),
+        ("binary", Failure::RexBinaryMissing),
+        ("ancestry", Failure::ProcessUnknown),
         ("unreachable", Failure::ServerUnreachable),
         ("inspect", Failure::Timeout),
         ("ps", Failure::ProcessUnknown),
@@ -205,34 +216,8 @@ async fn damaged_saved_pane_preserves_healthy_presence_and_blocks_unproved_loads
         let sessions = enroll(&recipient).await;
         let registrar = compose(&mut recipient, &fake, &sessions);
         assert_eq!(registrar.bind(request).await, Err(Failure::NotAdmitted));
-        let healthy = mail_target_for(MACHINE, "other-chat");
+        let healthy = save_other_pane(&recipient).await;
         let store = recipient.loader.credentials.get().unwrap().clone();
-        {
-            let mut store = store.lock().await;
-            let mut pane = store.rex_panes().await.unwrap().panes.pop().unwrap();
-            let write = SessionCredentialWrite::new(
-                "019c0000-0000-7000-8000-00000000aa10".parse().unwrap(),
-                healthy.machine_id.clone(),
-                ORG.to_owned(),
-                ENROLLMENT.to_owned(),
-                WORKSPACE.parse().unwrap(),
-                pane.agent_program,
-                String::from(recipient.rig.target.endpoint.service_id.clone()),
-                String::from(recipient.rig.target.endpoint.endpoint_id.clone()),
-                healthy.session_id.clone(),
-                vec![1, 2, 3, 4],
-            )
-            .unwrap();
-            store
-                .save_session_credential(&write, recipient.rig.clock.utc_now().timestamp_millis())
-                .await
-                .unwrap();
-            pane.session = healthy.clone();
-            pane.binding_id = "019c0000-0000-7000-8000-00000000aa11".parse().unwrap();
-            pane.rex_block_id = "block:019c0000-0000-7000-8000-00000000aa12".into();
-            pane.program_pid = 42;
-            store.save_rex_pane(&pane).await.unwrap();
-        }
         let mut db = database(&recipient).await;
         let damaged = if invalid_block {
             sqlx::query(
@@ -251,7 +236,20 @@ async fn damaged_saved_pane_preserves_healthy_presence_and_blocks_unproved_loads
             services.live_terminal_status(&healthy).await,
             Presence::Live
         );
-        assert!(services.registry.has_unreadable_panes());
+        assert_eq!(services.registry.has_unreadable_panes(), !invalid_block);
+        assert_eq!(
+            services.registry.is_saved_pane_unreadable(&target),
+            invalid_block
+        );
+        let unrelated = mail_target_for(MACHINE, "unrelated");
+        assert_eq!(
+            services.live_terminal_status(&unrelated).await,
+            if invalid_block {
+                Presence::Absent
+            } else {
+                Presence::Unknown
+            }
+        );
         assert_eq!(
             services.live_terminal_status(&target).await,
             Presence::Unknown
@@ -272,6 +270,7 @@ async fn damaged_saved_pane_preserves_healthy_presence_and_blocks_unproved_loads
         db.close().await.unwrap();
         assert_eq!(services.live_terminal_status(&target).await, Presence::Live);
         assert!(!services.registry.has_unreadable_panes());
+        assert!(!services.registry.is_saved_pane_unreadable(&target));
         recipient.finish(&[]).await;
     }
 }
@@ -282,7 +281,7 @@ async fn enabling_nudges_does_not_admit_a_managed_recipient() {
     let target = request.session.clone();
     let sessions = enroll(&recipient).await;
     let mut registrar = compose(&mut recipient, &fake, &sessions);
-    registrar.enabled = true;
+    registrar.services.nudge_enabled = true;
     assert_eq!(registrar.bind(request).await, Err(Failure::NotAdmitted));
     assert!(registrar.services.registry.get(&target).is_none());
     assert_eq!(
@@ -290,5 +289,213 @@ async fn enabling_nudges_does_not_admit_a_managed_recipient() {
         Presence::Live
     );
     assert!(fake.state().sent.is_empty());
+    recipient.finish(&[]).await;
+}
+
+#[tokio::test]
+async fn a_new_delivery_rechecks_the_original_claim_and_loads_after_the_terminal_is_gone() {
+    for source in ["inspect", "unreachable", "ancestry", "ps", "open"] {
+        let (mut recipient, fake, request) = pane_recipient().await;
+        let target = request.session.clone();
+        let sessions = enroll(&recipient).await;
+        let registrar = compose(&mut recipient, &fake, &sessions);
+        fake.state().failure = Some(source);
+        if source == "open" {
+            fake.state().open_chat = OpenChat::NoAnswer;
+        }
+        assert!(
+            registrar
+                .bind(request)
+                .await
+                .unwrap_err()
+                .leaves_presence_uncertain()
+        );
+        deferred(&recipient).await;
+        assert!(!recipient.rig.root.path().join("wire.jsonl").exists());
+        fake.state().failure = None;
+        match source {
+            "inspect" => fake.state().closed = true,
+            "unreachable" => fake.state().no_foreground = true,
+            "ancestry" => fake.state().name = "sh".into(),
+            "ps" | "open" => {
+                fake.state().started = None;
+                fake.state().failure = Some("unreachable");
+            }
+            _ => panic!("unrecognized fixture"),
+        }
+        // The wake itself must settle the claim on the first visit.
+        assert!(
+            matches!(
+                recipient.wake(MessageDelivery::Auto).await,
+                WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Accepted { .. }))
+            ),
+            "{source}"
+        );
+        assert!(!registrar.services.registry.is_presence_unknown(&target));
+        assert_eq!(
+            registrar.services.live_terminal_status(&target).await,
+            Presence::Absent
+        );
+        recipient.finish(&["session/load", "session/prompt"]).await;
+    }
+}
+
+#[tokio::test]
+async fn recovered_pane_blocks_a_second_writer_without_granting_nudge_access() {
+    for source in ["inspect", "unreachable", "ancestry", "ps", "open"] {
+        let (mut recipient, fake, request) = pane_recipient().await;
+        let target = request.session.clone();
+        let sessions = enroll(&recipient).await;
+        let registrar = compose(&mut recipient, &fake, &sessions);
+        fake.state().failure = Some(source);
+        if source == "open" {
+            fake.state().open_chat = OpenChat::NoAnswer;
+        }
+        assert!(
+            registrar
+                .bind(request)
+                .await
+                .unwrap_err()
+                .leaves_presence_uncertain()
+        );
+        deferred(&recipient).await;
+        fake.state().failure = None;
+        fake.state().open_chat = OpenChat::Is(target.session_id.clone());
+        assert_eq!(
+            registrar.services.live_terminal_status(&target).await,
+            Presence::Live,
+            "{source}"
+        );
+        assert!(registrar.services.registry.get(&target).is_none());
+        assert_eq!(
+            recipient.wake(MessageDelivery::Auto).await,
+            WakeTierOutcome::NotMine
+        );
+        recipient.finish(&[]).await;
+    }
+}
+
+async fn save_other_pane(recipient: &Recipient) -> workspace_ids::SessionRef {
+    let healthy = mail_target_for(MACHINE, "other-chat");
+    let store = recipient.loader.credentials.get().unwrap();
+    {
+        let mut store = store.lock().await;
+        let mut pane = store.rex_panes().await.unwrap().panes.pop().unwrap();
+        let write = SessionCredentialWrite::new(
+            "019c0000-0000-7000-8000-00000000aa10".parse().unwrap(),
+            healthy.machine_id.clone(),
+            ORG.to_owned(),
+            ENROLLMENT.to_owned(),
+            WORKSPACE.parse().unwrap(),
+            pane.agent_program,
+            String::from(recipient.rig.target.endpoint.service_id.clone()),
+            String::from(recipient.rig.target.endpoint.endpoint_id.clone()),
+            healthy.session_id.clone(),
+            vec![1, 2, 3, 4],
+        )
+        .unwrap();
+        store
+            .save_session_credential(&write, recipient.rig.clock.utc_now().timestamp_millis())
+            .await
+            .unwrap();
+        pane.session = healthy.clone();
+        pane.binding_id = "019c0000-0000-7000-8000-00000000aa11".parse().unwrap();
+        pane.rex_block_id = "block:019c0000-0000-7000-8000-00000000aa12".into();
+        pane.program_pid = 42;
+        store.save_rex_pane(&pane).await.unwrap();
+    }
+
+    healthy
+}
+
+#[tokio::test]
+async fn another_chats_malformed_block_does_not_stop_a_sleeping_load() {
+    let (mut recipient, fake, request) = pane_recipient().await;
+    let target = request.session.clone();
+    let sessions = enroll(&recipient).await;
+    let registrar = compose(&mut recipient, &fake, &sessions);
+    assert_eq!(registrar.bind(request).await, Err(Failure::NotAdmitted));
+    let other = save_other_pane(&recipient).await;
+    let mut db = database(&recipient).await;
+    let damaged =
+        sqlx::query("UPDATE rex_pane_bindings SET rex_block_id='invalid' WHERE agent_session_id=?")
+            .bind(other.session_id.as_str())
+            .execute(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    db.close().await.unwrap();
+    let store = recipient.loader.credentials.get().unwrap();
+    let mut store = store.lock().await;
+    let prior = store
+        .rex_panes()
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|p| p.session == target)
+        .unwrap();
+    assert!(store.remove_rex_pane(prior.binding_id).await.unwrap());
+    drop(store);
+
+    let services = compose(&mut recipient, &fake, &sessions).services;
+    assert_eq!(
+        services.live_terminal_status(&other).await,
+        Presence::Unknown
+    );
+    assert_eq!(
+        services.live_terminal_status(&target).await,
+        Presence::Absent
+    );
+    assert!(matches!(
+        recipient.wake(MessageDelivery::Auto).await,
+        WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Accepted { .. }))
+    ));
+    recipient.finish(&["session/load", "session/prompt"]).await;
+}
+
+#[tokio::test]
+async fn a_disabled_interactive_pane_stays_presence_only_after_reloading_credentials() {
+    let (mut recipient, fake, mut request) = pane_recipient().await;
+    let sessions = enroll(&recipient).await;
+    let registrar = compose(&mut recipient, &fake, &sessions);
+    let target = mail_target_for(MACHINE, "interactive-pane");
+    let store = recipient.loader.credentials.get().unwrap();
+    let mut store = store.lock().await;
+    let program = store
+        .lookup_session_credential_by_agent_session_id(&request.session.session_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .agent_program;
+    let write = SessionCredentialWrite::new(
+        "019c0000-0000-7000-8000-00000000aa14".parse().unwrap(),
+        target.machine_id.clone(),
+        ORG.to_owned(),
+        ENROLLMENT.to_owned(),
+        WORKSPACE.parse().unwrap(),
+        program,
+        String::from(recipient.rig.target.endpoint.service_id.clone()),
+        String::from(recipient.rig.target.endpoint.endpoint_id.clone()),
+        target.session_id.clone(),
+        vec![1, 2, 3, 4],
+    )
+    .unwrap();
+    store
+        .save_session_credential(&write, recipient.rig.clock.utc_now().timestamp_millis())
+        .await
+        .unwrap();
+    drop(store);
+    request.session = target.clone();
+    assert_eq!(registrar.bind(request).await, Err(Failure::FeatureDisabled));
+    let restarted = compose(&mut recipient, &fake, &sessions);
+    for service in [&registrar.services, &restarted.services] {
+        assert_eq!(service.live_terminal_status(&target).await, Presence::Live);
+        assert!(service.registry.get(&target).is_none());
+        assert!(
+            matches!(service.registry.report().as_slice(), [(saved, chat)]
+            if saved == &target && matches!(chat.state,RexChatState::NotBound(RexNudgeOutcome::Unavailable(Failure::FeatureDisabled))))
+        );
+    }
     recipient.finish(&[]).await;
 }

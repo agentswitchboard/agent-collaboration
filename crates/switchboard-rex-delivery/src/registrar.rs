@@ -1,14 +1,14 @@
 //! Ties an admitted chat to the Rex pane it runs in, on the word of the operating system and of
 //! Rex, never on the word of the caller alone.
 use crate::{
-    binding_registry::RexBindingRegistry,
+    binding_registry::{RexBindingRegistry, UncertainPaneClaim},
     domain::{
-        OpenChat, RexBlockId, RexInteractiveHarness, RexServerUri, RexUnavailableReason as Failure,
-        VerifiedRexBinding, VerifiedRexTarget,
+        OpenChat, RexBlockId, RexInstanceId, RexInteractiveHarness, RexServerUri, RexSessionId,
+        RexUnavailableReason as Failure, VerifiedRexBinding, VerifiedRexTarget,
     },
     ports::{
-        AdmittedSessionLookupPort, OpenChatPort, ProcessIncarnationPort, ProcessStart,
-        RexDeliveryPort, RexSessionKind,
+        AdmittedSessionLookupPort, OpenChatPort, ProcessAncestors, ProcessIncarnationPort,
+        ProcessStart, RexDeliveryPort, RexSessionKind,
     },
 };
 use router_clock::RuntimeClock;
@@ -17,6 +17,8 @@ use workspace_ids::SessionRef;
 
 #[derive(Clone)]
 pub struct RexServices {
+    /// Only interactive chats can be nudged, even when this is enabled.
+    pub nudge_enabled: bool,
     pub registry: RexBindingRegistry,
     pub delivery: Arc<dyn RexDeliveryPort>,
     pub process: Arc<dyn ProcessIncarnationPort>,
@@ -38,11 +40,36 @@ pub enum LiveTerminalPresence {
     Unknown,
 }
 
+struct CheckedPane {
+    instance: RexInstanceId,
+    session: RexSessionId,
+    pid: i32,
+    started_at_ms: i64,
+    program: String,
+}
+
 impl RexServices {
+    pub(crate) async fn load_saved_panes(&self) -> Vec<(SessionRef, VerifiedRexBinding)> {
+        self.registry
+            .load(
+                self.process.owner_uid(),
+                self.admission.as_ref(),
+                self.nudge_enabled,
+            )
+            .await
+    }
+
     /// An unreadable pane store or process cannot establish that it is safe to resume.
     pub async fn live_terminal_status(&self, session: &SessionRef) -> LiveTerminalPresence {
         use LiveTerminalPresence::{Absent, Live, Unknown};
-        let loaded = self.registry.ensure_loaded(self.process.owner_uid()).await;
+        let loaded = self
+            .registry
+            .ensure_loaded(
+                self.process.owner_uid(),
+                self.admission.as_ref(),
+                self.nudge_enabled,
+            )
+            .await;
         if let Some(binding) = self.registry.presence(session) {
             match self.run_of(&binding).await {
                 BoundRun::Ended => {}
@@ -54,15 +81,171 @@ impl RexServices {
                 },
             }
         }
+        if let Some(claim) = self.registry.uncertain_claim(session) {
+            match self.recheck(session, &claim).await {
+                Absent if self.registry.clear_uncertain(session, &claim) => {}
+                Absent => return Unknown,
+                Live => return Live,
+                Unknown => return Unknown,
+            }
+        }
         if !loaded
             || self.registry.has_unreadable_panes()
-            || self.registry.is_presence_unknown(session)
+            || self.registry.is_saved_pane_unreadable(session)
         {
             Unknown
         } else {
             Absent
         }
     }
+    async fn recheck(
+        &self,
+        session: &SessionRef,
+        original: &Arc<UncertainPaneClaim>,
+    ) -> LiveTerminalPresence {
+        use LiveTerminalPresence::{Absent, Live, Unknown};
+        let mut claim = original.as_ref().clone();
+        let status = match self.check_claim(session, &mut claim).await {
+            Ok(()) => Live,
+            Err(reason) if reason.leaves_presence_uncertain() => Unknown,
+            Err(_) => return Absent,
+        };
+        if claim != **original {
+            self.registry
+                .update_uncertain(session, original, Some(claim));
+        }
+        status
+    }
+
+    async fn check_claim(
+        &self,
+        session: &SessionRef,
+        claim: &mut UncertainPaneClaim,
+    ) -> Result<(), Failure> {
+        let confirmed_run = claim.ancestors.is_some() && claim.admission_confirmed;
+        if !claim.admission_confirmed {
+            match self.admission.session_kind(session, claim.harness).await {
+                Ok(RexSessionKind::NotKnown) => return Err(Failure::NotAdmitted),
+                Ok(RexSessionKind::Managed | RexSessionKind::InteractiveAdmitted) => {
+                    claim.admission_confirmed = true
+                }
+                Err(_) => {} // The pane can still prove absence.
+            }
+        }
+        if let Some((pid, start)) = claim.foreground {
+            match self.process.started_at(pid).await {
+                ProcessStart::Gone => return Err(Failure::ChatNotInPane),
+                ProcessStart::AtMs(actual) if actual.abs_diff(start) > 1000 => {
+                    return Err(Failure::ChatNotInPane);
+                }
+                ProcessStart::NoAnswer if confirmed_run => return Err(Failure::ProcessUnknown),
+                ProcessStart::AtMs(_) if confirmed_run => {
+                    return self.confirm_chat(session, claim.harness, pid, start).await;
+                }
+                ProcessStart::NoAnswer | ProcessStart::AtMs(_) => {}
+            }
+        } else if let Some(pid) = claim.foreground_pid
+            && self.process.started_at(pid).await == ProcessStart::Gone
+        {
+            return Err(Failure::ChatNotInPane);
+        }
+
+        let target = claim.target.clone().ok_or(Failure::ProcessUnknown)?;
+        // The announcing command can already have exited. Its missing ancestry
+        // cannot disprove an otherwise plausible foreground program.
+        let recovered = if claim.ancestors.is_none() {
+            match self.process.with_ancestors(claim.peer_pid).await {
+                ProcessAncestors::Known(chain)
+                    if self
+                        .process
+                        .router_pid()
+                        .is_some_and(|pid| chain.contains(&pid)) =>
+                {
+                    return Err(Failure::ChatNotInPane);
+                }
+                ProcessAncestors::Known(chain) => Some(chain),
+                ProcessAncestors::NoAnswer => None,
+            }
+        } else {
+            None
+        };
+        let pane = self.check_pane(session, &target, claim).await?;
+        if claim.ancestors.is_none() {
+            let Some(chain) = recovered.filter(|chain| chain.contains(&pane.pid)) else {
+                return Err(Failure::ProcessUnknown);
+            };
+            claim.ancestors = Some(chain);
+        }
+        if !claim.admission_confirmed {
+            return Err(Failure::AdmissionUnknown);
+        }
+        Ok(())
+    }
+
+    async fn confirm_chat(
+        &self,
+        session: &SessionRef,
+        harness: RexInteractiveHarness,
+        pid: i32,
+        start: i64,
+    ) -> Result<(), Failure> {
+        match self.open_chat.open_chat(harness, pid, start).await {
+            OpenChat::Is(other) if other != session.session_id => Err(Failure::OtherChatOpen),
+            OpenChat::Is(_) | OpenChat::NeverTold => Ok(()),
+            OpenChat::NoAnswer => Err(Failure::OpenChatUnknown),
+        }
+    }
+
+    // Retain each piece of OS evidence before the next fallible observation.
+    async fn check_pane(
+        &self,
+        session: &SessionRef,
+        target: &VerifiedRexTarget,
+        claim: &mut UncertainPaneClaim,
+    ) -> Result<CheckedPane, Failure> {
+        let (instance, uid) = self.delivery.server_status(target).await?;
+        if uid != self.process.owner_uid() {
+            return Err(Failure::InvalidPeer);
+        }
+        let pane = self.delivery.inspect(target).await?;
+        let fg = self
+            .delivery
+            .process(target)
+            .await?
+            .ok_or(Failure::ChatNotInPane)?;
+        if fg.pid <= 0 || fg.user_id != uid || !claim.harness.accepts(&fg) {
+            return Err(Failure::OtherProgramInPane);
+        }
+        if claim
+            .ancestors
+            .as_ref()
+            .is_some_and(|chain| !chain.contains(&fg.pid))
+        {
+            return Err(Failure::ChatNotInPane);
+        }
+        claim.foreground_pid = Some(fg.pid);
+        let start = match self.process.started_at(fg.pid).await {
+            ProcessStart::Gone => return Err(Failure::ChatNotInPane),
+            ProcessStart::NoAnswer => return Err(Failure::ProcessUnknown),
+            ProcessStart::AtMs(start) => start,
+        };
+        if let Err(reason) = self
+            .confirm_chat(session, claim.harness, fg.pid, start)
+            .await
+        {
+            claim.foreground = Some((fg.pid, start));
+            return Err(reason);
+        }
+        claim.foreground = None;
+        Ok(CheckedPane {
+            instance,
+            session: pane,
+            pid: fg.pid,
+            started_at_ms: start,
+            program: fg.name,
+        })
+    }
+
     /// The same run of the program, or another one: the system reuses process numbers.
     pub(crate) async fn run_of(&self, binding: &VerifiedRexBinding) -> BoundRun {
         match self.process.started_at(binding.harness_pid).await {
@@ -135,8 +318,6 @@ impl RexServices {
 #[derive(Clone)]
 pub struct RexBindingRegistrar {
     pub services: RexServices,
-    /// Controls nudges only. Checking terminal ownership remains mandatory.
-    pub enabled: bool,
 }
 pub struct RexBindRequest<'a> {
     pub session: SessionRef,
@@ -155,47 +336,93 @@ impl RexBindingRegistrar {
         if request.peer_uid != services.process.owner_uid() || request.peer_pid <= 0 {
             return Err(Failure::InvalidPeer);
         }
-        // First, because the command that asks may end at any moment.
-        let ancestors = services.process.with_ancestors(request.peer_pid).await;
+        let target = parse_target(&request);
+        let mut claim = UncertainPaneClaim {
+            peer_pid: request.peer_pid,
+            admission_confirmed: false,
+            harness: request.harness,
+            target: target.as_ref().ok().cloned(),
+            ancestors: None,
+            foreground: None,
+            foreground_pid: None,
+        };
+        let ProcessAncestors::Known(ancestors) =
+            services.process.with_ancestors(request.peer_pid).await
+        else {
+            services
+                .registry
+                .refuse(session, Failure::ProcessUnknown, claim);
+            return Err(Failure::ProcessUnknown);
+        };
         if services
             .process
             .router_pid()
             .is_some_and(|pid| ancestors.contains(&pid))
         {
-            // A child launched by this Router can inherit its own pane environment.
             return Err(Failure::ChatNotInPane);
         }
-        let refusal = match services
+        let kind = match services
             .admission
             .session_kind(&session, request.harness)
             .await
         {
-            Ok(RexSessionKind::InteractiveAdmitted) => {
-                (!self.enabled).then_some(Failure::FeatureDisabled)
-            }
-            Ok(RexSessionKind::Managed) => Some(Failure::NotAdmitted),
             Ok(RexSessionKind::NotKnown) => return Err(Failure::NotAdmitted),
+            Ok(kind) => kind,
             Err(_) => {
-                services.registry.refuse(session, Failure::AdmissionUnknown);
+                claim.ancestors = Some(ancestors);
+                services
+                    .registry
+                    .refuse(session, Failure::AdmissionUnknown, claim);
                 return Err(Failure::AdmissionUnknown);
             }
         };
-        let binding = if let Some(binding) = self.still_holds(&request, &ancestors).await {
-            binding
+        claim.admission_confirmed = true;
+        let refusal = kind.nudge_refusal(services.nudge_enabled);
+        let result = if let Some(binding) = self.still_holds(&request, &ancestors).await {
+            Ok(binding)
         } else {
-            match self.check_pane(&request, &ancestors).await {
-                Ok(binding) => binding,
-                Err(reason) => {
-                    services.registry.refuse(session, reason);
-                    return Err(reason);
-                }
-            }
+            claim.ancestors = Some(ancestors);
+            self.verify(&session, target, &mut claim).await
         };
-        services
-            .registry
-            .record_presence(session, binding, refusal)
-            .await;
-        refusal.map_or(Ok(()), Err)
+        match result {
+            Ok(binding) => {
+                services
+                    .registry
+                    .record_presence(session, binding, refusal)
+                    .await;
+                refusal.map_or(Ok(()), Err)
+            }
+            Err(reason) => {
+                services.registry.refuse(session, reason, claim);
+                Err(reason)
+            }
+        }
+    }
+
+    async fn verify(
+        &self,
+        session: &SessionRef,
+        target: Result<VerifiedRexTarget, Failure>,
+        claim: &mut UncertainPaneClaim,
+    ) -> Result<VerifiedRexBinding, Failure> {
+        let services = &self.services;
+        let target = target?;
+        let pane = services.check_pane(session, &target, claim).await?;
+        if services.is_open_elsewhere(session, pane.pid).await {
+            return Err(Failure::OpenInAnotherPane);
+        }
+        Ok(VerifiedRexBinding {
+            binding_id: services.new_binding_id()?,
+            target,
+            harness: claim.harness,
+            rex_session_id: pane.session,
+            rex_instance_id: pane.instance,
+            harness_pid: pane.pid,
+            harness_started_at_ms: pane.started_at_ms,
+            program_name: pane.program,
+            owner_uid: services.process.owner_uid(),
+            bound_at_ms: services.clock.utc_now().timestamp_millis(),
+        })
     }
 
     /// The same pane and the same run of the program, in which the caller runs. Rex ends its
@@ -214,68 +441,12 @@ impl RexBindingRegistrar {
             && services.run_of(&live).await == BoundRun::StillRuns;
         holds.then_some(live)
     }
+}
 
-    async fn check_pane(
-        &self,
-        request: &RexBindRequest<'_>,
-        ancestors: &[i32],
-    ) -> Result<VerifiedRexBinding, Failure> {
-        let services = &self.services;
-        let owner_uid = services.process.owner_uid();
-        let target = VerifiedRexTarget {
-            server: RexServerUri::parse(request.server)
-                .ok_or(Failure::ProtocolError("REX_SERVER"))?,
-            rex_block_id: RexBlockId::parse(request.block)
-                .ok_or(Failure::ProtocolError("REX_BLOCK"))?,
-        };
-        let (rex_instance_id, uid) = services.delivery.server_status(&target).await?;
-        if uid != owner_uid {
-            return Err(Failure::InvalidPeer);
-        }
-        let rex_session_id = services.delivery.inspect(&target).await?;
-        let fg = services
-            .delivery
-            .process(&target)
-            .await?
-            .ok_or(Failure::ChatNotInPane)?;
-        if fg.pid <= 0 || fg.user_id != owner_uid || !request.harness.accepts(&fg) {
-            return Err(Failure::OtherProgramInPane);
-        }
-        if !ancestors.contains(&fg.pid) {
-            return Err(Failure::ChatNotInPane);
-        }
-        let harness_started_at_ms = match services.process.started_at(fg.pid).await {
-            ProcessStart::AtMs(start) => start,
-            ProcessStart::Gone => return Err(Failure::ChatNotInPane),
-            ProcessStart::NoAnswer => return Err(Failure::ProcessUnknown),
-        };
-        // A command can carry the name of a chat that the program in the pane does not show: one
-        // that another program below it started, or that the owner left with `/clear`.
-        match services
-            .open_chat
-            .open_chat(request.harness, fg.pid, harness_started_at_ms)
-            .await
-        {
-            OpenChat::Is(open) if open != request.session.session_id => {
-                return Err(Failure::OtherChatOpen);
-            }
-            OpenChat::Is(_) | OpenChat::NeverTold => {}
-            OpenChat::NoAnswer => return Err(Failure::OpenChatUnknown),
-        }
-        if services.is_open_elsewhere(&request.session, fg.pid).await {
-            return Err(Failure::OpenInAnotherPane);
-        }
-        Ok(VerifiedRexBinding {
-            binding_id: services.new_binding_id()?,
-            target,
-            harness: request.harness,
-            rex_session_id,
-            rex_instance_id,
-            harness_pid: fg.pid,
-            harness_started_at_ms,
-            program_name: fg.name,
-            owner_uid,
-            bound_at_ms: services.clock.utc_now().timestamp_millis(),
-        })
-    }
+fn parse_target(request: &RexBindRequest<'_>) -> Result<VerifiedRexTarget, Failure> {
+    Ok(VerifiedRexTarget {
+        server: RexServerUri::parse(request.server).ok_or(Failure::ProtocolError("REX_SERVER"))?,
+        rex_block_id: RexBlockId::parse(request.block)
+            .ok_or(Failure::ProtocolError("REX_BLOCK"))?,
+    })
 }

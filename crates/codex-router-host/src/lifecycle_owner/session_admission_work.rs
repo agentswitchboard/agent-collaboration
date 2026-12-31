@@ -167,7 +167,7 @@ pub(super) fn list_rex_panes(
         "chats in Rex".into(),
     )
     .with_rex_panes(RexPanesReport {
-        enabled: binding.is_some_and(|binding| binding.registrar.enabled),
+        enabled: binding.is_some_and(|binding| binding.registrar.services.nudge_enabled),
         chats,
         omitted,
     })

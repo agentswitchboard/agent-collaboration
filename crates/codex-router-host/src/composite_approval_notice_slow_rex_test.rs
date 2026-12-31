@@ -60,6 +60,7 @@ async fn a_slow_rex_write_holds_up_neither_other_notices_nor_wakes() {
     rex.state().input_delay = Some((clock.clone(), REX_WRITE));
     rex.state().focused = false;
     let services = RexServices {
+        nudge_enabled: true,
         registry: RexBindingRegistry::new(rex.clone()),
         delivery: rex.clone(),
         process: rex.clone(),
@@ -70,7 +71,6 @@ async fn a_slow_rex_write_holds_up_neither_other_notices_nor_wakes() {
     let target = mail_target(MACHINE);
     RexBindingRegistrar {
         services: services.clone(),
-        enabled: true,
     }
     .bind(RexBindRequest {
         session: target.clone(),

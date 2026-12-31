@@ -393,6 +393,37 @@ pub enum RexUnavailableReason {
     /// The system did not say in time whether the chat's program still runs.
     ProcessUnknown,
 }
+impl RexUnavailableReason {
+    /// Whether a failed check left the announcing chat's presence unresolved.
+    #[must_use]
+    pub const fn leaves_presence_uncertain(self) -> bool {
+        match self {
+            Self::InvalidSocketPermissions
+            | Self::RexBinaryMissing
+            | Self::ServerUnreachable
+            | Self::Timeout
+            | Self::RexTooOld
+            | Self::AdmissionUnknown
+            | Self::OpenChatUnknown
+            | Self::ProcessUnknown => true,
+            Self::ProtocolError(field) => !matches!(field.as_bytes(), b"REX_SERVER" | b"REX_BLOCK"),
+            Self::FeatureDisabled
+            | Self::NoBinding
+            | Self::ServerRestarted
+            | Self::BlockClosed
+            | Self::NonTerminalBlock
+            | Self::LineLeftUnsent
+            | Self::QueueFull
+            | Self::NotAdmitted
+            | Self::InvalidPeer
+            | Self::OtherProgramInPane
+            | Self::ChatNotInPane
+            | Self::OtherChatOpen
+            | Self::OpenInAnotherPane => false,
+        }
+    }
+}
+
 impl From<RexUnavailableReason> for RexNudgeOutcome {
     fn from(reason: RexUnavailableReason) -> Self {
         Self::Unavailable(reason)

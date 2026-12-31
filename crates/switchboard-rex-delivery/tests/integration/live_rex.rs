@@ -28,7 +28,7 @@ use switchboard_rex_delivery::{
         RexInteractiveHarness as Harness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
         RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
-    ports::{BoxFuture, ProcessIncarnationPort, ProcessStart},
+    ports::{BoxFuture, ProcessAncestors, ProcessIncarnationPort, ProcessStart},
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -302,7 +302,7 @@ impl ProcessIncarnationPort for ExternalRouterProcesses {
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
         self.0.started_at(pid)
     }
-    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors> {
         self.0.with_ancestors(caller)
     }
 }
@@ -345,6 +345,7 @@ impl Router {
         };
         let clock: Arc<dyn RuntimeClock> = clock;
         let services = RexServices {
+            nudge_enabled: config.enabled,
             registry: RexBindingRegistry::new(fake.clone()),
             delivery: Arc::new(CliRexDeliveryAdapter::new(
                 clock.clone(),
@@ -364,10 +365,7 @@ impl Router {
         Self {
             fake,
             port,
-            registrar: RexBindingRegistrar {
-                services,
-                enabled: true,
-            },
+            registrar: RexBindingRegistrar { services },
             stop,
         }
     }

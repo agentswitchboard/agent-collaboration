@@ -64,6 +64,12 @@ pub enum ProcessStart {
     /// The system gave no answer in time, which says nothing about the process.
     NoAnswer,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessAncestors {
+    Known(Vec<i32>),
+    NoAnswer,
+}
+
 pub trait ProcessIncarnationPort: Send + Sync {
     fn router_pid(&self) -> Option<i32> {
         None
@@ -71,7 +77,7 @@ pub trait ProcessIncarnationPort: Send + Sync {
     fn owner_uid(&self) -> u32;
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;
     /// The caller itself, its parent and so on, from one look at all processes.
-    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>>;
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors>;
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -106,6 +112,17 @@ pub enum RexSessionKind {
     InteractiveAdmitted,
     Managed,
     NotKnown,
+}
+
+impl RexSessionKind {
+    pub(crate) fn nudge_refusal(self, enabled: bool) -> Option<RexUnavailableReason> {
+        match self {
+            Self::InteractiveAdmitted => {
+                (!enabled).then_some(RexUnavailableReason::FeatureDisabled)
+            }
+            Self::Managed | Self::NotKnown => Some(RexUnavailableReason::NotAdmitted),
+        }
+    }
 }
 
 pub trait AdmittedSessionLookupPort: Send + Sync {

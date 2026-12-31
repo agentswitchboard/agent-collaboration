@@ -1,5 +1,5 @@
 //! OS evidence is sampled in UTC, independently of Rex's process description.
-use crate::ports::{BoxFuture, ProcessIncarnationPort, ProcessStart};
+use crate::ports::{BoxFuture, ProcessAncestors, ProcessIncarnationPort, ProcessStart};
 use router_clock::{RuntimeClock, timeout};
 use rustix::process::{Pid, geteuid, test_kill_process};
 use std::{process::Stdio, sync::Arc, time::Duration};
@@ -50,10 +50,13 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
             answer.map_or(ProcessStart::NoAnswer, |field| process_start(&field))
         })
     }
-    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors> {
         Box::pin(async move {
             let table = self.ps(&["-A", "-o", "pid=,ppid="]).await;
-            ancestry(caller, table.as_deref().unwrap_or_default())
+            match table {
+                Some(table) => ProcessAncestors::Known(ancestry(caller, &table)),
+                None => ProcessAncestors::NoAnswer,
+            }
         })
     }
 }

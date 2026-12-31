@@ -83,6 +83,7 @@ impl Rig {
     }
     fn start(fake: Arc<FakeRex>, clock: Arc<ManualClock>, config: RexFallbackConfig) -> Self {
         let services = RexServices {
+            nudge_enabled: config.enabled,
             registry: RexBindingRegistry::new(fake.clone()),
             delivery: fake.clone(),
             process: fake.clone(),
@@ -92,7 +93,6 @@ impl Rig {
         };
         let registrar = RexBindingRegistrar {
             services: services.clone(),
-            enabled: config.enabled,
         };
         let (port, worker) = RexFallbackNudgeWorker::new(services, config);
         let stop = CancellationToken::new();

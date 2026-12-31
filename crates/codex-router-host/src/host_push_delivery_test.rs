@@ -359,6 +359,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
         state.focused = false;
     }
     let rex_services = RexServices {
+        nudge_enabled: true,
         registry: RexBindingRegistry::new(fake_rex.clone()),
         delivery: fake_rex.clone(),
         process: fake_rex.clone(),
@@ -381,7 +382,6 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     let admitted_target = mail_target_for(MACHINE, ADMITTED_CURSOR);
     RexBindingRegistrar {
         services: rex_services,
-        enabled: true,
     }
     .bind(RexBindRequest {
         session: admitted_target.clone(),

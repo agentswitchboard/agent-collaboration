@@ -233,3 +233,42 @@ fn a_bound_program_whose_file_was_deleted_still_runs_but_another_one_does_not() 
         );
     }
 }
+
+#[test]
+fn only_inconclusive_checks_leave_a_pane_claim() {
+    use super::RexUnavailableReason::*;
+    for reason in [
+        InvalidSocketPermissions,
+        RexBinaryMissing,
+        ServerUnreachable,
+        Timeout,
+        RexTooOld,
+        AdmissionUnknown,
+        OpenChatUnknown,
+        ProcessUnknown,
+        ProtocolError("reply"),
+        ProtocolError("error reply"),
+        ProtocolError("listeners"),
+    ] {
+        assert!(reason.leaves_presence_uncertain(), "{reason:?}");
+    }
+    for reason in [
+        FeatureDisabled,
+        NoBinding,
+        ServerRestarted,
+        BlockClosed,
+        NonTerminalBlock,
+        LineLeftUnsent,
+        QueueFull,
+        NotAdmitted,
+        InvalidPeer,
+        OtherProgramInPane,
+        ChatNotInPane,
+        OtherChatOpen,
+        OpenInAnotherPane,
+        ProtocolError("REX_SERVER"),
+        ProtocolError("REX_BLOCK"),
+    ] {
+        assert!(!reason.leaves_presence_uncertain(), "{reason:?}");
+    }
+}

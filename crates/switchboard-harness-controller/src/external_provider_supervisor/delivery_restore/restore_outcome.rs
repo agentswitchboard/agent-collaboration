@@ -118,7 +118,7 @@ pub fn coded_load_outcome(failure: ProviderWireFailure) -> ProviderSessionLoadOu
 pub fn closed_restore_reason(phase: RestorePhase) -> &'static str {
     match phase {
         RestorePhase::Preflight => {
-            "This session is closed, so it cannot be restored. Start a new session instead."
+            "This session is closed, so it cannot be restored. Reopen it if it is still needed, or start a new session."
         }
         RestorePhase::Attempted => {
             "the session closed during restore, so retry this session when ready"
@@ -182,3 +182,7 @@ pub fn failure(
         reason: reason.into(),
     }
 }
+
+#[cfg(test)]
+#[path = "restore_outcome_test.rs"]
+mod tests;

@@ -231,6 +231,7 @@ pub(crate) fn compose_rex(
     };
     let enabled = config.enabled;
     let services = RexServices {
+        nudge_enabled: enabled,
         registry: RexBindingRegistry::new(Arc::new(SavedPanes {
             credentials: Arc::downgrade(credentials),
         })),
@@ -251,7 +252,7 @@ pub(crate) fn compose_rex(
     });
     Ok(Some(RexHostBinding {
         machine: machine.clone(),
-        registrar: RexBindingRegistrar { services, enabled },
+        registrar: RexBindingRegistrar { services },
         fallback,
     }))
 }
