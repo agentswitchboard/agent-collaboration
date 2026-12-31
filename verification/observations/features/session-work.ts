@@ -111,13 +111,18 @@ export function finishedTurn(answer: unknown): FinishedTurn {
   return { session: prompt.target, answer: detail.output?.text ?? "" };
 }
 
-async function callerArguments(cli: RouterCli): Promise<string[]> {
+function callConversation(
+  cli: RouterCli,
+  args: readonly string[],
+  timeoutSeconds?: number,
+): Promise<unknown> {
   const endpointId = cli.target.callerEndpointId;
-  if (endpointId === undefined) return [];
+  if (endpointId === undefined) return cli.call(args, timeoutSeconds);
   // Even when the child runs on another Mac, the caller belongs to this Router.
-  const { serviceId, address } = await cli.caller();
-  const from: SessionRef = { endpoint: { serviceId, endpointId }, sessionId: address.sessionId };
-  return ["--from", JSON.stringify(from)];
+  return cli.caller().then(({ serviceId, address }) => {
+    const from: SessionRef = { endpoint: { serviceId, endpointId }, sessionId: address.sessionId };
+    return cli.call([...args, "--from", JSON.stringify(from)], timeoutSeconds);
+  });
 }
 
 export async function startAndAsk(
@@ -130,12 +135,12 @@ export async function startAndAsk(
 ): Promise<FinishedTurn> {
   let answer: unknown;
   try {
-    answer = await cli.call(
+    answer = await callConversation(
+      cli,
       [
         "conversation",
         "prompt",
         "--new",
-        ...(await callerArguments(cli)),
         "--endpoint",
         program.endpoint,
         ...settingArguments(settings),
@@ -180,11 +185,11 @@ export async function askAgain(
   // For a second prompt Codex must be told the folder again; the other programs refuse it.
   const folderAgain =
     session.endpoint.endpointId === "codex-local" ? ["--cwd", cli.target.folder] : [];
-  const answer = await cli.call(
+  const answer = await callConversation(
+    cli,
     [
       "conversation",
       "prompt",
-      ...(await callerArguments(cli)),
       "--to",
       JSON.stringify(session),
       ...folderAgain,
@@ -205,11 +210,11 @@ export async function startWithoutMessage(
   access: "workspace-write" | "write-restricted",
   timeoutSeconds = 120,
 ): Promise<SessionRef> {
-  const answer = await cli.call(
+  const answer = await callConversation(
+    cli,
     [
       "conversation",
       "create",
-      ...(await callerArguments(cli)),
       "--endpoint",
       program.endpoint,
       ...settingArguments(settings),
@@ -229,11 +234,11 @@ export async function startOnOtherMac(
   machineId: string,
   folder: string,
 ): Promise<SessionRef> {
-  const answer = await cli.call(
+  const answer = await callConversation(
+    cli,
     [
       "conversation",
       "create",
-      ...(await callerArguments(cli)),
       "--endpoint",
       program.endpoint,
       "--target-machine-id",
@@ -266,10 +271,7 @@ export async function closeSession(
   session: SessionRef,
   targetMachineId?: string,
 ): Promise<void> {
-  await cli.call([
-    ...closeSessionArguments(session, targetMachineId),
-    ...(await callerArguments(cli)),
-  ]);
+  await callConversation(cli, closeSessionArguments(session, targetMachineId));
 }
 
 export async function sendMessage(cli: RouterCli, to: SessionAddress, body: string): Promise<void> {
