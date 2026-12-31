@@ -1,8 +1,9 @@
-//! R46 / V14: a rate limit or a gateway outage at Sign-in (429, 500, 502, 503,
-//! 504), answered with any page, backs the Mac off and never faults or ends
-//! the link; the excluded statuses and refusals stay terminal. Each case runs
-//! the real sign-in client, refresh owner, lease source and SQLite enrollment
-//! store, and ends on the real Central over Turmoil TCP.
+//! R46 / V14: a rate limit (429) or any server error (5xx, 501 included) at
+//! Sign-in, answered with any page, backs the Mac off and never faults or ends
+//! the link. Other statuses, malformed or oversized grants and refusals stay
+//! terminal. Each case runs the real sign-in client, refresh owner, lease
+//! source and SQLite enrollment store, and ends on the real Central over
+//! Turmoil TCP.
 //!
 //! The dial loop waits the named `Retry-After` (at least one second) or the
 //! 30-second fallback. The scripted Sign-in's 300-second replay window decides
@@ -64,6 +65,10 @@ fn every_transient_status_backs_off_the_dial_loop_and_recovers_without_a_fault()
     let schedule = [
         (transient(429, Some(0), GatewayPage::Empty), MIN_LEASE_RETRY),
         (transient(500, None, GatewayPage::Html), UNNAMED_RETRY),
+        (
+            transient(501, Some(5), GatewayPage::Html),
+            Duration::from_secs(5),
+        ),
         (
             transient(502, Some(7), GatewayPage::OversizedHtml),
             Duration::from_secs(7),
@@ -181,7 +186,7 @@ fn excluded_statuses_and_malformed_or_oversized_grants_fault_without_a_retry() {
     for answer in [
         TerminalAnswer::MalformedGrant,
         TerminalAnswer::OversizedGrant,
-        TerminalAnswer::NotImplemented,
+        TerminalAnswer::Forbidden,
     ] {
         run_renewal_case(42, move |clock, central| async move {
             let steps = vec![SignInStep::Terminal(answer)];
