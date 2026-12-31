@@ -28,10 +28,12 @@ fn allows(kind: DependencyKind, name: &str, source: DependencySource) -> bool {
             "router-clock" | "state-machine-core" | "workspace-ids"
         ),
         // The provider owner and local TLS peers prove the client's post-quantum TLS.
+        // The log capture proves what a failed refresh logs and that no token is in it.
         (Dev, Workspace) => matches!(
             name,
             "router-clock"
                 | ENROLLMENT
+                | "log-capture-test-support"
                 | "outbound-tls-peer-test-support"
                 | "switchboard-outbound-tls"
         ),

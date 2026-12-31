@@ -325,29 +325,28 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
         let asleep = case.draw(gs::integers::<u64>().min_value(300).max_value(600_000));
         issuer.clock.advance(Duration::from_secs(asleep)).unwrap();
         let step = case.draw(gs::integers::<u8>().max_value(11));
-        if step == 0 || (!model.signed_in && step < 5) {
+        let reached = if step == 0 || (!model.signed_in && step < 5) {
             let old = store.load().unwrap().unwrap();
             let newer = signin.log_in_again(1);
             store.compare_and_save(Some(&old), &newer).unwrap();
-            reach.mark(if model.signed_in {
+            let reached = if model.signed_in {
                 "logged in over a working login"
             } else {
                 "logged in after the login ended"
-            });
+            };
             model.signed_in = true;
             model.owed_a_successor = false;
-            continue;
-        }
-        if !model.signed_in {
+            reached
+        } else if !model.signed_in {
             assert_eq!(call(&issuer, &store).await, ALREADY_ENDED);
-            reach.mark("called after the login ended");
+            "called after the login ended"
         } else {
             match step {
                 1..=4 => {
                     let (answer, failure) = case.draw(gs::sampled_from(failures.clone()));
                     signin.refuse_next_refresh(answer);
                     assert_eq!(call(&issuer, &store).await, failure);
-                    reach.mark("refresh failed and the login stayed");
+                    "refresh failed and the login stayed"
                 }
                 5 | 6 => {
                     let gate = signin.hold_next_refresh();
@@ -358,7 +357,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
                     assert_eq!(seen, PersonLinkError::Deadline);
                     model.sign_in_answers_the_refresh();
                     model.owed_a_successor = true;
-                    reach.mark("answer lost");
+                    "answer lost"
                 }
                 7 | 8 => {
                     store.refuse_successor.store(true, Ordering::SeqCst);
@@ -370,26 +369,25 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
                     );
                     model.sign_in_answers_the_refresh();
                     model.owed_a_successor = true;
-                    reach.mark("successor not saved");
+                    "successor not saved"
                 }
                 9 => {
                     signin.refuse_next_refresh(grant_refusal());
                     assert_eq!(call(&issuer, &store).await, GRANT_REFUSED);
                     model.signed_in = false;
-                    reach.mark("login ended");
+                    "login ended"
                 }
                 _ => {
                     assert_eq!(call(&issuer, &store).await, accepted_by_signin());
                     model.sign_in_answers_the_refresh();
-                    reach.mark(if model.owed_a_successor {
+                    if std::mem::take(&mut model.owed_a_successor) {
                         "refresh worked after its successor was missed"
                     } else {
                         "refresh worked"
-                    });
-                    model.owed_a_successor = false;
+                    }
                 }
             }
-        }
+        };
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!(
             (evidence.refreshes, evidence.replays),
@@ -400,6 +398,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
             model.signed_in,
             "the saved item and the model disagree about being signed in"
         );
+        reach.mark(reached);
     }
 }
 

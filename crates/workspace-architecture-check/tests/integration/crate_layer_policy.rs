@@ -637,6 +637,8 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
             "switchboard-credentials-store",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
             "switchboard-machine-enrollment-store",
+            // Central login leaves the marker that wakes the broker's gateways.
+            "switchboard-router-broker",
             // The central serve composition root owns the two listeners and clock.
             "collaboration-central-core",
             "collaboration-central-tokio",

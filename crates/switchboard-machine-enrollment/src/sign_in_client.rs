@@ -123,26 +123,24 @@ enum RequestFailure {
     },
 }
 
-impl From<RequestFailure> for SignInFailure {
-    fn from(failure: RequestFailure) -> Self {
-        match failure {
-            RequestFailure::Transient { retry_after, .. } => Self::Unavailable { retry_after },
-            RequestFailure::TimedOut
-            | RequestFailure::NotAnswered
-            | RequestFailure::BodyNotRead { .. } => Self::Unavailable { retry_after: None },
-            RequestFailure::Oversized { .. } => Self::Invalid {
+impl RequestFailure {
+    fn answer(self) -> SignInFailure {
+        match self {
+            Self::Transient { retry_after, .. } => SignInFailure::Unavailable { retry_after },
+            Self::TimedOut | Self::NotAnswered | Self::BodyNotRead { .. } => {
+                SignInFailure::Unavailable { retry_after: None }
+            }
+            Self::Oversized { .. } => SignInFailure::Invalid {
                 reason: InvalidReason::OversizedAnswer,
             },
         }
     }
-}
 
-impl From<RequestFailure> for ExchangeFailure {
-    fn from(failure: RequestFailure) -> Self {
-        let (failure_kind, status, retry_after) = match failure {
-            RequestFailure::TimedOut => ("timeout", None, None),
-            RequestFailure::NotAnswered => ("connect_or_transport", None, None),
-            RequestFailure::Transient {
+    fn logged(self) -> ExchangeFailure {
+        let (failure_kind, status, retry_after) = match self {
+            Self::TimedOut => ("timeout", None, None),
+            Self::NotAnswered => ("connect_or_transport", None, None),
+            Self::Transient {
                 status,
                 retry_after,
             } => {
@@ -153,14 +151,14 @@ impl From<RequestFailure> for ExchangeFailure {
                 };
                 (kind, Some(status), retry_after)
             }
-            RequestFailure::BodyNotRead { status } => ("body_read_error", Some(status), None),
-            RequestFailure::Oversized { status } => (
+            Self::BodyNotRead { status } => ("body_read_error", Some(status), None),
+            Self::Oversized { status } => (
                 refusal_kind(InvalidReason::OversizedAnswer),
                 Some(status),
                 None,
             ),
         };
-        Self {
+        ExchangeFailure {
             failure_kind,
             http_status: status.map(|status| status.as_u16()),
             retry_after,
@@ -267,7 +265,8 @@ impl SignInClient {
     pub async fn discover(&self) -> Result<DiscoveryAnswer, SignInFailure> {
         let answer = self
             .request(self.http.get(self.endpoint("/.well-known/fleet-login")))
-            .await?;
+            .await
+            .map_err(RequestFailure::answer)?;
         if answer.status != reqwest::StatusCode::OK {
             return Err(decode_start_failure(
                 answer.status.as_u16(),
@@ -303,7 +302,8 @@ impl SignInClient {
         };
         let answer = self
             .request(self.http.post(self.endpoint(DEVICE_CODE_PATH)).form(&form))
-            .await?;
+            .await
+            .map_err(RequestFailure::answer)?;
         if answer.status != reqwest::StatusCode::OK {
             return Err(decode_start_failure(
                 answer.status.as_u16(),
@@ -336,7 +336,7 @@ impl SignInClient {
             .await
         {
             Ok(answer) => decode_poll(answer.status.as_u16(), answer.retry_after, &answer.body),
-            Err(failure) => match failure.into() {
+            Err(failure) => match failure.answer() {
                 SignInFailure::Unavailable { retry_after } => {
                     PollAnswer::Unavailable { retry_after }
                 }
@@ -431,7 +431,7 @@ impl RefreshSource for HttpRefreshSource {
                 (decoded, failure)
             }
             Err(failure) => {
-                let answer = match failure.into() {
+                let answer = match failure.answer() {
                     SignInFailure::Unavailable { retry_after } => {
                         RefreshAnswer::Unavailable { retry_after }
                     }
@@ -440,7 +440,7 @@ impl RefreshSource for HttpRefreshSource {
                     } => RefreshAnswer::OversizedReply,
                     SignInFailure::Invalid { reason } => RefreshAnswer::Refused { reason },
                 };
-                (answer, Some(failure.into()))
+                (answer, Some(failure.logged()))
             }
         };
         if let Some(failure) = failure {
