@@ -143,7 +143,7 @@ async fn an_observed_turn_gets_the_same_sanitized_notice_without_a_router_prompt
     peer.fence().await;
     assert_eq!(
         take_notice(&mut rig, StreamTurn::Observed(None)),
-        "[sensitive diagnostic withheld]"
+        "Private bearer [redacted]"
     );
     rig.finish().await;
 }
@@ -153,6 +153,131 @@ async fn failure_text_is_single_line_and_bounded_at_a_character_boundary() {
     let message = format!("limit\n{}", "é".repeat(300));
     let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
     assert_eq!(notice, format!("limit {}", "é".repeat(189)));
+}
+
+// Verbatim error.message values reported by codex-cli 0.179.0.
+#[tokio::test]
+async fn failed_turn_keeps_the_codex_reason_and_removes_provider_links() {
+    for (message, expected) in [
+        (
+            "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 31st, 2029 7:00 PM.",
+            "You’ve hit your usage limit. Upgrade to Pro ([url]), visit [url] to purchase more credits or try again at Dec 31st, 2029 7:00 PM.",
+        ),
+        (
+            "You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Dec 31st, 2029 7:00 PM.",
+            "You’ve hit your usage limit. Upgrade to Plus to continue using Codex ([url]), or try again at Dec 31st, 2029 7:00 PM.",
+        ),
+        (
+            "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
+            "To use Codex with your ChatGPT plan, upgrade to Plus: [url].",
+        ),
+        (
+            "unexpected status 401 Unauthorized: Your session has expired. Sign in again., url: http://127.0.0.1:64356/v1/responses",
+            "unexpected status 401 Unauthorized: Your session has expired. Sign in again., url: [url]",
+        ),
+        (
+            "unexpected status 403 Forbidden: Workspace is disabled, url: http://127.0.0.1:64356/v1/responses",
+            "unexpected status 403 Forbidden: Workspace is disabled, url: [url]",
+        ),
+        (
+            "unexpected status 404 Not Found: The model gpt-5.5 does not exist or you do not have access to it., url: http://127.0.0.1:64356/v1/responses",
+            "unexpected status 404 Not Found: The model gpt-5.5 does not exist or you do not have access to it., url: [url]",
+        ),
+        (
+            "{\"error\":{\"message\":\"Model gpt-5.5 is no longer available\",\"type\":\"invalid_request_error\"}}",
+            "Model gpt-5.5 is no longer available",
+        ),
+    ] {
+        let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+        assert_eq!(notice, expected);
+    }
+}
+
+#[tokio::test]
+async fn credential_markers_inside_ordinary_words_do_not_hide_the_diagnostic() {
+    for message in [
+        "task-42 failed on disk-0",
+        "Authorization failed. Missing data: retry later.",
+        "Metadata: token count exceeded. Check password settings.",
+        "éSk-123 and xeyJhbGci.a.b are identifiers",
+    ] {
+        let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+        assert_eq!(notice, message);
+    }
+}
+
+#[tokio::test]
+async fn credentials_are_removed_in_place_without_consuming_the_next_reason() {
+    for (input, expected) in [
+        ("Bearer tok123", "Bearer [redacted]"),
+        ("bAsIc dXNlcjpwYXNz", "bAsIc [redacted]"),
+        ("sk-proj-secret123", "[redacted]"),
+        ("(sk-proj-secret123)", "([redacted])"),
+        ("eyJhbGciOiJub25lIn0.eyJpZCI6MX0.c2ln", "[redacted]"),
+        ("token=abc123", "token=[redacted]"),
+        ("api_key: supersecret", "api_key: [redacted]"),
+        (r#"password="hunter2""#, r#"password="[redacted]""#),
+        ("Cookie: sid=xyz", "Cookie: [redacted]"),
+        ("Cookie: sid=xyz; pref=abc", "Cookie: [redacted]"),
+        (r#"Cookie: sid=abc;pref="two words""#, "Cookie: [redacted]"),
+        (r#"Cookie: sid="abc def"; pref=abc"#, "Cookie: [redacted]"),
+        (
+            r#"token=abc,password="two words""#,
+            r#"token=[redacted],password="[redacted]""#,
+        ),
+        (
+            "token: https://example.test/?t=abc&n=def",
+            "token: [redacted]",
+        ),
+        ("data:text/plain;base64,c2VjcmV0", "[url]"),
+        ("wss://host.test/path?key=abc&n=1;token=def", "[url]"),
+        ("ws://[::1]:4000/path#abc", "[url]"),
+        ("custom+app://user:pass@site.test:1000/a", "[url]"),
+        ("(app-v1.2://host/path?k=abc)", "([url])"),
+        ("Authorization: Bearer tok123", "Authorization: [redacted]"),
+        ("api-key = 'one two'", "api-key = '[redacted]'"),
+        ("API KEY: abc", "API KEY: [redacted]"),
+        (r#""secret": "abc\"def""#, r#""secret": "[redacted]""#),
+        ("oauth_token=q", "oauth_token=[redacted]"),
+        ("ACCESS_TOKEN : q", "ACCESS_TOKEN : [redacted]"),
+        ("auth_token=q", "auth_token=[redacted]"),
+    ] {
+        let report = notification(&format!("Denied ({input}), sign in again."));
+        let (_, notice) = failed_turn(vec![report], Value::Null).await;
+        assert_eq!(notice, format!("Denied ({expected}), sign in again."));
+    }
+    let message = "sk-first: bearer one, Basic two, sk-three, token=four. Retry.";
+    let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+    assert_eq!(
+        notice,
+        "[redacted]: bearer [redacted], Basic [redacted], [redacted], token=[redacted]. Retry."
+    );
+}
+
+#[tokio::test]
+async fn normalization_and_redaction_precede_the_utf8_byte_limit() {
+    let message = " \0to\0ken=\tvalue\none\u{2028}two\u{2029}three\r";
+    let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+    assert_eq!(notice, "token= [redacted] one two three");
+
+    let message = format!("{}🙂", "a-".repeat(191));
+    let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+    assert_eq!(notice, "a-".repeat(191));
+
+    let prefix = format!("{} ", "é".repeat(190));
+    for sensitive in [
+        "https://host.test/query?key=private",
+        "Bearer secret",
+        "sk-secret",
+        "eyJh.Yg.Yw",
+    ] {
+        let message = format!("{prefix}{sensitive}");
+        let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+        assert_eq!(notice, prefix.trim_end());
+    }
+    let message = format!("Denied https://host.test/{} retry later", "x".repeat(500));
+    let (_, notice) = failed_turn(vec![], json!({"message":message})).await;
+    assert_eq!(notice, "Denied [url] retry later");
 }
 
 #[tokio::test]

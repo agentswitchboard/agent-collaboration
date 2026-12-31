@@ -15,6 +15,7 @@ use switchboard_harness_contracts::{
 use vendor_protocol::codex::{TurnInterruptParams, TurnStartParams, TurnSteerParams};
 
 fn turn_error_message(payload: &Value) -> Option<String> {
+    const LIMIT: usize = 384;
     let message = payload.pointer("/error/message")?.as_str()?.trim();
     // Some providers put a complete error response in the message string.
     // Read only its message, never the other fields in the response.
@@ -30,52 +31,190 @@ fn turn_error_message(payload: &Value) -> Option<String> {
             .as_str()?,
         None => message,
     };
-    let mut detail = String::new();
-    for ch in message.trim().chars().filter(|ch| *ch != '\0') {
-        if detail.len() + ch.len_utf8() > 384 {
-            break;
-        }
-        detail.push(
+    let normalized: String = message
+        .chars()
+        .filter(|ch| *ch != '\0')
+        .map(|ch| {
             if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
                 ' '
             } else {
                 ch
-            },
-        );
+            }
+        })
+        .collect();
+    let mut rest = normalized.trim();
+    let mut detail = String::with_capacity(rest.len().min(LIMIT));
+    let mut boundary = true;
+    let mut in_scheme = false;
+    while let Some(ch) = rest.chars().next() {
+        // Match against the complete input. Only the sanitized output has a byte budget.
+        if boundary
+            && let Some((prefix, replacement, tail)) = diagnostic_redaction(rest, !in_scheme)
+        {
+            if detail.len() + prefix.len() + replacement.len() > LIMIT {
+                break;
+            }
+            detail.push_str(prefix);
+            detail.push_str(replacement);
+            rest = tail;
+            in_scheme = false;
+        } else {
+            detail.push(ch);
+            rest = rest.strip_prefix(ch)?;
+            boundary = !ch.is_alphanumeric();
+            // A scheme can include punctuation. Check the entire run only at its start.
+            in_scheme = ch.is_ascii_alphabetic() || (in_scheme && scheme_char(ch));
+        }
+        if detail.len() >= LIMIT {
+            detail.truncate(detail.floor_char_boundary(LIMIT));
+            break;
+        }
     }
-    if detail.trim().is_empty() {
+    detail.truncate(detail.trim_end().len());
+    (!detail.is_empty()).then_some(detail)
+}
+
+fn scheme_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')
+}
+
+/// Keep the field name and surrounding prose, skipping only the sensitive span.
+fn diagnostic_redaction(text: &str, scheme_start: bool) -> Option<(&str, &'static str, &str)> {
+    if !text.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
         return None;
     }
-    let lower = detail.to_ascii_lowercase();
-    if [
-        "bearer ",
-        "basic ",
-        "token=",
-        "token:",
-        "token\":",
-        "secret\":",
-        "secret:",
-        "authorization",
+    if (scheme_start && text.trim_start_matches(scheme_char).starts_with("://"))
+        || strip_label(text, "data:")
+            .is_some_and(|payload| !payload.is_empty() && !payload.starts_with(char::is_whitespace))
+    {
+        return Some(("", "[url]", after_token(text)?));
+    }
+    if strip_label(text, "sk-").is_some() {
+        return Some(("", "[redacted]", after_token(text)?));
+    }
+    if let Some(rest) = after_jwt(text) {
+        return Some(("", "[redacted]", rest));
+    }
+    let value = authorization_value(text).or_else(|| field_value(text))?;
+    let prefix = text.get(..text.len() - value.len())?;
+    // An Authorization field includes both the scheme and its credentials.
+    let secret = authorization_value(value).unwrap_or(value);
+    if let Some(quote @ ('"' | '\'')) = secret.chars().next() {
+        let quoted = secret.strip_prefix(quote)?;
+        return Some((
+            text.get(..text.len() - quoted.len())?,
+            "[redacted]",
+            closing_quote(quoted, quote),
+        ));
+    }
+    let tail = if strip_label(text, "cookie").is_some() {
+        let mut tail = after_cookie_pair(secret)?;
+        // Cookie headers can carry several semicolon-separated pairs.
+        while let Some(pair) = tail.strip_prefix(';').map(str::trim_start)
+            && cookie_value(pair).is_some()
+        {
+            tail = after_cookie_pair(pair)?;
+        }
+        tail
+    } else {
+        after_secret(secret)?
+    };
+    Some((prefix, "[redacted]", tail))
+}
+
+fn strip_label<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    let (name, rest) = text.split_at_checked(label.len())?;
+    name.eq_ignore_ascii_case(label).then_some(rest)
+}
+
+fn authorization_value(text: &str) -> Option<&str> {
+    let rest = strip_label(text, "bearer").or_else(|| strip_label(text, "basic"))?;
+    rest.strip_prefix(char::is_whitespace).map(str::trim_start)
+}
+
+fn field_value(text: &str) -> Option<&str> {
+    let field = [
+        "token",
+        "secret",
+        "password",
         "api_key",
         "api-key",
-        "api key:",
-        "api key=",
-        "sk-",
+        "api key",
+        "authorization",
+        "cookie",
         "oauth_token",
         "access_token",
         "auth_token",
-        "password",
-        "secret=",
-        "cookie:",
-        "://",
-        "data:",
     ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-    {
-        return Some("[sensitive diagnostic withheld]".into());
+    .into_iter()
+    .find_map(|key| strip_label(text, key))?;
+    let separator = field
+        .strip_prefix(['"', '\''])
+        .unwrap_or(field)
+        .trim_start();
+
+    Some(separator.strip_prefix(['=', ':'])?.trim_start())
+}
+
+fn cookie_value(pair: &str) -> Option<&str> {
+    pair.trim_start_matches(|ch: char| !ch.is_whitespace() && !matches!(ch, ';' | '='))
+        .strip_prefix('=')
+}
+
+fn after_cookie_pair(text: &str) -> Option<&str> {
+    if let Some(quoted) = cookie_value(text).and_then(|value| value.strip_prefix('"')) {
+        let tail = closing_quote(quoted, '"');
+        return Some(tail.strip_prefix('"').unwrap_or(tail));
     }
-    Some(detail)
+    if let Some((pair, _)) = text.split_once(';')
+        && !pair.contains(char::is_whitespace)
+    {
+        return text.strip_prefix(pair);
+    }
+    after_token(text)
+}
+
+fn closing_quote(text: &str, quote: char) -> &str {
+    let mut escaped = false;
+    for (offset, ch) in text.char_indices() {
+        if !escaped && ch == quote {
+            return text.get(offset..).unwrap_or_default();
+        }
+        escaped = !escaped && ch == '\\';
+    }
+    // An unterminated quoted value has no safe suffix.
+    ""
+}
+
+fn after_secret(text: &str) -> Option<&str> {
+    let word = text.split_whitespace().next()?;
+    // Adjacent fields can carry their own quoted values, including spaces.
+    for (offset, _) in word.match_indices([',', ';']) {
+        let tail = text.get(offset..)?;
+        if field_value(tail.get(1..)?).is_some() {
+            return Some(tail);
+        }
+    }
+    after_token(text)
+}
+
+fn after_token(text: &str) -> Option<&str> {
+    let word = text.split_whitespace().next()?;
+    let token =
+        word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '>']);
+    text.strip_prefix(token)
+}
+
+fn after_jwt(text: &str) -> Option<&str> {
+    let part = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_');
+    let mut rest = text.strip_prefix("eyJ")?.trim_start_matches(part);
+    for _ in 0..2 {
+        rest = rest
+            .strip_prefix('.')?
+            .strip_prefix(part)?
+            .trim_start_matches(part);
+    }
+    Some(rest)
 }
 
 impl TurnError {
