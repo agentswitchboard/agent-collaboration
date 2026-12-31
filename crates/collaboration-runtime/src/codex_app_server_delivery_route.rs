@@ -3,7 +3,7 @@ use crate::EndpointDirectory;
 use crate::NativeControlBackend;
 use crate::native_message_dispatch::{
     NativeMessageBody, NativeMessageParams, NativeThreadStatus, NativeThreadStatusReadError,
-    read_native_thread_status,
+    ResumeQuarantine, read_native_thread_status,
 };
 use agent_automation::{
     CessationEvidence, NativeEffectEvidence, PreparationEffect, RouteEffectEvidence,
@@ -32,6 +32,7 @@ pub struct CodexAppServerDeliveryRoute {
     endpoints: EndpointDirectory,
     backend: NativeControlBackend,
     holder: std::sync::Arc<crate::UnmaterializedThreadHolder>,
+    quarantine: ResumeQuarantine,
 }
 
 pub struct CodexHostText {
@@ -65,6 +66,7 @@ impl CodexAppServerDeliveryRoute {
             endpoints,
             backend,
             holder,
+            quarantine: ResumeQuarantine::default(),
         }
     }
 
@@ -243,7 +245,7 @@ impl CodexAppServerDeliveryRoute {
                 effects.permission_differences = binding.permission_differences().to_vec();
                 sink.record(RouteEffectEvidence::CodexAppServer(effects.clone()))
                     .await?;
-                let mut response = crate::native_message_dispatch::dispatch_message(
+                let mut response = crate::native_message_dispatch::dispatch_with_holder(
                     crate::native_message_dispatch::NativeMessageRequest {
                         params,
                         id: json!(request.attempt.as_str()),
@@ -253,6 +255,9 @@ impl CodexAppServerDeliveryRoute {
                         attempt_deadline: Some(deadline),
                         held_connection: Some(binding.connection_mut()),
                     },
+                    None,
+                    request.load_policy,
+                    &self.quarantine,
                 )
                 .await;
                 if let crate::native_message_dispatch::NativeMessageOutcome::Accepted(receipt) =
@@ -325,6 +330,7 @@ impl CodexAppServerDeliveryRoute {
                     },
                     Some(&self.holder),
                     request.load_policy,
+                    &self.quarantine,
                 )
                 .await;
                 (response, false)

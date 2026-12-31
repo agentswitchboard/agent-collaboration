@@ -54,12 +54,13 @@ struct CodexRouteFixture {
 fn codex_route_fixture(
     activate_backend: bool,
 ) -> Result<CodexRouteFixture, Box<dyn std::error::Error + Send + Sync>> {
-    route_with_queue_support(activate_backend, true)
+    route_with_capabilities(activate_backend, true, false)
 }
 
-fn route_with_queue_support(
+fn route_with_capabilities(
     activate_backend: bool,
     supports_queue: bool,
+    supports_unsubscribe: bool,
 ) -> Result<CodexRouteFixture, Box<dyn std::error::Error + Send + Sync>> {
     let root = tempfile::Builder::new()
         .prefix("sock-")
@@ -84,8 +85,11 @@ fn route_with_queue_support(
         "TurnSteer",
         "TurnInterrupt",
         "ThreadQueueAdd",
+        "ThreadUnsubscribe",
     ] {
-        if name == "ThreadQueueAdd" && !supports_queue {
+        if (name == "ThreadQueueAdd" && !supports_queue)
+            || (name == "ThreadUnsubscribe" && !supports_unsubscribe)
+        {
             continue;
         }
         definitions.insert(format!("{name}Params"), json!({"type":"object"}));
@@ -419,7 +423,7 @@ async fn explicit_queue_without_native_queue_support_never_steers_and_checks_sav
         ("notLoaded", "sandbox", Some(SettingsUnresolved)),
         ("notLoaded", "readback", Some(SettingsUnresolved)),
     ] {
-        let fixture = route_with_queue_support(true, false).unwrap();
+        let fixture = route_with_capabilities(true, false, false).unwrap();
         let db = fixture._root.path().join("state_5.sqlite");
         if case == "unreadable" {
             std::fs::write(db, b"not sqlite").unwrap();
@@ -527,5 +531,193 @@ async fn explicit_queue_without_native_queue_support_never_steers_and_checks_sav
                 DeliveryOutcome::NotSubmitted { .. }
             ));
         }
+        let expected_warning = match case {
+            "archive" => Some("Codex thread is archived"),
+            "readback" => Some("Codex did not restore the saved permissions"),
+            "missing" | "unreadable" | "approval" | "sandbox" => {
+                Some("Saved Codex permissions could not be verified")
+            }
+            _ => None,
+        };
+        let log = fixture._root.path().join("delivery.log");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::fs::File::create(&log).unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            collaboration_runtime::codex_write_verdict(&Ok(result))
+        });
+        let warning = std::fs::read_to_string(log).unwrap();
+        if let Some(reason) = expected_warning {
+            assert_eq!(warning.lines().count(), 1, "{case}");
+            assert!(
+                warning.contains("WARN") && warning.contains(reason),
+                "{case}: {warning}"
+            );
+            assert!(!warning.contains("/work") && !warning.contains("unexpected"));
+        } else {
+            assert!(warning.is_empty(), "{case}: {warning}");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unsubscribe {
+    Unsupported,
+    Rejected,
+    Unloaded,
+    StillLoaded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumeAttempt {
+    Mismatch,
+    Quarantined(&'static str),
+    Restored,
+}
+
+async fn exercise_resume_attempt(
+    fixture: &CodexRouteFixture,
+    unsubscribe: Unsubscribe,
+    attempt: ResumeAttempt,
+) {
+    use collaboration_contracts::UnsentCause;
+    use collaboration_protocol::DeliveryRejectionReason;
+    let server = async {
+        let (stream, _) = fixture.listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let init = receive_native_frame(&mut socket).await.unwrap();
+        send_native_result(&mut socket, &init["id"], json!({}))
+            .await
+            .unwrap();
+        let _ = receive_native_frame(&mut socket).await.unwrap();
+        let read = receive_native_frame(&mut socket).await.unwrap();
+        assert_eq!(read["method"], "thread/read");
+        let status = match attempt {
+            ResumeAttempt::Quarantined(status) => status,
+            ResumeAttempt::Mismatch | ResumeAttempt::Restored => "notLoaded",
+        };
+        send_native_result(
+            &mut socket,
+            &read["id"],
+            json!({"thread":{"id":"thread-one","status":{"type":status}}}),
+        )
+        .await
+        .unwrap();
+        if status == "notLoaded" {
+            let resume = receive_native_frame(&mut socket).await.unwrap();
+            assert_eq!(resume["method"], "thread/resume");
+            assert_eq!(
+                resume["params"],
+                json!({"threadId":"thread-one","approvalPolicy":"untrusted","sandbox":"read-only","cwd":"/work"})
+            );
+            let sandbox = if attempt == ResumeAttempt::Mismatch {
+                json!({"type":"dangerFullAccess"})
+            } else {
+                json!({"type":"readOnly","networkAccess":false})
+            };
+            send_native_result(&mut socket,&resume["id"],json!({"approvalPolicy":"untrusted","sandbox":sandbox,"cwd":"/work","thread":{"id":"thread-one","status":{"type":"idle"},"turns":[]}})).await.unwrap();
+            if attempt == ResumeAttempt::Restored {
+                let start = receive_native_frame(&mut socket).await.unwrap();
+                assert_eq!(start["method"], "turn/start");
+                send_native_result(
+                    &mut socket,
+                    &start["id"],
+                    json!({"turn":{"id":"restored-turn"}}),
+                )
+                .await
+                .unwrap();
+            } else if unsubscribe != Unsubscribe::Unsupported {
+                let cleanup = receive_native_frame(&mut socket).await.unwrap();
+                assert_eq!(cleanup["method"], "thread/unsubscribe");
+                assert_eq!(cleanup["params"], json!({"threadId":"thread-one"}));
+                if unsubscribe == Unsubscribe::Rejected {
+                    let error = json!({"id":cleanup["id"],"error":{"code":-32600,"message":"cannot unsubscribe"}});
+                    socket
+                        .send(Message::Text(error.to_string().into()))
+                        .await
+                        .unwrap();
+                } else {
+                    send_native_result(
+                        &mut socket,
+                        &cleanup["id"],
+                        json!({"status":"unsubscribed"}),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+        }
+        expect_native_connection_closed_without_followup(&mut socket)
+            .await
+            .unwrap();
+    };
+    let id = "019f0000-0000-7000-8000-000000000907";
+    let deliver = fixture.route.deliver_host_text(
+        fixture.target.clone(),
+        "retry".to_owned().try_into().unwrap(),
+        MessageDelivery::Auto,
+        id.to_owned().try_into().unwrap(),
+        id.to_owned().try_into().unwrap(),
+    );
+    let (result, ()) = tokio::join!(deliver, server);
+    let result = result.unwrap();
+    if attempt == ResumeAttempt::Restored {
+        assert!(matches!(
+            result.receipt().outcome,
+            DeliveryOutcome::StartedOrSteered
+        ));
+    } else {
+        assert_eq!(
+            result.unsent_cause(),
+            Some(UnsentCause::for_rejection(
+                DeliveryRejectionReason::SettingsUnresolved
+            ))
+        );
+        assert!(
+            matches!(&result.receipt().outcome,DeliveryOutcome::NotSubmitted{reason,..} if reason=="Codex did not restore the saved permissions")
+        );
+    }
+}
+
+async fn check_mismatched_retries(unsubscribe: Unsubscribe) {
+    use ResumeAttempt::{Mismatch, Quarantined, Restored};
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let fixture =
+        route_with_capabilities(true, true, unsubscribe != Unsubscribe::Unsupported).unwrap();
+    let mut writer = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(fixture._root.path().join("state_5.sqlite"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(r#"CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, approval_mode TEXT, sandbox_policy TEXT, cwd TEXT);
+        INSERT INTO threads VALUES('thread-one',0,'untrusted','{"type":"read-only"}','/work');"#).execute(&mut writer).await.unwrap();
+    writer.close().await.unwrap();
+    exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await;
+    if unsubscribe == Unsubscribe::Unloaded {
+        exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await;
+    }
+    for retry in [Quarantined("idle"), Quarantined("active"), Restored] {
+        exercise_resume_attempt(&fixture, unsubscribe, retry).await;
+    }
+}
+
+#[tokio::test]
+async fn may_load_rechecks_after_unsubscribe_and_another_mismatch() {
+    check_mismatched_retries(Unsubscribe::Unloaded).await;
+}
+
+#[tokio::test]
+async fn may_load_quarantines_mismatches_until_observed_unloaded() {
+    for case in [
+        Unsubscribe::Unsupported,
+        Unsubscribe::Rejected,
+        Unsubscribe::StillLoaded,
+    ] {
+        check_mismatched_retries(case).await;
     }
 }

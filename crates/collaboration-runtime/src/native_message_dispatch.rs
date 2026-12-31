@@ -1,4 +1,5 @@
 //! Native message composition with explicit delivery and retained partial effects.
+mod resume_quarantine;
 mod saved_permissions;
 use crate::NativeControlBackend;
 use crate::message_effect_state::MessageEffects;
@@ -16,6 +17,8 @@ use collaboration_protocol::{
     NativeDeliveryFailureCause, NativeInputDisposition, NativeInputOperation, NativeSendAcceptance,
     NativeSendReceipt, NonEmptyText, RenderedMessage, SessionRef, UuidIdentity,
 };
+pub(crate) use resume_quarantine::ResumeQuarantine;
+use resume_quarantine::ResumeState;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -132,14 +135,22 @@ pub enum NativeMessageOutcome {
 #[path = "native_delivery_observer.rs"]
 pub(crate) mod observer;
 
+#[cfg(feature = "test-support")]
 pub async fn dispatch_message(request: NativeMessageRequest<'_>) -> NativeMessageOutcome {
-    dispatch_with_holder(request, None, LoadPolicy::MayLoad).await
+    dispatch_with_holder(
+        request,
+        None,
+        LoadPolicy::MayLoad,
+        &ResumeQuarantine::default(),
+    )
+    .await
 }
 
 pub(crate) async fn dispatch_with_holder(
     mut request: NativeMessageRequest<'_>,
     holder: Option<&crate::UnmaterializedThreadHolder>,
     load_policy: LoadPolicy,
+    quarantine: &ResumeQuarantine,
 ) -> NativeMessageOutcome {
     let deadline = request
         .attempt_deadline
@@ -264,6 +275,7 @@ pub(crate) async fn dispatch_with_holder(
         params: &params,
         correlation: &correlation,
         held_unmaterialized: held,
+        quarantine,
         load_policy,
         home: &backend.codex_home,
         holder,
@@ -317,6 +329,7 @@ struct NativeMessageDeliveryContext<'a> {
     params: &'a NativeMessageParams,
     correlation: &'a str,
     held_unmaterialized: bool,
+    quarantine: &'a ResumeQuarantine,
     load_policy: LoadPolicy,
     home: &'a std::path::Path,
     holder: Option<&'a crate::UnmaterializedThreadHolder>,
@@ -493,6 +506,10 @@ impl MessageSession<'_> {
         &mut self,
         request: &NativeMessageDeliveryContext<'_>,
     ) -> Result<NativeSendAcceptance, NativeMessageFailure> {
+        let state = request
+            .quarantine
+            .for_thread(&request.params.generation, request.thread_id);
+        let mut readback = state.lock().await;
         let thread_snapshot = if request.held_unmaterialized {
             None
         } else {
@@ -503,6 +520,11 @@ impl MessageSession<'_> {
         let status = thread_snapshot
             .as_ref()
             .map_or(NativeThreadStatus::Idle, |snapshot| snapshot.status);
+        if status == NativeThreadStatus::NotLoaded {
+            *readback = ResumeState::Clear;
+        } else if *readback == ResumeState::Mismatched {
+            return Err(self.permission_mismatch());
+        }
         if status == NativeThreadStatus::NotLoaded && request.load_policy == LoadPolicy::LoadedOnly
         {
             return Err(self.effects.failure(NativeFailureKind::NotLoaded, "start"));
@@ -528,6 +550,7 @@ impl MessageSession<'_> {
             ));
         }
         if queue && supports_queue && status != NativeThreadStatus::NotLoaded {
+            drop(readback);
             let result = self
                 .call(
                     NativeOperation::QueueAdd,
@@ -539,6 +562,7 @@ impl MessageSession<'_> {
             return Ok(NativeSendAcceptance::QueueAccepted { submission_id });
         }
         if status == NativeThreadStatus::Active {
+            drop(readback);
             let turn = self.read_active_turn_id(request.thread_id).await?;
             let result = self.call(NativeOperation::SteerTurn, json!({"threadId":request.thread_id,"expectedTurnId":turn,"input":input,"clientUserMessageId":request.correlation}), "steer").await?;
             let turn_id = self.receipt_id(&result, "/turnId", "steer")?;
@@ -555,10 +579,12 @@ impl MessageSession<'_> {
         let router_owned = if request.held_unmaterialized {
             true
         } else if status == NativeThreadStatus::NotLoaded || request.holder.is_some() {
-            self.resume_for_start(request, status).await?
+            self.resume_for_start(request, status, &mut readback)
+                .await?
         } else {
             false
         };
+        drop(readback);
         let params = codex_native_integration::NativeInputSubmission {
             thread_id: request.thread_id,
             input: &input,
@@ -583,10 +609,19 @@ impl MessageSession<'_> {
         })
     }
 
+    fn permission_mismatch(&self) -> NativeMessageFailure {
+        self.effects.not_submitted(
+            "resume",
+            Reason::SettingsUnresolved,
+            "Codex did not restore the saved permissions",
+        )
+    }
+
     async fn resume_for_start(
         &mut self,
         request: &NativeMessageDeliveryContext<'_>,
         status: NativeThreadStatus,
+        readback: &mut ResumeState,
     ) -> Result<bool, NativeMessageFailure> {
         let id = request.thread_id;
         let config = if let Some(holder) = request.holder {
@@ -646,11 +681,22 @@ impl MessageSession<'_> {
             .await?;
         self.effects.resume = "accepted";
         if saved.is_some_and(|policy| !policy.matches(&response)) {
-            return Err(self.effects.not_submitted(
-                "resume",
-                Reason::SettingsUnresolved,
-                "Codex did not restore the saved permissions",
-            ));
+            // Unsubscribe can succeed while the thread is still loaded. Mark
+            // it first so even cancellation during cleanup leaves it blocked.
+            *readback = ResumeState::Mismatched;
+            if self
+                .schemas
+                .supports_operation(NativeOperation::UnsubscribeThread)
+            {
+                let _ = self
+                    .call(
+                        NativeOperation::UnsubscribeThread,
+                        json!({"threadId":id}),
+                        "unsubscribe",
+                    )
+                    .await;
+            }
+            return Err(self.permission_mismatch());
         }
         use provider_session_machines::native_scheduled_prompt::NativeResumeObservation;
         let resumed = crate::native_thread_status::resume_status(Ok(response), id);

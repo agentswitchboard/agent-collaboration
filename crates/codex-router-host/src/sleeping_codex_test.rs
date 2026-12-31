@@ -231,6 +231,7 @@ trust_level="trusted"
     let bundle = NativeSchemaBundle::from_export_directory(&out).unwrap();
     let schemas = NativePayloadSchemas::from_bundle(&bundle).unwrap();
     assert!(schemas.supports_operation(NativeOperation::QueueAdd));
+    assert!(schemas.supports_operation(NativeOperation::UnsubscribeThread));
     (Arc::new(schemas), server)
 }
 
@@ -610,6 +611,8 @@ impl ReopenedThread {
         std::fs::create_dir(cwd.join(".git")).unwrap();
         let extra = cwd.join("custom");
         std::fs::create_dir(&extra).unwrap();
+        std::fs::create_dir(extra.join(".git")).unwrap();
+        std::fs::create_dir(extra.join(".agents")).unwrap();
         let model = Arc::new(Loopback::default());
         let (schemas, model_server) = prepare(&cwd, &model).await;
         let mut owner = Server::start(&cwd, schemas.clone(), 1).await;
@@ -620,7 +623,7 @@ impl ReopenedThread {
                 json!({
                     "cwd":cwd,"approvalPolicy":"untrusted","sandbox":"workspace-write",
                     "config":{"sandbox_workspace_write":{
-                        "writable_roots":[extra],"network_access":true,
+                        "writable_roots":[extra,cwd],"network_access":true,
                         "exclude_tmpdir_env_var":true,"exclude_slash_tmp":true
                     }}
                 }),

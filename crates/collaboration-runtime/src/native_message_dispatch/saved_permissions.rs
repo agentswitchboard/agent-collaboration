@@ -139,8 +139,13 @@ fn managed_policy(cwd: &str, entries: &[Value], network: bool) -> Option<Sandbox
         for name in [".git", ".agents", ".codex", ".aws"] {
             let path = Path::new(directory).join(name);
             let guard = json!({"path":{"type":"path","path":path},"access":"read","missing_path_behavior":"skip"});
-            let index = guards.iter().position(|entry| **entry == guard)?;
-            guards.swap_remove(index);
+            // Codex repeats guards for overlapping roots. Require at least
+            // one exact match and leave any other restriction for rejection.
+            let before = guards.len();
+            guards.retain(|entry| **entry != guard);
+            if guards.len() == before {
+                return None;
+            }
         }
     }
     guards.is_empty().then_some(Sandbox::Workspace(workspace))

@@ -257,6 +257,14 @@ pub fn codex_write_verdict(
     let Ok(result) = result else {
         return CodexWriteVerdict::Unknown;
     };
+    if let Some(UnsentCause::Refused(NativeRefusalCode::Rejection(
+        rejection @ (DeliveryRejectionReason::SettingsUnresolved
+        | DeliveryRejectionReason::NotResumable),
+    ))) = result.unsent_cause()
+        && let DeliveryOutcome::NotSubmitted { reason, .. } = &result.receipt().outcome
+    {
+        tracing::warn!(?rejection, %reason, "Codex delivery refused");
+    }
     match result.unsent_cause() {
         Some(UnsentCause::Refused(NativeRefusalCode::Rejection(
             DeliveryRejectionReason::LiveElsewhere,
