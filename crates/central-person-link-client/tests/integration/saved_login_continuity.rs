@@ -13,6 +13,7 @@ use central_person_link_client::{
     test_support::{
         fixture_authority::{EXPIRED_INITIAL_ACCESS, FixtureCredential, INITIAL_SECONDS},
         fixture_signin::TestSignIn,
+        hung_successor_save::HungSuccessorSave,
         scripted_refusal::ScriptedRefusal,
     },
 };
@@ -21,7 +22,10 @@ use reach_test_support::ReachTracker;
 use router_clock::ClockNow;
 use serde_json::{Value, json};
 
-use super::test_issuer::TestIssuer;
+use super::{
+    detached_refresh::{leave_the_successor_save_running, mint},
+    test_issuer::TestIssuer,
+};
 
 mod failure_log;
 
@@ -480,6 +484,7 @@ fn assert_item_matches(model: &LoginModel, store: &FixtureCredential, signin: &T
 }
 
 const LATE_SAVE: &str = "a refresh that outlived its caller served the next";
+const SAVE_TIMEOUT_LATE_COMMIT: &str = "a save that outlived its refresh served the next";
 const LOGIN_DURING_ROTATION: &str = "logged in during a refresh that worked";
 const LOGIN_DURING_REFUSAL: &str = "logged in during a refresh that ended the old login";
 
@@ -518,6 +523,40 @@ async fn give_up_before_the_refresh_ends(
     model.sign_in_answers_the_refresh();
     model.owed_a_successor = false;
     LATE_SAVE
+}
+
+/// The refresh reaches its own 30 s limit while the Keychain still saves the successor, and
+/// the save lands afterwards.
+async fn save_after_the_refresh_timed_out(
+    case: &hegel::TestCase,
+    issuer: &TestIssuer,
+    signin: &TestSignIn,
+    store: &Arc<FixtureCredential>,
+    model: &mut LoginModel,
+) -> &'static str {
+    let clock = &issuer.clock;
+    // At most 209 s more: the successor's access token lasts 300 s and is reused above 60 s.
+    let longer = case.draw(gs::integers::<u64>().max_value(209));
+    let before = store.load().unwrap().unwrap();
+    let attempts = || signin.evidence.lock().unwrap().refresh_attempts;
+    let attempts_before = attempts();
+    let (hung, release) = HungSuccessorSave::around(store.clone());
+    let client = issuer.client(hung.clone());
+    leave_the_successor_save_running(&client, clock, &hung).await;
+    clock.advance(Duration::from_secs(longer)).unwrap();
+    assert!(!hung.refresh_lock_is_free());
+    assert!(store.load().unwrap().unwrap().as_slice() == before.as_slice());
+
+    release.send(()).unwrap();
+    let next = mint(&client, clock, Duration::from_secs(60)).await;
+    assert_eq!(next, accepted_by_signin());
+    assert!(signin.rotation_saved());
+    // Another process finds the successor saved and refreshes nothing.
+    assert_eq!(call(issuer, store).await, accepted_by_signin());
+    assert_eq!(attempts(), attempts_before + 1);
+    model.sign_in_answers_the_refresh();
+    model.owed_a_successor = false;
+    SAVE_TIMEOUT_LATE_COMMIT
 }
 
 /// `codex-router central login` replaces the login after Sign-in decided on the old one's
@@ -584,7 +623,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
         // Long past the access token's life, so every call needs a refresh.
         let asleep = case.draw(gs::integers::<u64>().min_value(300).max_value(600_000));
         issuer.clock.advance(Duration::from_secs(asleep)).unwrap();
-        let step = case.draw(gs::integers::<u8>().max_value(17));
+        let step = case.draw(gs::integers::<u8>().max_value(20));
         let before = store.load().unwrap().unwrap();
         let unchanged = || store.load().unwrap().unwrap().as_slice() == before.as_slice();
         let reached = if step == 0 || (!model.signed_in && step < 5) {
@@ -663,6 +702,10 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
                 13..=15 => {
                     log_in_during_a_refresh(case, &issuer, &signin, &store, &mut model).await
                 }
+                16..=18 => {
+                    save_after_the_refresh_timed_out(case, &issuer, &signin, &store, &mut model)
+                        .await
+                }
                 _ => {
                     assert_eq!(call(&issuer, &store).await, accepted_by_signin());
                     model.sign_in_answers_the_refresh();
@@ -702,6 +745,7 @@ fn any_history_of_refresh_answers_ends_the_login_only_when_sign_in_ended_it() {
         "logged in after the login ended",
         "logged in over a working login",
         LATE_SAVE,
+        SAVE_TIMEOUT_LATE_COMMIT,
         LOGIN_DURING_ROTATION,
         LOGIN_DURING_REFUSAL,
     ]);

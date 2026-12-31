@@ -46,7 +46,7 @@ fn accepted_by_signin() -> PersonLinkError {
 }
 
 /// Asks for a gateway credential and returns how that ended.
-async fn mint(
+pub(super) async fn mint(
     client: &PersonLinkClient,
     clock: &ManualClock,
     patience: Duration,
@@ -124,7 +124,7 @@ struct RefusedMint {
 }
 
 /// Spends the refresh token and leaves the save of its successor running past its deadline.
-async fn leave_the_successor_save_running(
+pub(super) async fn leave_the_successor_save_running(
     client: &PersonLinkClient,
     clock: &ManualClock,
     store: &HungSuccessorSave,
