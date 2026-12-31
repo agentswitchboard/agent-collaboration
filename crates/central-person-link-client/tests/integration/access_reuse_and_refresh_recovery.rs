@@ -101,18 +101,22 @@ async fn a_refresh_that_cannot_take_the_lock_by_its_deadline_changes_nothing() {
     let original = store.load().unwrap().unwrap();
     let signin = issuer.refresh_routes(store.clone());
     let held = hold_refresh_lock(&store);
-    let mut client = issuer.client(store.clone());
-    // The person call's 30 s budget starts at this unmoved manual instant.
-    let deadline = issuer.clock.monotonic_now().after(Duration::from_secs(30));
+    let client = issuer.client(store.clone());
+    let machine = "019f0000-0000-7000-8000-00000000c001".parse().unwrap();
+    let after = |seconds| {
+        let budget = Duration::from_secs(seconds);
+        issuer.clock.monotonic_now().after(budget)
+    };
+    let refresh_deadline = after(30);
 
-    let (result, ()) = tokio::join!(client.list_workspaces(), async {
-        // With the saved access token expired, the first wait on the call
-        // deadline is the wait for the refresh lock.
-        issuer.clock.not_due_check_now(deadline).await;
+    // The caller has more time than its refresh, so only the refresh waits for that deadline.
+    let minting = client.mint_tui_gateway_upgrade(&machine, after(120));
+    let (result, ()) = tokio::join!(minting, async {
+        issuer.clock.not_due_check_now(refresh_deadline).await;
         issuer.clock.advance(Duration::from_secs(30)).unwrap();
     });
 
-    assert_eq!(result.unwrap_err(), PersonLinkError::Deadline);
+    assert_eq!(result.err(), Some(PersonLinkError::Deadline));
     assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 0);
     assert!(store.load().unwrap().unwrap().as_slice() == original.as_slice());
     drop(held);

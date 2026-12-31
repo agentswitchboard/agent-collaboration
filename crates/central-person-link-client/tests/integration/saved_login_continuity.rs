@@ -18,6 +18,7 @@ use central_person_link_client::{
 };
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 
 use super::test_issuer::TestIssuer;
@@ -70,6 +71,26 @@ fn passing_failures() -> Vec<(ScriptedRefusal, PersonLinkError)> {
         (
             ScriptedRefusal::with_body(bad_request, r#"{"message":"invalid_grant"}"#),
             refused(bad_request, None),
+        ),
+        // Only an object can name the code, once, and nothing may follow it.
+        (
+            ScriptedRefusal::with_body(bad_request, r#"["invalid_grant"]"#),
+            refused(bad_request, None),
+        ),
+        (
+            ScriptedRefusal::with_body(
+                bad_request,
+                r#"{"error":"invalid_grant","error":"invalid_grant"}"#,
+            ),
+            refused(bad_request, None),
+        ),
+        (
+            ScriptedRefusal::with_body(bad_request, r#"{"error":"invalid_grant"} []"#),
+            refused(bad_request, None),
+        ),
+        (
+            ScriptedRefusal::with_body(StatusCode::OK, r#"["DPoP","at","rt"]"#),
+            exchange_failed(TokenExchangeError::InvalidResponse),
         ),
         (
             ScriptedRefusal::with_body(StatusCode::OK, r#"{"access_token":""}"#),
@@ -148,7 +169,9 @@ async fn a_refreshed_login_sent_with_another_success_status_is_not_accepted() {
         let store = FixtureCredential::new();
         let saved = store.load().unwrap().unwrap();
         let signin = issuer.refresh_routes(store.clone());
-        signin.send_next_refreshed_login_with(status);
+        signin.rewrite_next_refreshed_login(move |login| {
+            ScriptedRefusal::with_body(status, login.to_string())
+        });
 
         assert_eq!(call(&issuer, &store).await, refused(status, None));
         assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
@@ -159,6 +182,35 @@ async fn a_refreshed_login_sent_with_another_success_status_is_not_accepted() {
         let evidence = signin.evidence.lock().unwrap();
         assert_eq!((evidence.refreshes, evidence.replays), (1, 1));
     }
+}
+
+/// The list holds a login this client could use, in the order its own fields are declared.
+#[tokio::test]
+async fn a_refreshed_login_sent_as_a_list_is_not_accepted() {
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let saved = store.load().unwrap().unwrap();
+    let signin = issuer.refresh_routes(store.clone());
+    signin.rewrite_next_refreshed_login(|login| {
+        let field = |name| login.get(name).unwrap().clone();
+        let list = json!([
+            field("access_token"),
+            field("refresh_token"),
+            field("token_type")
+        ]);
+        ScriptedRefusal::with_body(StatusCode::OK, list.to_string())
+    });
+
+    assert_eq!(
+        call(&issuer, &store).await,
+        exchange_failed(TokenExchangeError::InvalidResponse)
+    );
+    assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
+
+    assert_eq!(call(&issuer, &store).await, accepted_by_signin());
+    assert!(signin.rotation_saved());
+    let evidence = signin.evidence.lock().unwrap();
+    assert_eq!((evidence.refreshes, evidence.replays), (1, 1));
 }
 
 #[tokio::test]
@@ -200,21 +252,30 @@ async fn invalid_grant_ends_the_login_and_its_token_is_not_sent_again() {
     assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
 }
 
-/// Runs `refreshing`, whose refresh Sign-in refuses for good, and calls `change` before that
+/// Runs `refreshing` and calls `change` once Sign-in has decided on its refresh, before that
 /// answer arrives. Returns what both returned.
-async fn change_during_a_grant_refusal<Changed>(
+async fn change_during_a_refresh<Changed>(
     signin: &TestSignIn,
     refreshing: impl Future<Output = PersonLinkError>,
     change: impl FnOnce() -> Changed,
 ) -> (PersonLinkError, Changed) {
     let gate = signin.hold_next_refresh();
-    signin.refuse_next_refresh(grant_refusal());
     tokio::join!(refreshing, async {
         gate.committed.notified().await;
         let changed = change();
         gate.release.notify_one();
         changed
     })
+}
+
+/// The same, for a refresh that Sign-in refuses for good.
+async fn change_during_a_grant_refusal<Changed>(
+    signin: &TestSignIn,
+    refreshing: impl Future<Output = PersonLinkError>,
+    change: impl FnOnce() -> Changed,
+) -> (PersonLinkError, Changed) {
+    signin.refuse_next_refresh(grant_refusal());
+    change_during_a_refresh(signin, refreshing, change).await
 }
 
 /// `codex-router central login` saves a new login while Sign-in refuses the old one's refresh.
@@ -326,6 +387,10 @@ async fn a_token_refused_twice_reports_sign_ins_reason_after_one_replacement() {
             Some(MintErrorCode::Other),
         ),
         (ScriptedRefusal::with_body(unauthorized, "not JSON"), None),
+        (
+            ScriptedRefusal::with_body(unauthorized, r#"["session-required"]"#),
+            None,
+        ),
     ] {
         let mut issuer = TestIssuer::new().await;
         let store = FixtureCredential::new();
@@ -414,6 +479,95 @@ fn assert_item_matches(model: &LoginModel, store: &FixtureCredential, signin: &T
     }
 }
 
+const LATE_SAVE: &str = "a refresh that outlived its caller served the next";
+const LOGIN_DURING_ROTATION: &str = "logged in during a refresh that worked";
+const LOGIN_DURING_REFUSAL: &str = "logged in during a refresh that ended the old login";
+
+/// The caller gives up first, and its refresh saves the successor within its own 30 s.
+async fn give_up_before_the_refresh_ends(
+    case: &hegel::TestCase,
+    issuer: &TestIssuer,
+    signin: &TestSignIn,
+    store: &Arc<FixtureCredential>,
+    model: &mut LoginModel,
+) -> &'static str {
+    let machine = "019f0000-0000-7000-8000-00000000c001".parse().unwrap();
+    let client = issuer.client(store.clone());
+    let mint = |patience| {
+        let deadline = issuer.clock.monotonic_now().after(patience);
+        client.mint_tui_gateway_upgrade(&machine, deadline)
+    };
+    let patience = case.draw(gs::integers::<u64>().min_value(1).max_value(29));
+    let longer = case.draw(gs::integers::<u64>().max_value(29 - patience));
+    let before = store.load().unwrap().unwrap();
+    let gate = signin.hold_next_refresh();
+    let (gave_up, ()) = tokio::join!(mint(Duration::from_secs(patience)), async {
+        gate.committed.notified().await;
+        let step = Duration::from_secs(patience);
+        issuer.clock.advance(step).unwrap();
+    });
+    assert_eq!(gave_up.err(), Some(PersonLinkError::Deadline));
+    assert!(store.load().unwrap().unwrap().as_slice() == before.as_slice());
+    issuer.clock.advance(Duration::from_secs(longer)).unwrap();
+    gate.release.notify_one();
+
+    let next = mint(Duration::from_secs(60)).await;
+    assert_eq!(next.err(), Some(accepted_by_signin()));
+    // Another process finds the successor saved and refreshes nothing.
+    assert_eq!(call(issuer, store).await, accepted_by_signin());
+    model.sign_in_answers_the_refresh();
+    model.owed_a_successor = false;
+    LATE_SAVE
+}
+
+/// `codex-router central login` replaces the login after Sign-in decided on the old one's
+/// refresh and before that answer arrives.
+async fn log_in_during_a_refresh(
+    case: &hegel::TestCase,
+    issuer: &TestIssuer,
+    signin: &TestSignIn,
+    store: &Arc<FixtureCredential>,
+    model: &mut LoginModel,
+) -> &'static str {
+    let old_login_ends = case.draw(gs::booleans());
+    let usable_at_once = case.draw(gs::booleans());
+    let access_seconds = if usable_at_once { 300 } else { 1 };
+    if old_login_ends {
+        signin.refuse_next_refresh(grant_refusal());
+    } else {
+        model.sign_in_answers_the_refresh();
+    }
+    let (seen, newer) = change_during_a_refresh(signin, call(issuer, store), || {
+        replace_item(store, &signin.log_in_again(access_seconds))
+    })
+    .await;
+
+    if old_login_ends && usable_at_once {
+        assert_eq!(seen, accepted_by_signin());
+    } else {
+        assert_eq!(
+            seen,
+            PersonLinkError::Credential(FleetCredentialError::Changed)
+        );
+    }
+    assert!(store.load().unwrap().unwrap().as_slice() == newer.as_slice());
+    let new_key = saved_field(store, "private_key");
+    assert!(new_key != model.private_key, "the new login reused the key");
+    model.private_key = new_key;
+    model.owed_a_successor = false;
+
+    // Sign-in would refuse the old token now, and that would end the login.
+    assert_eq!(call(issuer, store).await, accepted_by_signin());
+    if !usable_at_once {
+        model.sign_in_answers_the_refresh();
+    }
+    if old_login_ends {
+        LOGIN_DURING_REFUSAL
+    } else {
+        LOGIN_DURING_ROTATION
+    }
+}
+
 async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let mut issuer = TestIssuer::new().await;
     let store = FixtureCredential::new();
@@ -430,7 +584,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
         // Long past the access token's life, so every call needs a refresh.
         let asleep = case.draw(gs::integers::<u64>().min_value(300).max_value(600_000));
         issuer.clock.advance(Duration::from_secs(asleep)).unwrap();
-        let step = case.draw(gs::integers::<u8>().max_value(11));
+        let step = case.draw(gs::integers::<u8>().max_value(17));
         let before = store.load().unwrap().unwrap();
         let unchanged = || store.load().unwrap().unwrap().as_slice() == before.as_slice();
         let reached = if step == 0 || (!model.signed_in && step < 5) {
@@ -502,6 +656,13 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
                     model.signed_in = false;
                     "login ended"
                 }
+                10..=12 => {
+                    give_up_before_the_refresh_ends(case, &issuer, &signin, &store, &mut model)
+                        .await
+                }
+                13..=15 => {
+                    log_in_during_a_refresh(case, &issuer, &signin, &store, &mut model).await
+                }
                 _ => {
                     assert_eq!(call(&issuer, &store).await, accepted_by_signin());
                     model.sign_in_answers_the_refresh();
@@ -540,6 +701,9 @@ fn any_history_of_refresh_answers_ends_the_login_only_when_sign_in_ended_it() {
         "called after the login ended",
         "logged in after the login ended",
         "logged in over a working login",
+        LATE_SAVE,
+        LOGIN_DURING_ROTATION,
+        LOGIN_DURING_REFUSAL,
     ]);
     hegel::Hegel::new(|case| {
         tokio::runtime::Builder::new_current_thread()
@@ -548,7 +712,7 @@ fn any_history_of_refresh_answers_ends_the_login_only_when_sign_in_ended_it() {
             .unwrap()
             .block_on(run_generated_history(&case, &mut reach));
     })
-    .settings(hegel::Settings::new().test_cases(96).seed(Some(279)))
+    .settings(hegel::Settings::new().test_cases(128).seed(Some(279)))
     .run();
     eprintln!("{reach:?}");
     reach.assert_all_reached();

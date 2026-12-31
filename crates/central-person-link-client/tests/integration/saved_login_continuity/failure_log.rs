@@ -1,6 +1,10 @@
 //! What a refresh or mint logs for each way it can end, and that no secret is among it.
 
-use std::{sync::Arc, sync::mpsc, time::Duration};
+use std::{
+    pin::{Pin, pin},
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 use axum::http::StatusCode;
 use central_person_link_client::{
@@ -412,11 +416,16 @@ async fn a_lock_that_is_never_free_logs_a_lock_timeout() {
     let held = std::fs::File::create(store.refresh_lock_path()).unwrap();
     held.lock().unwrap();
 
-    let deadline = issuer.clock.monotonic_now().after(REFRESH_BUDGET);
-    tokio::join!(call(&issuer, store), async {
-        issuer.clock.not_due_check_now(deadline).await;
+    let client = issuer.client(store);
+    let machine = "019f0000-0000-7000-8000-00000000c001".parse().unwrap();
+    // The caller waits longer than its refresh, so only the refresh waits for this deadline.
+    let refresh_deadline = issuer.clock.monotonic_now().after(REFRESH_BUDGET);
+    let long = issuer.clock.monotonic_now().after(REFRESH_BUDGET * 4);
+    let (ended, ()) = tokio::join!(client.mint_tui_gateway_upgrade(&machine, long), async {
+        issuer.clock.not_due_check_now(refresh_deadline).await;
         issuer.clock.advance(REFRESH_BUDGET).unwrap();
     });
+    assert_eq!(ended.err(), Some(PersonLinkError::Deadline));
 
     assert_eq!(
         log.steps(),
@@ -492,6 +501,64 @@ async fn a_keychain_call_that_outlives_the_refresh_logs_its_timeout_and_later_it
             "mark_login_required_late failure_kind=invalid_grant keychain_action=marked_login_required",
         ]
     );
+    assert_no_secret_logged(&log, &secrets);
+}
+
+/// What `wait` returned, or `None` while it still waits.
+async fn poll_once<Ended>(wait: Pin<&mut impl Future<Output = Ended>>) -> Option<Ended> {
+    tokio::select! {
+        biased;
+        ended = wait => Some(ended),
+        () = std::future::ready(()) => None,
+    }
+}
+
+/// The load before any refresh hangs, as it does behind a Keychain prompt nobody answers.
+#[tokio::test]
+async fn a_first_load_that_hangs_ends_with_its_caller_and_is_logged_when_it_returns() {
+    let log = CapturedLog::install_for_process();
+    let mut issuer = TestIssuer::new().await;
+    let item = FixtureCredential::new();
+    let mut secrets = login_secrets(&item.document());
+    let _signin = issuer.refresh_routes(item.clone());
+    let store = FaultyItem::around(item.clone());
+    let (release, released) = mpsc::channel();
+    *store.loads.lock().unwrap() = [KeychainFault::Hang(released)].into();
+    let mut client = issuer.client(store.clone());
+
+    {
+        let mut listing = pin!(client.list_workspaces());
+        tokio::select! {
+            biased;
+            _ = &mut listing => panic!("the call ended while its load hung"),
+            () = store.hanging.notified() => {}
+        }
+        issuer.clock.advance(REFRESH_BUDGET).unwrap();
+        let ended = poll_once(listing).await;
+        let ended = ended.expect("the caller waits for the Keychain past its deadline");
+        assert_eq!(ended.err(), Some(PersonLinkError::Deadline));
+    }
+
+    // Another caller is served while that load still hangs.
+    let machine = "019f0000-0000-7000-8000-00000000c001".parse().unwrap();
+    let long = issuer.clock.monotonic_now().after(REFRESH_BUDGET);
+    let served = client.mint_tui_gateway_upgrade(&machine, long).await;
+    assert_eq!(served.err(), Some(accepted_by_signin()));
+
+    let mut drained = pin!(client.drain_refreshes(long));
+    assert_eq!(poll_once(drained.as_mut()).await, None);
+    release.send(()).unwrap();
+    assert!(drained.await);
+    assert_eq!(
+        log.steps(),
+        [
+            "load_credential failure_kind=keychain_load_timeout keychain_action=unchanged",
+            SAVED,
+            ACCEPTED,
+            "load_credential_late failure_kind=keychain_load_timeout keychain_action=unchanged",
+        ]
+    );
+    secrets.extend(login_secrets(&item.document()));
     assert_no_secret_logged(&log, &secrets);
 }
 

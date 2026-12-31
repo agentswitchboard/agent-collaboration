@@ -1,5 +1,5 @@
-//! Runs the coordinator machine: one detached flight, and Keychain calls that keep the
-//! refresh lock on their own thread until they return.
+//! Runs the coordinator machine: one detached flight, whose Keychain calls keep the refresh
+//! lock on their own thread until they return, and the loads that callers make without it.
 
 use std::{
     pin::Pin,
@@ -16,6 +16,7 @@ use super::{
         RefreshCoordinatorEffect as Effect, RefreshCoordinatorEvent as Event,
         RefreshCoordinatorMachine as Machine, RefreshCoordinatorState as State,
     },
+    lock_free_loads::{LoadEnd, LockFreeLoads},
     refresh_telemetry::{
         KeychainAction, RefreshFailure, log_keychain_timeout, log_late_keychain_call,
     },
@@ -40,11 +41,13 @@ struct CoordinatorShared {
     cell: Mutex<CoordinatorCell>,
     late_op_settled: Arc<Notify>,
     idle: Arc<Notify>,
+    lock_free_loads_ended: Arc<Notify>,
 }
 
 struct CoordinatorCell {
     state: State,
     flight: Option<ActiveFlight>,
+    lock_free_loads: LockFreeLoads,
     last_ordinal: u64,
 }
 
@@ -87,6 +90,15 @@ impl CoordinatorShared {
         let effects = cell.transition(event)?;
         self.wake_waiters(&effects);
         Some(effects)
+    }
+
+    /// `false` when the call finished first: its answer stands.
+    fn gave_up_on(&self, op_id: u64) -> bool {
+        let mut cell = self.lock();
+        cell.lock_free_loads.timed_out(op_id)
+            || self
+                .apply(&mut cell, Event::BlockingOpTimedOut { op_id })
+                .is_some()
     }
 
     fn wake_waiters(&self, effects: &[Effect]) {
@@ -152,10 +164,12 @@ impl RefreshCoordinator {
                         late_blocking_op: None,
                     },
                     flight: None,
+                    lock_free_loads: LockFreeLoads::default(),
                     last_ordinal: 0,
                 }),
                 late_op_settled: Arc::default(),
                 idle: Arc::default(),
+                lock_free_loads_ended: Arc::default(),
             }),
         }
     }
@@ -229,16 +243,41 @@ impl RefreshCoordinator {
         Ok(FlightAdmission::Answers(wait))
     }
 
+    /// Loads the item without the refresh lock, beside whatever refresh runs, and waits for the
+    /// answer until the caller's own `deadline`. A caller that leaves does not end the load.
+    pub(crate) async fn load_without_lock<Answer: Send + 'static>(
+        &self,
+        clock: &dyn RuntimeClock,
+        deadline: ClockInstant,
+        load: impl FnOnce() -> Result<Answer, FleetCredentialError> + Send + 'static,
+    ) -> Result<Answer, KeychainStepFailure> {
+        let settlement = {
+            let mut cell = self.shared.lock();
+            let op_id = cell.next_ordinal();
+            cell.lock_free_loads.started(op_id);
+            KeychainCallSettlement::new(&self.shared, op_id, KeychainStep::LoadCredential)
+        };
+        run_keychain_call(settlement, None, clock, deadline, load).await
+    }
+
     /// Refuses new flights from now on, then waits for the active flight and every Keychain
     /// call to end. `false` when one is still running at `deadline`.
     pub(crate) async fn drain(&self, clock: &dyn RuntimeClock, deadline: ClockInstant) -> bool {
-        let idle = {
+        let (idle, loads_ended) = {
             let mut cell = self.shared.lock();
             let idle = register_waiter(&self.shared.idle);
+            let loads_ended = (!cell.lock_free_loads.all_ended())
+                .then(|| register_waiter(&self.shared.lock_free_loads_ended));
             self.shared.apply(&mut cell, Event::BeginDrain);
-            idle
+            (idle, loads_ended)
         };
-        timeout_at(clock, deadline, idle).await.is_ok()
+        let everything_ended = async {
+            idle.await;
+            if let Some(loads_ended) = loads_ended {
+                loads_ended.await;
+            }
+        };
+        timeout_at(clock, deadline, everything_ended).await.is_ok()
     }
 }
 
@@ -264,7 +303,7 @@ impl Drop for FlightSettlement {
     }
 }
 
-/// The Keychain calls a refresh makes while it holds the lock.
+/// The Keychain calls of a refresh. A caller also loads the item itself first, without the lock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeychainStep {
     LoadCredential,
@@ -309,7 +348,8 @@ impl KeychainStep {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeychainStepFailure {
-    /// The call still runs, holding the refresh lock. What it did is not known yet.
+    /// The call still runs, holding the refresh lock if it was given it. What it did is not
+    /// known yet.
     TimedOut,
     /// The call failed, or its thread ended without an answer.
     Refused(FleetCredentialError),
@@ -351,57 +391,57 @@ impl RefreshFlight {
             })
     }
 
-    /// Runs one Keychain call on its own thread, which keeps `lock` until the call returns.
+    /// Runs one Keychain call of this flight, for at most the flight's own time.
     pub(crate) async fn run_keychain_step<Answer: Send + 'static>(
         &self,
         step: KeychainStep,
         lock: &Arc<RefreshLockGuard>,
         call: impl FnOnce() -> Result<Answer, FleetCredentialError> + Send + 'static,
     ) -> Result<Answer, KeychainStepFailure> {
-        let op_id = {
+        let settlement = {
             let mut cell = self.shared.lock();
             let op_id = cell.next_ordinal();
             self.shared
                 .apply(&mut cell, step.entered(op_id))
                 .ok_or(KeychainStepFailure::Refused(step.unanswered()))?;
-            op_id
+            KeychainCallSettlement::new(&self.shared, op_id, step)
         };
-        let settlement = KeychainCallSettlement {
-            shared: self.shared.clone(),
-            op_id,
-            step,
-            ended: Err(step.unanswered()),
-        };
-        let held_lock = lock.clone();
-        let mut running = tokio::task::spawn_blocking(move || {
-            // Locals drop in reverse: the lock is released before the call is settled, so
-            // whoever the settlement wakes finds the lock free.
-            let mut settlement = settlement;
-            let _held_lock = held_lock;
-            let answer = call();
-            settlement.ended = answer.as_ref().map(|_| ()).map_err(|error| *error);
-            answer
-        });
-        let answered = match timeout_at(self.clock.as_ref(), self.deadline, &mut running).await {
-            Ok(answered) => answered,
-            Err(_) if self.gave_up_on(op_id) => {
-                log_keychain_timeout(step);
-                return Err(KeychainStepFailure::TimedOut);
-            }
-            // The call finished before the timeout was recorded, so its answer stands.
-            Err(_) => running.await,
-        };
-        answered
-            .unwrap_or(Err(step.unanswered()))
-            .map_err(KeychainStepFailure::Refused)
+        let clock = self.clock.as_ref();
+        run_keychain_call(settlement, Some(lock.clone()), clock, self.deadline, call).await
     }
+}
 
-    fn gave_up_on(&self, op_id: u64) -> bool {
-        let mut cell = self.shared.lock();
-        self.shared
-            .apply(&mut cell, Event::BlockingOpTimedOut { op_id })
-            .is_some()
-    }
+/// Runs a recorded Keychain call on its own thread, which keeps `lock` until the call returns.
+/// Gives up at `deadline`; the thread then runs on, and its end is logged as late.
+async fn run_keychain_call<Answer: Send + 'static>(
+    settlement: KeychainCallSettlement,
+    lock: Option<Arc<RefreshLockGuard>>,
+    clock: &dyn RuntimeClock,
+    deadline: ClockInstant,
+    call: impl FnOnce() -> Result<Answer, FleetCredentialError> + Send + 'static,
+) -> Result<Answer, KeychainStepFailure> {
+    let (shared, op_id, step) = (settlement.shared.clone(), settlement.op_id, settlement.step);
+    let mut running = tokio::task::spawn_blocking(move || {
+        // Locals drop in reverse: the lock is released before the call is settled, so
+        // whoever the settlement wakes finds the lock free.
+        let mut settlement = settlement;
+        let _held_lock = lock;
+        let answer = call();
+        settlement.ended = answer.as_ref().map(|_| ()).map_err(|error| *error);
+        answer
+    });
+    let answered = match timeout_at(clock, deadline, &mut running).await {
+        Ok(answered) => answered,
+        Err(_) if shared.gave_up_on(op_id) => {
+            log_keychain_timeout(step);
+            return Err(KeychainStepFailure::TimedOut);
+        }
+        // The call finished before the timeout was recorded, so its answer stands.
+        Err(_) => running.await,
+    };
+    answered
+        .unwrap_or(Err(step.unanswered()))
+        .map_err(KeychainStepFailure::Refused)
 }
 
 /// Records on the Keychain call's own thread that the call ended, also when it panicked.
@@ -412,11 +452,32 @@ struct KeychainCallSettlement {
     ended: Result<(), FleetCredentialError>,
 }
 
+impl KeychainCallSettlement {
+    /// Call this with the coordinator locked, after recording that `op_id` started.
+    fn new(shared: &Arc<CoordinatorShared>, op_id: u64, step: KeychainStep) -> Self {
+        Self {
+            shared: shared.clone(),
+            op_id,
+            step,
+            ended: Err(step.unanswered()),
+        }
+    }
+}
+
 impl Drop for KeychainCallSettlement {
     fn drop(&mut self) {
         // Logged before the coordinator is unlocked or anyone is woken: whoever learns that
         // this call ended can also read how.
         let mut cell = self.shared.lock();
+        if let Some(end) = cell.lock_free_loads.ended(self.op_id) {
+            if end == LoadEnd::Late {
+                log_late_keychain_call(self.step, self.ended);
+            }
+            if cell.lock_free_loads.all_ended() {
+                self.shared.lock_free_loads_ended.notify_waiters();
+            }
+            return;
+        }
         let effects = cell
             .transition(Event::BlockingOpFinished { op_id: self.op_id })
             .unwrap_or_default();

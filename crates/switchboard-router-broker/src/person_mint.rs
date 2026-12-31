@@ -109,6 +109,20 @@ fn refused(reason: Reason, retry_after_ms: Option<u64>) -> Response {
         detail: "credential unavailable".into(),
     }
 }
+
+/// Setting up the person client failed when the broker started: its Central target, credential
+/// store or HTTP client could not be used. Signing in repairs none of these.
+fn provider_missing() -> Response {
+    let reason = Reason::ProviderUnavailable;
+    tracing::warn!(
+        step = "broker_mint",
+        failure_kind = "provider_setup_failed",
+        broker_reason = reason.log_name(),
+        "a person mint was refused"
+    );
+    refused(reason, None)
+}
+
 fn v7(id: Uuid) -> bool {
     id.get_version_num() == 7 && id.get_variant() == uuid::Variant::RFC4122
 }
@@ -273,10 +287,7 @@ impl PersonMintService {
             .parse()
             .map_err(|_| refused(Reason::TargetMismatch, None))?;
         self.charge(machine)?;
-        let provider = self
-            .provider
-            .as_ref()
-            .ok_or_else(|| refused(Reason::LoginRequired, None))?;
+        let provider = self.provider.as_ref().ok_or_else(provider_missing)?;
         // No reported outcome proves a pre-send failure. Even a 503 can follow a claim.
         let grant = match previous {
             Previous::Initial {}

@@ -64,7 +64,7 @@ async fn a_refresh_that_fails_for_now_keeps_the_login_and_the_next_mint_succeeds
     let log = CapturedLog::install_for_process();
     let mut secrets = Vec::new();
     let mut expected_log = Vec::new();
-    let cases: [(&str, ScriptedRefusal, _, &str); 8] = [
+    let cases: [(&str, ScriptedRefusal, _, &str); 9] = [
         (
             "a crash",
             StatusCode::INTERNAL_SERVER_ERROR.into(),
@@ -112,6 +112,12 @@ async fn a_refresh_that_fails_for_now_keeps_the_login_and_the_next_mint_succeeds
             bad_request("invalid_dpop_proof"),
             UNAVAILABLE,
             "invalid_dpop_proof http_status=400",
+        ),
+        (
+            "a list that holds the code of an ended grant",
+            ScriptedRefusal::with_body(StatusCode::BAD_REQUEST, r#"["invalid_grant"]"#),
+            UNAVAILABLE,
+            "unexpected_status http_status=400",
         ),
     ];
     for (case, answer, told, logged) in cases {
@@ -212,6 +218,31 @@ async fn a_login_saved_while_the_old_one_is_refused_serves_the_gateway() {
     assert_no_secret_logged(&log, &secrets);
 }
 
+/// Signing in creates a login. It does not repair a person client that could not be set up.
+#[tokio::test]
+async fn only_a_missing_login_asks_for_one_and_a_missing_person_client_does_not() {
+    let log = CapturedLog::install_for_process();
+    let without_client = GatewayBroker::start_without_a_provider().await;
+    let without_login = GatewayBroker::start().await;
+    let mut secrets = login_secrets(&without_client.login.document());
+    secrets.extend(login_secrets(&without_login.login.document()));
+    without_login.login.delete();
+
+    assert_refused(without_client.ask().await, UNAVAILABLE, "no person client").await;
+    assert_refused(without_login.ask().await, LOGIN_REQUIRED, "no login").await;
+
+    assert_eq!(
+        broker_log(&log),
+        [
+            "broker_mint broker_reason=provider_unavailable failure_kind=provider_setup_failed",
+            "broker_mint broker_reason=login_required failure_kind=missing_credential",
+        ]
+    );
+    assert_no_secret_logged(&log, &secrets);
+    without_client.stop().await;
+    without_login.stop().await;
+}
+
 #[tokio::test]
 async fn a_grant_that_sign_in_ended_asks_for_a_login_and_is_not_sent_again() {
     let log = CapturedLog::install_for_process();
@@ -255,6 +286,12 @@ async fn a_twice_refused_mint_asks_for_a_login_only_when_the_session_ended() {
             unauthorized("proof-refused"),
             UNAVAILABLE,
             "provider_unavailable failure_kind=mint_401_proof_refused http_status=401",
+        ),
+        (
+            "a list that holds the code of an ended session",
+            ScriptedRefusal::with_body(StatusCode::UNAUTHORIZED, r#"["session-required"]"#),
+            UNAVAILABLE,
+            "provider_unavailable failure_kind=mint_401_other http_status=401",
         ),
         (
             "an unexplained refusal",

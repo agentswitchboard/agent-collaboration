@@ -261,9 +261,10 @@ async fn a_caller_replacing_a_refused_token_reads_the_login_again_after_the_acti
             store.started.notified().await;
             let reads = counting.elapsed_reads.load(Ordering::SeqCst);
             refused.refuse.notify_one();
-            // Everything else is blocked, so the next read is the refused caller checking its
-            // deadline. It meets the active refresh in that same poll.
-            while counting.elapsed_reads.load(Ordering::SeqCst) == reads {
+            // Everything else is blocked, so the next reads are the refused caller checking its
+            // deadline before and after its load. It meets the active refresh in the same poll as
+            // the second.
+            while counting.elapsed_reads.load(Ordering::SeqCst) < reads + 2 {
                 tokio::task::yield_now().await;
             }
             clock.advance(REFRESH_BUDGET).unwrap();

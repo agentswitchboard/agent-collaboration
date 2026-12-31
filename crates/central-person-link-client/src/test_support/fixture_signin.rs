@@ -167,6 +167,7 @@ pub struct SignInEvidence {
 }
 
 type ApprovalBearer = Box<dyn Fn(i64, usize) -> String + Send + Sync>;
+type RewriteLogin = Box<dyn FnOnce(Value) -> ScriptedRefusal + Send>;
 
 pub struct TestSignIn {
     clock: Arc<dyn RuntimeClock>,
@@ -182,7 +183,7 @@ pub struct TestSignIn {
     refresh_gate: Mutex<Option<Arc<RefreshGate>>>,
     next_upgrade_refusal: Mutex<Option<StatusCode>>,
     next_refresh_refusal: Mutex<Option<ScriptedRefusal>>,
-    next_refresh_status: Mutex<Option<StatusCode>>,
+    next_login_rewrite: Mutex<Option<RewriteLogin>>,
     next_mint_refusals: Mutex<VecDeque<ScriptedRefusal>>,
     access_rejection_gate: Mutex<Option<Arc<RefreshGate>>>,
 }
@@ -362,7 +363,7 @@ impl TestSignIn {
             refresh_gate: Mutex::new(None),
             next_upgrade_refusal: Mutex::new(None),
             next_refresh_refusal: Mutex::new(None),
-            next_refresh_status: Mutex::new(None),
+            next_login_rewrite: Mutex::new(None),
             next_mint_refusals: Mutex::default(),
             access_rejection_gate: Mutex::new(None),
         })
@@ -407,9 +408,12 @@ impl TestSignIn {
         );
     }
 
-    /// The next refresh rotates the login and sends the new one, but with `status`.
-    pub fn send_next_refreshed_login_with(&self, status: StatusCode) {
-        *self.next_refresh_status.lock().unwrap() = Some(status);
+    /// The next refresh rotates the login, and `rewrite` turns the new one into the answer.
+    pub fn rewrite_next_refreshed_login(
+        &self,
+        rewrite: impl FnOnce(Value) -> ScriptedRefusal + Send + 'static,
+    ) {
+        *self.next_login_rewrite.lock().unwrap() = Some(Box::new(rewrite));
     }
 
     /// The next `count` CLI-token requests answer `401`, whatever access token they carry.
@@ -519,11 +523,9 @@ async fn refresh(
             &form,
         ),
     };
-    let status = signin.next_refresh_status.lock().unwrap().take();
-    let answer = match (answer, status) {
-        (Ok(Json(login)), Some(status)) => {
-            Err(ScriptedRefusal::with_body(status, login.to_string()))
-        }
+    let rewrite = signin.next_login_rewrite.lock().unwrap().take();
+    let answer = match (answer, rewrite) {
+        (Ok(Json(login)), Some(rewrite)) => Err(rewrite(login)),
         (answer, _) => answer,
     };
     let gate = signin.refresh_gate.lock().unwrap().take();

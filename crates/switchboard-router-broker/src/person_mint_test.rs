@@ -129,10 +129,14 @@ async fn a_failed_first_write_spends_the_jti_and_upstream_refusals_stay_distinct
         }
     ));
     for (provider, expected) in [
-        (None, Reason::LoginRequired),
+        (None, Reason::ProviderUnavailable),
         (
             Some(Arc::new(Provider(Err(Reason::ProviderUnavailable))) as Arc<dyn PersonMintPort>),
             Reason::ProviderUnavailable,
+        ),
+        (
+            Some(Arc::new(Provider(Err(Reason::LoginRequired)))),
+            Reason::LoginRequired,
         ),
     ] {
         let service = PersonMintService::new(provider, id(2), id(1), clock.clone());
@@ -450,12 +454,12 @@ mod debug_enrollment {
         if !matches!(
             request(&service, id(88), &clock).await,
             Response::Refused {
-                reason: Reason::LoginRequired,
+                reason: Reason::ProviderUnavailable,
                 ..
             }
         ) {
             return Err(io::Error::other(
-                "rejected credential did not require login",
+                "a rejected credential file was not reported as an outage",
             ));
         }
 

@@ -69,7 +69,7 @@ fn log_saved(step: &'static str) {
     );
 }
 
-/// A Keychain call that is still running when its flight gives up on it.
+/// A Keychain call that is still running when its flight or caller gives up on it.
 pub(super) fn log_keychain_timeout(step: KeychainStep) {
     let (failure_kind, keychain_action) = match step {
         KeychainStep::LoadCredential => ("keychain_load_timeout", KeychainAction::Unchanged),
@@ -86,7 +86,7 @@ pub(super) fn log_keychain_timeout(step: KeychainStep) {
     .log();
 }
 
-/// How a Keychain call ended after its flight had given up on it.
+/// How a Keychain call ended after its flight or caller had given up on it.
 pub(super) fn log_late_keychain_call(step: KeychainStep, ended: Result<(), FleetCredentialError>) {
     let (failure_kind, keychain_action) = match (step, ended) {
         (KeychainStep::SaveSuccessor, Ok(())) => return log_saved(step.late_str()),

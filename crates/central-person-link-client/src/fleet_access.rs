@@ -16,7 +16,7 @@ use crate::{
     dpop_proof::{DpopKey, ProofRequest},
     fleet_credential::{
         AccessDemand, CachedFleetAccess, FleetAccessGrant, StoredFleetCredential, decode_item,
-        encode_item, encode_login, exchange_token, load_item,
+        encode_item, encode_login, exchange_token,
     },
     refresh_coordinator::{
         FlightAdmission, FlightOutcome, KeychainAction, KeychainStep, KeychainStepFailure,
@@ -34,7 +34,8 @@ pub(crate) struct FleetLogin {
     pub(crate) clock: Arc<dyn RuntimeClock>,
 }
 
-/// `deadline` bounds this caller's wait. The refresh itself runs on the coordinator's budget.
+/// `deadline` bounds this caller's wait, also for its own Keychain load. The refresh itself runs
+/// on the coordinator's budget.
 pub(crate) async fn fleet_access(
     login: &FleetLogin,
     coordinator: &RefreshCoordinator,
@@ -42,13 +43,18 @@ pub(crate) async fn fleet_access(
     demand: AccessDemand,
 ) -> Result<Arc<FleetAccessGrant>, PersonLinkError> {
     let clock = login.clock.as_ref();
-    loop {
-        if let Some(grant) = saved_access(login.store.clone(), clock, &demand).await? {
-            return Ok(Arc::new(grant));
-        }
+    let in_time = || {
         if clock.monotonic_now() >= deadline {
             return Err(PersonLinkError::Deadline);
         }
+        Ok(())
+    };
+    loop {
+        in_time()?;
+        if let Some(grant) = saved_access(login, coordinator, deadline, &demand).await? {
+            return Ok(Arc::new(grant));
+        }
+        in_time()?;
         let admission = coordinator.admit_or_join(&login.clock, demand.clone(), |flight| {
             refresh_saved_login(login.clone(), demand.clone(), flight)
         })?;
@@ -64,11 +70,17 @@ pub(crate) async fn fleet_access(
 
 /// The lock-free read: a saved access token the caller accepts, or `None` to refresh.
 async fn saved_access(
-    store: Arc<dyn FleetCredentialStore>,
-    clock: &dyn RuntimeClock,
+    login: &FleetLogin,
+    coordinator: &RefreshCoordinator,
+    deadline: ClockInstant,
     demand: &AccessDemand,
 ) -> Result<Option<FleetAccessGrant>, PersonLinkError> {
-    let loaded = load_item(store).await.map_err(not_loaded)?;
+    let clock = login.clock.as_ref();
+    let store = login.store.clone();
+    let loaded = coordinator
+        .load_without_lock(clock, deadline, move || store.load())
+        .await
+        .map_err(load_failure)?;
     match loaded.as_deref().map(|item| decode_item(item)) {
         Some(Ok(StoredFleetCredential::Ready {
             private_key,
@@ -111,10 +123,7 @@ async fn refresh_saved_login(
     })?);
     let loaded = load_while_locked(&login, &flight, &lock)
         .await
-        .map_err(|failure| match failure {
-            KeychainStepFailure::TimedOut => PersonLinkError::Deadline,
-            KeychainStepFailure::Refused(error) => not_loaded(error).into(),
-        })?
+        .map_err(load_failure)?
         .ok_or_else(|| not_loaded(FleetCredentialError::Missing))?;
     let StoredFleetCredential::Ready {
         private_key,
@@ -368,6 +377,14 @@ fn import_key(private_key: &str) -> Result<DpopKey, FleetCredentialError> {
         }
         .log();
     })
+}
+
+/// The coordinator already logged a load that ran out of time.
+fn load_failure(failure: KeychainStepFailure) -> PersonLinkError {
+    match failure {
+        KeychainStepFailure::TimedOut => PersonLinkError::Deadline,
+        KeychainStepFailure::Refused(error) => not_loaded(error).into(),
+    }
 }
 
 /// Logs why the saved item cannot be used, and returns that reason.

@@ -396,6 +396,27 @@ async fn a_drain_that_closes_admission_first_starts_no_flight() {
 }
 
 #[tokio::test]
+async fn a_drain_waits_for_a_load_without_the_lock_whose_caller_went_away() {
+    let coordinator = RefreshCoordinator::new();
+    let clock = manual_clock();
+    let deadline = after_every_flight(&clock);
+    let (load, started, release) = held_call();
+    tokio::select! {
+        biased;
+        answered = coordinator.load_without_lock(clock.as_ref(), deadline, load) => {
+            panic!("the held load ended: {answered:?}")
+        }
+        started = started => started.unwrap(),
+    }
+
+    let mut poll_context = Context::from_waker(Waker::noop());
+    let mut drained = Box::pin(coordinator.drain(clock.as_ref(), deadline));
+    assert_eq!(drained.as_mut().poll(&mut poll_context), Poll::Pending);
+    release.send(()).unwrap();
+    assert!(drained.await);
+}
+
+#[tokio::test]
 async fn a_flight_that_panics_beside_its_running_call_frees_the_slot_and_keeps_the_call_late() {
     let coordinator = RefreshCoordinator::new();
     let clock = manual_clock();

@@ -14,7 +14,7 @@ use crate::{
     FleetCredentialError, FleetTarget, MintErrorCode, OAuthTokenError, PersonLinkError,
     TokenExchangeError,
     dpop_proof::{DpopKey, ProofRequest},
-    sign_in_body::{read_bounded_body, read_error_code},
+    sign_in_body::{decode_object, read_bounded_body, read_error_code},
 };
 
 /// The Rust Central login item. Saving must atomically match the expected item or its absence.
@@ -423,7 +423,7 @@ pub(crate) fn decode_and_verify_token_response(
     thumbprint: &str,
 ) -> Result<FleetTokenExchange, TokenExchangeError> {
     let invalid = TokenExchangeError::InvalidResponse;
-    let tokens: TokenResponse = serde_json::from_slice(body).map_err(|_| invalid)?;
+    let tokens: TokenResponse = decode_object(body).map_err(|_| invalid)?;
     let TokenType::DPoP = tokens.token_type;
     if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
         return Err(invalid);
