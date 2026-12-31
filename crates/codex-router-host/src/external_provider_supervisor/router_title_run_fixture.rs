@@ -2,6 +2,7 @@
 //! port, a session log on a SQLite file that a later run can reopen, and the supervisor with
 //! its title producer over `TitleCentral`.
 
+use router_clock::ClockNow as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};

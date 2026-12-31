@@ -5,7 +5,7 @@
 
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{DeliveryMessage, TimeLeft};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     future::{Future, ready},
     path::Path,

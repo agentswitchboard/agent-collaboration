@@ -8,7 +8,7 @@ use super::workspace_socket_attachment::{SocketAttachment, socket_open, socket_t
 use super::workspace_typed_link::matching_attachment;
 use super::{CentralStatements, OrgRuntime, SendFuture, statement_store};
 use central_link_protocol::{
-    MacCall, MacCallAddress, MacCallKind, MacCallReply, TypedCallResult,
+    MacCall, MacCallAddress, MacCallKind, MacCallReply, MacVocabulary, TypedCallResult,
     schedule_rpc::{
         StartScheduleRun, StartScheduleRunAdmission, expect_start_schedule_run_receipt,
         start_schedule_run_envelope,
@@ -277,7 +277,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                 && SocketAttachment::read(&socket)
                     .ok()
                     .flatten()
-                    .is_none_or(|s| s.mac_vocabulary.number() < 9)
+                    .is_none_or(|s| s.mac_vocabulary < MacVocabulary::V7)
             {
                 return Err(fleet_rpc::ScheduleCallFailure::UnsupportedVocabulary);
             }

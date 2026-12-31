@@ -14,7 +14,7 @@ use central_storage::{
 use fleet_contracts::mail_link::{
     WELCOME_PAGE_SIZE, WelcomeDeliveryPage, WindowedDelivery, WindowedDeliveryDecision,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use workspace_ids::{

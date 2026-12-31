@@ -8,7 +8,7 @@ use central_storage::{
 use collaboration_central_conformance::{
     ConformanceResult as Result, session_link_scenarios, signin_fixtures as signed,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use workspace_ids::WorkspaceId;
 

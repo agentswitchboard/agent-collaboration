@@ -54,6 +54,8 @@ pub(super) enum MacToRouterFrame {
         machine_id: MachineId,
         central_time: Timestamp,
         effective_expires_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        central_vocabulary: Option<crate::MacVocabulary>,
     },
     Reply {
         correlation_id: CorrelationId,
@@ -309,6 +311,10 @@ pub(super) enum MacProductionCall {
             <ExecuteCreateSessionRpc as Rpc>::Request,
         >,
     ),
+    #[serde(rename = "machineChangeNotice")]
+    MachineChangeNotice(
+        Envelope<crate::MachineChangeNoticeTarget, crate::MachineChangeNoticeRequest>,
+    ),
     #[serde(rename = "sessionAdmissionApproved")]
     SessionAdmissionApproved(
         Envelope<
@@ -330,10 +336,12 @@ fn project_data_frame_exhaustive(frame: DataFrame) -> Option<MacToRouterFrame> {
             machine_id,
             central_time,
             effective_expires_at,
+            central_vocabulary,
         } => Some(MacToRouterFrame::Welcome {
             machine_id,
             central_time,
             effective_expires_at,
+            central_vocabulary,
         }),
         DataFrame::Reply {
             correlation_id,
@@ -545,6 +553,7 @@ fn project_mac_call_exhaustive(call: MacCall) -> Option<MacProductionCall> {
             Some(MacProductionCall::DeliverRemotePromptOutcome(e))
         }
         MacCall::CreateSession(e) => Some(MacProductionCall::CreateSession(e)),
+        MacCall::MachineChangeNotice(e) => Some(MacProductionCall::MachineChangeNotice(e)),
         MacCall::SessionAdmissionApproved(e) => {
             Some(MacProductionCall::SessionAdmissionApproved(e))
         }

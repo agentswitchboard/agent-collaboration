@@ -45,7 +45,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "dueAt": ts,
         "startedAt": null,
         "finishedAt": ts,
-        "missedReason": if variant==87 {"centralBusy"} else if variant>=77 {"internalFault"} else {"sessionClosed"},
+        "missedReason": if matches!(variant, 105 | 107) {"centralBusy"} else if variant>=77 {"internalFault"} else {"sessionClosed"},
         "failureSummary": null,
         "updatedAt": ts
     });
@@ -62,11 +62,11 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         94..=103 => super::schedule_samples::sample(ids, variant),
         90..=93 => {
             let (label, kind, answer) = match variant {
-                90 => ("v8:retry", "retryDelivery", "deliveryRetryScheduled"),
-                91 => ("v8:discard", "discardDelivery", "retiredDeliveryDiscarded"),
-                92 => ("v8:readRetry", "operationShow", "deliveryRetryScheduled"),
+                90 => ("v7:retry", "retryDelivery", "deliveryRetryScheduled"),
+                91 => ("v7:discard", "discardDelivery", "retiredDeliveryDiscarded"),
+                92 => ("v7:readRetry", "operationShow", "deliveryRetryScheduled"),
                 _ => (
-                    "v8:readDiscard",
+                    "v7:readDiscard",
                     "operationShow",
                     "retiredDeliveryDiscarded",
                 ),
@@ -299,8 +299,10 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        51 | 77 => (
-            if variant == 77 {
+        51 | 77 | 107 => (
+            if variant == 107 {
+                "v7:central_busy_listed"
+            } else if variant == 77 {
                 "v5:internal_fault_listed"
             } else {
                 "downgrade:missed_reason_in_runs_listed"
@@ -325,9 +327,9 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        52 | 78 | 87 => (
-            if variant == 87 {
-                "v6:central_busy"
+        52 | 78 | 105 => (
+            if variant == 105 {
+                "v7:central_busy"
             } else if variant == 78 {
                 "v5:internal_fault_shown"
             } else {
@@ -547,10 +549,55 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
+        87 => (
+            "v6:centralVocabulary",
+            decode_frame(json!({
+                "kind":"welcome", "machineId":machine, "centralTime":ts,
+                "effectiveExpiresAt":ts, "centralVocabulary":6
+            })),
+        ),
         88 => (
-            "v6:cadence",
+            "callMac:machineChangeNotice",
+            decode_frame(json!({
+                "kind":"callMac", "correlationId":id,
+                "request": {"call":"machineChangeNotice","envelope":{
+                    "target":{"organizationId":org,"machineId":machine,"enrollmentId":other},
+                    "body":{"topic":{"kind":"wakeChanged","wakeId":id}}
+                }}
+            })),
+        ),
+        106 => (
+            "v7:cadence",
             decode_frame(
                 json!({"kind":"reply","correlationId":id,"result":{"kind":"mail","reply":{"kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}}}}),
+            ),
+        ),
+
+        108 => (
+            "v7:retained_cadence",
+            decode_frame(json!({
+                "kind":"requestStatusReply", "correlationId":id,
+                "result":{"kind":"answered","value":{"kind":"mail","reply":{
+                    "kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}
+                }}}
+            })),
+        ),
+        109 => (
+            "fresh:runsList",
+            call_reply(
+                id,
+                "scheduleCommand",
+                json!(org),
+                json!({
+                    "subject":{"kind":"runsList","scheduleId":id,
+                        "page":{"of":"runs","limit":10,"afterRunId":null}},
+                    "result":{"kind":"answered","value":{
+                        "kind":"runsListed","limit":10,"afterRunId":null,"nextAfterRunId":null,
+                        "runs":[{"runId":other,"scheduleId":id,"machineId":machine,"sessionId":"anchor",
+                            "state":"finished","retryCount":0,"dueAt":ts,"startedAt":ts,"finishedAt":ts,
+                            "updatedAt":ts,"runSessionId":"child","runSummary":"done"}]
+                    }}
+                }),
             ),
         ),
         other => panic!("unexpected downgrade variant index {other}"),

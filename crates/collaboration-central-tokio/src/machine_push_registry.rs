@@ -1,7 +1,13 @@
 //! The latest welcomed socket owns local routing for an organization machine.
 use crate::machine_call_queue::{self, MacCallReceiver, MacCallSender, PendingMacCall};
-use central_link_protocol::{FreshCorrelationId, MacCall, MacCallAddress, MachineLinkCloseCode};
-use collaboration_central_core::ValidatedMachineConnection;
+use central_link_protocol::{
+    FreshCorrelationId, MacCall, MacCallAddress, MacCallKind, MacVocabulary, MachineChangeTopic,
+    MachineLinkCloseCode,
+};
+use collaboration_central_core::{
+    CommittedMachineChangeNotice, MachineChangeTarget, TYPED_LINK_CALL_TIMEOUT,
+    ValidatedMachineConnection,
+};
 use fleet_contracts::{EnrollmentInvalidation, MachineConnectionAttachment};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use fleet_rpc::CallFailure;
@@ -279,6 +285,62 @@ impl MachinePushRegistry {
         Ok(socket.calls.clone())
     }
 
+    // Select and enqueue on the same physical socket under the registry lock.
+    // The caller releases the lock before waiting for any acknowledgement.
+    pub(crate) fn queue_machine_change_notice(
+        &self,
+        target: MachineChangeTarget,
+        topic: MachineChangeTopic,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Vec<PendingMacCall> {
+        let notice = CommittedMachineChangeNotice { target, topic };
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let enqueue = |socket: &PushSocket| {
+            if socket.replaced.is_cancelled()
+                || socket.vocabulary < MacVocabulary::V6
+                || !socket
+                    .calls
+                    .with_delivery(|state| state.handles(MacCallKind::MachineChangeNotice))
+            {
+                return None;
+            }
+            let authority = &socket.authority;
+            let call = notice.call_for(
+                authority.organization_id(),
+                authority.machine_id(),
+                authority.enrollment_id(),
+            )?;
+            let address = MacCallAddress::from(&call);
+            let deadline = clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
+            socket
+                .calls
+                .enqueue(
+                    FreshCorrelationId::mint_at(clock.now().unix_millis()),
+                    deadline,
+                    call,
+                    address,
+                )
+                .ok()
+        };
+        match &notice.target {
+            MachineChangeTarget::Machine {
+                organization_id,
+                machine_id,
+                ..
+            } => sockets
+                .get(&(organization_id.clone(), machine_id.clone()))
+                .and_then(|entries| entries.last())
+                .and_then(enqueue)
+                .into_iter()
+                .collect(),
+            MachineChangeTarget::OrganizationMachines { organization_id } => sockets
+                .iter()
+                .filter(|((org, _), _)| org == organization_id)
+                .filter_map(|(_, entries)| entries.last().and_then(enqueue))
+                .collect(),
+        }
+    }
+
     pub(crate) fn queue_call(
         &self,
         organization: &OrganizationId,
@@ -299,6 +361,14 @@ impl MachinePushRegistry {
                     .permits(&address, organization, machine, &socket.enrollment)
             })
             .ok_or(CallFailure::NeverReached)?;
+        if matches!(request, MacCall::SessionAdmissionApproved(_))
+            && socket.vocabulary >= MacVocabulary::V6
+            && socket
+                .calls
+                .with_delivery(|state| state.handles(MacCallKind::MachineChangeNotice))
+        {
+            return Err(CallFailure::NeverReached);
+        }
         if request.requires_v3() && socket.vocabulary < central_link_protocol::MacVocabulary::V3 {
             return Err(CallFailure::VocabularyTooOld);
         }
@@ -366,7 +436,7 @@ impl MachinePushRegistry {
                     .permits(&address, organization, machine, &socket.enrollment)
             })
             .ok_or(CallFailure::NeverReached)?;
-        if socket.vocabulary.number() < 9
+        if socket.vocabulary < MacVocabulary::V7
             && matches!(&request,MacCall::StartScheduleRun(r) if r.body.fresh_launch.is_some())
         {
             return Err(fleet_rpc::ScheduleCallFailure::UnsupportedVocabulary);

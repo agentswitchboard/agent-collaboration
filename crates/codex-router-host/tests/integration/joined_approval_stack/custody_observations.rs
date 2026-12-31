@@ -1,5 +1,5 @@
 //! Link and session-log observations for the joined custody scenarios.
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 
 use super::*;
 

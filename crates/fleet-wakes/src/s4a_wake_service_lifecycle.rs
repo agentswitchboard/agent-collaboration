@@ -342,6 +342,22 @@ where
                 at: record.updated_at,
             })
             .await?;
+        let definition = &record.wake.definition;
+        if !self
+            .changes
+            .iter()
+            .any(|change| change.wake_id == definition.wake_id)
+        {
+            let creator_machine = match &definition.creator {
+                super::WakeCreator::Session { session } => Some(session.machine_id.clone()),
+                super::WakeCreator::Owner { .. } => None,
+            };
+            self.changes.push(fleet_contracts::WakeChange {
+                wake_id: definition.wake_id.clone(),
+                creator_machine,
+                target_machine: definition.message.target.machine_id.clone(),
+            });
+        }
         Ok(record)
     }
 

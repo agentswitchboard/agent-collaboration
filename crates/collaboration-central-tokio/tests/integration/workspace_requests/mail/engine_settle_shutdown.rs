@@ -3,7 +3,7 @@
 use super::super::support::*;
 use super::engine_probe_support::*;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 #[tokio::test]
 async fn a_drive_cancelled_by_host_close_releases_its_clock_guard() {

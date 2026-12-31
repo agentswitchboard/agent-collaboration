@@ -51,12 +51,22 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
     if vocabulary < 7 {
-        adapted = below_seven::adapt(frame);
+        adapted = below_seven::adapt(frame).or_else(|| below_five::adapt(frame, vocabulary));
     }
-    if vocabulary < 9
-        && let Some(next) = below_five::adapt(adapted.as_ref().unwrap_or(frame), vocabulary)
+    if vocabulary < 6
+        && let DataFrame::Welcome {
+            machine_id,
+            central_time,
+            effective_expires_at,
+            central_vocabulary: Some(_),
+        } = frame
     {
-        adapted = Some(next);
+        return Some(DataFrame::Welcome {
+            machine_id: machine_id.clone(),
+            central_time: *central_time,
+            effective_expires_at: *effective_expires_at,
+            central_vocabulary: None,
+        });
     }
     if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
         let current = adapted.as_ref().unwrap_or(frame);

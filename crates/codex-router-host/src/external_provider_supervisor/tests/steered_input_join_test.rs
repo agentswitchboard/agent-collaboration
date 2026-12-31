@@ -7,6 +7,7 @@
 //! turn's approver even when that turn ended before the steer read it.
 
 use super::*;
+use router_clock::ClockNow as _;
 
 use session_event_model::SessionEvent;
 
@@ -288,7 +289,7 @@ async fn a_fenced_setting_uses_the_setting_in_progress_answer() {
         session_refusal_answers::{SettingWaitObservation, setting_in_progress_answer},
         session_setting_machine::{SessionSetting, SettingValueId, UnresolvedCause},
     };
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
 
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let rig = steering_session_on_clock(

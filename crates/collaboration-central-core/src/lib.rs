@@ -83,6 +83,8 @@ mod workspace_runtime;
 #[cfg(feature = "test-support")]
 pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
 pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
+mod machine_change_notice;
+pub use machine_change_notice::{CommittedMachineChangeNotice, MachineChangeTarget};
 pub use workspace_runtime::{CommittedSessionAdmissionApproval, WorkspaceRuntime};
 mod applying_request_failure;
 mod organization_workspace_plans;
@@ -208,8 +210,6 @@ pub use organization_roster_http::{
 };
 pub mod org_kek_fence;
 mod owner_decision_application;
-#[path = "retention/retained_owner_proposal.rs"]
-mod retained_owner_proposal;
 pub mod ticket_authority_feed;
 mod ticket_authority_runtime;
 pub mod ticket_key_custody;

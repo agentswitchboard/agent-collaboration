@@ -35,7 +35,7 @@ use fleet_identity_protocol::{
     PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
     RegisterSessionRefusal, RouterEndCause, SessionCreator, SessionKind,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_central_link::DialAddress;
 use switchboard_message_system::{

@@ -42,7 +42,7 @@ use collaboration_central_tokio::test_support::{
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::{HeldPause, PausePoint};
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use workspace_ids::WorkspaceId;
 
@@ -551,3 +551,24 @@ async fn tokio_person_automation() -> Result<()> {
 mod mail_batch_proofs;
 #[path = "portable_welcome.rs"]
 mod portable_welcome;
+
+#[tokio::test]
+async fn tokio_machine_change_fan_out_and_control() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome=collaboration_central_conformance::portable_session_scenarios::machine_changes::fan_out_and_control(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_machine_change_alarm_push() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome =
+        collaboration_central_conformance::portable_session_scenarios::machine_changes::alarm_push(
+            &fixture,
+            async || Ok(()),
+        )
+        .await;
+    fixture.close().await?;
+    outcome
+}

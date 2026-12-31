@@ -28,6 +28,22 @@ fn custody_answers_cross_unchanged_and_each_refusal_keeps_its_own_code() {
     let invalid = |reason| Err(LinkRefusal::InvalidRequest { reason });
     let cases = [
         (
+            Submission::Refused(SubmitRefusal::LinkBusy),
+            Err(LinkRefusal::LinkBusy),
+        ),
+        (
+            Submission::Refused(SubmitRefusal::RunNotRegistered),
+            Err(LinkRefusal::RunNotRegistered),
+        ),
+        (
+            Submission::Refused(SubmitRefusal::InvalidFrame),
+            invalid(InvalidRequestReason::MalformedFrame),
+        ),
+        (
+            Submission::Refused(SubmitRefusal::SendWindowElapsed),
+            Err(LinkRefusal::SendWindowElapsed),
+        ),
+        (
             Submission::Answered(reply.clone()),
             Ok(CentralSubmission::Answered(reply)),
         ),

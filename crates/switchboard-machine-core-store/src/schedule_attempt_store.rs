@@ -136,34 +136,20 @@ impl ScheduleAttemptStore {
         let rows = sqlx::query(ACCEPTED_WITHOUT_TERMINAL)
             .fetch_all(self.0.connection_mut().await?)
             .await?;
-        let mut accepted = Vec::new();
-        for row in rows {
-            let Some((run_id, stored)) = extract_row(&row).and_then(|raw| decode_row(raw).ok())
-            else {
-                // Isolate damaged histories as in the pending-delivery scan.
-                continue;
-            };
-            if let [
-                ScheduleRunOutcome::TurnAccepted {
-                    run_session_id,
-                    accepted_at,
-                },
-            ] = stored.outcomes.as_slice()
-            {
-                accepted.push(AcceptedAttemptRow {
-                    run_session_id: run_session_id.clone(),
-                    run_id,
-                    attempt: stored.attempt,
-                    accepted_at: *accepted_at,
-                    acknowledged: stored.acknowledged_count == 1,
-                    session_id: row.try_get("session_id")?,
-                    endpoint_id: row.try_get("endpoint_id")?,
-                    turn_id: row.try_get("turn_id")?,
-                    deadline_at_ms: row.try_get("deadline_at_ms")?,
-                });
-            }
-        }
-        Ok(accepted)
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let accepted = accepted_attempt(row);
+                if accepted.is_none() {
+                    tracing::warn!(
+                        table = "schedule_run_attempts",
+                        row_id = "unreadable",
+                        reason = "invalid_recovery"
+                    );
+                }
+                accepted
+            })
+            .collect())
     }
 
     pub async fn record_with_context(
@@ -362,6 +348,30 @@ impl ScheduleAttemptStore {
         tx.commit().await?;
         Ok(pruned)
     }
+}
+
+fn accepted_attempt(row: &sqlx::sqlite::SqliteRow) -> Option<AcceptedAttemptRow> {
+    let (run_id, stored) = decode_row(extract_row(row)?).ok()?;
+    let [
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at,
+            run_session_id,
+        },
+    ] = stored.outcomes.as_slice()
+    else {
+        return None;
+    };
+    Some(AcceptedAttemptRow {
+        run_id,
+        attempt: stored.attempt,
+        run_session_id: run_session_id.clone(),
+        accepted_at: *accepted_at,
+        acknowledged: stored.acknowledged_count == 1,
+        session_id: row.try_get("session_id").ok()?,
+        endpoint_id: row.try_get("endpoint_id").ok()?,
+        turn_id: row.try_get("turn_id").ok()?,
+        deadline_at_ms: row.try_get("deadline_at_ms").ok()?,
+    })
 }
 
 type StoredAttemptRow = (String, i64, String, i64, i64, String, String);

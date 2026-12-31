@@ -11,6 +11,7 @@ use central_link_protocol::{
         ScheduleRunReportResult, StartScheduleRunAdmission, start_schedule_run_envelope,
     },
 };
+use router_clock::ClockNow as _;
 use switchboard_coordination_ports::schedule_tools::Timestamp;
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
 use tokio::sync::oneshot;

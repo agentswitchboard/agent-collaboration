@@ -325,7 +325,7 @@ impl Mac {
         let (stop, stopped) = watch::channel(false);
         let reached = central.clone();
         let driver = tokio::spawn(run_schedule_calls_with_reporter(
-            ChannelCalls(incoming),
+            (ChannelCalls(incoming), futures_util::stream::pending()),
             this_mac(),
             session.clone(),
             clock.clone(),

@@ -80,3 +80,20 @@ async fn retired_delivery_tools_reject_invalid_ids_and_unknown_fields_before_adm
         }
     }
 }
+
+#[test]
+fn wake_queue_and_registration_errors_retain_their_codes() {
+    for (reason, code) in [
+        (WakeToolRefusal::WaitLineDeadline, "waitLineDeadline"),
+        (WakeToolRefusal::LinkChanged, "linkChanged"),
+        (WakeToolRefusal::RunRetired, "runRetired"),
+    ] {
+        let refusal = WakeToolResult::<WakeAnswer>::Refused(reason);
+        let result = wake_result(&refusal, wake_answer_text(&refusal));
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content,
+            Some(json!({"kind":"refused","value":{"kind":code}}))
+        );
+    }
+}

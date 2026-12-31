@@ -2,6 +2,8 @@ use std::{future::Future, sync::Arc};
 
 use router_clock::RuntimeClock;
 use switchboard_central_link::link_policy::LinkStatus;
+use switchboard_link_lease::DiscoverySource;
+use switchboard_machine_enrollment::{CredentialStore, RefreshSource};
 use switchboard_message_custody::recipient_sessions::RecipientSessionDirectory;
 use tokio::{
     sync::{mpsc, watch},
@@ -14,7 +16,9 @@ use crate::{
 };
 use crate::{
     interpreter::{Interpreter, MessageInputs, OpenedEnrollment, start_supervisor},
-    message_unit::{MessageUnit, MessageUnitBuildError, UnitBuildInputs},
+    message_unit::{
+        EnrollmentLinkDriver, MessageUnit, MessageUnitBuildError, UnitBuildInputs, UnitLinkInputs,
+    },
 };
 
 /// The message system of one Router.
@@ -58,16 +62,27 @@ impl MessageSystem {
                 events,
             },
             None,
-            MessageUnit::build,
+            MessageUnit::prepare_link,
         )
     }
 
     pub(crate) fn start_with_parts<
-        Build: Future<Output = Result<MessageUnit, MessageUnitBuildError>> + Send + 'static,
+        Discovery: DiscoverySource + Clone + 'static,
+        Refresh: RefreshSource + 'static,
+        Store: CredentialStore + 'static,
+        Driver: Fn(EnrollmentLinkDriver) -> Run + Clone + Send + Sync + 'static,
+        Run: Future<Output = ()> + Send + 'static,
     >(
         inputs: MessageInputs,
         enrollment: Option<OpenedEnrollment>,
-        build: impl Fn(UnitBuildInputs) -> Build + Send + Sync + 'static,
+        build: impl Fn(
+            &UnitBuildInputs,
+        ) -> Result<
+            UnitLinkInputs<Discovery, Refresh, Driver, Store>,
+            MessageUnitBuildError,
+        > + Send
+        + Sync
+        + 'static,
     ) -> Self {
         let (supervisor, effects) = start_supervisor();
         let initial = match supervisor.state().front() {

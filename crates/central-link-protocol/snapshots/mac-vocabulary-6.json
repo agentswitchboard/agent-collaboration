@@ -3589,6 +3589,22 @@
       "additionalProperties": false,
       "properties": {
         "body": {
+          "$ref": "#/$defs/MachineChangeNoticeRequest"
+        },
+        "target": {
+          "$ref": "#/$defs/MachineChangeNoticeTarget"
+        }
+      },
+      "required": [
+        "target",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Envelope44": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
           "$ref": "#/$defs/SessionAdmissionApproved"
         },
         "target": {
@@ -6508,7 +6524,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "sessionAdmissionApproved",
+              "const": "machineChangeNotice",
               "type": "string"
             },
             "envelope": {
@@ -6518,6 +6534,155 @@
           "required": [
             "call",
             "envelope"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "const": "sessionAdmissionApproved",
+              "type": "string"
+            },
+            "envelope": {
+              "$ref": "#/$defs/Envelope44"
+            }
+          },
+          "required": [
+            "call",
+            "envelope"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MacVocabulary": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "MachineChangeNoticeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "topic": {
+          "$ref": "#/$defs/MachineChangeTopic"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "MachineChangeNoticeTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "enrollmentId": {
+          "$ref": "#/$defs/EnrollmentId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "organizationId": {
+          "$ref": "#/$defs/OrganizationId"
+        }
+      },
+      "required": [
+        "organizationId",
+        "machineId",
+        "enrollmentId"
+      ],
+      "type": "object"
+    },
+    "MachineChangeTopic": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "keepWarmPolicy",
+              "type": "string"
+            },
+            "sessionId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CentralSessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "workspaceId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkspaceId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "approvalId": {
+              "$ref": "#/$defs/SessionApprovalId"
+            },
+            "kind": {
+              "const": "sessionApprovalChanged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approvalId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wakeChanged",
+              "type": "string"
+            },
+            "wakeId": {
+              "$ref": "#/$defs/WakeId"
+            }
+          },
+          "required": [
+            "kind",
+            "wakeId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "sessionControlChanged",
+              "type": "string"
+            },
+            "sessionId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CentralSessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -7305,7 +7470,6 @@
         {
           "enum": [
             "sessionClosed",
-            "centralBusy",
             "macOffline",
             "sessionBusy",
             "internalFault",
@@ -7372,7 +7536,7 @@
     },
     "NoticeCadence": {
       "enum": [
-        "m10",
+        "m15",
         "m25",
         "m55"
       ],
@@ -15996,6 +16160,16 @@
         "centralTime": {
           "format": "date-time",
           "type": "string"
+        },
+        "centralVocabulary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MacVocabulary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "effectiveExpiresAt": {
           "format": "date-time",

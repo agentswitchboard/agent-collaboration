@@ -14,7 +14,7 @@ use collaboration_protocol::{
     ConversationOperationWaitOutput, ConversationReopenRequest, OperationId,
     ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use std::path::{Path, PathBuf};
 use std::{sync::Arc, time::Duration};
 

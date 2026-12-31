@@ -163,6 +163,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         Ok(Ok((next, statements)))
     }
 
+    pub(super) fn notify_session_approval_change(&self, row: &SessionApprovalRow) {
+        (self.machine_change_notice)(crate::CommittedMachineChangeNotice {
+            target: crate::MachineChangeTarget::Machine {
+                organization_id: self.execution.organization().clone(),
+                machine_id: row.machine_id.clone(),
+                enrollment_id: Some(row.enrollment_id.clone()),
+            },
+            topic: central_link_protocol::MachineChangeTopic::SessionApprovalChanged {
+                approval_id: row.id.clone(),
+            },
+        });
+    }
+
     /// The statements that expire `row`, which the caller found due.
     pub(super) fn expire_session_approval(
         &self,
@@ -208,6 +221,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(());
         };
         let mut statements = Vec::new();
+        let mut expired_rows = Vec::new();
         for row in read_owner_pending(&mut skipped, host, owner).await? {
             if row.status != SessionApprovalStatus::Pending {
                 return Err(corrupt("durable_action_approvals.state"));
@@ -216,6 +230,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 && let Some((_, expired)) = self.expire_session_approval(&row, now)?
             {
                 statements.extend(expired);
+                expired_rows.push(row);
             }
         }
         if skipped.count() > 0 {
@@ -230,6 +245,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         #[cfg(feature = "test-support")]
         self.reached_governance_expiry_commit().await;
-        self.run_governance_batch(statements, None).await
+        self.run_governance_batch(statements, None).await?;
+        for row in expired_rows {
+            self.notify_session_approval_change(&row);
+        }
+        Ok(())
     }
 }

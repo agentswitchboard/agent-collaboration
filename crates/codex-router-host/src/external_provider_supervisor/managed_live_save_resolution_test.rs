@@ -12,7 +12,7 @@ use collaboration_protocol::{
     ConversationOperationWaitRequest, OperationId, PositiveSeconds, SessionRef,
 };
 use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_message_system::{
     CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},

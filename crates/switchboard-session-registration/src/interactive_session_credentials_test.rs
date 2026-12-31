@@ -83,7 +83,7 @@ const OTHER: &str = "019f0000-0000-7000-8000-00000000b006";
 
 #[tokio::test]
 async fn interactive_admission_requires_active_matching_machine_program_and_endpoint() {
-    use router_clock::{ManualClock, RuntimeClock};
+    use router_clock::{ClockNow, ManualClock};
     use switchboard_credentials_store::{
         CredentialsStore, EnrollmentRowChange, EnrollmentRowWrite, SessionCredentialWrite,
         StoredEnrollmentRow,

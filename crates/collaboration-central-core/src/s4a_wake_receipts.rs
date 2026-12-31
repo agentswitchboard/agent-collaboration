@@ -90,10 +90,18 @@ where
     let mut alarm = None;
     while let Some(step) = admitted.next_step() {
         let mut applied = fleet_mail::direct_receipt_batch::apply_admitted_step(step, ids).await?;
-        settle_step_wake(admitted.transaction_mut(), &mut applied, ids).await?;
+        let mut wake_changes = Vec::new();
+        settle_step_wake(
+            admitted.transaction_mut(),
+            &mut applied,
+            ids,
+            &mut wake_changes,
+        )
+        .await?;
         after_step()?;
         alarm = alarm.or(applied.alarm);
         items.push(SettledReceiptItem {
+            wake_changes,
             message_id: applied.outcome.message_id,
             outcome: applied.outcome.outcome,
         });
@@ -108,6 +116,7 @@ async fn settle_step_wake<T: CentralTransaction>(
     transaction: &mut T,
     written: &mut DirectWriteOutcome<fleet_mail::direct_receipt_batch::AppliedReceiptItem>,
     ids: &dyn IdSource,
+    changes: &mut Vec<fleet_contracts::WakeChange>,
 ) -> Result<(), DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -123,9 +132,11 @@ where
             now: held.settled_at,
             ids: &mut engine_ids,
         };
-        let moved = S4aWakeService::in_transaction(transaction)
+        let mut service = S4aWakeService::in_transaction(transaction);
+        let moved = service
             .settle_wake_mail(&held.message_id, WakeMailOutcome::NotKnown, &mut context)
             .await?;
+        changes.extend(service.into_changes());
         match moved {
             WakeMailSettlement::Advanced => {
                 written.outcome.outcome = SettledReceiptOutcome::Applied {
@@ -168,7 +179,7 @@ where
     let Some((message_id, outcome, settled_at)) = settled else {
         return Ok(());
     };
-    if advance_delivery(transaction, &message_id, outcome, settled_at, ids).await? {
+    if advance_delivery(transaction, &message_id, outcome, settled_at, ids, changes).await? {
         written.alarm = Some(EngineAlarmPlan::Recompute);
     }
     Ok(())
@@ -181,6 +192,7 @@ async fn advance_delivery<T: CentralTransaction>(
     outcome: SettledWakeOutcome,
     settled_at: EngineTime,
     ids: &dyn IdSource,
+    changes: &mut Vec<fleet_contracts::WakeChange>,
 ) -> Result<bool, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -201,9 +213,11 @@ where
         now: settled_at,
         ids: &mut engine_ids,
     };
-    let moved = S4aWakeService::in_transaction(transaction)
+    let mut service = S4aWakeService::in_transaction(transaction);
+    let moved = service
         .settle_wake_mail(message_id, outcome, &mut context)
         .await?;
+    changes.extend(service.into_changes());
     Ok(match moved {
         WakeMailSettlement::Advanced | WakeMailSettlement::Held => true,
         WakeMailSettlement::NoDelivery | WakeMailSettlement::Unchanged => false,

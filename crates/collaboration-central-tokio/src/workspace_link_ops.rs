@@ -106,6 +106,7 @@ pub(super) async fn upgrade_link(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let welcome = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: Some(central_link_protocol::MacVocabulary::CURRENT),
         machine_id: connection.machine_id().clone(),
         central_time,
         effective_expires_at,

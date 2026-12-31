@@ -80,8 +80,11 @@ pub enum WakeToolRefusal {
     UnexpectedReply,
     /// The request left this Mac and its answer was lost.
     AnswerLost(LostAnswer),
-    /// The Central call lane stayed full until this call's deadline; nothing was sent.
+    /// The Central call lane is full. Nothing was sent.
     CentralBusy,
+    WaitLineDeadline,
+    LinkChanged,
+    RunRetired,
     TransportUnavailable,
     /// Central refused or could not finish the operation.
     Operation(Box<WakeOperationError>),

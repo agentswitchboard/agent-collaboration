@@ -6,6 +6,7 @@
     reason = "A broken joined fixture must fail at its owning boundary."
 )]
 
+use router_clock::ClockNow as _;
 use std::{os::unix::fs::PermissionsExt as _, pin::Pin, sync::Arc, time::Duration};
 
 use central_link_client::WelcomeClockAnchor;
@@ -120,7 +121,7 @@ impl Clock for ObservedClock {
     }
 }
 
-impl RuntimeClock for ObservedClock {
+impl router_clock::ClockNow for ObservedClock {
     fn utc_now(&self) -> Timestamp {
         self.clock.utc_now()
     }
@@ -128,7 +129,9 @@ impl RuntimeClock for ObservedClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for ObservedClock {
     fn wall_deadline(&self, deadline: SyncTime) -> ClockInstant {
         self.wall.send_replace(Some(deadline));
         self.clock.wall_deadline(deadline)
@@ -217,10 +220,14 @@ impl JoinedWakeStack {
                 mac_clock.clone(),
                 Arc::new(SESSIONS),
                 |events| {
-                    events.with_wake_delivery(move |enrolled_machine| {
-                        assert_eq!(enrolled_machine, &machine);
-                        port.clone()
-                    })
+                    events
+                        .with_session_admission_approved(Arc::new(
+                            switchboard_session_registration::SessionAdmissionPushWake::default(),
+                        ))
+                        .with_wake_delivery(move |enrolled_machine| {
+                            assert_eq!(enrolled_machine, &machine);
+                            port.clone()
+                        })
                 },
             )
             .await;

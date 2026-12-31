@@ -24,7 +24,7 @@ use fleet_identity_protocol::{
     EndSessionTarget, HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
     RouterEndCause, SessionCreator, SessionKind,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::{

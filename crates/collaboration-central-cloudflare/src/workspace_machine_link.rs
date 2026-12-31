@@ -104,6 +104,7 @@ impl CentralObject {
         SocketAttachment::new(connection.attachment(), vocabulary).save(&pair.server)?;
         // Queue before the safety call; only send after its attempt has completed.
         let welcome = DataFrame::Welcome {
+            central_vocabulary: Some(central_link_protocol::MacVocabulary::CURRENT),
             machine_id: connection.machine_id().clone(),
             central_time,
             effective_expires_at,

@@ -7,7 +7,7 @@ use central_link_protocol::{
     DataFrame, HandledMacCalls, LinkFrame, MacCall, MacCallAddress, MacCallKind, MacCapabilities,
     schedule_rpc::{StartScheduleRun, start_schedule_run_envelope},
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use tokio_util::sync::CancellationToken;
 
 use super::*;

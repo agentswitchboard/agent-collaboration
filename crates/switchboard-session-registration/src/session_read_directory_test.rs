@@ -308,8 +308,19 @@ async fn invalid_interactive_generations_fail_closed_in_both_reads() {
     assert!(rig.directory.locate(&id).await.is_none());
     assert!(rig.workspaces().await.is_empty());
 
-    // The write constructor refuses nonpositive generations. Corrupt the stored
-    // row to exercise the decoder and the directory's store error path.
+    // A healthy session stays readable by ID, but the broker needs a complete inventory.
+    let neighbor = credential_write(
+        "019abcde-f001-7a23-8b45-6789abcdef26",
+        "neighbor",
+        ENDPOINT,
+        StoredCredentialHarness::Claude,
+    );
+    rig.credentials
+        .lock()
+        .await
+        .save_session_credential(&neighbor, 1_000)
+        .await
+        .unwrap();
     let database = rig._root.path().join(CREDENTIALS_DATABASE);
     let mut connection =
         SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database))
@@ -326,6 +337,7 @@ async fn invalid_interactive_generations_fail_closed_in_both_reads() {
         .unwrap();
         assert_eq!(changed.rows_affected(), 1);
         assert!(rig.directory.locate(&id).await.is_none());
+        assert!(rig.directory.locate(&read_id("neighbor")).await.is_some());
         assert!(
             rig.directory
                 .registered_workspaces(&MACHINE.parse().unwrap(), ORG)
@@ -333,6 +345,19 @@ async fn invalid_interactive_generations_fail_closed_in_both_reads() {
                 .is_none()
         );
     }
+
+    // A failed query still fences the whole feed.
+    sqlx::query("ALTER TABLE session_credentials RENAME TO unavailable_credentials")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        rig.directory
+            .registered_workspaces(&MACHINE.parse().unwrap(), ORG)
+            .await
+            .is_none()
+    );
+    assert!(rig.directory.locate(&read_id("neighbor")).await.is_none());
 }
 
 #[tokio::test]

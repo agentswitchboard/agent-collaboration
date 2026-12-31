@@ -19,7 +19,7 @@ use std::{
 use central_link_client::EnrollmentEnd;
 use collaboration_central_conformance::signin_fixtures as signed;
 use collaboration_central_tokio::test_support::MachineLinkFixture;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_central_link::{
     DialAddress,

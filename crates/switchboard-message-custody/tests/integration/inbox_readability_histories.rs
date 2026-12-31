@@ -10,7 +10,7 @@
 )]
 
 use hegel::{TestCase, generators as gs};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use state_machine_core::StateMachine;
 use std::{
     path::{Path, PathBuf},

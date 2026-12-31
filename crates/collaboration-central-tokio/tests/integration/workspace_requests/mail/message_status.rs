@@ -6,7 +6,7 @@ use central_storage::{
     StatementBatch,
 };
 use fleet_contracts::mail_link::{MailReceiptSettlement, WindowedDeliveryDecision};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
     MessageDelivery, MessageStatus, ReceiptKind,

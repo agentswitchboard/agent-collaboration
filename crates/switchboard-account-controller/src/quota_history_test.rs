@@ -84,7 +84,7 @@ impl History {
         }
     }
     fn now(&self) -> i64 {
-        use router_clock::RuntimeClock;
+        use router_clock::ClockNow;
         self.clock.utc_now().timestamp_millis()
     }
     fn advance_to(&self, at: i64) {

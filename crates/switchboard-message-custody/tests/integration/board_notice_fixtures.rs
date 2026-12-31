@@ -8,7 +8,7 @@
 
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, DirectOfferMessage, TimeLeft};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,

@@ -48,6 +48,7 @@ pub mod large_backlog_move;
 pub mod live_delivery_b;
 pub mod lost_reply_recovery;
 pub mod mac_vocabulary;
+pub mod machine_changes;
 pub mod owner_membership_fencing;
 pub mod owner_witness;
 pub mod parent_approval_move;

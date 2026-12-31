@@ -23,6 +23,7 @@ use provider_session_machines::{
         SessionOwnerCommand,
     },
 };
+use router_clock::ClockNow as _;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use session_event_model::SessionEvent;

@@ -14,7 +14,7 @@ mod retention;
 mod timestamps;
 use chrono::DateTime;
 use hegel::{TestCase, generators as gs};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use workspace_ids::MessageId;

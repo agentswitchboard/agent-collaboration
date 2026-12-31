@@ -492,12 +492,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(TypedCentralCallDispatch::RetiredCarrier);
         }
         let CentralCallWork {
+            machine_change_notices,
             result,
             committed_delivery,
             completion,
             mail_backlog_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
+        for notice in machine_change_notices {
+            (self.machine_change_notice)(notice);
+        }
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()

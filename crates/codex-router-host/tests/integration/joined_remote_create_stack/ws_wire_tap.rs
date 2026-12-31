@@ -109,9 +109,19 @@ impl WireLog {
 
     /// Count the unspent approvals already returned on the shared Mac link.
     pub(in super::super) fn approved_reads(&self, id: &str) -> usize {
+        self.approval_reads(
+            id,
+            central_link_protocol::person_link_rpc::JoinRequestState::Approved,
+        )
+    }
+
+    pub(in super::super) fn approval_reads(
+        &self,
+        id: &str,
+        state: central_link_protocol::person_link_rpc::JoinRequestState,
+    ) -> usize {
         use central_link_protocol::{
-            CentralCallReply, person_link_rpc::JoinRequestState,
-            session_action_approval_rpc::SessionActionApprovalReply,
+            CentralCallReply, session_action_approval_rpc::SessionActionApprovalReply,
         };
         self.frames
             .iter()
@@ -128,7 +138,7 @@ impl WireLog {
                 };
                 matches!(&answer.body, SessionActionApprovalReply::Status { approval }
                 if approval.approval_id.as_str() == id
-                    && approval.state == JoinRequestState::Approved
+                    && approval.state == state
                     && approval.consumed_at.is_none())
             })
             .count()

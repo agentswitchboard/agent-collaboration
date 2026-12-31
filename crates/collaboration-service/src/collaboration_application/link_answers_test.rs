@@ -128,6 +128,9 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
     ]
     .map(|state| LinkRefusal::RouterNotReady { state });
     [
+        LinkRefusal::LinkBusy,
+        LinkRefusal::SendWindowElapsed,
+        LinkRefusal::RunNotRegistered,
         LinkRefusal::CentralUnavailable,
         LinkRefusal::SessionNotAdmitted,
         LinkRefusal::OutboxUnavailable,
@@ -205,7 +208,7 @@ fn every_router_refusal_and_lost_answer_names_its_state_and_a_next_step() {
     let refusals = every_link_refusal();
     assert_eq!(
         distinct_values(&refusals),
-        37,
+        40,
         "one sample per Router refusal"
     );
     let unanswered = [

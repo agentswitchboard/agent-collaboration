@@ -3256,7 +3256,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/CreateRemoteSessionReply"
+          "$ref": "#/$defs/PromoteEphemeralSessionReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3272,7 +3272,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ReattachSessionReply"
+          "$ref": "#/$defs/CreateRemoteSessionReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3288,7 +3288,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/WaitsReported"
+          "$ref": "#/$defs/ReattachSessionReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3304,7 +3304,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/MessageStatusDetailReply"
+          "$ref": "#/$defs/WaitsReported"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3320,7 +3320,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/WakeCommandReply"
+          "$ref": "#/$defs/MessageStatusDetailReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3336,7 +3336,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ScheduleCommandReply"
+          "$ref": "#/$defs/WakeCommandReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3368,7 +3368,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ScheduleRunReportReply"
+          "$ref": "#/$defs/ScheduleCommandReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3384,7 +3384,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/FirstFireReply"
+          "$ref": "#/$defs/ScheduleRunReportReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3400,7 +3400,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/KeepWarmCommandReply"
+          "$ref": "#/$defs/FirstFireReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3416,7 +3416,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/SessionActionApprovalReply"
+          "$ref": "#/$defs/KeepWarmCommandReply"
         },
         "target": {
           "$ref": "#/$defs/OrganizationId"
@@ -3432,10 +3432,10 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ControlSession"
+          "$ref": "#/$defs/SessionActionApprovalReply"
         },
         "target": {
-          "$ref": "#/$defs/CreateSessionTarget"
+          "$ref": "#/$defs/OrganizationId"
         }
       },
       "required": [
@@ -3448,7 +3448,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/PromptSession"
+          "$ref": "#/$defs/ControlSession"
         },
         "target": {
           "$ref": "#/$defs/CreateSessionTarget"
@@ -3464,7 +3464,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/StagePromptPart"
+          "$ref": "#/$defs/PromptSession"
         },
         "target": {
           "$ref": "#/$defs/CreateSessionTarget"
@@ -3480,7 +3480,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/ReadPromptPart"
+          "$ref": "#/$defs/StagePromptPart"
         },
         "target": {
           "$ref": "#/$defs/CreateSessionTarget"
@@ -3496,7 +3496,7 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/DeliverRemotePromptOutcome"
+          "$ref": "#/$defs/ReadPromptPart"
         },
         "target": {
           "$ref": "#/$defs/CreateSessionTarget"
@@ -3512,10 +3512,10 @@
       "additionalProperties": false,
       "properties": {
         "body": {
-          "$ref": "#/$defs/DeliverEndingRequest"
+          "$ref": "#/$defs/DeliverRemotePromptOutcome"
         },
         "target": {
-          "$ref": "#/$defs/ApprovalHolderTarget"
+          "$ref": "#/$defs/CreateSessionTarget"
         }
       },
       "required": [
@@ -3544,6 +3544,22 @@
       "additionalProperties": false,
       "properties": {
         "body": {
+          "$ref": "#/$defs/DeliverEndingRequest"
+        },
+        "target": {
+          "$ref": "#/$defs/ApprovalHolderTarget"
+        }
+      },
+      "required": [
+        "target",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Envelope41": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
           "$ref": "#/$defs/ApprovalNotice"
         },
         "target": {
@@ -3556,7 +3572,7 @@
       ],
       "type": "object"
     },
-    "Envelope41": {
+    "Envelope42": {
       "additionalProperties": false,
       "properties": {
         "body": {
@@ -3572,7 +3588,7 @@
       ],
       "type": "object"
     },
-    "Envelope42": {
+    "Envelope43": {
       "additionalProperties": false,
       "properties": {
         "body": {
@@ -3588,7 +3604,23 @@
       ],
       "type": "object"
     },
-    "Envelope43": {
+    "Envelope44": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MachineChangeNoticeRequest"
+        },
+        "target": {
+          "$ref": "#/$defs/MachineChangeNoticeTarget"
+        }
+      },
+      "required": [
+        "target",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Envelope45": {
       "additionalProperties": false,
       "properties": {
         "body": {
@@ -4305,6 +4337,42 @@
     "InitiativeId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
+    },
+    "InstructionId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "InstructionView": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/PostText"
+        },
+        "creator": {
+          "$ref": "#/$defs/ScheduleCreatorView"
+        },
+        "instructionId": {
+          "$ref": "#/$defs/InstructionId"
+        },
+        "name": {
+          "$ref": "#/$defs/PostText"
+        },
+        "revision": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "instructionId",
+        "name",
+        "revision",
+        "body",
+        "creator"
+      ],
+      "type": "object"
     },
     "InvalidAnswer": {
       "oneOf": [
@@ -6190,7 +6258,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "createSession",
+              "const": "promoteEphemeralSession",
               "type": "string"
             },
             "envelope": {
@@ -6207,7 +6275,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "reattachSession",
+              "const": "createSession",
               "type": "string"
             },
             "envelope": {
@@ -6224,7 +6292,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "reportMessageWaits",
+              "const": "reattachSession",
               "type": "string"
             },
             "envelope": {
@@ -6241,7 +6309,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "messageStatusDetail",
+              "const": "reportMessageWaits",
               "type": "string"
             },
             "envelope": {
@@ -6258,7 +6326,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "wakeCommand",
+              "const": "messageStatusDetail",
               "type": "string"
             },
             "envelope": {
@@ -6275,7 +6343,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "scheduleCommand",
+              "const": "wakeCommand",
               "type": "string"
             },
             "envelope": {
@@ -6292,7 +6360,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "reportScheduleRunOutcome",
+              "const": "scheduleCommand",
               "type": "string"
             },
             "envelope": {
@@ -6309,7 +6377,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "waitWakeFirstFire",
+              "const": "reportScheduleRunOutcome",
               "type": "string"
             },
             "envelope": {
@@ -6326,7 +6394,7 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "keepWarmCommand",
+              "const": "waitWakeFirstFire",
               "type": "string"
             },
             "envelope": {
@@ -6343,11 +6411,28 @@
           "additionalProperties": false,
           "properties": {
             "call": {
-              "const": "sessionActionApproval",
+              "const": "keepWarmCommand",
               "type": "string"
             },
             "envelope": {
               "$ref": "#/$defs/Envelope33"
+            }
+          },
+          "required": [
+            "call",
+            "envelope"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "const": "sessionActionApproval",
+              "type": "string"
+            },
+            "envelope": {
+              "$ref": "#/$defs/Envelope34"
             }
           },
           "required": [
@@ -6368,7 +6453,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope34"
+              "$ref": "#/$defs/Envelope35"
             }
           },
           "required": [
@@ -6385,7 +6470,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope35"
+              "$ref": "#/$defs/Envelope36"
             }
           },
           "required": [
@@ -6402,7 +6487,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope36"
+              "$ref": "#/$defs/Envelope37"
             }
           },
           "required": [
@@ -6419,7 +6504,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope37"
+              "$ref": "#/$defs/Envelope38"
             }
           },
           "required": [
@@ -6436,7 +6521,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope38"
+              "$ref": "#/$defs/Envelope39"
             }
           },
           "required": [
@@ -6453,7 +6538,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope39"
+              "$ref": "#/$defs/Envelope40"
             }
           },
           "required": [
@@ -6470,7 +6555,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope40"
+              "$ref": "#/$defs/Envelope41"
             }
           },
           "required": [
@@ -6487,7 +6572,7 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope41"
+              "$ref": "#/$defs/Envelope42"
             }
           },
           "required": [
@@ -6504,7 +6589,24 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope42"
+              "$ref": "#/$defs/Envelope43"
+            }
+          },
+          "required": [
+            "call",
+            "envelope"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "const": "machineChangeNotice",
+              "type": "string"
+            },
+            "envelope": {
+              "$ref": "#/$defs/Envelope44"
             }
           },
           "required": [
@@ -6521,12 +6623,144 @@
               "type": "string"
             },
             "envelope": {
-              "$ref": "#/$defs/Envelope43"
+              "$ref": "#/$defs/Envelope45"
             }
           },
           "required": [
             "call",
             "envelope"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MacVocabulary": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "MachineChangeNoticeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "topic": {
+          "$ref": "#/$defs/MachineChangeTopic"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "MachineChangeNoticeTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "enrollmentId": {
+          "$ref": "#/$defs/EnrollmentId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "organizationId": {
+          "$ref": "#/$defs/OrganizationId"
+        }
+      },
+      "required": [
+        "organizationId",
+        "machineId",
+        "enrollmentId"
+      ],
+      "type": "object"
+    },
+    "MachineChangeTopic": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "keepWarmPolicy",
+              "type": "string"
+            },
+            "sessionId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CentralSessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "workspaceId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkspaceId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "approvalId": {
+              "$ref": "#/$defs/SessionApprovalId"
+            },
+            "kind": {
+              "const": "sessionApprovalChanged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approvalId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "wakeChanged",
+              "type": "string"
+            },
+            "wakeId": {
+              "$ref": "#/$defs/WakeId"
+            }
+          },
+          "required": [
+            "kind",
+            "wakeId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "sessionControlChanged",
+              "type": "string"
+            },
+            "sessionId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CentralSessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -7860,6 +8094,62 @@
     "ProjectRoleId": {
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "type": "string"
+    },
+    "PromoteEphemeralSessionReply": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {
+              "const": "promoted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {
+              "const": "alreadyPromoted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {
+              "const": "notFound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {
+              "const": "notPermitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "PromptRemoteSessionRefusal": {
       "oneOf": [
@@ -11322,6 +11612,168 @@
         {
           "additionalProperties": false,
           "properties": {
+            "instruction": {
+              "$ref": "#/$defs/InstructionView"
+            },
+            "kind": {
+              "const": "instructionCreated",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "instruction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instruction": {
+              "$ref": "#/$defs/InstructionView"
+            },
+            "kind": {
+              "const": "instructionRevised",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "instruction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instruction": {
+              "$ref": "#/$defs/InstructionView"
+            },
+            "kind": {
+              "const": "instructionShown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instruction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "items": {
+                "$ref": "#/$defs/InstructionView"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "instructionsListed",
+              "type": "string"
+            },
+            "nextAfterInstructionId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InstructionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "instructions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "revisionsListed",
+              "type": "string"
+            },
+            "nextAfterRevision": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "revisions": {
+              "items": {
+                "$ref": "#/$defs/InstructionView"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "revisions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jsonl": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "exported",
+              "type": "string"
+            },
+            "scheduleId": {
+              "$ref": "#/$defs/AutomationId"
+            }
+          },
+          "required": [
+            "kind",
+            "scheduleId",
+            "jsonl"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "imported",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            },
+            "scheduleIds": {
+              "items": {
+                "$ref": "#/$defs/AutomationId"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "scheduleIds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "kind": {
               "const": "created",
               "type": "string"
@@ -11410,6 +11862,27 @@
           "properties": {
             "kind": {
               "const": "instructionUpdated",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            },
+            "schedule": {
+              "$ref": "#/$defs/ScheduleSummaryView"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "schedule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "timingUpdated",
               "type": "string"
             },
             "operationId": {
@@ -12042,10 +12515,18 @@
     },
     "ScheduleOperationKind": {
       "enum": [
+        "createInstruction",
+        "updateInstructionTemplate",
+        "showInstruction",
+        "listInstructions",
+        "listInstructionRevisions",
+        "export",
+        "import",
         "create",
         "list",
         "show",
         "updateInstruction",
+        "updateTiming",
         "updateTimeout",
         "disable",
         "enable",
@@ -12337,6 +12818,22 @@
         },
         "runId": {
           "$ref": "#/$defs/RunId"
+        },
+        "runSessionId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scheduleId": {
           "$ref": "#/$defs/AutomationId"
@@ -13342,6 +13839,60 @@
       "minimum": 0,
       "type": "integer"
     },
+    "StartFreshSessionRun": {
+      "additionalProperties": false,
+      "properties": {
+        "createGrant": {
+          "$ref": "#/$defs/SessionCreateGrant"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpointId": {
+          "type": "string"
+        },
+        "enrollmentId": {
+          "$ref": "#/$defs/EnrollmentId"
+        },
+        "launchOperationId": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "organizationId": {
+          "$ref": "#/$defs/OrganizationId"
+        },
+        "parentCentralSessionId": {
+          "$ref": "#/$defs/CentralSessionId"
+        },
+        "workingDirectory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      },
+      "required": [
+        "endpointId",
+        "workspaceId",
+        "parentCentralSessionId",
+        "createGrant",
+        "launchOperationId",
+        "organizationId",
+        "enrollmentId"
+      ],
+      "type": "object"
+    },
     "StartScheduleRun": {
       "additionalProperties": false,
       "properties": {
@@ -13351,6 +13902,16 @@
         "dueAt": {
           "format": "date-time",
           "type": "string"
+        },
+        "freshLaunch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartFreshSessionRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "frozenInstruction": {
           "$ref": "#/$defs/PostText"
@@ -14459,6 +15020,48 @@
         {
           "additionalProperties": false,
           "properties": {
+            "deliveryId": {
+              "$ref": "#/$defs/DeliveryId"
+            },
+            "kind": {
+              "const": "deliveryRetryScheduled",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "deliveryId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deliveryId": {
+              "$ref": "#/$defs/DeliveryId"
+            },
+            "kind": {
+              "const": "retiredDeliveryDiscarded",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/OperationId"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "deliveryId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "kind": {
               "const": "operationShown",
               "type": "string"
@@ -14989,6 +15592,8 @@
         "deliveryShow",
         "deliveryReconcile",
         "deliveryDiscard",
+        "retryDelivery",
+        "discardDelivery",
         "operationShow"
       ],
       "type": "string"
@@ -16005,6 +16610,16 @@
         "centralTime": {
           "format": "date-time",
           "type": "string"
+        },
+        "centralVocabulary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MacVocabulary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "effectiveExpiresAt": {
           "format": "date-time",

@@ -2,6 +2,7 @@
 //! answered by Central at once, or refused as "central unavailable" when nothing left the Mac,
 //! and a refused command is never sent later.
 
+use router_clock::ClockNow as _;
 use std::{sync::Arc, time::Duration};
 
 use central_link_protocol::{ReplyPayload, RequestScope, RequestStatusQuery};

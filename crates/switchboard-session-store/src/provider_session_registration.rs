@@ -12,6 +12,7 @@ use workspace_ids::CentralSessionId;
 pub(crate) type RegistrationReadScope =
     Box<dyn Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool + Send + Sync>;
 
+#[derive(sqlx::FromRow)]
 pub(crate) struct StoredProviderRegistration {
     pub(crate) registration_phase: Option<String>,
     pub(crate) registration_attachment_json: Option<String>,

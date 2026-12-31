@@ -1,0 +1,1 @@
+CREATE INDEX session_credentials_inventory ON session_credentials(updated_at, central_session_id);

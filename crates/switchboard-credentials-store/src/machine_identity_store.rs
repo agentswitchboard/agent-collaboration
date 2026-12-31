@@ -3,8 +3,12 @@
 
 use crate::{CredentialsStore, CredentialsStoreError};
 use sqlite_storage_maintenance::TransactionStart;
+use sqlx::Row;
 use std::{io, os::unix::fs::PermissionsExt, path::Path};
 use workspace_ids::{IdValidationError, MachineId};
+
+const READ_IDENTITY: &str = "SELECT typeof(machine_id) AS storage_class,
+    CAST(machine_id AS BLOB) AS machine_id FROM machine_identity LIMIT 2";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MachineIdentityError {
@@ -74,13 +78,32 @@ impl CredentialsStore {
         now_ms: i64,
     ) -> Result<MachineId, MachineIdentityError> {
         let mut transaction = self.transaction(TransactionStart::Immediate).await?;
-        let stored = sqlx::query_scalar!("SELECT machine_id FROM machine_identity LIMIT 2")
+        let stored = sqlx::query(READ_IDENTITY)
             .fetch_all(&mut *transaction)
             .await?;
         let machine_id = match stored.as_slice() {
-            [stored] => stored
-                .parse()
-                .map_err(MachineIdentityError::InvalidStoredId)?,
+            [stored] => {
+                let invalid = || {
+                    MachineIdentityError::InvalidStoredId(IdValidationError { field: "MachineId" })
+                };
+                let loaded = (|| {
+                    if stored.try_get::<&str, _>("storage_class")? != "text" {
+                        return Err(invalid());
+                    }
+                    let bytes = stored.try_get::<&[u8], _>("machine_id")?;
+                    std::str::from_utf8(bytes)
+                        .map_err(|_| invalid())?
+                        .parse::<MachineId>()
+                        .map_err(MachineIdentityError::InvalidStoredId)
+                })();
+                loaded.inspect_err(|_| {
+                    tracing::warn!(
+                        table = "machine_identity",
+                        row_id = "unreadable",
+                        reason = "invalid_machine_id"
+                    )
+                })?
+            }
             [] => {
                 let machine_id = mint_machine_id(now_ms)?;
                 sqlx::query!(
@@ -117,3 +140,7 @@ fn mint_machine_id(now_ms: i64) -> Result<MachineId, MachineIdentityError> {
 #[cfg(test)]
 #[path = "machine_identity_store_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "machine_identity_cost_test.rs"]
+mod cost_tests;

@@ -81,6 +81,19 @@ fn clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()))
 }
 
+#[test]
+fn expired_write_budget_is_a_send_timeout_with_valid_authority() {
+    let fence = SendFence {
+        send_before: elapsed(8),
+        authority_until: elapsed(9),
+        write_until: elapsed(3),
+    };
+    assert_eq!(
+        fence.untouched_at(elapsed(3)),
+        UntouchedCommand::SendWindowElapsed
+    );
+}
+
 #[tokio::test]
 async fn sink_ready_at_exact_send_or_authority_fence_cannot_emit_a_byte() {
     for (send_before, authority_until, reason) in [

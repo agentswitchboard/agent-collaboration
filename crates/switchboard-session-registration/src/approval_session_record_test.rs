@@ -19,3 +19,20 @@ fn empty_registrar_slot_returns_none_with_no_stand_in() {
     };
     assert_eq!(record.central_session_id(&target), None);
 }
+
+#[tokio::test]
+async fn retiring_one_socket_preserves_the_registered_approval_binding() {
+    use crate::registration_fixture::{PARENT_ID, RegistrationFixture, parent};
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let id = PARENT_ID.parse().unwrap();
+    registrar
+        .local_records
+        .record_registered(&parent(), &fixture.attachment, &id);
+    let slot = Arc::new(OnceLock::from(registrar));
+    let record = ApprovalSessionRecord::new(Arc::downgrade(&slot));
+    assert_eq!(record.central_session_id(&parent()), Some(id.clone()));
+    fixture.request_retirement(&fixture.link());
+    assert!(slot.get().unwrap().registered_link().is_err());
+    assert_eq!(record.central_session_id(&parent()), Some(id));
+}

@@ -26,7 +26,19 @@ use super::{
     replacement_for,
 };
 
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+async fn wait_recovery_retry(
+    clock: &dyn router_clock::RuntimeClock,
+    retry_at: Option<router_clock::ClockInstant>,
+) {
+    match retry_at {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn retry_snapshot(clock: &dyn router_clock::RuntimeClock) {
+    clock.sleep_for(Duration::from_secs(30)).await;
+}
 
 impl ProviderSessionRegistration {
     /// An error reports the first scan to the Host. The tracked watcher still retries it.
@@ -91,14 +103,13 @@ impl ProviderSessionRegistration {
             Ok(rows) => (StartupSnapshotState::Loaded(rows), Ok(())),
             Err(error) => (StartupSnapshotState::Pending, Err(error)),
         };
-        let first_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
         let registrar = self.clone();
         tasks.spawn(async move {
             let _forward_guard = forward_guard;
             tokio::select! {
                 () = stopped.cancelled() => {},
                 () = registrar.watch_registrations(
-                    snapshot, first_sweep, status, stopped.clone(), warn_retry_failure, (close_local, close_reversible, reopen),
+                    snapshot, status, stopped.clone(), warn_retry_failure, (close_local, close_reversible, reopen),
                 ) => {},
             }
         });
@@ -147,7 +158,6 @@ impl ProviderSessionRegistration {
     >(
         &self,
         mut snapshot: StartupSnapshotState,
-        mut next_sweep: router_clock::ClockInstant,
         mut status: watch::Receiver<MessageSystemObservation>,
         stopped: CancellationToken,
         warn_retry_failure: fn(RegistrationFailure),
@@ -159,79 +169,102 @@ impl ProviderSessionRegistration {
     ) {
         let (close_local, close_reversible, reopen) = callbacks;
         let mut registered_changes = self.calls.subscribe_registered_link();
-        let mut observed_link = None;
-        let mut controls_synced = false;
+        let mut pushes = self.calls.session_control_changes();
+        let mut last_link: Option<RegisteredWorkLink> = None;
+        while matches!(snapshot, StartupSnapshotState::Pending) {
+            tokio::select! {
+                () = stopped.cancelled() => return,
+                changed = status.changed() => if changed.is_err() { return },
+                () = retry_snapshot(self.clock.as_ref()) => {}
+            }
+            match self.load_startup_snapshot().await {
+                Ok(rows) => snapshot = StartupSnapshotState::Loaded(rows),
+                Err(error) => warn_retry_failure(error),
+            }
+        }
+        let StartupSnapshotState::Loaded(mut rows) = snapshot else {
+            return;
+        };
+        let mut owed = None;
+        let mut retry = None;
+        let mut retry_at = None;
+        status.mark_changed();
         loop {
-            if stopped.is_cancelled() {
-                break;
-            }
-            if let StartupSnapshotState::Loaded(startup_rows) = &mut snapshot {
-                let observation = *status.borrow_and_update();
-                if let Ok(link) = self.registered_link() {
-                    if let Some(old_link) = observed_link.as_ref()
-                        && !same_enrollment(old_link, &link)
-                    {
-                        self.retire_enrollment(old_link.enrollment(), &close_local)
-                            .await;
+            let (permit, registered, retry_step) = tokio::select! {
+                biased;
+                () = stopped.cancelled() => return,
+                // A snapshot retry may have just recovered while the status publisher
+                // retired. Finish that registration's duties before observing closure.
+                permit = registered_changes.next_reconnect() => (permit, true, 0),
+                changed = status.changed() => {
+                    if changed.is_err() {return;}
+                    let ended = status.borrow_and_update().status == MessageSystemStatus::EnrollmentEnded;
+                    if ended && self.registered_link().is_err()
+                        && let Some(enrollment) = self.calls.ended_enrollment()
+                            .or_else(||last_link.take().map(|link|link.enrollment().clone())) {
+                        self.retire_enrollment(&enrollment,&close_local).await;
                     }
-                    *startup_rows = self
-                        .recover_startup_rows(&link, std::mem::take(startup_rows), &close_local)
-                        .await;
-                    if !controls_synced || observed_link.as_ref() != Some(&link) {
-                        let result = self
-                            .sync_session_controls(&link, &close_local, &close_reversible, &reopen)
-                            .await;
-                        controls_synced = result.is_ok();
-                        if let Err(error) = result {
-                            tracing::warn!(%error, "session control recovery incomplete; keeping unconfirmed closures");
-                        }
-                    } else {
-                        self.catch_up_endings(&link, &close_local, &reopen).await;
-                    }
-                    observed_link = Some(link);
-                } else if observation.status == MessageSystemStatus::EnrollmentEnded {
-                    controls_synced = false;
-                    let ending = self
-                        .calls
-                        .ended_enrollment()
-                        .or_else(|| observed_link.take().map(|link| link.enrollment().clone()));
-                    if let Some(ending) = ending {
-                        self.retire_enrollment(&ending, &close_local).await;
-                    }
+                    continue;
                 }
-
-                next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
-            }
-            // Metadata polls also republish the work context. Only a new registered
-            // connection should bring recovery forward, even on the same enrollment.
-            let new_registration = async {
-                loop {
-                    let change = registered_changes.changed().await;
-                    if change.is_err()
-                        || self
-                            .registered_link()
-                            .is_ok_and(|link| observed_link.as_ref() != Some(&link))
-                    {
-                        break change;
-                    }
+                permit = pushes.changed() => (permit, false, 0),
+                _ = switchboard_message_system::OwedWorkSlot::wait_if_present(owed.as_ref()) => {
+                    let Some((permit, step)) = retry.take() else {continue};
+                    (Some(permit), false, step)
+                }
+                () = wait_recovery_retry(self.clock.as_ref(), retry_at) => {
+                    let Some((permit, step)) = retry.take() else {continue};
+                    retry_at = None;
+                    (Some(permit), false, step)
                 }
             };
-            tokio::select! {
-                biased;
-                () = stopped.cancelled() => break,
-                changed = status.changed() => if changed.is_err() { break },
-                changed = new_registration, if matches!(snapshot, StartupSnapshotState::Loaded(_)) => if changed.is_err() { break },
-                () = self.clock.sleep_until(next_sweep) => {},
+            let Some(permit) = permit else { return };
+            let link = permit.link();
+            if self.registered_link().ok().as_ref() != Some(link) {
+                continue;
             }
-            if matches!(snapshot, StartupSnapshotState::Pending) {
-                match self.load_startup_snapshot().await {
-                    Ok(rows) => snapshot = StartupSnapshotState::Loaded(rows),
-                    Err(error) => {
-                        warn_retry_failure(error);
-                        next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
-                    }
+            if retry_step == 0 {
+                owed = None;
+            }
+            retry = None;
+            retry_at = None;
+            if registered {
+                if let Some(previous) = &last_link
+                    && !same_enrollment(previous, link)
+                {
+                    self.retire_enrollment(previous.enrollment(), &close_local)
+                        .await;
                 }
+                last_link = Some(link.clone());
             }
+            if registered || !rows.is_empty() {
+                rows = self.recover_startup_rows(link, rows, &close_local).await;
+            }
+            let sync = self
+                .sync_session_controls(&permit, &close_local, &close_reversible, &reopen)
+                .await;
+            if let Err(error) = &sync {
+                tracing::warn!(%error, "session control recovery incomplete, keeping unconfirmed closures");
+            }
+            if (sync.is_err() || !rows.is_empty())
+                && self.registered_link().ok().as_ref() == Some(link)
+            {
+                if let Some(delay) = crate::EVENT_RETRIES.get(retry_step) {
+                    retry_at = Some(self.clock.monotonic_now().after(*delay));
+                    retry = Some((permit, retry_step + 1));
+                } else {
+                    if owed.is_none() {
+                        owed = self.calls.owed_work_slot();
+                    }
+                    if let Some(slot) = &owed {
+                        slot.after_fast_retries((), self.clock.monotonic_now());
+                    }
+                    retry = Some((permit, retry_step));
+                }
+            } else {
+                owed = None;
+            }
+            #[cfg(test)]
+            self.walk_finished.notify_one();
         }
     }
 

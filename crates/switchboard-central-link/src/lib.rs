@@ -12,6 +12,7 @@ pub mod link_lane;
 pub mod link_policy;
 pub mod mac_call_lane;
 mod mac_call_policy;
+pub mod owed_work;
 mod run_registration;
 mod socket_input;
 mod socket_upgrade;

@@ -72,12 +72,13 @@ impl SessionCommandRuntime {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
-    compose_for_owner(inputs, None)
+    compose_for_owner(inputs, None, None)
 }
 
 pub(super) fn compose_for_owner(
     inputs: CommandInputs,
     owner_person: Option<workspace_ids::PersonId>,
+    registrations: Option<switchboard_message_system::RegisteredLinkWatcher>,
 ) -> SessionCommandRuntime {
     let (turn_ends, turn_end_requests) = turn_end_channel();
     // The hub's typed items carry the agent's output a placed prompt is seen at (R62).
@@ -118,7 +119,15 @@ pub(super) fn compose_for_owner(
         stop.clone(),
     );
     let tasks = TaskTracker::new();
-    tasks.spawn(service.clone().run_title_publisher(stop.clone()));
+    let (notify, reconnects) = tokio::sync::watch::channel(());
+    if let Some(registrations) = registrations {
+        tasks.spawn(registrations.forward_reconnects(notify, stop.clone().cancelled_owned()));
+    }
+    tasks.spawn(
+        service
+            .clone()
+            .run_title_publisher(stop.clone(), reconnects),
+    );
     tasks.spawn(service.clone().run_stage_sweeper(stop.clone()));
     tasks.spawn(turn_end_requests.run(service.clone(), inputs.writer, stop.clone(), tasks.clone()));
     SessionCommandRuntime {

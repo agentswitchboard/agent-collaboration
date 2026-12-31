@@ -288,6 +288,9 @@ fn wake_result<Answer: Serialize>(result: &WakeToolResult<Answer>, text: String)
                 | WakeToolRefusal::SessionNotAdmitted
                 | WakeToolRefusal::Front(_)
                 | WakeToolRefusal::CentralBusy
+                | WakeToolRefusal::WaitLineDeadline
+                | WakeToolRefusal::LinkChanged
+                | WakeToolRefusal::RunRetired
                 | WakeToolRefusal::TransportUnavailable
                 | WakeToolRefusal::AnswerLost(_)
         )

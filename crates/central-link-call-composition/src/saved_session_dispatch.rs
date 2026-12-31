@@ -7,6 +7,43 @@ use super::{
     SessionApplySuccess, SessionService, StoreFailure, StoredList, Type, UpdateSessionTitleRpc,
     ValidatedMachineConnection, dispatch_fallible_central_call, session_reply,
 };
+use central_link_protocol::{CentralCallReply, TypedCallResult};
+use fleet_identity_protocol::{CloseFleetSessionReply, ReopenFleetSessionReply};
+
+fn committed_session_control(result: TypedCallResult<CentralCallReply>) -> CentralCallWork {
+    let mut work = CentralCallWork::from(result);
+    if let Ok(TypedCallResult::Answered { reply }) = &work.result {
+        let changed = match reply {
+            CentralCallReply::CloseSession(envelope) => match &envelope.body {
+                CloseFleetSessionReply::Closed {
+                    central_session_id,
+                    address,
+                    ..
+                } => Some((&envelope.target, central_session_id, address)),
+                _ => None,
+            },
+            CentralCallReply::ReopenSession(envelope) => match &envelope.body {
+                ReopenFleetSessionReply::Reopened {
+                    central_session_id,
+                    address,
+                } => Some((&envelope.target, central_session_id, address)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((org, id, address)) = changed {
+            work.machine_change_notices.push(
+                collaboration_central_core::CommittedMachineChangeNotice::session_control(
+                    org.clone(),
+                    address.machine_id.clone(),
+                    id.clone(),
+                ),
+            );
+        }
+    }
+    work
+}
+
 impl<Transactions, Approvals, Db> OrganizationLinkDispatcher<Transactions, Approvals>
 where
     Transactions: OrganizationSessionTransactions,
@@ -52,7 +89,7 @@ where
                     },
                 )
                 .await
-                .map(CentralCallWork::from),
+                .map(committed_session_control),
             CentralCall::ReopenSession(request) => self
                 .apply::<ReopenSessionRpc>(
                     machine,
@@ -79,7 +116,7 @@ where
                     },
                 )
                 .await
-                .map(CentralCallWork::from),
+                .map(committed_session_control),
             CentralCall::ListClosedMachineSessions(request) => self
                 .apply::<ListClosedMachineSessionsRpc>(
                     machine,

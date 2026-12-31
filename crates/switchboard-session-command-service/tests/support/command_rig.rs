@@ -2,6 +2,7 @@
 //! test programs: the sessions the Router holds, the made-up agent and Central's stand-in.
 //! Time is one injected manual clock; a restart ends the old run as a stopped process's ends.
 
+use router_clock::ClockNow as _;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;

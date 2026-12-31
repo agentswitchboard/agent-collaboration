@@ -520,6 +520,11 @@ impl std::fmt::Display for ScheduleToolRefusal {
             Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
                 "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
+            Self::WaitLineDeadline => "The queue wait timed out. Nothing was sent. Try again.",
+            Self::LinkChanged => {
+                "The Central link changed. Nothing was sent. Retry on the current link."
+            }
+            Self::RunRetired => "This Router run has retired. Nothing was sent.",
             Self::CentralBusy => "Central is busy. Nothing was sent. Try again.",
             Self::TransportUnavailable => "The Router's schedule tool reply is unavailable.",
             Self::Operation(error) => {

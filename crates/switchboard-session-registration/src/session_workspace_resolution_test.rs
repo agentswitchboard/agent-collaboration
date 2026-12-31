@@ -110,3 +110,73 @@ fn hegel_d136_resolution_walks_actual_ancestors_before_the_mac_default() {
     reach.assert_all_reached();
     println!("{reach:?}");
 }
+
+#[tokio::test]
+async fn damaged_folder_default_never_falls_back_to_the_mac_workspace() {
+    use central_link_protocol::{
+        CentralCall, CentralCallReply, machine_workspaces_rpc::MachineWorkspacesReply,
+    };
+    use router_clock::ClockNow as _;
+    use sqlx::Connection;
+    use switchboard_message_system::workspace_default_store::WorkspaceDefaultScope;
+    let fixture = crate::registration_fixture::RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap().display().to_string();
+    let preferences = WorkspacePreferences::new(root.path(), false);
+    let mut store = preferences.store().await.unwrap().lock().await;
+    for (scope, id) in [
+        (WorkspaceDefaultScope::Mac, workspace(1)),
+        (
+            WorkspaceDefaultScope::Folder(CanonicalFolder::try_from(cwd.clone()).unwrap()),
+            workspace(2),
+        ),
+    ] {
+        store
+            .set(&scope, &id, fixture.clock.utc_now())
+            .await
+            .unwrap();
+    }
+    drop(store);
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&preferences.path),
+    )
+    .await
+    .unwrap();
+    let damaged = sqlx::query(
+        "UPDATE workspace_defaults SET workspace_id='broken' WHERE folder_path IS NOT NULL",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    db.close().await.unwrap();
+    let result = fixture
+        .drive(
+            resolve_new(
+                &registrar.calls,
+                &fixture.link(),
+                Some(&preferences),
+                &cwd,
+                fixture.clock.as_ref(),
+            ),
+            |call| {
+                let CentralCall::ReadMachineWorkspaces(request) = call else {
+                    panic!("unexpected call")
+                };
+                CentralCallReply::ReadMachineWorkspaces(fleet_rpc::Envelope {
+                    target: request.target.clone(),
+                    body: MachineWorkspacesReply::Answered {
+                        workspaces: (1..=2)
+                            .map(|n| MachineWorkspace {
+                                workspace_id: workspace(n),
+                                name: format!("workspace-{n}").try_into().unwrap(),
+                            })
+                            .collect(),
+                    },
+                })
+            },
+        )
+        .await;
+    assert_eq!(result, Err(WorkspaceSelectionError::Storage));
+}

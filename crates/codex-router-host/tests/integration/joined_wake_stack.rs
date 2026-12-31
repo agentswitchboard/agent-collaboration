@@ -10,7 +10,7 @@ use std::{pin::pin, time::Duration};
 
 use codex_router_host::provider_test_support::render_wake_notice;
 use collaboration_protocol::{PushKind, parse_push_line};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use runtime_primitives::SyncTime;
 use switchboard_coordination_ports::message_tools::{
     MAX_INBOX_LIMIT, MessageInboxArguments, MessageInboxPage, MessageToolResult,
@@ -66,16 +66,18 @@ async fn arranged_wake_fires_through_central_reaches_mac_and_settles_accepted_wi
         ))
         .unwrap();
 
-    // The next injected wait can be armed only after Central answered an actual first poll.
-    let first_repoll = stack.clock.monotonic_now().after(Duration::from_secs(5));
+    // The boundary wait is armed after Central answers the first observation.
+    let boundary = stack.clock.monotonic_now().after(Duration::from_secs(35));
     tokio::select! {
         early = &mut waiting => panic!("the first-fire wait ended before the due mark: {early:?}"),
-        observed = stack.wait_polls.wait_for(|deadline| *deadline == Some(first_repoll)) => drop(observed.unwrap()),
+        observed = stack.wait_polls.wait_for(|deadline| *deadline == Some(boundary)) => drop(observed.unwrap()),
     }
     stack.fire(wake.due).await;
     stack.observe_kept(&wake).await;
-    stack.advance_to(first_repoll);
+    let at_push = stack.clock.monotonic_now();
     let fired = waiting.await.unwrap();
+    assert_eq!(stack.clock.monotonic_now(), at_push);
+    assert!(at_push < boundary);
     let WakeToolResult::Returned(FirstFireAnswer::Fired {
         due_at,
         occurrence_id,

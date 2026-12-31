@@ -293,7 +293,6 @@ impl Case<'_> {
                 SqlValue::Text("ended".into())
             );
             let mut commits = self.store.lock().await.subscribe_commits();
-            self.clock.advance(Duration::from_secs(30)).unwrap();
             while self.directory.archived(&id).await.is_none() {
                 commits.changed().await.unwrap();
             }
@@ -389,7 +388,7 @@ pub(super) async fn reconnect(
 
 pub(super) async fn await_reconnect(mac: &RunningFixtureMac, clock: &ManualClock) {
     let calls = mac.system.central_calls();
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     use switchboard_message_system::test_support::DriverWait;
     let mut registration = calls.subscribe_registered_link();
     let mut driver = mac.driver_waits.clone();

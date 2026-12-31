@@ -6,7 +6,7 @@ use super::engine_event_support::{at, count, driver_settled, ms, set_wake, stamp
 use super::engine_probe_support::{Runtime, alarm_ms, integer, probe_id, raw, runtime};
 use central_storage::SqlValue;
 use fleet_runtime::{EngineReadFault, PausePoint};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 async fn first_answer(runtime: &Runtime) {
     let event = collaboration_central_core::EngineAdminControl::Health {};

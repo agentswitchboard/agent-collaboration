@@ -1,4 +1,5 @@
 //! The same enrolled Mac and M55 journey, with and without its six positive receipt wakes.
+use router_clock::ClockNow as _;
 use std::sync::Mutex;
 
 use central_link_protocol::ReceiptResult;

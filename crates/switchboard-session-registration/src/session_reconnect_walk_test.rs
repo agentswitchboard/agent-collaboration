@@ -34,7 +34,15 @@ async fn closed_walk_keeps_interactive_session_closed_across_restart_and_incompl
     };
     fixture
         .drive(
-            registrar.catch_up_closed_sessions(&fixture.link(), &capture),
+            registrar.catch_up_closed_sessions(
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
+                &capture,
+            ),
             |call| {
                 closed_page(
                     call,
@@ -79,7 +87,15 @@ async fn closed_walk_keeps_interactive_session_closed_across_restart_and_incompl
     };
     let incomplete = fixture
         .drive(
-            registrar.catch_up_closed_sessions(&fixture.link(), &capture),
+            registrar.catch_up_closed_sessions(
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
+                &capture,
+            ),
             |call| {
                 let CentralCall::ListClosedMachineSessions(request) = call else {
                     panic!("expected closed walk")
@@ -124,11 +140,16 @@ async fn confirmed_reopen_waits_for_complete_closed_and_ended_walks() {
             .await
             .unwrap()
     );
-    let link = fixture.link();
+    let permit = registrar
+        .calls
+        .subscribe_registered_link()
+        .next_reconnect()
+        .await
+        .unwrap();
     let no_close = |_| async { panic!("reopened session must not be retired") };
     let pending = fixture
         .drive(
-            registrar.catch_up_closed_sessions(&link, &no_close),
+            registrar.catch_up_closed_sessions(&permit, &no_close),
             |call| closed_page(call, vec![], None),
         )
         .await
@@ -145,7 +166,7 @@ async fn confirmed_reopen_waits_for_complete_closed_and_ended_walks() {
     };
     fixture
         .drive(
-            registrar.reconcile_endings(&link, &no_close, Some(pending), &no_close, &reopen),
+            registrar.reconcile_endings(&permit, &no_close, Some(pending), &no_close, &reopen),
             |call| {
                 if matches!(call, CentralCall::ReadMachineSessionControlState(_)) {
                     return crate::session_control_sync::tests::confirmation(call, false);
@@ -189,11 +210,16 @@ async fn explicit_close_wins_over_earlier_reconnect_snapshot() {
             .await
             .unwrap()
     );
-    let link = fixture.link();
+    let permit = registrar
+        .calls
+        .subscribe_registered_link()
+        .next_reconnect()
+        .await
+        .unwrap();
     let no_close = |_| async { panic!("no sessions returned by Central") };
     let pending = fixture
         .drive(
-            registrar.catch_up_closed_sessions(&link, &no_close),
+            registrar.catch_up_closed_sessions(&permit, &no_close),
             |call| closed_page(call, vec![], None),
         )
         .await
@@ -220,7 +246,8 @@ async fn explicit_close_wins_over_earlier_reconnect_snapshot() {
     let no_change = |_| async { panic!("unexpected session change") };
     fixture
         .drive(
-            registrar.confirm_session_controls(&link, pending, &no_change, &no_change, &no_change),
+            registrar
+                .confirm_session_controls(&permit, pending, &no_change, &no_change, &no_change),
             |call| crate::session_control_sync::tests::confirmation(call, false),
         )
         .await
@@ -233,7 +260,6 @@ async fn explicit_close_wins_over_earlier_reconnect_snapshot() {
 
 #[tokio::test]
 async fn closed_walk_once_per_link_even_on_same_enrollment() {
-    use router_clock::RuntimeClock as _;
     use switchboard_message_system::{
         MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
     };
@@ -246,7 +272,6 @@ async fn closed_walk_once_per_link_even_on_same_enrollment() {
     });
     let stopped = CancellationToken::new();
     let tasks = TaskTracker::new();
-    let mut checkpoint = fixture.clock.wait_checkpoint();
     registrar
         .start_reconciliation(
             receiver,
@@ -259,39 +284,146 @@ async fn closed_walk_once_per_link_even_on_same_enrollment() {
         .unwrap();
     tasks.close();
     let walks = std::cell::Cell::new(0);
-    let interval = std::time::Duration::from_secs(30);
-    for step in 0..3 {
+    for step in 0..2 {
         if step == 1 {
-            fixture.clock.advance(interval).unwrap();
-        }
-        if step == 2 {
+            fixture
+                .clock
+                .advance(std::time::Duration::from_secs(600))
+                .unwrap();
+            fixture
+                .drive(tokio::task::yield_now(), |_| panic!("idle recovery read"))
+                .await;
             fixture.disconnect();
             fixture.connect();
         }
-        let sweep = fixture.clock.monotonic_now().after(interval);
         fixture
-            .drive(
-                async {
-                    while fixture
-                        .clock
-                        .wait_registrations_since(checkpoint)
-                        .iter()
-                        .all(|wait| {
-                            wait.deadline != sweep || wait.first_polled_at.is_none() || wait.dropped
-                        })
-                    {
-                        tokio::task::yield_now().await;
-                    }
-                },
-                |call| {
-                    walks.set(walks.get() + 1);
-                    closed_page(call, vec![], None)
-                },
-            )
+            .drive(fixture.wait_for_walk(&registrar), |call| {
+                walks.set(walks.get() + 1);
+                closed_page(call, vec![], None)
+            })
             .await;
-        assert_eq!(walks.get(), if step == 2 { 2 } else { 1 });
-        checkpoint = fixture.clock.wait_checkpoint();
+        assert_eq!(walks.get(), step + 1);
     }
+    stopped.cancel();
+    tasks.wait().await;
+}
+
+#[tokio::test]
+async fn failed_control_walk_retries_on_the_same_link_and_parks_after_three_attempts() {
+    check_recovery_retries(1, false, false).await;
+    check_recovery_retries(3, false, false).await;
+    check_recovery_retries(3, false, true).await;
+}
+
+#[tokio::test]
+async fn startup_validation_retries_after_key_unlock_on_the_same_link() {
+    check_recovery_retries(0, true, false).await;
+    check_recovery_retries(0, true, true).await;
+}
+
+async fn check_recovery_retries(failures: usize, locked: bool, healthy: bool) {
+    use router_clock::ClockNow as _;
+    use std::{sync::atomic::Ordering, time::Duration};
+    use switchboard_message_system::{
+        MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
+    };
+    use tokio_util::{sync::CancellationToken, task::TaskTracker};
+    let (fixture, mut socket) = RegistrationFixture::with_heartbeats(healthy).await;
+    let registrar = if locked {
+        seed_parent(&fixture).await
+    } else {
+        fixture.open_registrar().await
+    };
+    fixture.key.0.store(locked, Ordering::SeqCst);
+    let (_status, receiver) = tokio::sync::watch::channel(MessageSystemObservation {
+        status: MessageSystemStatus::Connected,
+        reason: MessageSystemReason::NoReason,
+    });
+    let stopped = CancellationToken::new();
+    let tasks = TaskTracker::new();
+    registrar
+        .start_reconciliation(
+            receiver,
+            stopped.clone(),
+            &tasks,
+            |error| panic!("{error:?}"),
+            |_| async { panic!("unexpected close") },
+        )
+        .await
+        .unwrap();
+    tasks.close();
+    let mut walks = 0;
+    let expected = if healthy {
+        4
+    } else if failures == 3 {
+        3
+    } else {
+        2
+    };
+    for step in 0..expected {
+        if healthy && step == 3 {
+            for seconds in [5, 20, 20, 20] {
+                fixture.clock.advance(Duration::from_secs(seconds)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+            }
+        } else if step > 0 {
+            let delay = Duration::from_secs(if step == 1 { 5 } else { 30 });
+            let at = fixture.clock.monotonic_now().after(delay);
+            assert!(fixture.clock.has_not_due_check_now(at));
+            if step == 2 && healthy {
+                fixture.clock.advance(Duration::from_secs(15)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+                fixture.clock.advance(Duration::from_secs(15)).unwrap();
+            } else {
+                fixture.clock.advance(delay).unwrap();
+            }
+        }
+        fixture
+            .drive(fixture.wait_for_walk(&registrar), |call| match call {
+                CentralCall::ListClosedMachineSessions(_) => {
+                    walks += 1;
+                    // An empty page cannot validly name a continuation.
+                    let invalid = (walks <= failures).then(|| ClosedSessionsCursor {
+                        closed_at: CLOSED.to_owned().try_into().unwrap(),
+                        central_session_id: CHILD_ID.parse().unwrap(),
+                    });
+                    closed_page(call, vec![], invalid)
+                }
+                CentralCall::EndedSessionsSince(request) if locked => {
+                    CentralCallReply::EndedSessionsSince(Envelope {
+                        target: request.target.clone(),
+                        body: EndedSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    })
+                }
+                _ => no_central_call(call),
+            })
+            .await;
+        assert_eq!(walks, step + 1);
+        if locked {
+            assert_eq!(
+                registrar.read_custody.allows(&parent()),
+                step == expected - 1
+            );
+            if step + 2 == expected {
+                fixture.key.0.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    if let Some(mut socket) = socket {
+        assert_eq!(socket.calls().owed_slots_for_test(), 0);
+        fixture.clock.advance(Duration::from_secs(20)).unwrap();
+        socket.heartbeat().await.unwrap();
+    } else {
+        assert!(fixture.clock.active_waits().is_empty());
+        fixture.clock.advance(Duration::from_secs(600)).unwrap();
+    }
+    fixture
+        .drive(tokio::task::yield_now(), no_central_call)
+        .await;
+    assert!(fixture.expire_unanswered_call().is_none());
     stopped.cancel();
     tasks.wait().await;
 }

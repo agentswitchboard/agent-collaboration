@@ -57,7 +57,12 @@ async fn full_sync_retires_a_locally_closed_session_revoked_on_the_second_page()
     let result = fixture
         .drive(
             registrar.sync_session_controls(
-                &fixture.link(),
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
                 &|target| {
                     assert_eq!(target, parent());
                     assert!(!retired.replace(true));
@@ -112,7 +117,17 @@ async fn full_sync_rejects_an_incomplete_ending_walk_without_reopening() {
     let no_change = |_| async { panic!("incomplete sync changed the session") };
     let result = fixture
         .drive(
-            registrar.sync_session_controls(&fixture.link(), &no_change, &no_change, &no_change),
+            registrar.sync_session_controls(
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
+                &no_change,
+                &no_change,
+                &no_change,
+            ),
             |call| {
                 let CentralCall::EndedSessionsSince(request) = call else {
                     return empty_closed(call);
@@ -144,11 +159,16 @@ async fn full_sync_rejects_an_incomplete_ending_walk_without_reopening() {
 async fn full_sync_respects_explicit_close_while_reading_endings() {
     let fixture = RegistrationFixture::new().await;
     let registrar = closed_parent(&fixture).await;
-    let link = fixture.link();
+    let permit = registrar
+        .calls
+        .subscribe_registered_link()
+        .next_reconnect()
+        .await
+        .unwrap();
     let no_change = |_| async { panic!("stale walk changed explicit closure") };
     let ending_reply = tokio::sync::Notify::new();
     let sync = fixture.drive(
-        registrar.sync_session_controls(&link, &no_change, &no_change, &no_change),
+        registrar.sync_session_controls(&permit, &no_change, &no_change, &no_change),
         |call| {
             if matches!(call, CentralCall::ReadMachineSessionControlState(_)) {
                 return confirmation(call, false);
@@ -280,7 +300,12 @@ async fn full_sync_keeps_unreadable_ending_closed_and_reopens_confirmed_sibling(
     let result = fixture
         .drive(
             registrar.sync_session_controls(
-                &fixture.link(),
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
                 &|_| async { panic!("unexpected retirement") },
                 &|_| async { panic!("unexpected close") },
                 &|target| {
@@ -337,7 +362,12 @@ async fn single_control_requires_an_authoritative_matching_row_before_reopening(
         let result = fixture
             .drive(
                 registrar.apply_remote_control(
-                    &fixture.link(),
+                    &registrar
+                        .calls
+                        .subscribe_registered_link()
+                        .next_reconnect()
+                        .await
+                        .unwrap(),
                     scope.clone(),
                     &unexpected,
                     &unexpected,
@@ -375,7 +405,12 @@ async fn skipped_ending_still_walks_the_next_page_and_confirms_remaining_reopens
     let result = fixture
         .drive(
             registrar.sync_session_controls(
-                &fixture.link(),
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
                 &|_| async { panic!("unexpected retirement") },
                 &|_| async { panic!("unexpected close") },
                 &|target| {
@@ -471,7 +506,12 @@ async fn mismatched_ending_keeps_its_target_closed_and_does_not_hide_a_valid_sib
     let result = fixture
         .drive(
             registrar.sync_session_controls(
-                &fixture.link(),
+                &registrar
+                    .calls
+                    .subscribe_registered_link()
+                    .next_reconnect()
+                    .await
+                    .unwrap(),
                 &|target| {
                     assert_eq!(target, sibling);
                     assert!(!retired.replace(true));

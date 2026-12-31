@@ -11,7 +11,7 @@ use central_link_protocol::{ReceiptResult, ReplyPayload, RequestScope, RequestSt
 use collaboration_central_tokio::test_support::{
     MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_machine_link_fixture,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{future::Future, pin::Pin, sync::Arc};
 use switchboard_central_link::{
     DialAddress,

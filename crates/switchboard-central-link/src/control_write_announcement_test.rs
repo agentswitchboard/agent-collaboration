@@ -3,9 +3,9 @@
 //! and a replacement socket registers and announces again.
 
 use super::{
-    BufferedFixture, Control, DriverSettings, FutureExt, HeartbeatFixture, Interrupted,
-    LinkLaneEvent, Ordering, ProbedSocket, ReadyLinkLane, Role, RuntimeClock, SocketAttemptTiming,
-    SocketProbe, WebSocketStream, complete_registration, elapsed_tick, expect_capabilities,
+    BufferedFixture, ClockNow, Control, DriverSettings, FutureExt, HeartbeatFixture, Interrupted,
+    LinkLaneEvent, Ordering, ProbedSocket, ReadyLinkLane, Role, SocketAttemptTiming, SocketProbe,
+    WebSocketStream, complete_registration, elapsed_tick, expect_capabilities,
     expect_discarded_tail, fresh_driver, link_frame_write_deadline, link_lane_channel,
     send_welcome, start_attempt, test_settings, watch,
 };

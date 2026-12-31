@@ -35,7 +35,7 @@ pub fn encode_central_egress(
     let text = encode_text(adapted.as_ref(), FrameDirection::ToRouter)?;
     // Older Macs only know the previous spelling of the default. Restrict the
     // translation to the closed acknowledgement, never message text.
-    let text = if matches!(reader,EgressReader::Mac(version) if version.number()<6)
+    let text = if matches!(reader, EgressReader::Mac(version) if version < crate::MacVocabulary::V7)
         && is_default_cadence_ack(adapted.as_ref())
     {
         text.replacen("\"cadence\":\"m10\"", "\"cadence\":\"m15\"", 1)

@@ -6,7 +6,7 @@ use super::*;
 use std::sync::Mutex;
 use switchboard_message_custody::recipient_sessions::{RecipientSessionAnswer, SavedDeliveryRead};
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use switchboard_message_custody::wake_handover::MessageDelivery;
 

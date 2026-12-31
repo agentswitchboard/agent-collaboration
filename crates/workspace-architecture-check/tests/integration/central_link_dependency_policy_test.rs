@@ -367,3 +367,22 @@ fn only_debug_hosts_can_opt_into_these_fixture_edges() {
         }
     }
 }
+#[test]
+fn link_diagnostics_cannot_enable_a_subscriber_or_unapproved_tracing_features() {
+    for owner in [super::DRIVER, super::LEASE] {
+        for (name, features, expected) in [
+            (
+                "tracing-subscriber",
+                vec![],
+                "forbidden link declared Normal dependency",
+            ),
+            ("tracing", vec!["log"], "forbidden link declared features"),
+        ] {
+            let declaration = json!([{"name":name,"kind":null,"path":null,"source":super::CRATES_IO,
+                "features":features,"uses_default_features":true}]);
+            let metadata = fixture(owner, declaration, name, None);
+            let error = check(&metadata).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+}

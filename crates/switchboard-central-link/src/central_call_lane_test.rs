@@ -6,7 +6,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use futures_util::FutureExt;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 
 use super::{
@@ -57,7 +57,7 @@ fn stale_register_cannot_queue_on_a_same_organization_replacement() {
     for mode in ["initial", "crashRecovery"] {
         assert!(matches!(
             calls.submit_on(&launch_link, register(mode), deadline),
-            CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable)
+            CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::LinkMismatch)
         ));
         assert!(
             calls
@@ -259,7 +259,7 @@ fn link_changes_track_admission_and_ignore_no_ops() {
     assert_eq!(*changes.borrow_and_update(), 2);
     assert_eq!(
         calls.registered_work_link(),
-        Err(CallAdmissionRefusal::Unavailable)
+        Err(CallAdmissionRefusal::RunRetiring)
     );
     calls.request_retirement(&link);
     calls.retire(&first, CallEnding::SettingsChanged);

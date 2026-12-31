@@ -15,6 +15,9 @@ impl ScheduleRunReporter for RecoveryReporter {
 }
 impl AttemptDriver {
     pub(super) fn keep_observation(&mut self, key: ReportKey, outcome: ScheduleRunOutcome) {
+        if let Some(owed) = &self.owed {
+            owed.clear_owed(&key);
+        }
         if let Some(target) = self.targets.get_mut(&key)
             && target.has_changed().unwrap_or(true)
             && let Some(context) = target.borrow_and_update().clone()
@@ -93,6 +96,9 @@ impl AttemptDriver {
             StartAdmission::Replay(outcomes) => {
                 self.kept.tell_again(&key);
                 if !outcomes.is_empty() || self.kept.untold(&key).is_some() {
+                    if let Some(owed) = &self.owed {
+                        owed.clear_owed(&key);
+                    }
                     self.schedule_delivery_for(key, make_reporter, outcomes);
                 }
             }

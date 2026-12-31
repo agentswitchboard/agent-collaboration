@@ -63,3 +63,24 @@ fn schedule_central_busy_prints_expected_text_json_and_exit_code() {
         3
     );
 }
+#[test]
+fn schedule_queue_and_registration_errors_print_typed_failures() {
+    use super::ScheduleToolRefusal as Refusal;
+    for (reason, code, text) in [
+        (
+            Refusal::WaitLineDeadline,
+            "waitLineDeadline",
+            "queue wait timed out",
+        ),
+        (Refusal::LinkChanged, "linkChanged", "link changed"),
+        (Refusal::RunRetired, "runRetired", "run has retired"),
+    ] {
+        let refusal = super::ScheduleToolResult::<super::ScheduleAnswer>::Refused(reason.clone());
+        assert!(super::schedule_answer_text(&refusal).contains(text));
+        assert_eq!(
+            serde_json::to_value(&refusal).unwrap(),
+            serde_json::json!({"kind":"refused","value":{"kind":code}})
+        );
+        assert_eq!(super::report_refusal(reason, false, 3), 3);
+    }
+}

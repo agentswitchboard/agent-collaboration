@@ -95,7 +95,7 @@ fn downgrade_schedule(answer: &mut ScheduleAnswer, vocabulary: u16) {
     };
     for run in runs {
         run.omit_session_details();
-        if vocabulary < 6 && run.missed_reason() == Some(MissedReason::CentralBusy) {
+        if vocabulary < 7 && run.missed_reason() == Some(MissedReason::CentralBusy) {
             *run = run
                 .clone()
                 .map_missed_reason(|_| MissedReason::InternalFault);

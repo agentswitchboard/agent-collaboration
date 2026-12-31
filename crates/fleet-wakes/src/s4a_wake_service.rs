@@ -64,6 +64,7 @@ pub enum FirstFireObservation {
 }
 
 pub struct S4aWakeService<'a, Transaction> {
+    changes: Vec<fleet_contracts::WakeChange>,
     pub(crate) repository: WakeRepository<'a, Transaction>,
 }
 
@@ -91,8 +92,14 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
+    /// The transaction owner publishes these only on a successful commit.
+    pub fn into_changes(self) -> Vec<fleet_contracts::WakeChange> {
+        self.changes
+    }
+
     pub fn in_transaction(transaction: &mut Transaction) -> S4aWakeService<'_, Transaction> {
         S4aWakeService {
+            changes: Vec::new(),
             repository: WakeRepository { tx: transaction },
         }
     }

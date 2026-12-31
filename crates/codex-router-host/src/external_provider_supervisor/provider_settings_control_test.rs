@@ -5,7 +5,7 @@ use collaboration_protocol::{
     ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId,
 };
 use provider_session_machines::session_lifecycle_machine::RestoreVia;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 use serde_json::json;
 use session_event_model::SessionEvent;
 use switchboard_session_events::{ProviderSessionEventHub, SETTINGS_SYNC_WAIT};

@@ -11,7 +11,7 @@ use central_storage::{
     StatementBatch, StoreFailure,
 };
 use fleet_contracts::mail_link::{WelcomeDeliveryPage, WindowedDeliveryDecision};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::time::Duration;
 use workspace_ids::{ChangeId, MessageId, WorkspaceId};
 use workspace_model as m;

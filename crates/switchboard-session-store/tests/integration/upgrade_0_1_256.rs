@@ -411,7 +411,11 @@ async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility()
     db.close().await?;
     assert_eq!(
         installed,
-        [versions, vec![20261230000001, 20261230020001]].concat()
+        [
+            versions,
+            vec![20261230000001, 20261230000002, 20261230020001]
+        ]
+        .concat()
     );
     let mut reopened = ProviderOperationStore::open(&path).await?;
     let saved = reopened

@@ -233,6 +233,18 @@ pub fn mail_result_wording(result: &CentralMailResult) -> Option<Wording> {
 #[must_use]
 pub fn refusal_wording(code: &LinkRefusal) -> Wording {
     match code {
+        LinkRefusal::LinkBusy => Wording::new(
+            "The Router link queue is full. Nothing was sent.",
+            "Try again shortly.",
+        ),
+        LinkRefusal::SendWindowElapsed => Wording::new(
+            "The send window expired. Nothing was sent.",
+            "Try again shortly.",
+        ),
+        LinkRefusal::RunNotRegistered => Wording::new(
+            "This Router run has not registered. Nothing was sent.",
+            "Try again shortly.",
+        ),
         LinkRefusal::CentralUnavailable => Wording::new(
             "Central unavailable: nothing was sent",
             "Try again, or check the link.",

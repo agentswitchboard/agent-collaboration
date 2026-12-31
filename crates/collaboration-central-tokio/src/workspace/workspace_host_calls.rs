@@ -33,6 +33,7 @@ impl TokioWorkspaceHost {
         if matches!(
             call,
             central_link_protocol::MacCall::SessionAdmissionApproved(_)
+                | central_link_protocol::MacCall::MachineChangeNotice(_)
         ) {
             return Err(CallFailure::NeverReached);
         }

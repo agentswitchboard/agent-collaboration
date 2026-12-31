@@ -1,7 +1,7 @@
 //! Kept board notices reach a ready session as one notice, at most once; and one session's
 //! failure is reported while every other session is still served in the same mark (notices O2).
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_machine_core_store::{
     BoardNoticeHandoff, DirectHandoff, InboxStore, MachineLocalStore,
 };

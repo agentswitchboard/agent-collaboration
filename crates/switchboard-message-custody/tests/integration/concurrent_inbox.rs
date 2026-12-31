@@ -5,7 +5,7 @@ use central_link_client::{
     WriteBatchDisposition,
 };
 use central_link_protocol::{ReceiptResult, RequestScope, RequestStatusQuery};
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use std::{
     future::Future,
     pin::Pin,

@@ -3,6 +3,7 @@
 //! and the Host's collaboration runtime on one injected clock (Lead decision G13), which can be
 //! restarted over the same roots.
 
+use router_clock::ClockNow as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -139,13 +139,17 @@ impl Clock for GatedClock {
     }
 }
 
-impl RuntimeClock for GatedClock {
+use crate::ClockNow;
+impl ClockNow for GatedClock {
     fn utc_now(&self) -> DateTime<Utc> {
         self.clock.utc_now()
     }
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
+
+impl RuntimeClock for GatedClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.clock.sleep_until(deadline)
     }

@@ -13,7 +13,7 @@ use fleet_identity_protocol::{
     HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreator,
     SessionKind,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_session_registration::{
     InteractiveAdmissionDisposition, InteractiveAdmissionFailure, InteractiveAdmissionInput,

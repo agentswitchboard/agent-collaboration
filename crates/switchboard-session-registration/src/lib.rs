@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 const CALL_BUDGET: Duration = Duration::from_secs(15);
+// One event buys the initial attempt and these two retries (D203).
+const EVENT_RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
 const LIVE_REGISTRATION_RETRY: Duration = Duration::from_millis(100);
 mod workspace_operator;
 mod workspace_operator_contract;
@@ -143,6 +145,8 @@ pub struct ProviderSessionRegistration {
     local_records: LocalApprovalRecordCache,
     session_header: Option<Arc<dyn SessionHeaderRecorder>>,
     session_controls: session_control_lanes::SessionControlLanes,
+    #[cfg(test)]
+    walk_finished: Arc<tokio::sync::Notify>,
     sync_walk_lock: Arc<Mutex<()>>,
     pub(crate) prompt_waiters: Arc<Mutex<remote_prompt_state::CallerPromptWaiters>>,
     /// Running title lanes; a lane is retired when its registration ends.
@@ -219,16 +223,6 @@ pub struct AdmittedProviderStart {
     link: RegisteredWorkLink,
 }
 
-impl AdmittedProviderStart {
-    pub fn request(&self) -> &ConversationCreateRequest {
-        &self.request
-    }
-
-    pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
-        &self.request.operation_id
-    }
-}
-
 pub enum ProviderStartAuthority {
     Operator {
         workspace: OperatorWorkspaceSelection,
@@ -282,6 +276,8 @@ impl ProviderSessionRegistration {
             local_records: LocalApprovalRecordCache::default(),
             session_header: None,
             session_controls: session_control_lanes::SessionControlLanes::default(),
+            #[cfg(test)]
+            walk_finished: Arc::default(),
             sync_walk_lock: Arc::default(),
             prompt_waiters: Arc::default(),
             title_lanes: session_title_lanes::TitleLanes::default(),

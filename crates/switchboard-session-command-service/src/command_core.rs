@@ -51,8 +51,6 @@ pub struct CommandLimits {
     /// How often expired stages are swept from every session, so an abandoned stage's room
     /// and body are given back without another call on it.
     pub stage_sweep_interval: Duration,
-    /// How often unmatched titles are published again (R75).
-    pub title_retry_interval: Duration,
 }
 
 impl Default for CommandLimits {
@@ -68,7 +66,6 @@ impl Default for CommandLimits {
             max_stage_bytes_global: 256 * 1024 * 1024,
             stage_lifetime: Duration::from_secs(10 * 60),
             stage_sweep_interval: Duration::from_secs(30),
-            title_retry_interval: Duration::from_secs(5),
         }
     }
 }
@@ -159,6 +156,7 @@ pub(crate) struct CommandCore {
     pub(crate) outputs: AgentOutputCorrelation,
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
+    pub(crate) unpublished_title: tokio::sync::Notify,
     pub(crate) last_skipped_titles: Mutex<switchboard_session_log::SkippedTitles>,
     owners: Mutex<BTreeMap<SessionLogKey, SessionOwner>>,
 }
@@ -209,6 +207,7 @@ impl CommandCore {
             ids: SessionLogIdMint::new(),
             outputs: AgentOutputCorrelation::default(),
             stage_reservations: StageReservations::default(),
+            unpublished_title: tokio::sync::Notify::new(),
             last_skipped_titles: Mutex::default(),
             owners: Mutex::default(),
         }

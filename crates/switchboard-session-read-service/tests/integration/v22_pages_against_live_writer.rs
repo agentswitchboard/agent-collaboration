@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hegel::generators as gs;
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowRequest, FollowStart, PageBody,
     PageEdge, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,

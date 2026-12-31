@@ -493,3 +493,28 @@ fn an_unknown_sender_is_told_to_check_session_identity_before_admission() {
         "No session on this Mac matches the reported id. Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami`. If this is a directly opened chat, run `codex-router session admit --wait --json` (or `codex-router session default-workspace show --json` if workspace selection is ambiguous)."
     );
 }
+#[test]
+fn message_queue_refusals_have_distinct_json_and_text() {
+    for (reason, code, words) in [
+        (MessageSubmitRefusal::LinkBusy, "linkBusy", "queue is full"),
+        (
+            MessageSubmitRefusal::RunNotRegistered,
+            "runNotRegistered",
+            "has not registered",
+        ),
+        (
+            MessageSubmitRefusal::SendWindowElapsed,
+            "sendWindowElapsed",
+            "send window expired",
+        ),
+    ] {
+        let refused = MessageToolResult::<MessageSendOutcome>::Refused(
+            MessageToolRefusal::Submission(reason),
+        );
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            json!({"kind":"refused","value":{"kind":"submission","reason":code}})
+        );
+        assert!(message_send_text(&refused).contains(words));
+    }
+}

@@ -4,7 +4,7 @@ use central_storage::{
     StoreFailure,
 };
 use collaboration_central_tokio::{ObjectStorage, TokioWorkspaceHost};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::sync::Arc;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Operation, CentralMailRequest,

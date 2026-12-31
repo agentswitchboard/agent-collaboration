@@ -30,6 +30,18 @@ async fn thread_show_is_a_success_only_for_central_s_done_answer() {
     let unknown = json!({"kind":"outcomeUnknown"});
     let failing = [
         (
+            json!({"state":"refused","code":{"kind":"linkBusy"}}),
+            Err(LinkRefusal::LinkBusy),
+        ),
+        (
+            json!({"state":"refused","code":{"kind":"sendWindowElapsed"}}),
+            Err(LinkRefusal::SendWindowElapsed),
+        ),
+        (
+            json!({"state":"refused","code":{"kind":"runNotRegistered"}}),
+            Err(LinkRefusal::RunNotRegistered),
+        ),
+        (
             json!({"state":"answered","reply":reply(&not_found)}),
             answered(&not_found),
         ),

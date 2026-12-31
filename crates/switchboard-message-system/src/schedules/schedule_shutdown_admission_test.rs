@@ -90,7 +90,7 @@ async fn graceful_stop_records_start_failed_for_committed_but_undispatched_admis
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         executor.clone(),
         clock.clone(),
@@ -163,7 +163,7 @@ async fn delayed_outbound_frame_respects_remaining_reply_budget() {
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         Arc::new(FinishImmediately),
         clock.clone(),

@@ -8,7 +8,7 @@
 
 use central_link_client::LinkLaneEvent;
 use central_link_protocol::RequestScope;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     future::{Future, poll_fn},
     pin::pin,

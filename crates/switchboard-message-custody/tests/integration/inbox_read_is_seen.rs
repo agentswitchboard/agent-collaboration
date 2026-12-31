@@ -7,7 +7,7 @@
 
 use std::{future::Future, path::Path, sync::Arc, task::Context};
 
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_machine_core_store::{
     DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxDecision,
     InboxOfferExpiry, InboxStore, NoticeRefusalReason, WakeHandoff,

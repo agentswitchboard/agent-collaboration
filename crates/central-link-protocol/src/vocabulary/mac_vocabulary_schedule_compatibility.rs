@@ -7,7 +7,7 @@ pub(super) fn check(frame: &DataFrame, reader: u16) -> Result<(), ProtocolError>
         && start.body.fresh_launch.is_some()
     {
         return Err(ProtocolError::VocabularyTooOld {
-            required: 9,
+            required: 7,
             reader,
         });
     }
@@ -28,7 +28,7 @@ pub(super) fn check(frame: &DataFrame, reader: u16) -> Result<(), ProtocolError>
         )
     {
         return Err(ProtocolError::VocabularyTooOld {
-            required: 9,
+            required: 7,
             reader,
         });
     }

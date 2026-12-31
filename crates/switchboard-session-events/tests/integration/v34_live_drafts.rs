@@ -1,7 +1,7 @@
 //! R46: a live prefix only becomes recoverable on an interval save.
 use std::sync::Arc;
 
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_events::{
     DRAFT_SAVE_TICK, DraftLayoutRollout, LivePartKind, LiveTextAddition, RecordingBudget,

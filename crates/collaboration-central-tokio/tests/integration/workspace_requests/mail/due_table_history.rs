@@ -5,7 +5,7 @@ use super::engine_probe_support::{integer, runtime};
 use central_storage::{EngineAlarmTimes, SqlValue, Statement};
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_runtime_ports::{CentralStore, DueListKind};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Op, CentralMailRequest, CentralMailResult,
     MessageDelivery, ReceiptKind,

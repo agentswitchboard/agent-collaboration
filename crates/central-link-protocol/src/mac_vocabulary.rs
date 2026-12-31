@@ -7,14 +7,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
-#[path = "vocabulary/mac_vocabulary_downgrade_v8.rs"]
-mod below_eight;
-#[path = "vocabulary/mac_vocabulary_downgrade_v9.rs"]
-mod below_nine;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
 mod downgrade;
+#[path = "vocabulary/mac_vocabulary_schedule_compatibility.rs"]
+mod schedule_compatibility;
+#[path = "vocabulary/mac_vocabulary_wake_compatibility.rs"]
+mod wake_compatibility;
 
 use std::borrow::Cow;
 
@@ -54,8 +54,11 @@ impl MacVocabulary {
     pub const V1: Self = Self(1);
     pub const V2: Self = Self(2);
     pub const V3: Self = Self(3);
+    pub const V5: Self = Self(5);
+    pub const V6: Self = Self(6);
+    pub const V7: Self = Self(7);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(10);
+    pub const CURRENT: Self = Self(7);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -123,7 +126,16 @@ pub(crate) fn adapt_for_reader<'a>(
     let EgressReader::Mac(vocabulary) = reader else {
         return Ok(Cow::Borrowed(frame));
     };
-    if vocabulary.number() < 10
+    if vocabulary < MacVocabulary::V6
+        && let LinkFrame::Data(crate::DataFrame::CallMac { request, .. }) = frame
+        && matches!(request.as_ref(), crate::MacCall::MachineChangeNotice(_))
+    {
+        return Err(crate::ProtocolError::VocabularyTooOld {
+            required: 6,
+            reader: vocabulary.number(),
+        });
+    }
+    if vocabulary < MacVocabulary::V7
         && let LinkFrame::Data(crate::DataFrame::CentralCallReply { result, .. }) = frame
         && matches!(
             result.as_ref(),
@@ -133,20 +145,17 @@ pub(crate) fn adapt_for_reader<'a>(
         )
     {
         return Err(crate::ProtocolError::VocabularyTooOld {
-            required: 10,
+            required: 7,
             reader: vocabulary.number(),
         });
     }
-    if vocabulary.number() < 9
+    if vocabulary < MacVocabulary::V7
         && let LinkFrame::Data(data) = frame
     {
-        below_nine::check(data, vocabulary.number())?;
-    }
-    if vocabulary.number() < 8
-        && let LinkFrame::Data(data) = frame
-        && let Some(adapted) = below_eight::older_wake_reply(data, vocabulary.number())?
-    {
-        return Ok(Cow::Owned(LinkFrame::Data(adapted)));
+        schedule_compatibility::check(data, vocabulary.number())?;
+        if let Some(adapted) = wake_compatibility::older_wake_reply(data, vocabulary.number())? {
+            return Ok(Cow::Owned(LinkFrame::Data(adapted)));
+        }
     }
     let mut current = Cow::Borrowed(frame);
     if vocabulary < MacVocabulary::V3

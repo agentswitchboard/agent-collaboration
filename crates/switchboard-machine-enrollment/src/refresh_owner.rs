@@ -50,8 +50,17 @@ type LeaseResult = Result<AccessLease, LeaseUnavailable>;
 type RefreshFuture = Shared<BoxFuture<'static, (BindingGeneration, RefreshCompletion)>>;
 
 struct RefreshFlight {
+    task: Option<tokio::task::AbortHandle>,
     key: EnrollmentKey,
     future: RefreshFuture,
+}
+
+impl Drop for RefreshFlight {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -109,6 +118,7 @@ impl RotationProgress {
 
 #[derive(Default)]
 struct RefreshState {
+    stopped: bool,
     flight: Option<RefreshFlight>,
     lease: Option<AccessLease>,
     retirements: RetirementFence,
@@ -121,6 +131,9 @@ impl RefreshState {
         binding: &EnrollmentBinding,
         request: AccessRequest,
     ) -> Result<(), LeaseUnavailable> {
+        if self.stopped {
+            return Err(CredentialStoreError::Read.into());
+        }
         let (_, effects) = RenewalMachine::transition(
             &RenewalState::Owner(self.facts),
             RenewalEvent::BindingChecked {
@@ -161,6 +174,17 @@ struct RefreshInputs<Store, Source> {
 pub struct RefreshOwner<Store, Source> {
     inputs: Arc<RefreshInputs<Store, Source>>,
     state: Arc<Mutex<RefreshState>>,
+    supervisor: Option<tokio::runtime::Handle>,
+}
+
+impl<Store, Source> Clone for RefreshOwner<Store, Source> {
+    fn clone(&self) -> Self {
+        Self {
+            inputs: self.inputs.clone(),
+            state: self.state.clone(),
+            supervisor: self.supervisor.clone(),
+        }
+    }
 }
 
 impl<Store, Source> RefreshOwner<Store, Source>
@@ -176,6 +200,7 @@ where
     ) -> Self {
         let retirements = RetirementFence::default();
         Self {
+            supervisor: None,
             inputs: Arc::new(RefreshInputs {
                 store,
                 source,
@@ -188,6 +213,30 @@ where
                 retirements,
                 ..RefreshState::default()
             })),
+        }
+    }
+
+    /// Keep flights running between generations of the message unit. Direct
+    /// lease clients without a supervisor drive their own shared future.
+    #[must_use]
+    pub fn with_rotation_supervisor(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.supervisor = Some(runtime);
+        self
+    }
+
+    /// Stop new leases and join the active rotation before the store closes.
+    pub async fn shutdown(&self) {
+        let flight = {
+            let mut state = self.state.lock().await;
+            state.stopped = true;
+            state.lease = None;
+            state.flight.take()
+        };
+        if let Some(flight) = flight
+            && let Some(task) = &flight.task
+        {
+            task.abort();
+            let _ = flight.future.clone().await;
         }
     }
 
@@ -228,6 +277,17 @@ where
                 state.admit(&binding, request)?;
                 let now = self.inputs.clock.monotonic_now();
                 let key = binding.key();
+                // A cancelled waiter cannot collect its finished result. Do not
+                // let that orphan block a later, different enrollment forever.
+                if state.flight.as_ref().is_some_and(|flight| {
+                    flight.key != key
+                        && flight
+                            .task
+                            .as_ref()
+                            .is_some_and(tokio::task::AbortHandle::is_finished)
+                }) {
+                    state.flight = None;
+                }
                 let flight = match &state.flight {
                     Some(flight) if flight.key == key => FlightAvailability::SameKey,
                     Some(_) => FlightAvailability::OtherKey,
@@ -267,8 +327,9 @@ where
                         retry: remaining,
                     } => {
                         retry = remaining;
-                        let flight = self.new_refresh(binding, next);
+                        let (flight, task) = self.new_refresh(binding, next);
                         state.flight = Some(RefreshFlight {
+                            task,
                             key,
                             future: flight.clone(),
                         });
@@ -417,16 +478,35 @@ where
         Ok(ConditionalWrite::Superseded)
     }
 
-    fn new_refresh(&self, binding: EnrollmentBinding, next: BindingGeneration) -> RefreshFuture {
+    fn new_refresh(
+        &self,
+        binding: EnrollmentBinding,
+        next: BindingGeneration,
+    ) -> (RefreshFuture, Option<tokio::task::AbortHandle>) {
         let inputs = Arc::clone(&self.inputs);
         let state = Arc::downgrade(&self.state);
-        async move {
-            let origin = binding.generation;
+        let origin = binding.generation;
+        let rotation = async move {
             let completion = inputs.rotate(binding, next, state).await;
             (origin, completion)
-        }
-        .boxed()
-        .shared()
+        };
+        let Some(runtime) = &self.supervisor else {
+            return (rotation.boxed().shared(), None);
+        };
+        let task = runtime.spawn(rotation);
+        let abort = task.abort_handle();
+        let result = async move {
+            match task.await {
+                Ok(result) => result,
+                Err(error) => {
+                    if error.is_panic() {
+                        tracing::error!(reason = "panic", "Machine login refresh task failed");
+                    }
+                    (origin, RefreshCompletion::Unavailable(None))
+                }
+            }
+        };
+        (result.boxed().shared(), Some(abort))
     }
 }
 
