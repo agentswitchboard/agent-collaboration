@@ -67,6 +67,7 @@ async fn empty_registration_admits_reads_and_first_command_on_the_same_history()
     let history = empty_history(&stack, &mut db, &target).await;
     let address = stack.address_of(&String::from(target.session_id));
     let inspect = serde_json::to_value(InspectRequest {
+        side_lease_id: None,
         address: address.clone(),
         read_version: ReadContractVersion::SERVED,
     })
@@ -82,6 +83,7 @@ async fn empty_registration_admits_reads_and_first_command_on_the_same_history()
         "{answer}"
     );
     let rename = serde_json::to_value(CommandRequest {
+        side_lease_id: None,
         address,
         read_version: ReadContractVersion::SERVED,
         request_id: "019f0000-0000-7000-8000-00000000c0df"
