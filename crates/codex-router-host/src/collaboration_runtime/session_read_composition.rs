@@ -97,6 +97,7 @@ impl SavedSessionLoads for DirectorySavedLoads {
 
 /// Everything the serving is assembled from.
 pub(super) struct SessionReadInputs {
+    pub(super) registrations: switchboard_message_system::RegisteredLinkWatcher,
     pub(super) enrollment: Option<ReadEnrollment>,
     /// `None` when the Host was started without them (test and debug runtimes).
     pub(super) facts: Option<SessionReadHostFacts>,
@@ -208,6 +209,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
                 shutdown: inputs.shutdown,
             },
             owner,
+            Some(inputs.registrations),
         )
     });
     let service = SessionReadService::with_waiting_reasons(

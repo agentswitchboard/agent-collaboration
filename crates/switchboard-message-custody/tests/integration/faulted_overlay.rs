@@ -8,6 +8,7 @@
 
 use central_link_protocol::{ReplyPayload, RequestScope, RequestStatusQuery};
 use hegel::{TestCase, generators};
+use router_clock::ClockNow as _;
 use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};

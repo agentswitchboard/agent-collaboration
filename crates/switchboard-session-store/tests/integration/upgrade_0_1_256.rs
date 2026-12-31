@@ -411,7 +411,11 @@ async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility()
     db.close().await?;
     assert_eq!(
         installed,
-        [versions, vec![20261230000001, 20261231000001]].concat()
+        [
+            versions,
+            vec![20261230000001, 20261230000002, 20261231000001]
+        ]
+        .concat()
     );
     let mut reopened = ProviderOperationStore::open(&path).await?;
     let saved = reopened
@@ -481,21 +485,23 @@ async fn filled_store_preserves_outer_session_and_round_trips_latest_inner_conve
 
 #[tokio::test]
 async fn an_upgrade_never_authorizes_recreating_existing_histories() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("before-empty-flag.sqlite");
-    let versions = write_rows_at(&path, 20261230000001).await.unwrap();
-    assert_eq!(versions.last(), Some(&20261230000001));
-    let mut store = ProviderOperationStore::open(&path).await.unwrap();
-    for id in ["registered", "legacy"] {
-        let record = store
-            .session_record(&target(id).unwrap())
-            .await
-            .unwrap()
-            .expect("existing session missing");
-        assert_eq!(record, expected_record(id).unwrap());
-        assert!(!record.resume.empty_unprompted);
+    for version in [20261230000001, 20261230000002] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("before-empty-flag.sqlite");
+        let versions = write_rows_at(&path, version).await.unwrap();
+        assert_eq!(versions.last(), Some(&version));
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        for id in ["registered", "legacy"] {
+            let record = store
+                .session_record(&target(id).unwrap())
+                .await
+                .unwrap()
+                .expect("existing session missing");
+            assert_eq!(record, expected_record(id).unwrap());
+            assert!(!record.resume.empty_unprompted);
+        }
+        store.close().await.unwrap();
     }
-    store.close().await.unwrap();
 }
 
 #[tokio::test]

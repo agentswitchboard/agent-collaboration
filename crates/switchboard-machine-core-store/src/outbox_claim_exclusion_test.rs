@@ -1,7 +1,7 @@
 use super::{FIFTEEN_MINUTES_MS, MARK, ids, item, message, open};
 use crate::{MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore, OutboxCancellation};
 use crate::{OutboxRequestStatus, OutboxStorage};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{collections::BTreeSet, time::Duration};
 
 #[tokio::test]

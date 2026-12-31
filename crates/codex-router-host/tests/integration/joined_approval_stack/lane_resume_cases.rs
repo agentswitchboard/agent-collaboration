@@ -32,7 +32,7 @@ use central_link_protocol::{
     TypedCallResult, approval_rpc::ApprovalServiceTarget,
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use serde_json::json;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalSessionRecordPort, CallKey,

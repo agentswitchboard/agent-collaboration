@@ -167,12 +167,12 @@ async fn late_answer_after_cut_never_writes_on_replacement_and_mismatch_closes()
 }
 
 #[tokio::test]
-async fn seen_correlation_cap_closes_on_4097th_distinct_call() {
+async fn one_registered_socket_serves_over_five_thousand_calls_in_each_direction() {
     let fixture = Fixture::with_handled_calls(handled_endings(), None).await;
     let lane = fixture.inbox_events.lane.clone();
     let mut socket = fixture.accept().await;
     welcome_expecting_capabilities(&mut socket, handled_endings()).await;
-    let _registered = wait_registered(&lane).await;
+    let registered = wait_registered(&lane).await;
 
     // 4,096 distinct unknown calls are each refused once without closing
     for index in 0..4096u32 {
@@ -207,17 +207,50 @@ async fn seen_correlation_cap_closes_on_4097th_distinct_call() {
         .await
         .unwrap();
 
-    // 4,097th distinct correlation closes the connection
-    socket
-        .send(Message::Text(
-            unknown_call_wire(&correlation(10_000 + 4096)).into(),
-        ))
-        .await
-        .unwrap();
-    let terminal = socket.next().await;
-    assert!(matches!(
-        terminal,
-        Some(Ok(Message::Close(_))) | Some(Err(_)) | None
-    ));
+    for index in 4096..5001 {
+        let id = correlation(10_000 + index);
+        socket
+            .send(Message::Text(unknown_call_wire(&id).into()))
+            .await
+            .unwrap();
+        let (actual, result) = expect_mac_call_reply(&mut socket).await;
+        assert_eq!(actual, id);
+        assert_eq!(
+            result,
+            TypedCallResult::Refused {
+                reason: LinkCallRefusal::UnknownCall
+            }
+        );
+    }
+
+    use crate::admitted_commands::{send_answer, status_command};
+    use central_link_protocol::{
+        DataFrame, FrameDirection, LinkFrame, RequestStatusAnswer, decode_text,
+    };
+    for index in 0..5001 {
+        let id = correlation(20_000 + index);
+        let mut command = status_command(registered.admitted(), 1);
+        command.correlation_id = id.clone();
+        let mut result = lane.request_status(command);
+        let wire = tokio::select! {
+            wire=crate::text(&mut socket)=>wire,
+            early=&mut result=>panic!("status call {index} settled before writing: {early:?}"),
+        };
+        assert!(
+            matches!(decode_text(&wire,FrameDirection::ToCentral).unwrap(),LinkFrame::Data(DataFrame::RequestStatus {correlation_id,..}) if correlation_id==id)
+        );
+        send_answer(
+            &mut socket,
+            DataFrame::RequestStatusReply {
+                correlation_id: id.clone(),
+                result: Box::new(RequestStatusAnswer::NotFound),
+            },
+        )
+        .await;
+        assert!(
+            matches!(result.await,central_link_client::LinkLaneDisposition::Answered{reply,..} if reply.correlation_id==id)
+        );
+    }
+    assert_eq!(lane.watch_registered().borrow().as_ref(), Some(&registered));
     fixture.stop().await;
 }

@@ -18,7 +18,7 @@ use central_link_protocol::{
 };
 use futures_util::FutureExt;
 use hegel::generators as gs;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 
 use super::super::{
@@ -66,7 +66,7 @@ struct ReachCounts {
     give_up: AtomicUsize,
     answer: AtomicUsize,
     refuse: AtomicUsize,
-    deadline_in_line_lane_full: AtomicUsize,
+    wait_line_deadline: AtomicUsize,
     deadline_with_place: AtomicUsize,
     failed_write: AtomicUsize,
     link_ends: AtomicUsize,
@@ -91,10 +91,7 @@ impl ReachCounts {
             ("give_up", r(&self.give_up)),
             ("answer", r(&self.answer)),
             ("refuse", r(&self.refuse)),
-            (
-                "deadline_in_line_lane_full",
-                r(&self.deadline_in_line_lane_full),
-            ),
+            ("wait_line_deadline", r(&self.wait_line_deadline)),
             ("deadline_with_place", r(&self.deadline_with_place)),
             ("failed_write", r(&self.failed_write)),
             ("link_ends", r(&self.link_ends)),
@@ -240,15 +237,13 @@ fn harvest_settled_calls(
                         "NotReached({reason:?}) call seq={} was already on the wire",
                         item.seq
                     );
-                    if matches!(reason, CallNotReached::LaneFull) {
+                    if matches!(reason, CallNotReached::WaitLineDeadline) {
                         assert!(
                             !already_granted_calls.contains(&item.correlation),
-                            "LaneFull settled a call seq={} that already held a place",
+                            "WaitLineDeadline settled a call seq={} that already held a place",
                             item.seq
                         );
-                        counts
-                            .deadline_in_line_lane_full
-                            .fetch_add(1, Ordering::Relaxed);
+                        counts.wait_line_deadline.fetch_add(1, Ordering::Relaxed);
                     } else if matches!(reason, CallNotReached::Ended(CallEnding::Deadline)) {
                         counts.deadline_with_place.fetch_add(1, Ordering::Relaxed);
                     }

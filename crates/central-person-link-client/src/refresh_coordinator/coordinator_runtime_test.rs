@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use router_clock::ManualClock;
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::{Clock, SyncTime};
 use tokio::sync::oneshot;
 
@@ -105,7 +105,7 @@ impl Clock for CallFinishesInsideTimeout {
     }
 }
 
-impl RuntimeClock for CallFinishesInsideTimeout {
+impl ClockNow for CallFinishesInsideTimeout {
     fn utc_now(&self) -> DateTime<Utc> {
         self.clock.utc_now()
     }
@@ -113,7 +113,9 @@ impl RuntimeClock for CallFinishesInsideTimeout {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for CallFinishesInsideTimeout {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.clock.sleep_until(deadline).await;

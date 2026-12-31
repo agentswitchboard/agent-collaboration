@@ -25,7 +25,7 @@ use collaboration_protocol::{
 use collaboration_runtime::provider_cache_warm::{WarmModelFence, confirmed_session_model};
 use fleet_identity_protocol::{RegisterFleetSession, RegisterFleetSessionReply};
 use provider_session_machines::session_setting_machine::SettingValueId;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use session_event_model::{InputId, PromptContent, ProviderSubmission, ProviderTurnInput};
 use switchboard_central_link::DialAddress;

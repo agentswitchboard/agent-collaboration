@@ -8,7 +8,7 @@ use codex_router_secret_store::{
 };
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_tokio::test_support::start_session_link_fixture;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::sync::{Arc, OnceLock};
 use switchboard_credentials_store::{
     CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,

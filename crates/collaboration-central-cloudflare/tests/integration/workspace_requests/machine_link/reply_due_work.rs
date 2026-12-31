@@ -10,7 +10,7 @@ use collaboration_central_conformance::{
 };
 use collaboration_central_core::engine_probe::SeedProbe;
 use fleet_contracts::{ORGANIZATION_STATEMENT_DIGEST_ROUTE, OrganizationStatementDigestReply};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::{
     WorkspaceOperation, WorkspaceRequest,
     central_mail::{CentralMailOperation, CentralMailRequest, NoticeCadence},

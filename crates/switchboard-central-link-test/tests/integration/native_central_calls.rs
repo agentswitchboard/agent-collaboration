@@ -15,7 +15,7 @@ use collaboration_central_conformance::session_link_scenarios::{
     SESSION_WORKSPACE, session_records,
 };
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::{Value, json};
 use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_message_system::{
@@ -332,7 +332,7 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
     }).count() == 8).await;
     assert_eq!(rows.read(session_records()).await.unwrap().rows.len(), 8);
     // The 9th call waits in line with the same short deadline; when that deadline arrives
-    // before a place opens, it ends as NotReached(LaneFull) without crossing the wire.
+    // before a place opens, it ends as NotReached(WaitLineDeadline) without crossing the wire.
     let mut ninth = std::pin::pin!(create(9, short));
     assert!(
         poll_fn(|context| Poll::Ready(ninth.as_mut().poll(context)))
@@ -343,7 +343,7 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
     clock.advance(Duration::from_secs(2)).unwrap();
     assert!(matches!(
         ninth.await,
-        CentralWorkOutcome::NotReached(CallNotReached::LaneFull)
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline)
     ));
     assert!(matches!(
         waiting.remove(0).await,

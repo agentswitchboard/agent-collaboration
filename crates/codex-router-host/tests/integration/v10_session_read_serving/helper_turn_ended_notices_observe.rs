@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use collaboration_protocol::SessionRef as HubSessionRef;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 
 use super::super::stack::V10Stack;

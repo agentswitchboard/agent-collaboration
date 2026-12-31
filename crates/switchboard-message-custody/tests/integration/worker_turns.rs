@@ -6,6 +6,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use router_clock::ClockNow as _;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use std::{
@@ -60,7 +61,7 @@ impl Clock for WorkerClock {
     }
 }
 
-impl RuntimeClock for WorkerClock {
+impl router_clock::ClockNow for WorkerClock {
     fn utc_now(&self) -> DateTime<Utc> {
         self.manual.utc_now()
     }
@@ -68,7 +69,9 @@ impl RuntimeClock for WorkerClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.manual.monotonic_now()
     }
+}
 
+impl RuntimeClock for WorkerClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             let mut timer = pin!(self.manual.sleep_until(deadline));

@@ -9,7 +9,7 @@ use std::{
 };
 
 use hegel::{TestCase, generators as gs};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_log::{
     SESSION_LOG_FILE_NAME, SessionLogEventPayload, SessionLogKey, SessionLogSessionInput,

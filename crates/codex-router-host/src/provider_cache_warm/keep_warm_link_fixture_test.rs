@@ -1,5 +1,7 @@
 impl LiveKeepWarmFixture {
-    async fn start() -> Self {
+    async fn start() -> Self { Self::with_push(false).await }
+
+    async fn with_push(push: bool) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
         let enrolled = EnrolledFixtureMac::enroll(
@@ -30,11 +32,13 @@ impl LiveKeepWarmFixture {
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1);
         let mac = enrolled
-            .start(
+            .start_with_events(
                 DialAddress::test_loopback(&link_url).unwrap(),
                 clock.clone(),
                 Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-                None,
+                |events| if push {
+                    events.with_session_admission_approved(Arc::new(switchboard_session_registration::SessionAdmissionPushWake::default()))
+                } else {events},
             )
             .await;
 
@@ -206,24 +210,25 @@ impl LiveKeepWarmFixture {
             clock.clone(),
         )
         .with_change_hook(Arc::new(move |notice| {
-            if let Some(warm) = warm_weak.upgrade() {
+            if !push && let Some(warm) = warm_weak.upgrade() {
                 warm.notify_policy_changed(notice);
             }
         }));
         let runtime_client =
-            KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone());
+            KeepWarmRuntimePolicyClient::new(mac.system.central_calls());
         let real_resolver = Arc::new(CentralKeepWarmPolicyResolver::new(
             runtime_client,
             Arc::downgrade(&store),
         ));
         let wrong_ws_resolver = CentralKeepWarmPolicyResolver::new(
-            KeepWarmRuntimePolicyClient::new(mac.system.central_calls(), clock.clone()),
+            KeepWarmRuntimePolicyClient::new(mac.system.central_calls()),
             Arc::downgrade(&wrong_ws_store),
         );
         let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
         warm.install_policy_resolver(Arc::new(ObservedResolver {
             inner: Arc::clone(&real_resolver),
             resolved: resolved_tx,
+            push,
         }));
         let caller =
             AdmittedLocalSession::admitted_by_local_session_directory(workspace_ids::SessionRef {
@@ -276,7 +281,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         wrong_ws_resolver,
         mut resolved_rx,
         caller,
-    } = LiveKeepWarmFixture::start().await;
+    } = LiveKeepWarmFixture::with_push(true).await;
 
     // 1. Unregistered session resolves Unavailable with no local scope.
     let unregistered = SessionRef {
@@ -327,7 +332,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         Some(central_session_id.as_str())
     );
 
-    // 3. End a real turn -> arms 5m remote policy poll (since 55m > 5m poll interval).
+    // The initial policy arms only the local warm deadline.
     let run = fixture_run();
     warm.observe_live_event(
         LOCAL_SESSION,
@@ -352,13 +357,13 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         resolved_rx.recv().await.unwrap(),
         Some(Some(cadence(55, 3)))
     );
-    let initial_poll = clock
+    let initial_fire = clock
         .monotonic_now()
-        .checked_add(REMOTE_POLICY_POLL_INTERVAL)
+        .checked_add(Duration::from_secs(55*60))
         .unwrap();
-    clock.not_due_check_now(initial_poll).await;
+    clock.not_due_check_now(initial_fire).await;
 
-    // 4. Override cadence on Central to 4m/2h -> change hook immediately arms FireWarm at 4m!
+    // 4. Override cadence on Central to 4m/2h -> the machine notice immediately arms FireWarm at 4m!
     coordinator
         .run(
             &caller,
@@ -383,14 +388,11 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         .unwrap();
     clock.not_due_check_now(override_deadline).await;
 
-    // Advance 4m -> pre-submit re-verification queries live Central, then warm prompt fires!
     clock.advance(Duration::from_secs(4 * 60)).unwrap();
-    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
     let (sent_target, warm_input) = rx.recv().await.unwrap();
     assert_eq!(sent_target, target);
 
-    // 5. Warm turn runs and ends; disable on Central -> deterministically switches to 5m PollPolicy
-    //    (NOT 4m FireWarm) and submits zero further warm prompts!
+    assert!(resolved_rx.try_recv().is_err());
     warm.observe_live_event(
         LOCAL_SESSION,
         run,
@@ -410,7 +412,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
             },
         },
     );
-    assert_eq!(resolved_rx.recv().await.unwrap(), Some(Some(cadence(4, 2))));
+    assert!(resolved_rx.try_recv().is_err());
     let second_fire = clock
         .monotonic_now()
         .checked_add(Duration::from_secs(4 * 60))
@@ -432,16 +434,8 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         .await
         .unwrap();
     assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
-    // Deterministically observe that Disabled armed the 5m PollPolicy timer (not a 4m FireWarm!).
-    let poll_after_disable = clock
-        .monotonic_now()
-        .checked_add(REMOTE_POLICY_POLL_INTERVAL)
-        .unwrap();
-    clock.not_due_check_now(poll_after_disable).await;
-
-    // Advance past 4m to 5m -> PollPolicy wakes, re-confirms Disabled, zero warm prompts sent!
-    clock.advance(REMOTE_POLICY_POLL_INTERVAL).unwrap();
-    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
+    clock.advance(Duration::from_secs(600)).unwrap();
+    assert!(resolved_rx.try_recv().is_err());
     assert!(rx.try_recv().is_err());
     assert_eq!(submitter.attempts.load(Ordering::SeqCst), 1);
 
@@ -457,4 +451,39 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     );
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_control_push_permits_a_closed_walk_on_the_same_registration() {
+    use central_link_protocol::session_lifecycle_rpc::{CloseSessionRpc,ListClosedMachineSessionsRpc};
+    use fleet_identity_protocol::{AttachmentGeneration,CloseFleetSession,CloseFleetSessionReply,CloseSessionTarget,ClosedMachineSessions,SessionCloseCaller};
+    let fixture = LiveKeepWarmFixture::with_push(true).await;
+    let calls = fixture.mac.system.central_calls();
+    let link = calls.registered_link().unwrap();
+    let mut changes = calls.session_control_changes();
+    let before = fixture.clock.monotonic_now();
+    let org = link.enrollment().organization_id.clone();
+    let session_id = fixture.central_session_id.clone();
+    let result = calls.call_on_with_budget::<CloseSessionRpc>(
+        &link,org.clone(),
+        CloseFleetSession {
+            caller: SessionCloseCaller::RouterOperator {},
+            target: CloseSessionTarget::CentralId {
+                session_id: session_id.clone(),
+                attachment_generation: AttachmentGeneration::INITIAL,
+            },
+        },
+        Duration::from_secs(10),
+    ).await;
+    assert!(matches!(result,CentralWorkOutcome::Answered(CloseFleetSessionReply::Closed {..})));
+    let permit = changes.changed().await.unwrap();
+    assert_eq!(permit.link(),&link);
+    let page = calls.catch_up::<ListClosedMachineSessionsRpc>(
+        &permit,org,ClosedMachineSessions { after_closed_at: None,after_session_id:None,limit:Default::default() },Duration::from_secs(10),
+    ).await;
+    assert!(matches!(page,CentralWorkOutcome::Answered(page) if page.sessions.iter().any(|row|row.central_session_id==session_id)));
+    assert_eq!(fixture.clock.monotonic_now(), before);
+    fixture.warm.shutdown().await;
+    assert_eq!(fixture.mac.system.close().await, CloseReport::Closed);
+    fixture.central.close().await.unwrap();
 }

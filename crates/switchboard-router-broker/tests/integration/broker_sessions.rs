@@ -474,7 +474,7 @@ fn socket_parent_cannot_be_a_symlink_or_accessible_to_other_users() {
 
 #[tokio::test]
 async fn both_endpoints_drop_idle_openings_on_their_injected_deadline() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let root = private_root();
     let pair = Pair::start(&root.path().join(MACHINE_LOCAL_DATABASE)).await;
     for (name, seconds) in [("mint.sock", 15), ("broker.sock", 5)] {

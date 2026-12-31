@@ -12,6 +12,7 @@
 
 mod admission_support;
 
+use router_clock::ClockNow as _;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;

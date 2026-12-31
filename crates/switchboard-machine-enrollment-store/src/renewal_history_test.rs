@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Mutex, time::Duration};
 
 use hegel::{TestCase, generators as gs};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::Connection;
 use switchboard_machine_enrollment::{
     AccessRequest, CredentialStore, EnrollmentBinding, LeaseUnavailable, RefreshAnswer,

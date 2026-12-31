@@ -11,7 +11,7 @@ use central_link_protocol::{
     CorrelationId, DataFrame, FrameDirection, LinkFrame, ReceiptBatch, ReceiptKind, ReceiptResult,
     encode_text,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_machine_core_store::{DirectHandoff, HandoffReceiptState, InboxDecision};
 use switchboard_message_custody::receipt_delivery::ReceiptFrameOutcome;
 use tungstenite::protocol::frame::{

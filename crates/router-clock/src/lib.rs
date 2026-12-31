@@ -1,8 +1,9 @@
 //! The time capability Host creates once and passes to every time-consuming owner.
-use chrono::{DateTime, Utc};
-use runtime_primitives::{Clock, SyncTime};
+use runtime_primitives::SyncTime;
 use std::{future::Future, pin::Pin, time::Duration};
 
+mod clock_now;
+pub use clock_now::ClockNow;
 mod system_runtime_clock;
 pub use system_runtime_clock::SystemRuntimeClock;
 
@@ -52,10 +53,7 @@ impl std::ops::AddAssign<Duration> for ClockInstant {
     }
 }
 
-/// UTC and elapsed time have distinct meanings but one injected owner.
-pub trait RuntimeClock: Clock {
-    fn utc_now(&self) -> DateTime<Utc>;
-    fn monotonic_now(&self) -> ClockInstant;
+pub trait RuntimeClock: ClockNow {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 
     /// Test support can observe a wait on this object without exposing its concrete clock.

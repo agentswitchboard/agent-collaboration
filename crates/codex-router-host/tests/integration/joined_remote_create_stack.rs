@@ -86,7 +86,7 @@ use fleet_identity_protocol::{
     HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreateGrant,
     SessionCreator, SessionKind,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_session_store_contracts::ProviderRegistrationState;

@@ -16,7 +16,7 @@ use collaboration_central_conformance::session_link_scenarios::{
 };
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
@@ -28,7 +28,10 @@ use switchboard_session_store_contracts::{
     StoredSessionKind,
 };
 
-use super::{EnrolledFixtureKey, HostConversationFixture, start_register_wire_tap};
+use super::{
+    EnrolledFixtureKey, HostConversationFixture, reconnect::startup_recovery_tap,
+    start_register_wire_tap,
+};
 
 #[derive(Clone, Copy)]
 enum SaveFault {
@@ -77,12 +80,11 @@ async fn exercise_startup_save(save_fault: SaveFault) {
         .allow_session_workspace(enrolled.address.machine_id.as_str())
         .await
         .unwrap();
-    let (address, wire) = start_register_wire_tap(
+    let (address, mut walks, wire) = startup_recovery_tap(
         central
             .url(central.organization_id.as_str())
             .replacen("http://", "ws://", 1),
         central.organization_id.as_str(),
-        None,
     )
     .await;
     let mac = enrolled
@@ -159,13 +161,28 @@ async fn exercise_startup_save(save_fault: SaveFault) {
         .await
         .unwrap();
     let central_store = central_host.runtime().statement_host();
-    let sweep = Duration::from_secs(30);
+    let calls = mac.system.central_calls();
+    let reconnect = async || {
+        let previous = calls.registered_link().unwrap();
+        calls.request_retirement(&previous);
+        let backoff = Duration::from_secs(1);
+        clock
+            .not_due_check_now(clock.monotonic_now().after(backoff))
+            .await;
+        clock.advance(backoff).unwrap();
+        let fresh = calls
+            .next_registered_link(Some(&previous))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(previous, fresh);
+        assert_eq!(previous.enrollment(), fresh.enrollment());
+    };
     host.supervisor
         .start_central_registration_reconciliation(mac.system.status())
         .await;
-    clock
-        .not_due_check_now(clock.monotonic_now().after(sweep))
-        .await;
+    // Each control walk follows the startup duty on that registration.
+    walks.recv().await.unwrap();
     assert_eq!(keychain.reads.load(Ordering::Relaxed), 1);
     assert!(
         central_store
@@ -185,10 +202,9 @@ async fn exercise_startup_save(save_fault: SaveFault) {
         assert_eq!(store.registration_reopens_for_test(), 0);
     }
 
-    clock.advance(sweep).unwrap();
-    clock
-        .not_due_check_now(clock.monotonic_now().after(sweep))
-        .await;
+    reconnect().await;
+    // Each control walk follows the startup duty on that registration.
+    walks.recv().await.unwrap();
     {
         let mut store = host.store.lock().await;
         let state = store.provider_registration_state(&target).await.unwrap();
@@ -232,10 +248,9 @@ async fn exercise_startup_save(save_fault: SaveFault) {
         central_storage::SqlValue::Text("active".to_owned())
     );
 
-    clock.advance(sweep).unwrap();
-    clock
-        .not_due_check_now(clock.monotonic_now().after(sweep))
-        .await;
+    reconnect().await;
+    // Each control walk follows the startup duty on that registration.
+    walks.recv().await.unwrap();
     let mut store = host.store.lock().await;
     assert_eq!(
         store.registration_reopens_for_test(),
@@ -282,6 +297,7 @@ async fn exercise_startup_save(save_fault: SaveFault) {
     host.supervisor.shutdown().await.unwrap();
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     let frames = wire.await.unwrap();
+    assert_eq!(frames.register_run, 3);
     assert_eq!(
         (
             frames.register_session,

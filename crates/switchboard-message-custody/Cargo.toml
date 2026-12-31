@@ -10,6 +10,7 @@ autotests = false
 test-support = []
 
 [dependencies]
+tracing.workspace = true
 central-link-client.workspace = true
 central-link-protocol.workspace = true
 router-clock.workspace = true

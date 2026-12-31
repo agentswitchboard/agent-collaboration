@@ -22,7 +22,7 @@ use provider_session_machines::{
     session_lifecycle_machine::SessionLifecycle,
     session_owner::{RestoreDisposition, RestoreFailure, RestorePhase},
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use std::sync::{Arc, OnceLock};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartFailureReason};

@@ -12,7 +12,7 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, Statement, StatementBatch,
 };
 use fleet_contracts::mail_link::{WelcomeDeliveryPage, WindowedDeliveryDecision};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_ids::{
     MachineId, MessageId, ProjectId, SessionRef, ThreadId, WorkLogEntryId, WorkspaceBotId,
     WorkspaceId,

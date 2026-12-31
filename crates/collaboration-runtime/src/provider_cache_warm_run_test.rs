@@ -357,12 +357,7 @@ async fn check_warm_history(
         .expect("the newest run sends a warm prompt");
     assert_eq!(String::from(target.session_id), *session);
     assert_eq!(submitted_run, next);
-    assert_eq!(
-        observed_queries
-            .try_recv()
-            .expect("the fire timer rechecks policy"),
-        (session.clone(), None)
-    );
+    assert!(observed_queries.try_recv().is_err());
     harness.warm.shutdown().await;
     assert_eq!(harness.attempts(), 1);
     reach.mark("due timer for newest run");
@@ -390,6 +385,14 @@ async fn join_history_policy_tasks(harness: &Harness, known_timers: &mut HashSet
     // A managed observation starts policy tasks synchronously. These use an immediate
     // resolver and settle before further observations. Only settled policy tasks arm timers.
     // Generated clock steps total at most 64s, so a two-minute timer cannot fire here.
+    // Cached turns arm a local timer synchronously. Waiting for that timer as
+    // though it were a resolver would park the driver before its next clock step.
+    known_timers.extend(
+        lock(&harness.warm.inner.sessions)
+            .sessions
+            .values()
+            .filter_map(|cell| lock(cell).timer_task),
+    );
     let tasks: Vec<_> = lock(&harness.warm.inner.tasks)
         .extract_if(.., |task| !known_timers.contains(&task.id()))
         .collect();
@@ -472,20 +475,12 @@ async fn prior_run_policy_reply_cannot_arm_the_new_run() {
     );
     new_lookup
         .answer
-        .send(enabled.clone())
+        .send(enabled)
         .expect("resolve new turn's policy");
     join_history_policy_tasks(&harness, &mut known_timers).await;
     harness.clock.advance(Duration::from_secs(120)).unwrap();
-    let fire_lookup = lookups.recv().await.expect("new timer rechecks policy");
-    assert_eq!(
-        fire_lookup.model,
-        Some(SettingValueId("new-model".to_owned()))
-    );
-    fire_lookup
-        .answer
-        .send(enabled)
-        .expect("authorize the new run's warm prompt");
     let (_, submitted_run, _) = harness.sent.recv().await.expect("new run warms");
+    assert!(lookups.try_recv().is_err());
     assert_eq!(submitted_run, new);
     assert_eq!(harness.attempts(), 1);
     harness.warm.shutdown().await;

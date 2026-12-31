@@ -1,5 +1,5 @@
 use central_link_protocol::{ReplyPayload, RequestScope, RequestStatusAnswer, RequestStatusQuery};
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use std::{sync::Arc, time::Duration};
 use switchboard_machine_core_store::{
     NewOutboxItem, OutboxCancellation, OutboxQueuedWrite, OutboxStorage,

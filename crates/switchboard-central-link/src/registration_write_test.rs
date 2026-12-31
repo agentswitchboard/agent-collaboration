@@ -14,7 +14,7 @@ use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, decode_text,
 };
 use futures_util::{FutureExt, Sink, Stream};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use tokio::{io::AsyncReadExt, sync::watch};
 use tokio_tungstenite::{
     WebSocketStream,

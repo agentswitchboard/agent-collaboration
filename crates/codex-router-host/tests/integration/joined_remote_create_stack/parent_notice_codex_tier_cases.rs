@@ -26,7 +26,7 @@ use collaboration_runtime::{
     UnmaterializedThreadHolder,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarness};
 use switchboard_message_system::approval_notice_driver::{

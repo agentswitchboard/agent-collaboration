@@ -199,7 +199,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 12);
+    assert_eq!(after.len(), before.len() + 13);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -218,6 +218,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261228000002, true),
             (20261229000001, true),
             (20261230000001, true),
+            (20261230000002, true),
             (20261231000001, true),
         ]
     );
@@ -315,10 +316,16 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
         applied_migrations(&path)
             .await
             .unwrap()
-            .last()
-            .unwrap()
-            .version,
-        20261231000001
+            .iter()
+            .rev()
+            .take(3)
+            .map(|row| (row.version, row.success))
+            .collect::<Vec<_>>(),
+        [
+            (20261231000001, true),
+            (20261230000002, true),
+            (20261230000001, true)
+        ]
     );
 }
 
@@ -478,10 +485,16 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
         applied_migrations(&path)
             .await
             .unwrap()
-            .last()
-            .unwrap()
-            .version,
-        20261231000001
+            .iter()
+            .rev()
+            .take(3)
+            .map(|row| (row.version, row.success))
+            .collect::<Vec<_>>(),
+        [
+            (20261231000001, true),
+            (20261230000002, true),
+            (20261230000001, true)
+        ]
     );
     let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
     assert_eq!(

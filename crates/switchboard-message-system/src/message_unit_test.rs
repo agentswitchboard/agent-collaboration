@@ -138,3 +138,29 @@ async fn stop_part_uses_full_driver_budget_and_reports_timed_out_on_stalled_flus
     };
     assert_eq!(result_2, StopResult::TimedOut);
 }
+#[tokio::test]
+async fn owner_logs_the_panic_class_without_the_payload() {
+    let events = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(events.reopen().unwrap())
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let task = super::OwnedLinkTask::new(
+        watch::channel(false).0,
+        tokio::spawn(async { panic!("login-canary") }),
+        || {},
+    );
+    task.joined.await;
+    let observed = std::fs::read_to_string(events.path()).unwrap();
+    assert!(
+        observed.contains("ERROR")
+            && observed.contains("reason=\"panic\"")
+            && observed.contains("task_id="),
+        "{observed}"
+    );
+    assert!(!observed.contains("login-canary"));
+}

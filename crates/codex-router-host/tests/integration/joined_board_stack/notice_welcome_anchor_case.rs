@@ -6,6 +6,7 @@
 //!   minutes (`18:10`..`18:15`) with `Receipt(RetryPending)` in every minute.
 //! - With `wait_link_at_rest`, the clock stays at `18:10:00.000 UTC` until `Welcome` is read and
 //!   the link reaches rest, so the anchor is exact and the notice is delivered in the first minute.
+use router_clock::ClockNow as _;
 use std::sync::{Arc, Mutex};
 
 use collaboration_client::{

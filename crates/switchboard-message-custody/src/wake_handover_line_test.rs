@@ -1,6 +1,7 @@
 //! Per-session task tests for wake handover (T-0188 CHANGE-2): lock-circle freedom,
 //! claim-write error recovery, stop at every point of a line, and session-closed refusal.
 
+use router_clock::ClockNow as _;
 use std::{
     future::{Future, pending, ready},
     pin::Pin,

@@ -4,7 +4,7 @@ use std::{net::SocketAddr, os::unix::fs::DirBuilderExt as _, sync::Arc};
 
 use central_link_client::EnrollmentEnd;
 use collaboration_central_tokio::test_support::MachineLinkFixture;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_central_link::{
     DialAddress,
     lease_source::{ApprovalServiceTarget, LeaseFailure, LeaseFuture, LeaseSource},

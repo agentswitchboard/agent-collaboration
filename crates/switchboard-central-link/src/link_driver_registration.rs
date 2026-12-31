@@ -75,7 +75,10 @@ where
                 admitted_lane.publish_registered(*registered, correlation_id, enrollment);
                 return RegistrationReplySettled::Registered;
             }
-            ReplyAction::CloseSocket => return RegistrationReplySettled::CloseSocket,
+            ReplyAction::CloseSocket => {
+                tracing::warn!(reason = "registration_reply", "Closing Central link");
+                return RegistrationReplySettled::CloseSocket;
+            }
         }
         self.publish_status();
         RegistrationReplySettled::KeepSocket
@@ -152,6 +155,7 @@ where
                     .registration
                     .written(&frame, link_registration_answer_deadline(now, completed_at)) => {}
             FrameWrite::Untouched(cause) => {
+                tracing::warn!(?cause, "Central link registration write failed");
                 self.registration
                     .fail(completed_at, RegistrationFailure::NotWritten(cause));
                 if cause == UntouchedCommand::SinkRejected {
@@ -160,12 +164,14 @@ where
                 }
             }
             FrameWrite::DiscardUntouched(cause) => {
+                tracing::warn!(?cause, "Central link registration write failed");
                 self.registration
                     .fail(completed_at, RegistrationFailure::NotWritten(cause));
                 self.close(attempt, None);
                 return Ok(false);
             }
             FrameWrite::Flushed | FrameWrite::PossiblyWritten => {
+                tracing::warn!(reason = "registration_write_lost", "Closing Central link");
                 self.registration.failed_on_lost_socket(completed_at);
                 self.close(attempt, None);
                 return Ok(false);

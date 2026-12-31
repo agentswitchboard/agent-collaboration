@@ -66,6 +66,10 @@ pub enum Submission {
 /// A definite refusal returned by the tool submission seam.
 #[derive(Debug)]
 pub enum SubmitRefusal {
+    LinkBusy,
+    SendWindowElapsed,
+    RunNotRegistered,
+    InvalidFrame,
     CentralUnavailable,
     /// The calling session is not registered with Central on this Mac, so it has no proof to send.
     SessionNotAdmitted,
@@ -286,8 +290,18 @@ pub(crate) fn settle_immediate_request(
     disposition: LinkLaneDisposition<CorrelatedRequestReply>,
 ) -> Submission {
     match disposition {
-        LinkLaneDisposition::NotReached { .. } => {
-            Submission::Refused(SubmitRefusal::CentralUnavailable)
+        LinkLaneDisposition::NotReached { cause } => {
+            use central_link_client::UntouchedCommand;
+            Submission::Refused(match cause {
+                UntouchedCommand::FrameTooLarge => SubmitRefusal::TooLargeToSend,
+                UntouchedCommand::InvalidFrame => SubmitRefusal::InvalidFrame,
+                UntouchedCommand::WriterBusy => SubmitRefusal::LinkBusy,
+                UntouchedCommand::SendWindowElapsed => SubmitRefusal::SendWindowElapsed,
+                UntouchedCommand::RunNotRegistered => SubmitRefusal::RunNotRegistered,
+                UntouchedCommand::ConnectionUnavailable | UntouchedCommand::SinkRejected => {
+                    SubmitRefusal::CentralUnavailable
+                }
+            })
         }
         LinkLaneDisposition::Answered { reply, .. }
             if reply.correlation_id == *request.correlation_id()

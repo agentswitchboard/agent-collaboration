@@ -153,7 +153,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
 }
 
 #[tokio::test]
-async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
+async fn cancelled_invalidation_drops_out_before_consuming_a_lookup_permit() {
     struct BlockingResolver {
         block_calls: AtomicUsize,
         release: Notify,
@@ -234,16 +234,19 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
         tokio::task::yield_now().await;
     }
 
-    // Saturate both lookup permits before advancing the timer.
+    // Saturate both lookup permits before invalidation.
     let permit1 = warm.inner.resolve_permits.acquire().await.expect("p1");
     let permit2 = warm.inner.resolve_permits.acquire().await.expect("p2");
     let calls_before = lock(&resolver.calls).len();
 
-    // Deterministically observe that the timer reached permit acquisition BEFORE cancelling!
+    // Deterministically observe that the refresh reached permit acquisition BEFORE cancelling!
     let waiting_for_permit = warm.inner.permit_wait_entered.notified();
     tokio::pin!(waiting_for_permit);
     waiting_for_permit.as_mut().enable();
-    clock.advance(Duration::from_secs(4 * 60)).expect("advance");
+    warm.notify_policy_changed(&WarmChangeNotice {
+        scope: WarmChangeScope::Session("central-a".to_owned()),
+        harness: WarmHarness::Claude,
+    });
     waiting_for_permit.await;
     tokio::task::yield_now().await;
 
@@ -258,14 +261,14 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
-    // WHILE BOTH PERMITS ARE STILL HELD, the cancelled timer task must have already exited
+    // WHILE BOTH PERMITS ARE STILL HELD, the cancelled refresh task must have already exited
     // its permit-acquisition select! (If the cancel branch were removed from acquire(), the
     // task would remain blocked here until permits were dropped.)
     assert!(
         lock(&warm.inner.tasks)
             .iter()
             .all(tokio::task::JoinHandle::is_finished),
-        "cancelled timer task must finish immediately while both permits are still held"
+        "cancelled refresh task must finish immediately while both permits are still held"
     );
     drop((permit1, permit2));
     for _ in 0..16 {
@@ -275,7 +278,7 @@ async fn cancelled_timer_drops_out_before_consuming_a_lookup_permit() {
     assert_eq!(
         lock(&resolver.calls).len(),
         calls_before,
-        "cancelled timer must exit before calling resolver"
+        "cancelled refresh must exit before calling resolver"
     );
     warm.shutdown().await;
 }

@@ -27,10 +27,9 @@ use collaboration_protocol::{
 use fleet_identity_protocol::{RegisterFleetSession, RegisterFleetSessionReply};
 use provider_session_machines::{
     SessionGeneration,
-    cache_warm_policy::REMOTE_POLICY_POLL_INTERVAL,
     session_owner::{ConnectionEpoch, OwnerAddress, OwnerIncarnation},
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use session_event_model::{InputId, SessionEvent, StopReason, TurnOutcome};
 use switchboard_central_link::DialAddress;
@@ -67,6 +66,8 @@ use provider_session_machines::{
 
 #[path = "central_policy_resolver_test/confirmed_model.rs"]
 mod confirmed_model;
+#[path = "central_policy_resolver_test/owed_work_test.rs"]
+mod owed_work;
 
 const LOCAL_SESSION: &str = "central-d99-claude-session";
 const UNREGISTERED_SESSION: &str = "unregistered-local-session";
@@ -97,11 +98,30 @@ impl WarmPromptSubmitter for RecordingSubmitter {
 }
 
 struct ObservedResolver {
+    push: bool,
     inner: Arc<CentralKeepWarmPolicyResolver>,
     resolved: mpsc::UnboundedSender<Option<Option<PolicyWarmCadence>>>,
 }
 
 impl WarmPolicyResolver for ObservedResolver {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        self.inner.owed_retry_wake()
+    }
+
+    fn changes(
+        &self,
+    ) -> Option<
+        futures_util::stream::BoxStream<
+            'static,
+            Option<collaboration_runtime::provider_cache_warm::WarmChangeScope>,
+        >,
+    > {
+        if self.push {
+            self.inner.changes()
+        } else {
+            None
+        }
+    }
     fn resolve_policy<'a>(
         &'a self,
         target: SessionRef,
@@ -324,7 +344,6 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
         }
         tokio::task::yield_now().await;
     }
-    let drop_checkpoint = clock.wait_checkpoint();
     drop(fut);
     assert_eq!(
         drop_hits.load(Ordering::SeqCst),
@@ -332,37 +351,15 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
         "dropping a committed in-flight keep-warm write future must fire local invalidation"
     );
 
-    // 3. Observe the real warm cell refresh to Disabled, confirm the old 4m FireWarm wait
-    //    was cancelled and dropped BEFORE advancing the clock, and confirm a FRESH post-drop
-    //    5m PollPolicy wait was registered.
     assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
-    let poll_after_drop = clock
-        .monotonic_now()
-        .checked_add(REMOTE_POLICY_POLL_INTERVAL)
-        .unwrap();
-    clock.not_due_check_now(poll_after_drop).await;
-    assert!(
-        clock
-            .wait_registrations_since(drop_checkpoint)
-            .iter()
-            .any(|reg| reg.deadline == poll_after_drop),
-        "post-drop refresh must register a fresh 5m PollPolicy timer"
-    );
     clock.wait_until_dropped(armed_4m_wait_id).await;
     assert!(
         clock.wait_registrations_since(0)[armed_4m_wait_id].dropped,
         "original 4m FireWarm wait registration must be dropped before advancing the clock"
     );
 
-    // 4. Advance 5m in one step (strictly past the former 4m FireWarm deadline by 61s) so
-    //    PollPolicy wakes while the link is still active: exactly one Disabled re-confirmation,
-    //    zero stray 4m resolver lookup, and zero warm prompt submitted!
-    clock.advance(REMOTE_POLICY_POLL_INTERVAL).unwrap();
-    assert!(
-        clock.monotonic_now() > armed_4m_deadline,
-        "manual clock must advance strictly past the former 4m FireWarm deadline"
-    );
-    assert_eq!(resolved_rx.recv().await.unwrap(), Some(None));
+    clock.advance(Duration::from_secs(600)).unwrap();
+    assert!(clock.monotonic_now() > armed_4m_deadline);
     assert!(
         resolved_rx.try_recv().is_err(),
         "cancelled 4m FireWarm timer must not produce a second resolver lookup"
@@ -544,4 +541,45 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
     drop(coordinator);
     assert_eq!(Arc::strong_count(&store), 1);
     assert_eq!(mac.system.close().await, CloseReport::Closed);
+}
+
+#[tokio::test]
+async fn terminal_policy_requires_admission_before_accepting_central_cadence() {
+    use collaboration_runtime::provider_cache_warm::TerminalWarmPolicyLookup;
+    use switchboard_coordination_ports::keep_warm_tools::CentralSessionId;
+    use switchboard_message_system::keep_warm_tool_port::{
+        KeepWarmOperationFuture, LocalToCentralSessionLookup,
+    };
+
+    struct Admission(Option<CentralSessionId>);
+    impl LocalToCentralSessionLookup for Admission {
+        fn central_id<'a>(
+            &'a self,
+            address: &'a workspace_ids::SessionRef,
+            link: &'a switchboard_message_system::RegisteredWorkLink,
+        ) -> KeepWarmOperationFuture<'a, Option<CentralSessionId>> {
+            assert_eq!(address.session_id.as_str(), LOCAL_SESSION);
+            assert_eq!(address.machine_id, link.enrollment().machine_id);
+            Box::pin(std::future::ready(Ok(self.0.clone())))
+        }
+    }
+    let fixture = LiveKeepWarmFixture::with_push(true).await;
+    assert_eq!(
+        fixture
+            .real_resolver
+            .terminal_policy(&Admission(None), LOCAL_SESSION)
+            .await,
+        TerminalWarmPolicyLookup::Unavailable
+    );
+    let admitted = Admission(Some(fixture.central_session_id.clone()));
+    assert_eq!(
+        fixture
+            .real_resolver
+            .terminal_policy(&admitted, LOCAL_SESSION)
+            .await,
+        TerminalWarmPolicyLookup::Resolved(Some(cadence(55, 3)))
+    );
+    fixture.warm.shutdown().await;
+    assert_eq!(fixture.mac.system.close().await, CloseReport::Closed);
+    fixture.central.close().await.unwrap();
 }

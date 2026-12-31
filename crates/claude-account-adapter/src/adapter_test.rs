@@ -3,6 +3,7 @@ use crate::{
     ClaudeAuthStatus, ClaudeCliFuture,
     test_fixtures::{commercial, manual_clock, person, personal, private_root},
 };
+use router_clock::ClockNow as _;
 use std::{path::Path, sync::Mutex};
 use switchboard_account_contracts::{LeaseId, LeaseRenewalHook};
 use switchboard_credential_custody::{HeldVaultCustodyPort, MemorySecretCustodyBackend};

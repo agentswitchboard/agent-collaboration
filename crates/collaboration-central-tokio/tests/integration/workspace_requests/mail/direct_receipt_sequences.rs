@@ -3,7 +3,7 @@ use super::engine_probe_support::{integer, raw, runtime};
 use central_storage::{Statement, StoreFailure};
 use fleet_contracts::mail_link::MailReceiptSettlement;
 use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind, PausePoint};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::*;
 
 const REJECT_OUTCOME: &str = "CREATE TRIGGER reject_direct_outcome BEFORE INSERT ON mail_messages WHEN NEW.message_kind='deliveryOutcome' BEGIN SELECT RAISE(ABORT, 'rejected direct effect'); END";

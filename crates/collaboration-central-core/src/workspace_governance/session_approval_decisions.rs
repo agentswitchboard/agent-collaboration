@@ -157,6 +157,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             self.reached_governance_expiry_commit().await;
             self.run_governance_batch(statements, None).await?;
+            self.notify_session_approval_change(&expired);
             return Ok(answer(&expired));
         }
         Ok(answer(&current))
@@ -271,6 +272,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             topic,
         )
         .await?;
+        if topic.is_some() {
+            self.notify_session_approval_change(&row);
+        }
         if let (
             SessionApprovalEvent::Decide(SessionApprovalDecision::Approve),
             Reply::Decided { approval },

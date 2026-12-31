@@ -143,6 +143,7 @@ impl CentralObject {
             self.clock.clone(),
             self.pending_mac_calls.clone(),
         ));
+        let change_observer = admission_push.clone();
         let admission_observer = admission_push.clone();
         let central = Arc::new(
             central
@@ -150,6 +151,9 @@ impl CentralObject {
                 .with_pass_yield(super::worker_due_yield::yield_worker_due_batches)
                 .with_approval_delivery_completion(Arc::new(move |work| {
                     deadline_state.wait_until(work)
+                }))
+                .with_machine_change_notice_observer(Arc::new(move |notice| {
+                    change_observer.schedule_change(notice)
                 }))
                 .with_session_admission_approved_observer(Arc::new(move |approval| {
                     admission_observer.schedule(approval);

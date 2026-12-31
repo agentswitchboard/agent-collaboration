@@ -324,11 +324,15 @@ async fn project_titles(
     let mut last_read = first.offer;
     // A title read from the lane and not yet admitted to the projection.
     let mut unread = Some(first);
+    let mut retry_attempt = 0_usize;
+    let mut owed = None;
     let mut pending = None;
     // Whether Central stores the newest title this lane has read.
     let mut central_has_newest = false;
     loop {
         if titles.has_changed().unwrap_or(false) {
+            retry_attempt = 0;
+            owed = None;
             unread = Some(titles.borrow_and_update().clone());
         }
         if let Some(offered) = unread.take() {
@@ -376,11 +380,16 @@ async fn project_titles(
             }
             continue;
         };
+        let attempted_link = registration.registered_link().ok();
         let answer = tokio::select! {
             biased;
             () = stopped.cancelled() => return RouterTitlePublishError::ProducerStopped,
             answer = registration.send_title_update(&update) => answer,
         };
+        if answer.is_ok() {
+            owed = None;
+            retry_attempt = 0;
+        }
         match answer {
             Ok(reply) => match projection.settle(&update, &reply) {
                 TitleUpdateSettlement::Applied => {
@@ -401,33 +410,81 @@ async fn project_titles(
                     Err(RouterTitlePublishError::NotAnswered(not_answered)),
                 );
                 pending = Some(update);
-                if let Err(why) = await_retry(registration, &mut titles, stopped).await {
-                    return why;
+                let retry_at = crate::EVENT_RETRIES
+                    .get(retry_attempt)
+                    .map(|delay| registration.clock.monotonic_now().after(*delay));
+                if retry_at.is_none() {
+                    if owed.is_none() {
+                        owed = registration.calls.owed_work_slot();
+                    }
+                    if let Some(slot) = &owed {
+                        slot.after_fast_retries((), registration.clock.monotonic_now());
+                    }
+                }
+                match await_retry(
+                    &registration.calls,
+                    attempted_link.as_ref(),
+                    &mut titles,
+                    stopped,
+                    registration.clock.as_ref(),
+                    (retry_at, owed.as_ref()),
+                )
+                .await
+                {
+                    Ok(TitleWake::Retry) => {
+                        retry_attempt = (retry_attempt + 1).min(crate::EVENT_RETRIES.len())
+                    }
+                    Ok(TitleWake::Event) => {
+                        retry_attempt = 0;
+                        owed = None;
+                    }
+                    Err(why) => return why,
                 }
             }
         }
     }
 }
 
-/// After an unanswered update, wait for a reason to send again: a newer
-/// title, a new work link, or the call budget passing on the same link.
-/// An error when the lane must end instead, saying why.
+enum TitleWake {
+    Retry,
+    Event,
+}
+
+async fn wait_title_retry(
+    clock: &dyn router_clock::RuntimeClock,
+    retry_at: Option<router_clock::ClockInstant>,
+) {
+    match retry_at {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn await_retry(
-    registration: &ProviderSessionRegistration,
+    calls: &switchboard_message_system::CentralWorkPort,
+    current: Option<&switchboard_message_system::RegisteredWorkLink>,
     titles: &mut watch::Receiver<OfferedTitle>,
     stopped: &CancellationToken,
-) -> Result<(), RouterTitlePublishError> {
-    let current = registration.registered_link().ok();
-    let retry = registration.clock.monotonic_now().after(CALL_BUDGET);
+    clock: &dyn router_clock::RuntimeClock,
+    (retry_at, owed): (
+        Option<router_clock::ClockInstant>,
+        Option<&switchboard_message_system::OwedWorkSlot<()>>,
+    ),
+) -> Result<TitleWake, RouterTitlePublishError> {
     tokio::select! {
         biased;
         () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
-        newer = newer_title(titles) => newer,
+        newer = newer_title(titles) => newer.map(|()| TitleWake::Event),
         // `None` or an error: the enrollment ended or the message system stopped.
-        next = registration.calls.next_registered_link(current.as_ref()) => match next {
-            Some(Ok(_)) => Ok(()),
+        next = calls.next_registered_link(current) => match next {
+            Some(Ok(_)) => Ok(TitleWake::Event),
             _ => Err(RouterTitlePublishError::LinkGone),
         },
-        () = registration.clock.sleep_until(retry) => Ok(()),
+        _ = switchboard_message_system::OwedWorkSlot::wait_if_present(owed) => Ok(TitleWake::Retry),
+        () = wait_title_retry(clock, retry_at) => Ok(TitleWake::Retry),
     }
 }
+
+#[cfg(test)]
+#[path = "session_title_producer_test.rs"]
+mod tests;

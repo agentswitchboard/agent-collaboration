@@ -25,6 +25,16 @@ use switchboard_session_store_contracts::{
 };
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
+impl AdmittedProviderStart {
+    pub fn request(&self) -> &ConversationCreateRequest {
+        &self.request
+    }
+
+    pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
+        &self.request.operation_id
+    }
+}
+
 impl ProviderSessionRegistration {
     /// The command adapter has matched the ticket holder to this Mac's enrolled owner.
     /// Resolve the workspace from the registered parent, never from request text.

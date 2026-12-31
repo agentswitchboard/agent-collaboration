@@ -1,4 +1,4 @@
-use super::RuntimeClock;
+use super::ClockNow;
 use super::{
     Arc, BoxFuture, ExternalProviderSupervisor, ManualClock, NativeControlBackend,
     NativeScheduledPromptRunner, Reason, RecordedOutcomes, ReplayHub, ScheduleRunExecutionPort,

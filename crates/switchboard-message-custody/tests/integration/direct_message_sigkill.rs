@@ -8,7 +8,7 @@
 
 use central_link_client::{CorrelatedReceiptResults, LinkLaneDisposition};
 use central_link_protocol::{ReceiptKind, ReceiptResult};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     io::Write as _, os::unix::process::ExitStatusExt as _, path::Path, process::Stdio, sync::Arc,
 };

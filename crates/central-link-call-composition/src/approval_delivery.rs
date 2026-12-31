@@ -244,6 +244,7 @@ where
                         None
                     };
                     Ok(CentralCallWork {
+                        machine_change_notices: Vec::new(),
                         result: match publication_failure {
                             None => Ok(TypedCallResult::Answered { reply }),
                             Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),

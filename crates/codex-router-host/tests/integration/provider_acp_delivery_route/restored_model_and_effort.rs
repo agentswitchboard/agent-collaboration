@@ -9,7 +9,7 @@ use collaboration_protocol::{
     ProviderSessionInspectRequest, ProviderWorkingDirectory, RouterAccess,
 };
 use collaboration_protocol::{ConversationOperationFailureKind, ConversationResumeRequest};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use session_event_model::{SessionEvent, SessionItemKind};
 use std::{sync::Arc, time::Duration};

@@ -18,13 +18,29 @@ pub(crate) fn link_error(status: CentralWorkRefusalStatus) -> WorkspaceSelection
         Status::Stopping | Status::Stopped | Status::RunRetired => {
             WorkspaceSelectionError::Stopping
         }
-        Status::Starting
+        Status::LinkChanged
+        | Status::Starting
         | Status::Connecting
         | Status::Registering
         | Status::Restarting
         | Status::RegistrationFailed
         | Status::Fault => WorkspaceSelectionError::CentralLinkUnavailable,
     }
+}
+
+/// Reject a stale reply even when the replacement socket serves the same enrollment.
+pub(crate) fn require_current_link(
+    calls: &CentralWorkPort,
+    expected: &RegisteredWorkLink,
+) -> Result<(), WorkspaceSelectionError> {
+    let current = calls.registered_link().map_err(|r| link_error(r.status))?;
+    if current.enrollment() != expected.enrollment() {
+        return Err(WorkspaceSelectionError::EnrollmentMismatch);
+    }
+    if &current != expected {
+        return Err(WorkspaceSelectionError::CentralLinkUnavailable);
+    }
+    Ok(())
 }
 
 pub(crate) async fn read_allowed(
@@ -43,9 +59,7 @@ pub(crate) async fn read_allowed(
         .await;
     match outcome {
         CentralWorkOutcome::Answered(MachineWorkspacesReply::Answered { workspaces }) => {
-            if &calls.registered_link().map_err(|r| link_error(r.status))? != link {
-                return Err(Error::EnrollmentMismatch);
-            }
+            require_current_link(calls, link)?;
             if !valid_workspace_list(&workspaces) {
                 return Err(Error::DirectoryInvalid);
             }

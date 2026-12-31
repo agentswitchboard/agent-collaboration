@@ -2,7 +2,7 @@
 use super::super::support::*;
 use super::engine_probe_support::*;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 #[tokio::test]
 async fn the_active_claim_keeps_a_competing_event_from_charging_the_same_item() {

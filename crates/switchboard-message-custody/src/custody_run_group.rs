@@ -114,6 +114,11 @@ impl CustodyStop {
         self.0.send_if_modified(|state| {
             let changed = !state.stopped || (state.first_failure.is_none() && failure.is_some());
             state.stopped = true;
+            if state.first_failure.is_none()
+                && let Some(reason) = failure
+            {
+                tracing::error!(?reason, "Mac message custody member exited");
+            }
             state.first_failure = state.first_failure.or(failure);
             changed
         });

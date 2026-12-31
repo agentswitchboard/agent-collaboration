@@ -334,7 +334,7 @@ pub(super) async fn until_central_answers(
     const STATUS_READS_PER_MARK: u32 = 50;
     let mut mark = flush_at;
     for _ in 0..FLUSH_MARKS {
-        let step = (mark - router_clock::RuntimeClock::utc_now(clock))
+        let step = (mark - router_clock::ClockNow::utc_now(clock))
             .to_std()
             .unwrap_or_default();
         clock.advance(step).unwrap();

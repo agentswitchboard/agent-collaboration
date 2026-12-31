@@ -10,7 +10,7 @@ use central_link_protocol::{
     session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use switchboard_central_link::central_call_lane::{
     AcceptedCentralCall, CallAdmissionRefusal, CallEnding, CallSettlement, CentralCallSubmission,

@@ -6,7 +6,7 @@ use super::{
     faults::{Case, central_rows, reconnect, take_down},
     run,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::Connection;
 use std::time::Duration;
 use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload as Payload};
