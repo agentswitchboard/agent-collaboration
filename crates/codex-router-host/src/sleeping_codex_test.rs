@@ -13,7 +13,7 @@ use collaboration_runtime::{
 };
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -67,12 +67,22 @@ fn command(root: &Path) -> Command {
 struct Server {
     child: Child,
     client: Connection,
+    gate: NativeGenerationGate,
     route: Arc<CodexAppServerDeliveryRoute>,
     holder: Arc<UnmaterializedThreadHolder>,
 }
 
 impl Server {
     async fn start(root: &Path, schemas: Arc<NativePayloadSchemas>, index: u32) -> Self {
+        Self::start_routed(root, schemas, index, None).await
+    }
+
+    async fn start_routed(
+        root: &Path,
+        schemas: Arc<NativePayloadSchemas>,
+        index: u32,
+        route_socket: Option<PathBuf>,
+    ) -> Self {
         let path = root.join(format!("server-{index}.sock"));
         let mut child = command(root)
             .args(["app-server", "--listen"])
@@ -98,7 +108,7 @@ impl Server {
         let gate = NativeGenerationGate::default();
         gate.activate(
             serde_json::from_value(generation).unwrap(),
-            path,
+            route_socket.unwrap_or(path),
             Some(schemas),
         )
         .unwrap();
@@ -108,7 +118,7 @@ impl Server {
             directory,
             NativeControlBackend {
                 endpoint,
-                gate,
+                gate: gate.clone(),
                 codex_home: root.join("home"),
             },
             holder.clone(),
@@ -116,6 +126,7 @@ impl Server {
         Self {
             child,
             client,
+            gate,
             route,
             holder,
         }
@@ -529,4 +540,407 @@ async fn check_without_queue(
     assert_eq!(app.history(id).await["status"]["type"], "notLoaded");
     assert_eq!(model.calls.load(Ordering::SeqCst), 8);
     app.child.kill().await.unwrap();
+}
+
+// The control client reads history directly. Only delivery goes through this
+// socket, so a second, potentially settings-changing resume is never needed.
+#[derive(Default)]
+struct DeliveryTrace {
+    methods: Vec<String>,
+    resumed: Option<Value>,
+}
+
+impl DeliveryTrace {
+    async fn relay(&mut self, listener: &tokio::net::UnixListener, upstream: &Path) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{accept_async, client_async};
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut route = accept_async(stream).await.unwrap();
+            let socket = tokio::net::UnixStream::connect(upstream).await.unwrap();
+            let (mut native, _) = client_async("ws://localhost/", socket).await.unwrap();
+            let mut resume_id = None;
+            loop {
+                tokio::select! {
+                    frame = route.next() => {
+                        let Some(Ok(frame)) = frame else { break };
+                        if frame.is_text() {
+                            let rpc: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                            if let Some(method) = rpc["method"].as_str() {
+                                self.methods.push(method.to_owned());
+                                if method == "thread/resume" {
+                                    resume_id = Some(rpc.get("id").unwrap().clone());
+                                }
+                            }
+                        }
+                        native.send(frame).await.unwrap();
+                    }
+                    frame = native.next() => {
+                        let Some(Ok(frame)) = frame else { break };
+                        if frame.is_text() {
+                            let rpc: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                            if resume_id.is_some() && rpc.get("id") == resume_id.as_ref()
+                                && rpc.get("method").is_none()
+                            {
+                                self.resumed = Some(rpc["result"].clone());
+                                resume_id = None;
+                            }
+                        }
+                        if route.send(frame).await.is_err() { break; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ReopenedThread {
+    root: tempfile::TempDir,
+    app: Server,
+    id: String,
+    model: Arc<Loopback>,
+    listener: tokio::net::UnixListener,
+    model_server: tokio::task::JoinHandle<()>,
+}
+
+impl ReopenedThread {
+    async fn custom_workspace() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        std::fs::create_dir(cwd.join(".git")).unwrap();
+        let extra = cwd.join("custom");
+        std::fs::create_dir(&extra).unwrap();
+        let model = Arc::new(Loopback::default());
+        let (schemas, model_server) = prepare(&cwd, &model).await;
+        let mut owner = Server::start(&cwd, schemas.clone(), 1).await;
+        let created = owner
+            .client
+            .request(
+                "thread/start",
+                json!({
+                    "cwd":cwd,"approvalPolicy":"untrusted","sandbox":"workspace-write",
+                    "config":{"sandbox_workspace_write":{
+                        "writable_roots":[extra],"network_access":true,
+                        "exclude_tmpdir_env_var":true,"exclude_slash_tmp":true
+                    }}
+                }),
+            )
+            .await
+            .unwrap();
+        assert_workspace_settings(&created, &cwd);
+        let id = created["thread"]["id"].as_str().unwrap().to_owned();
+        owner
+            .client
+            .request(
+                "turn/start",
+                json!({
+                    "threadId":id,"input":[{"type":"text","text":"initialize workspace"}]
+                }),
+            )
+            .await
+            .unwrap();
+        owner.completed(&id).await;
+        owner.child.kill().await.unwrap();
+        let route_socket = cwd.join("delivery.sock");
+        let listener = tokio::net::UnixListener::bind(&route_socket).unwrap();
+        let mut app = Server::start_routed(&cwd, schemas, 2, Some(route_socket)).await;
+        assert_eq!(app.history(&id).await["status"]["type"], "notLoaded");
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        Self {
+            root,
+            app,
+            id,
+            model,
+            listener,
+            model_server,
+        }
+    }
+
+    async fn deliver(&self, text: &str) -> (NativeDeliveryResult, DeliveryTrace) {
+        let mut trace = DeliveryTrace::default();
+        let socket = self.root.path().join("server-2.sock");
+        let target = SessionRef {
+            endpoint: codex_endpoint(),
+            session_id: self.id.clone().try_into().unwrap(),
+        };
+        let delivery = async {
+            let result = self
+                .app
+                .route
+                .deliver_host_text(
+                    target,
+                    text.to_owned().try_into().unwrap(),
+                    NativeMessageDelivery::Auto,
+                    SESSION.to_owned().try_into().unwrap(),
+                    SESSION.to_owned().try_into().unwrap(),
+                )
+                .await
+                .unwrap();
+            self.app.holder.drain_host_tasks().await;
+            result
+        };
+        let result = tokio::select! {
+            result = delivery => result,
+            () = trace.relay(&self.listener, &socket) => panic!("native relay stopped"),
+        };
+        (result, trace)
+    }
+
+    async fn stop(mut self) {
+        self.app.child.kill().await.unwrap();
+        self.model_server.abort();
+    }
+}
+
+fn assert_workspace_settings(response: &Value, cwd: &Path) {
+    assert_eq!(response["approvalPolicy"], "untrusted");
+    assert_eq!(response["cwd"], json!(cwd));
+    assert_eq!(
+        response["sandbox"],
+        json!({
+            "type":"workspaceWrite","writableRoots":[cwd.join("custom")],
+            "networkAccess":true,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true
+        })
+    );
+}
+
+#[tokio::test]
+async fn sleeping_codex_custom_workspace_survives_delivery_and_archive_stops_both_composites() {
+    let mut fixture = ReopenedThread::custom_workspace().await;
+    let message = "inspect custom workspace once";
+    let (result, trace) = fixture.deliver(message).await;
+    assert_eq!(
+        codex_write_verdict(&Ok(result)),
+        CodexWriteVerdict::Accepted
+    );
+    assert_eq!(
+        trace.methods,
+        [
+            "initialize",
+            "initialized",
+            "thread/read",
+            "thread/resume",
+            "turn/start"
+        ]
+    );
+    let resumed = trace.resumed.expect("missing actual delivery resume reply");
+    assert_eq!(resumed["thread"]["id"], fixture.id);
+    assert_workspace_settings(&resumed, &fixture.root.path().canonicalize().unwrap());
+    let history = fixture.app.history(&fixture.id).await;
+    let turns = history["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns.last().unwrap()["status"], "completed");
+    let inputs = turns
+        .iter()
+        .flat_map(|turn| turn["items"].as_array().unwrap())
+        .filter(|item| item["type"] == "userMessage")
+        .flat_map(|item| item["content"].as_array().unwrap())
+        .filter(|part| part["text"] == message)
+        .count();
+    assert_eq!(inputs, 1);
+    assert_eq!(fixture.model.calls.load(Ordering::SeqCst), 2);
+    fixture
+        .app
+        .client
+        .request("thread/archive", json!({"threadId":fixture.id}))
+        .await
+        .unwrap();
+    check_archived_composites(&mut fixture).await;
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn sleeping_codex_unknown_saved_policy_never_resumes_or_starts() {
+    use collaboration_protocol::{DeliveryOutcome, DeliveryRejectionReason};
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut fixture = ReopenedThread::custom_workspace().await;
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(fixture.root.path().join("home/state_5.sqlite")),
+    )
+    .await
+    .unwrap();
+    let changed =
+        sqlx::query("UPDATE threads SET sandbox_policy = ? WHERE id = ? AND archived = 0")
+            .bind(r#"{"type":"unknown-test-profile"}"#)
+            .bind(&fixture.id)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    db.close().await.unwrap();
+    let (result, trace) = fixture.deliver("must remain unsent").await;
+    assert_eq!(
+        result.unsent_cause(),
+        Some(UnsentCause::for_rejection(
+            DeliveryRejectionReason::SettingsUnresolved
+        ))
+    );
+    assert!(matches!(
+        result.receipt().outcome,
+        DeliveryOutcome::NotSubmitted { .. }
+    ));
+    assert_eq!(trace.methods, ["initialize", "initialized", "thread/read"]);
+    assert!(trace.resumed.is_none());
+    let history = fixture.app.history(&fixture.id).await;
+    assert_eq!(history["status"]["type"], "notLoaded");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(fixture.model.calls.load(Ordering::SeqCst), 1);
+    fixture.stop().await;
+}
+
+#[derive(Default)]
+struct RexNudges(AtomicUsize);
+
+impl switchboard_message_custody::fallback_nudge::FallbackNudgePort for RexNudges {
+    fn enqueue_waiting(
+        &self,
+        _: switchboard_message_custody::fallback_nudge::WaitingFallbackBatch,
+    ) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn notify_inbox_read(&self, _: &MailSessionRef, _: &[workspace_ids::MessageId]) {}
+    fn notify_approvals_observed(
+        &self,
+        _: &MailSessionRef,
+        _: &[workspace_ids::ApprovalRequestId],
+    ) {
+    }
+}
+
+async fn check_archived_composites(fixture: &mut ReopenedThread) {
+    use crate::{
+        composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort,
+        external_provider_supervisor::NoticeCredentials,
+        host_push_delivery::{HostPushDelivery, HostTextRoutes},
+        push_delivery_test_support::ScriptedProof,
+        recipient_session_inventory::{AdmittedInteractiveSessionInventory, CodexSessionInventory},
+    };
+    use claude_code_peer_messaging::{ClaudeCodePeerSocket, ClaudeCodeSessionRegistry};
+    use switchboard_credentials_store::{
+        CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
+    };
+    use switchboard_message_custody::recipient_sessions::{
+        CombinedRecipientSessionDirectory, RecipientSessionSources, UnavailableSessionInventory,
+    };
+    use switchboard_message_system::approval_notice_driver::{
+        ApprovalNoticeDeliveryPort, CentralSessionId,
+    };
+
+    let root = fixture.root.path();
+    let mail = mail_target_for(MACHINE, &fixture.id);
+    let machine = mail.machine_id.clone();
+    let clock = manual_clock();
+    let codex = CodexSessionInventory::new(
+        root.join("home"),
+        fixture.app.holder.clone(),
+        fixture.app.gate.clone(),
+    );
+    let empty = Arc::new(UnavailableSessionInventory);
+    let directory = Arc::new(CombinedRecipientSessionDirectory::new(
+        RecipientSessionSources {
+            codex: Arc::new(codex),
+            managed_providers: empty.clone(),
+            claude_terminal: empty.clone(),
+            antigravity_cli: empty,
+        },
+    ));
+    for kind in [DeliveryKind::Wake, DeliveryKind::Message] {
+        assert_eq!(
+            directory.saved_delivery(&mail.session_id, kind).await,
+            SavedDelivery::Closed
+        );
+    }
+
+    // A missing credential would also give NotHere, without exercising the archive guard.
+    let central: CentralSessionId = "019f0000-0000-7000-8000-00000000b001".parse().unwrap();
+    let mut store = CredentialsStore::open_in_directory_with_clock(root, clock.as_ref())
+        .await
+        .unwrap();
+    let write = SessionCredentialWrite::new(
+        central.clone(),
+        machine.clone(),
+        "019f0000-0000-7000-8000-000000002951".into(),
+        "019f0000-0000-7000-8000-000000002952".into(),
+        "019f0000-0000-7000-8000-000000002953".parse().unwrap(),
+        StoredCredentialHarness::Codex,
+        String::from(codex_endpoint().service_id),
+        "codex-local".into(),
+        mail.session_id.clone(),
+        vec![0x33; 32],
+    )
+    .unwrap();
+    store
+        .save_session_credential(&write, clock.utc_now().timestamp_millis())
+        .await
+        .unwrap();
+    let credentials: NoticeCredentials = Arc::default();
+    credentials
+        .set(Arc::new(tokio::sync::Mutex::new(store)))
+        .ok()
+        .unwrap();
+    let resolved =
+        crate::saved_session_program::lookup_by_central_id(credentials.clone())(central.clone())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(resolved.target, mail);
+    assert!(matches!(
+        resolved.program,
+        Some(StoredCredentialHarness::Codex)
+    ));
+
+    let nudges = Arc::new(RexNudges::default());
+    let peers = root.join("peers");
+    let push = Arc::new(HostPushDelivery {
+        credentials: credentials.clone(),
+        directory,
+        clock,
+        rex: None,
+        fallback: Some(nudges.clone()),
+        provider_supervisor: None,
+        provider_store: None,
+        ownership: None,
+        helper_turn_notifier: None,
+        endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(
+            std::sync::Weak::new(),
+        )),
+        routes: HostTextRoutes {
+            codex_route: fixture.app.route.clone(),
+            codex_endpoint: codex_endpoint(),
+            claude_peer_socket: Arc::new(ClaudeCodePeerSocket::new(peers.clone())),
+        },
+        claude_sessions: Arc::new(ClaudeCodeSessionRegistry::new(peers)),
+        machine_label: "Fixture".to_owned().try_into().unwrap(),
+        proof_provider: Arc::new(ScriptedProof::None),
+    });
+    let wakes = push.wake_port(&machine);
+    let approvals = CompositeApprovalNoticeDeliveryPort::new(Some(machine), credentials, push);
+    let mut request = wake_request(MessageDelivery::Auto, false);
+    request.target = mail;
+    let check = async {
+        assert_eq!(
+            wakes.deliver_wake(request).await,
+            Ok(WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed))
+        );
+        assert_eq!(
+            approvals
+                .deliver_notice(
+                    central,
+                    "019f0000-0000-7000-8000-00000000b002".parse().unwrap()
+                )
+                .await,
+            Answer::NotHere
+        );
+    };
+    tokio::select! {
+        biased;
+        _ = fixture.listener.accept() => panic!("archived chat reached the native route"),
+        () = check => {}
+    }
+    assert_eq!(nudges.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture.app.history(&fixture.id).await["status"]["type"],
+        "notLoaded"
+    );
+    assert_eq!(fixture.model.calls.load(Ordering::SeqCst), 2);
 }
