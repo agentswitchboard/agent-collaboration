@@ -19,12 +19,18 @@ use collaboration_protocol::{
     },
 };
 use router_clock::ClockNow;
+use std::os::unix::fs::PermissionsExt as _;
 
-async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
+async fn providers(stack: &ManagedCodexStack) -> (Vec<Startup>, tempfile::TempDir) {
     let root = stack.root.path();
     let claude = crate::provider_fixture_launch::host_sdk(&root.join("capture.jsonl"), "daily");
     let cursor = crate::provider_send_behaviour::cursor_reactive(&root.join("cursor.jsonl"), &[]);
-    let home = private_directory(&root.join("agy-home"));
+    let agy_home_dir = tempfile::Builder::new()
+        .prefix("agy-prof-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("private AGY profile directory");
+    let home = agy_home_dir.path().to_path_buf();
     for (key, value) in [("principal", "fixture"), ("quota", "0.9"), ("prefix", "1")] {
         std::fs::write(home.join(key), value).expect("profile metadata");
     }
@@ -51,14 +57,15 @@ async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     .expect("AGY peer");
     let mut agy = Binding::antigravity(root.join("agy"), vec!["acp".into()]).expect("AGY launch");
     agy.antigravity_root = Some(root.to_owned());
-    [claude, cursor, agy]
+    let launches = [claude, cursor, agy]
         .into_iter()
         .map(|binding| {
             Startup::Launch(Box::new(
                 binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()),
             ))
         })
-        .collect()
+        .collect();
+    (launches, agy_home_dir)
 }
 
 async fn start_target(stack: &ManagedCodexStack, launches: Vec<Startup>) -> CollaborationRuntime {
@@ -101,7 +108,7 @@ async fn prompt(source: &SourceHost, address: &Address, label: &str) {
 async fn remote_acp_starts_loads_reopened_sessions_and_restores_after_restart() {
     let stack = ManagedCodexStack::start().await;
     stack.registration_hold.release.cancel();
-    let launches = providers(&stack).await;
+    let (launches, agy_home_dir) = providers(&stack).await;
     let target = start_target(&stack, launches.clone()).await;
     let source = source_host(&stack).await;
     let machine = stack.enrolled.address.machine_id.clone();
@@ -208,7 +215,7 @@ async fn remote_acp_starts_loads_reopened_sessions_and_restores_after_restart() 
     for (endpoint, address) in addresses {
         prompt(&source, &address, &format!("restarted {endpoint}")).await;
     }
-    let receipts = std::fs::read_to_string(stack.root.path().join("agy-home/prompts.jsonl"))
+    let receipts = std::fs::read_to_string(agy_home_dir.path().join("prompts.jsonl"))
         .expect("AGY prompt receipt");
     let texts: Vec<_> = receipts
         .lines()
