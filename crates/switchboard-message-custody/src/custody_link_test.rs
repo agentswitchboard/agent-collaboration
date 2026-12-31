@@ -14,6 +14,7 @@ use central_link_client::{
     WriteBatchCommand, WriteBatchDisposition,
 };
 use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, RequestScope, decode_text};
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::{
     future::Future,
@@ -191,4 +192,38 @@ fn registered_fixture(admitted: &AdmittedConnection) -> RegisteredConnection {
         panic!("scripted peer must acknowledge the matching run");
     };
     RegisteredConnection::from_registration(evidence)
+}
+#[tokio::test]
+async fn untouched_command_causes_reach_the_immediate_caller() {
+    use central_link_client::{LinkLaneDisposition, UntouchedCommand as Cause};
+    let (_root, _custody, clock, caller) = fixture().await;
+    let query = message_query("019f0000-0000-7000-8000-000000000099".parse().unwrap()).unwrap();
+    let SubmissionRoute::Immediate(payload) = choose_submission_route(query).unwrap() else {
+        panic!("expected immediate query")
+    };
+    let request =
+        prepare_immediate_request(caller, payload, clock.utc_now().timestamp_millis()).unwrap();
+    for (cause, expected) in [
+        (Cause::FrameTooLarge, SubmitRefusal::TooLargeToSend),
+        (Cause::InvalidFrame, SubmitRefusal::InvalidFrame),
+        (Cause::WriterBusy, SubmitRefusal::LinkBusy),
+        (Cause::SendWindowElapsed, SubmitRefusal::SendWindowElapsed),
+        (Cause::RunNotRegistered, SubmitRefusal::RunNotRegistered),
+        (Cause::SinkRejected, SubmitRefusal::CentralUnavailable),
+        (
+            Cause::ConnectionUnavailable,
+            SubmitRefusal::CentralUnavailable,
+        ),
+    ] {
+        let Submission::Refused(actual) =
+            settle_immediate_request(&request, LinkLaneDisposition::NotReached { cause })
+        else {
+            panic!("expected refusal")
+        };
+        assert_eq!(
+            std::mem::discriminant(&actual),
+            std::mem::discriminant(&expected),
+            "{cause:?}"
+        );
+    }
 }

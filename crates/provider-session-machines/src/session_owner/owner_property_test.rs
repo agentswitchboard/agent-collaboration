@@ -60,6 +60,7 @@ impl Mailbox {
                 assert!(
                     matches!(event, OwnerEvent::ConnectionLost)
                         || matches!(event, OwnerEvent::Wire(SessionWireResult::RestoreMode { run: reply_run, setting: reply_setting, .. })
+                        | OwnerEvent::Wire(SessionWireResult::RestoreSetting { run: reply_run, setting: reply_setting, .. })
                         | OwnerEvent::Prepare(RestorePreparation::FastOff { run: reply_run, setting: reply_setting, .. })
                         if reply_run == run && reply_setting == setting),
                     "I8 a restore setting lost its fence before exact correlation or connection loss"
@@ -106,11 +107,15 @@ impl Mailbox {
             }
             OwnerEffect::Wire(SessionWireRequest::Restore { run, .. }) => self.arrivals.extend([
                 restore_reply(run),
+                selection_reply(run),
                 OwnerEvent::Wire(SessionWireResult::Restore {
                     run,
                     replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
                     outcome: WireOutcome::Confirmed(RestoreLoadReadback {
-                        catalogue: Arc::default(),
+                        model: None,
+                        effort: None,
+                        fast_fallback_application: None,
+                        catalogue: auto_catalogue(),
                         router_auto_requested: false,
                         mode: RestoredMode::Reapply {
                             application: SettingApplication(run.attempt.0),
@@ -124,6 +129,33 @@ impl Mailbox {
                     failure: RestoreFailure::Disconnected,
                 }),
             ]),
+            OwnerEffect::Wire(
+                SessionWireRequest::RestoreModel {
+                    run,
+                    setting,
+                    value,
+                    mut catalogue,
+                }
+                | SessionWireRequest::RestoreEffort {
+                    run,
+                    setting,
+                    value,
+                    mut catalogue,
+                },
+            ) => {
+                for option in &mut Arc::make_mut(&mut catalogue).config_options {
+                    if option.category == Some(setting.kind) {
+                        option.current_value = crate::ProviderConfigValue::Select(value.0.clone());
+                    }
+                }
+                self.arrivals
+                    .push(OwnerEvent::Wire(SessionWireResult::RestoreSetting {
+                        run,
+                        setting,
+                        outcome: RestoreSettingOutcome::Confirmed(value),
+                        catalogue: Some(catalogue),
+                    }));
+            }
             OwnerEffect::Wire(SessionWireRequest::RestoreMode { run, setting, .. }) => self
                 .arrivals
                 .push(OwnerEvent::Wire(SessionWireResult::RestoreMode {
@@ -279,6 +311,45 @@ impl Mailbox {
     }
 }
 
+fn selection_reply(run: RunAttempt<LoadAttempt>) -> OwnerEvent {
+    let saved = |id| RestoredSetting::Reapply {
+        application: SettingApplication(uuid(id)),
+        value: SettingValueId("saved".into()),
+    };
+    let options = [ProviderSettingKind::Model, ProviderSettingKind::Effort].map(|kind| {
+        crate::ProviderConfigOption {
+            id: kind.as_str().into(),
+            name: kind.as_str().into(),
+            category: Some(kind),
+            current_value: crate::ProviderConfigValue::Select("default".into()),
+            choices: ["default", "saved"]
+                .map(|value| crate::ProviderSettingChoice {
+                    value: value.into(),
+                    label: value.into(),
+                })
+                .to_vec(),
+        }
+    });
+    OwnerEvent::Wire(SessionWireResult::Restore {
+        run,
+        replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
+        outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+            model: Some(saved(101)),
+            effort: Some(saved(102)),
+            fast_fallback_application: Some(SettingApplication(uuid(103))),
+            catalogue: Arc::new(ProviderSettingsCatalog::from_record(
+                crate::ProviderSettingsCatalogRecord {
+                    config_options: options.to_vec(),
+                    ..Default::default()
+                },
+            )),
+            mode: RestoredMode::Observed,
+            router_auto_requested: false,
+            fast_on: None,
+        }),
+    })
+}
+
 fn assert_live_commit(before: SessionLifecycle, after: SessionLifecycle, event: &OwnerEvent) {
     let SessionLifecycle::Live { generation } = after else {
         return;
@@ -332,6 +403,8 @@ fn pending(
         waits.push(match restore {
             PendingRestore::Setup { run, .. } => OwnerDeadline::ReadSetup(run),
             PendingRestore::Wire { run, .. } => OwnerDeadline::RestoreWire(run),
+            PendingRestore::Model { run, .. } => OwnerDeadline::RestoreModel(run),
+            PendingRestore::Effort { run, .. } => OwnerDeadline::RestoreEffort(run),
             PendingRestore::Mode { run, .. } => OwnerDeadline::RestoreMode(run),
             PendingRestore::FastOff { run, .. } => OwnerDeadline::RestoreFastOff(run),
             PendingRestore::Preparing { run, .. } | PendingRestore::Activating { run, .. } => {

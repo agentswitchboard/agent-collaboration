@@ -7,7 +7,7 @@ use central_link_protocol::{
     CorrelationId, DataFrame, HandledMacCalls, LinkFrame, MacCapabilities, RequestScope,
     RequestStatusAnswer, RequestStatusQuery,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_ids::SessionRef;
 use workspace_model::Caller;
 

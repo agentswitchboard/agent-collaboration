@@ -11,7 +11,7 @@ async fn router_placement_retries_at_the_cap_until_its_history_is_gone() {
     use std::time::Duration;
 
     use collaboration_contracts::SessionEventHubError;
-    use router_clock::{ManualClock, RuntimeClock};
+    use router_clock::{ClockNow, ManualClock};
     use switchboard_session_payloads::{BoundedText, FirstSeenAtMs};
 
     let root = tempfile::tempdir().expect("log directory");

@@ -40,6 +40,23 @@ fn queued_restore_settings_use_the_existing_local_unsent_transition() {
             cause: Some(ObservationCause::Unconfirmed),
         },
     });
+    for kind in [ProviderSettingKind::Model, ProviderSettingKind::Effort] {
+        let setting = OwnerSetting { kind, ..mode };
+        let event = OwnerEvent::Wire(SessionWireResult::RestoreSetting {
+            run,
+            setting,
+            outcome: RestoreSettingOutcome::Unconfirmed,
+            catalogue: None,
+        });
+        assert_eq!(owner_event_for_unsent_restore_setting(run, setting), event);
+        assert_eq!(
+            owner_event_for_restore_setting(SettingFact::NotSent {
+                restore: run,
+                setting
+            }),
+            event
+        );
+    }
     for (setting, expected) in [(mode, expected_mode), (fast, expected_fast)] {
         assert_eq!(
             owner_event_for_restore_setting(SettingFact::NotSent {

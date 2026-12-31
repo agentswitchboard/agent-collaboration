@@ -10,7 +10,7 @@ use central_link_client::{LinkFault, ReadyLinkLane};
 use central_link_protocol::{DataFrame, LinkFrame};
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::signin_fixtures as signed;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_central_link::{
     DialAddress,
     link_driver::{DriverSettings, LinkDriver},

@@ -6,7 +6,7 @@ use collaboration_protocol::{
     ConversationOperationFailureStage, ProviderOperationEffect,
 };
 use futures_util::FutureExt as _;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 use std::time::Duration;
 use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 

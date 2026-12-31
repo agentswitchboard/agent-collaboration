@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::*;
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::{future::ready, sync::Mutex};
 use switchboard_coordination_ports::{

@@ -60,7 +60,7 @@ use collaboration_protocol::{
 use restore_recovery_fixture::{
     RestoreRig, admission_pause, policy, wait_for_queued_input, wait_request,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 
 #[tokio::test]
 async fn a_running_turn_defers_notices_for_approval_or_sign_in() {

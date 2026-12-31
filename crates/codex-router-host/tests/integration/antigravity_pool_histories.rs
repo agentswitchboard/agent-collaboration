@@ -12,7 +12,7 @@ use codex_router_antigravity_pool::{
     profile_lock::lock_file, test_support::Capacity,
 };
 use codex_router_state::antigravity_accounts::AccountAuthState;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     fs::{File, TryLockError},

@@ -215,23 +215,24 @@ async fn pending_admission_read_rejects_each_damaged_field() {
         .execute(&mut observer)
         .await
         .unwrap();
-        assert!(
-            matches!(
-                store.list().await,
-                Err(PendingSessionAdmissionError::Corrupt(actual)) if actual == field
-            ),
-            "expected to reject {field}"
+        store
+            .upsert(&pending(2, 2, clock_at(30)), clock_at(1))
+            .await
+            .unwrap();
+        let rows = store.list().await.unwrap();
+        assert_eq!(rows.len(), 1, "{field}");
+        assert_eq!(rows[0].approval_id, approval_id(2), "{field}");
+        assert_eq!(
+            store.prune_expired(clock_at(30)).await.unwrap(),
+            1,
+            "{field}"
         );
-        if field == "expires_at" {
-            assert!(matches!(
-                store.prune_expired(clock_at(30)).await,
-                Err(PendingSessionAdmissionError::Corrupt("expires_at"))
-            ));
-            assert!(matches!(
-                store.list().await,
-                Err(PendingSessionAdmissionError::Corrupt("expires_at"))
-            ));
-        }
+        assert!(store.list().await.unwrap().is_empty());
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_session_admissions")
+            .fetch_one(&mut observer)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 1, "damaged {field} must remain");
     }
 
     sqlx::query(
@@ -241,8 +242,11 @@ async fn pending_admission_read_rejects_each_damaged_field() {
     .execute(&mut observer)
     .await
     .unwrap();
-    assert!(matches!(
-        store.list().await,
-        Err(PendingSessionAdmissionError::Corrupt("harness"))
-    ));
+    store
+        .upsert(&pending(2, 2, clock_at(30)), clock_at(1))
+        .await
+        .unwrap();
+    let rows = store.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].approval_id, approval_id(2));
 }

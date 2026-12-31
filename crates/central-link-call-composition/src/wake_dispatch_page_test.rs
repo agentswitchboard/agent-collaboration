@@ -57,7 +57,7 @@ async fn every_page_of_a_wide_wake_list_fits_one_link_frame_and_walks_every_wake
         .await
         .unwrap();
         loan.commit().await;
-        let WakeApplied::Answered(reply) = applied else {
+        let WakeApplied::Answered(reply, _) = applied else {
             panic!("expected an answer, got {applied:?}");
         };
         *reply

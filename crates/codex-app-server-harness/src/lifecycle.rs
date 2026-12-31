@@ -274,6 +274,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         &self,
         attempt: OpenAttempt,
         _: &AcceptedRunSettings,
+        _restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
         let state = lock(&self.route);
         let held = state

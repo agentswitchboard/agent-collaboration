@@ -121,7 +121,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 remote_control_server_name: None,
                 owner_human_id: None,
             },
-            vec![ExternalProviderStartup::Launch(match provider_kind {
+            vec![ExternalProviderStartup::Launch(Box::new(match provider_kind {
                 collaboration_protocol::ProviderKind::Cursor
                 | collaboration_protocol::ProviderKind::Antigravity => {
                     let provider = root_path.join("cursor-fixture.ts");
@@ -138,7 +138,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 collaboration_protocol::ProviderKind::ClaudeCode => {
                     source_sdk_binding(&root_path, &provider_log)?
                 }
-            })],
+            }))],
         ))
         .await?;
         let client =

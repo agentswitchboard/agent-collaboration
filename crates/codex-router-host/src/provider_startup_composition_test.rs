@@ -76,7 +76,7 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
         .launch
         .environment
         .push(("PATH".into(), root.to_str().unwrap().to_owned()));
-    let mut providers = vec![ExternalProviderStartup::Launch(binding)];
+    let mut providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
     let identity = new_service_uuid().unwrap();
     let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
     let store = Arc::new(Mutex::new(
@@ -244,7 +244,7 @@ async fn unavailable_provider_start_uses_host_timestamp() {
 
 #[tokio::test]
 async fn available_provider_start_and_retirement_use_distinct_host_timestamps() {
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
 
@@ -297,7 +297,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     .expect("session log");
     let startup = compose_provider_startup(
         None,
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
         None,
         None,
         session_log,

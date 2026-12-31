@@ -4,7 +4,7 @@ use super::*;
 fn only_cursor_requests_parameterized_model_picker() {
     for provider in ProviderKind::EXTERNAL_LAUNCHES {
         let expected = match provider {
-            ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::CursorParameterized,
+            ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::Parameterized,
             ProviderKind::Codex => panic!("native child in external launch list"),
             ProviderKind::ClaudeCode | ProviderKind::Antigravity => {
                 acp_client_runtime::ProviderModelPicker::Standard

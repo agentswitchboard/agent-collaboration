@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 
 /// The clock's two readings at one write.
 #[derive(Clone, Copy, Debug)]

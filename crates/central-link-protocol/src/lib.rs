@@ -10,6 +10,7 @@ mod link_codec;
 mod live_topics;
 pub use live_topics::{LiveTopic, LiveTopicSet};
 mod link_delivery;
+mod link_frame;
 mod link_renewal;
 mod link_request;
 mod link_size;
@@ -18,10 +19,13 @@ mod mac_call_address;
 mod mac_call_capabilities;
 mod mac_vocabulary;
 mod mac_work_call;
+#[path = "machine_change_notice/mod.rs"]
+pub mod machine_change_notice_rpc;
 pub mod machine_workspaces_rpc;
 pub mod mcp_control_plane_rpc;
 pub mod message_wait_rpc;
 pub mod organization_roster_rpc;
+pub mod owner_decision_rpc;
 #[cfg(test)]
 mod parent_session_rpc_test;
 pub mod person_link_rpc;
@@ -55,6 +59,7 @@ pub use link_delivery::{
     DeliveryMessage, DirectOfferBody, DirectOfferMessage, MAX_RECEIPTS, MAX_TIME_LEFT_MS, Receipt,
     ReceiptBatch, ReceiptKind, ReceiptResult, TimeLeft,
 };
+pub use link_frame::{FrameDirection, ProtocolError};
 pub use link_renewal::{
     InvalidMachineToken, MachineTokenText, TokenRenewalRefusal, TokenRenewalResult,
 };
@@ -70,7 +75,11 @@ pub use mac_call_capabilities::{
 pub use mac_vocabulary::{EgressReader, MAC_VOCABULARY_HEADER, MacVocabulary};
 pub use mac_work_call::{
     MacReplyExpectation, MacReplyMismatch, MacWorkCall, MacWorkReply, MacWorkRpc, NonMacWorkCall,
-    WorkLinkEnrollment,
+    ReconnectCatchUpRpc, WorkLinkEnrollment,
+};
+pub use machine_change_notice_rpc::{
+    MachineChangeNoticeReply, MachineChangeNoticeRequest, MachineChangeNoticeRpc,
+    MachineChangeNoticeTarget, MachineChangeTopic,
 };
 pub use session_action_approval_rpc::{
     SessionAdmissionApproved, SessionAdmissionApprovedReply, SessionAdmissionApprovedRpc,
@@ -83,33 +92,3 @@ pub use socket_mac_call_capabilities::{
     DuplicateMacCapabilities, MAX_SOCKET_MAC_CALL_ITEMS, MacCallDeliveryKey, MacCallSkip,
     SocketMacCallState,
 };
-
-/// The receiving end of a machine-link frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameDirection {
-    ToCentral,
-    ToRouter,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ProtocolError {
-    #[error("Mac vocabulary {reader} cannot receive this call (requires {required})")]
-    VocabularyTooOld { required: u16, reader: u16 },
-    #[error("invalid link JSON: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("{field} does not match the operation's request-id policy")]
-    RequestIdPolicy { field: &'static str },
-    #[error("batch must contain 1 to 64 writes with distinct correlation IDs")]
-    InvalidBatch,
-    #[error("receipts must contain 1 to 64 items")]
-    InvalidReceiptBatch,
-    #[error("offer does not carry the time left required by its kind")]
-    InvalidOffer,
-    #[error("frame is not allowed in this direction")]
-    WrongDirection,
-    #[error("encoded Central link frame exceeds the egress budget ({bytes} bytes)")]
-    EgressTooBig { bytes: usize },
-    #[error("unregistered typed link call")]
-    UnknownTypedCall { correlation_id: CorrelationId },
-}
-pub mod owner_decision_rpc;

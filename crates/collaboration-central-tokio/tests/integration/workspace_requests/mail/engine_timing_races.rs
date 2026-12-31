@@ -11,7 +11,7 @@ use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
 use fleet_contracts::AlarmNotPublished;
 use fleet_runtime::{ClockIds, FleetRuntime, PausePoint};
 use fleet_runtime_ports::{Clock, SyncTime, WorkspaceStores};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 fn set(time: Time) -> AlarmPublication {

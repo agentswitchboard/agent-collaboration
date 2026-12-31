@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_central_link::lease_source::{LeaseFailure, LeaseSource};
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource, LinkSettingsSource};
 use switchboard_machine_enrollment::{

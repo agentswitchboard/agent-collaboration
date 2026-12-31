@@ -17,7 +17,7 @@ use std::{
 use central_storage::SqlValue;
 use fleet_runtime::{HeldPause, PausePoint};
 use futures_util::FutureExt as _;
-use router_clock::{ClockInstant, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _};
 use switchboard_message_system::{MessageSystemStatus, test_support::DriverWait};
 use workspace_ids::ApprovalRequestId;
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { z } from "zod";
 import { compilerEnvironment } from "./sqlx-compiler-environment.ts";
-import { countPhysicalLines } from "./check-rust-file-size.ts";
+import { countPhysicalLines } from "./check-source-sizes.ts";
 import { updateCodexRouterFormula, updateFormulaFile } from "./update-homebrew-formula.ts";
 import {
   installAction,

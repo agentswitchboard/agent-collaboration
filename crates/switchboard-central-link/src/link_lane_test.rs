@@ -1,6 +1,7 @@
 use central_link_client::{ClientAction, LinkClient, WelcomeClockAnchor};
 use central_link_protocol::CorrelationId;
 use hegel::generators as gs;
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use std::sync::Arc;
 
@@ -237,7 +238,6 @@ fn intake_history(case: &hegel::TestCase, reached: &mut IntakeReach) {
 
 #[test]
 fn queued_command_expires_at_admission_deadline_even_after_flush() {
-    use router_clock::RuntimeClock;
     use std::time::Duration;
 
     let (handle, mut owner) = link_lane_channel();

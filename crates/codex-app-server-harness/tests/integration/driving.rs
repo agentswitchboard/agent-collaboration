@@ -266,6 +266,7 @@ async fn restore_uses_saved_model_and_effort_and_reapplies_only_offered_modes() 
                 catalogue,
                 router_auto_requested: false,
             },
+            &[],
         )
         .unwrap();
     assert_eq!(report.settings.mode.as_deref(), Some("plan"));

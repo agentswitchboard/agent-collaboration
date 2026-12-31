@@ -3,6 +3,7 @@
 //! direct messages and board notices for known sessions of other programs still arrive in
 //! the same mark. When all lists are readable, delivery proceeds immediately at the mark.
 
+use router_clock::ClockNow as _;
 use std::{
     future::{pending, ready},
     path::Path,

@@ -211,7 +211,7 @@ fn delayed_approval_survives_transport_loss_on_the_running_turn() {
         cut.send_replace(true);
         rig.clock
             .not_due_check_now(
-                router_clock::RuntimeClock::monotonic_now(rig.clock.as_ref())
+                router_clock::ClockNow::monotonic_now(rig.clock.as_ref())
                     .after(Duration::from_millis(100)),
             )
             .await;

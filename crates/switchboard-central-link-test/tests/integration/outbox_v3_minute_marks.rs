@@ -16,6 +16,7 @@
     reason = "The journey reports the exact unexpected custody or wire outcome."
 )]
 
+use router_clock::ClockNow as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,

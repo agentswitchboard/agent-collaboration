@@ -6,7 +6,7 @@ use super::super::engine_evidence::{
 };
 use super::super::engine_v2_support::*;
 use super::super::support::*;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 struct Corrupt {
     kind: &'static str,

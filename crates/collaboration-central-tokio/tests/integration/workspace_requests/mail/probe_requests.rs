@@ -7,7 +7,7 @@ use collaboration_central_core::engine_probe::InstanceKey;
 use collaboration_central_core::engine_probe::{
     EngineReceipt, EngineRequestOutcome, ProbeEvent, ProbeRequest, ProbeState, SeedProbe,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 #[tokio::test]
 async fn probe_requests_claim_one_receipt_and_replay_the_original_typed_answer() {

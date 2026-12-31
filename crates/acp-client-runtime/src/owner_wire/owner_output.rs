@@ -364,7 +364,7 @@ impl ResponseKind {
                 }
             }
             Self::Setting(setting) => {
-                setting.settle(reply, behavior);
+                setting.settle(reply, connection_lost, behavior);
             }
             Self::Steer {
                 authorization,

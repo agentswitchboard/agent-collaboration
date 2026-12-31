@@ -6,7 +6,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use tracing_subscriber::layer::SubscriberExt;
 

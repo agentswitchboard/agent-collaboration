@@ -20,7 +20,7 @@
     "release:run-features": "node release/release-run-features.ts",
     "release:promote": "node release/release-promote.ts",
     "test:release": "node --test \"release/**/*.test.ts\"",
-    "test": "node --test \"*.test.ts\" \"tooling/**/*.test.ts\" \"fixtures/**/*.test.ts\" \"observations/**/*.test.ts\" \"access/**/*.test.ts\" \"clients/**/*.test.ts\" \"machines/**/*.test.ts\" \"deploy/**/*.test.ts\" \"release/**/*.test.ts\" \"preview/**/*.test.ts\"",
+    "test": "node --test ${NODE_TEST_CONCURRENCY:+--test-concurrency=$NODE_TEST_CONCURRENCY} \"*.test.ts\" \"tooling/**/*.test.ts\" \"fixtures/**/*.test.ts\" \"observations/**/*.test.ts\" \"access/**/*.test.ts\" \"clients/**/*.test.ts\" \"machines/**/*.test.ts\" \"deploy/**/*.test.ts\" \"release/**/*.test.ts\" \"preview/**/*.test.ts\"",
     "test:workerd": "node --test \"targets/**/*.test.ts\""
   },
   "dependencies": {

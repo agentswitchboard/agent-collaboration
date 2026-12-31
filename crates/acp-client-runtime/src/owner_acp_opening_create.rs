@@ -228,6 +228,7 @@ impl OwnerOpenings {
         &self,
         attempt: OpenAttempt,
         accepted: &AcceptedRunSettings,
+        restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
         self.observe_health()?;
         let accepted = {
@@ -239,7 +240,7 @@ impl OwnerOpenings {
             attempts.apply(
                 OpeningSlot::for_attempt(attempt),
                 &instance,
-                Command::AcceptSettings(accepted.clone()),
+                Command::AcceptSettings(accepted.clone(), restore_notices.to_vec()),
             )
         };
         let Effect::Settings(report) = require_effect(accepted, &self.wire)? else {

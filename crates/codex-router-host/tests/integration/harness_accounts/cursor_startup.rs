@@ -100,7 +100,7 @@ async fn check_cursor_startup(case: &str) {
         },
         f.clock.clone(),
         enabled.then(|| root.clone()),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

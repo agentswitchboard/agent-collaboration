@@ -22,6 +22,10 @@ use crate::{
     wire_write_fence::{LinkConnector, WireWriteFence, default_http_connector},
 };
 
+#[cfg(any(test, feature = "call-lane-test-support"))]
+#[path = "owed_work/simulated_link.rs"]
+pub mod simulated_link;
+
 #[path = "link_driver_calls.rs"]
 mod calls;
 #[path = "link_driver_mac_calls.rs"]
@@ -187,7 +191,7 @@ where
             };
             let Some(binding) = settings.binding else {
                 if terminal_binding.is_none() {
-                    self.status.send_replace(LinkStatus::NotEnrolled);
+                    publish_link_status(&self.status, LinkStatus::NotEnrolled);
                 }
                 if matches!(control.wait().await, Interrupted::Stopped) {
                     return;
@@ -204,9 +208,12 @@ where
             self.lane.calls.new_binding();
             let client = LinkClient::new(self.machine_id.clone(), self.clock.clone());
             let Ok(router_run) = client.mint_router_run() else {
-                self.status.send_replace(LinkStatus::Fault {
-                    kind: central_link_client::LinkFault::LeaseSource,
-                });
+                publish_link_status(
+                    &self.status,
+                    LinkStatus::Fault {
+                        kind: central_link_client::LinkFault::LeaseSource,
+                    },
+                );
                 if matches!(control.wait().await, Interrupted::Stopped) {
                     return;
                 }
@@ -254,13 +261,7 @@ where
         let next = self
             .registration
             .status(self.state.status(), &self.machine_id);
-        self.status.send_if_modified(|current| {
-            if *current == next {
-                return false;
-            }
-            *current = next;
-            true
-        });
+        publish_link_status(self.status, next);
     }
 
     fn close(&mut self, attempt: &ConnectionAttempt, code: Option<MachineLinkCloseCode>) {
@@ -280,13 +281,16 @@ where
         let _ = self.apply(LinkInput::BindingAvailable(binding.clone()));
         loop {
             let interruption = if let Err(reason) = self.address {
-                self.status.send_replace(match reason {
-                    AddressError::DiscoveryPending => LinkStatus::DiscoveryPending,
-                    AddressError::DiscoveryUnavailable => LinkStatus::DiscoveryUnavailable,
-                    AddressError::InvalidLocation => LinkStatus::Fault {
-                        kind: central_link_client::LinkFault::MalformedAddress,
+                publish_link_status(
+                    self.status,
+                    match reason {
+                        AddressError::DiscoveryPending => LinkStatus::DiscoveryPending,
+                        AddressError::DiscoveryUnavailable => LinkStatus::DiscoveryUnavailable,
+                        AddressError::InvalidLocation => LinkStatus::Fault {
+                            kind: central_link_client::LinkFault::MalformedAddress,
+                        },
                     },
-                });
+                );
                 control.wait().await
             } else {
                 match self.run_attempts(&binding, control, lane_owner).await {
@@ -373,6 +377,11 @@ where
                     continue;
                 }
                 Err(LeaseFailure::Unavailable { retry_after }) => {
+                    tracing::warn!(
+                        reason = "unavailable",
+                        ?retry_after,
+                        "Central link lease acquisition failed"
+                    );
                     self.lease_retry_at = Some(
                         self.clock
                             .monotonic_now()
@@ -381,12 +390,17 @@ where
                     continue;
                 }
                 Err(LeaseFailure::EnrollmentEnded) => {
+                    tracing::warn!(
+                        reason = "EnrollmentEnded",
+                        "Central link lease acquisition failed"
+                    );
                     let _ = self.apply(LinkInput::LeaseEnded {
                         binding: binding.clone(),
                     });
                     continue;
                 }
                 Err(LeaseFailure::Fault) => {
+                    tracing::warn!(reason = "Fault", "Central link lease acquisition failed");
                     let _ = self.apply(LinkInput::LeaseFault {
                         binding: binding.clone(),
                     });
@@ -451,6 +465,7 @@ where
                     }
                 }
                 Err(reason) => {
+                    tracing::warn!(?reason, "Central link dial failed");
                     self.registration.connection_lost(&attempt);
                     let _ = self.apply(LinkInput::DialFailed {
                         attempt: attempt.clone(),
@@ -550,6 +565,17 @@ where
         admitted_lane.finish_call_attempt(ending);
         result
     }
+}
+
+fn publish_link_status(status: &watch::Sender<LinkStatus>, next: LinkStatus) {
+    status.send_if_modified(|current| {
+        if *current == next {
+            return false;
+        }
+        tracing::info!(previous = ?current, status = ?next, "Central link status changed");
+        *current = next;
+        true
+    });
 }
 
 #[cfg(test)]

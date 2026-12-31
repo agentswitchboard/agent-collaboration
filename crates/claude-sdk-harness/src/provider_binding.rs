@@ -162,6 +162,7 @@ impl OpeningAdapter for Adapter {
     fn accept_catalogue(
         _: &mut HeldSession,
         a: AcceptedRunSettings,
+        _: Vec<String>,
     ) -> SetupReport<CapabilityReport, SessionSettings> {
         report(&ProviderSettingsCatalog::from_record(a.catalogue))
     }

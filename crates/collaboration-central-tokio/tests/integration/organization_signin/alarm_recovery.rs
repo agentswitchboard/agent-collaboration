@@ -3,7 +3,7 @@ use super::support::{Fixture, INSTALLATION, signed};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch};
 use central_storage::{SqlValue, Statement, StoreFailure};
 use collaboration_central_conformance::ConformanceResult as TestResult;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use workspace_model as m;

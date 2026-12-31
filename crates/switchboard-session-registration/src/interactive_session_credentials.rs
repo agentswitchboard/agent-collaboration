@@ -146,6 +146,7 @@ pub struct InteractiveSessionCredentials {
     credentials: Arc<Mutex<CredentialsStore>>,
     /// Held weakly: the Host proves at shutdown that nothing else owns provider storage.
     managed_sessions: Option<std::sync::Weak<Mutex<ProviderOperationStore>>>,
+    session_header: Option<Arc<dyn crate::SessionHeaderRecorder>>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
     /// Set once a reload has required a bearer for every stored interactive credential.
     /// Until then no interactive credential answers a local binding or a Central proof.
@@ -166,10 +167,20 @@ impl InteractiveSessionCredentials {
             custody,
             credentials,
             managed_sessions: managed_sessions.as_ref().map(Arc::downgrade),
+            session_header: None,
             clock,
             proofs_open: Arc::new(AtomicBool::new(false)),
             reload_wake: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_session_header_recorder(
+        mut self,
+        recorder: Arc<dyn crate::SessionHeaderRecorder>,
+    ) -> Self {
+        self.session_header = Some(recorder);
+        self
     }
 
     /// Ask the Mac owner to allow one full-access create or elevation (D119, P1).
@@ -355,6 +366,15 @@ impl InteractiveSessionCredentials {
             &secret,
         )
         .await?;
+        if let Some(recorder) = &self.session_header {
+            crate::session_header_port::record_header(
+                recorder.as_ref(),
+                &request.session,
+                &central_session_id,
+                &request.workspace_id,
+            )
+            .await;
+        }
         Ok(InteractiveAdmissionStep::Admitted(
             AdmittedInteractiveSession {
                 session: request.session,
@@ -377,7 +397,7 @@ impl InteractiveSessionCredentials {
             .credentials
             .lock()
             .await
-            .list_session_credentials()
+            .complete_session_credentials()
             .await
             .map_err(|_| InteractiveAdmissionFailure::Store)?;
         let enrollment = self.active_enrollment().await?;

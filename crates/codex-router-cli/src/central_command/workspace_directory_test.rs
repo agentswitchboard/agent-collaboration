@@ -1,16 +1,22 @@
 use std::{
     ffi::OsString,
     io,
-    sync::{Arc, Mutex},
+    pin::pin,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
 };
 
-use central_person_link_client::workspaces::{
-    CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
+use central_person_link_client::{
+    FleetCredentialError, PersonLinkError, RefreshUncertainty,
+    test_support::{fixture_signin::RefreshGate, hung_successor_save::HungSuccessorSave},
+    workspaces::{CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult},
 };
+use router_clock::{ClockNow, ManualClock};
+use tokio::sync::Notify;
 
 use super::*;
 use crate::central_command::{
-    CentralCommand, arguments::WorkspaceCommand,
+    CentralCommand, arguments::WorkspaceCommand, person_connection::with_drained_person_client,
     real_central_fixture_test::RealCentralFixture as WorkspaceFixture,
 };
 
@@ -190,6 +196,161 @@ async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
     );
 
     drop(client);
+    fixture.close().await;
+}
+
+/// `central workspaces` with a saved access token that Sign-in refuses after five seconds, and
+/// a Keychain that then hangs while saving the new login. The refresh so has five seconds more
+/// than the call that started it.
+struct ListingWithHungSave {
+    refusal: Arc<RefreshGate>,
+    store: Arc<HungSuccessorSave>,
+    refreshes_before: usize,
+    call_ended: Notify,
+}
+
+impl ListingWithHungSave {
+    async fn prepare(fixture: &WorkspaceFixture) -> (Self, mpsc::Sender<()>) {
+        // An earlier command leaves an access token that Sign-in and Central accept.
+        list_with_client(
+            &parse_workspaces(&[]),
+            &mut fixture.client(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        let (store, release) = HungSuccessorSave::around(fixture.signin.login_item());
+        let listing = Self {
+            refusal: fixture.signin.relay.hold_next_access_rejection(),
+            store,
+            refreshes_before: refresh_attempts(fixture),
+            call_ended: Notify::new(),
+        };
+        (listing, release)
+    }
+
+    async fn run(&self, client: PersonLinkClient, clock: &ManualClock) -> CentralCommandError {
+        with_drained_person_client(client, clock, async |client| {
+            let listed = list_with_client(&parse_workspaces(&[]), client, &mut Vec::new()).await;
+            self.call_ended.notify_one();
+            listed
+        })
+        .await
+        .unwrap_err()
+    }
+
+    /// Ends the call at its 30 seconds, while Sign-in has rotated the login and the save hangs.
+    async fn reach_the_call_deadline(&self, clock: &ManualClock) {
+        self.refusal.committed.notified().await;
+        clock.advance(Duration::from_secs(5)).unwrap();
+        self.refusal.release.notify_one();
+        self.store.started.notified().await;
+        clock.advance(Duration::from_secs(25)).unwrap();
+        self.call_ended.notified().await;
+    }
+}
+
+fn refresh_attempts(fixture: &WorkspaceFixture) -> usize {
+    fixture
+        .signin
+        .relay
+        .evidence
+        .lock()
+        .unwrap()
+        .refresh_attempts
+}
+
+fn assert_call_deadline(error: &CentralCommandError) {
+    assert!(
+        matches!(
+            error,
+            CentralCommandError::PersonLink(PersonLinkError::Deadline)
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_past_its_deadline_returns_only_after_its_refresh_saved_the_new_login() {
+    let fixture = WorkspaceFixture::start(|_| {}).await;
+    let clock = fixture.clock.clone();
+    let (listing, release) = ListingWithHungSave::prepare(&fixture).await;
+    let client = fixture.signin.client_storing_through(listing.store.clone());
+
+    let mut command = pin!(listing.run(client, &clock));
+    // The command is polled first, so it is still running after its call ended.
+    tokio::select! {
+        biased;
+        error = &mut command => panic!("returned with the save still running: {error:?}"),
+        () = listing.reach_the_call_deadline(&clock) => {}
+    }
+    assert!(!fixture.signin.relay.rotation_saved());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    release.send(()).unwrap();
+    assert_call_deadline(&command.await);
+
+    // The next process uses the saved login, on the real Central.
+    assert!(fixture.signin.relay.rotation_saved());
+    let mut stdout = Vec::new();
+    let mut reopened = fixture.client();
+    list_with_client(&parse_workspaces(&[]), &mut reopened, &mut stdout)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(stdout).unwrap(), "No workspaces.\n");
+    assert_eq!(refresh_attempts(&fixture), listing.refreshes_before + 1);
+
+    drop(reopened);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_command_whose_save_never_ends_returns_30_seconds_after_its_deadline() {
+    let fixture = WorkspaceFixture::start(|_| {}).await;
+    let clock = fixture.clock.clone();
+    let (listing, release) = ListingWithHungSave::prepare(&fixture).await;
+    let client = fixture.signin.client_storing_through(listing.store.clone());
+    let started = clock.monotonic_now();
+    let refresh_deadline = started.after(Duration::from_secs(35));
+    let drain_deadline = started.after(Duration::from_secs(60));
+
+    let mut command = pin!(listing.run(client, &clock));
+    tokio::select! {
+        biased;
+        error = &mut command => panic!("returned with the save still running: {error:?}"),
+        () = async {
+            listing.reach_the_call_deadline(&clock).await;
+            // The refresh gives up on the save and ends in the poll that drops its last wait.
+            clock.advance(Duration::from_secs(5)).unwrap();
+            for wait in clock.wait_registrations_since(0) {
+                if wait.deadline == refresh_deadline {
+                    clock.wait_until_dropped(wait.id).await;
+                }
+            }
+            clock.advance(Duration::from_millis(24_999)).unwrap();
+            clock.not_due_check_now(drain_deadline).await;
+        } => {}
+    }
+    clock.advance(Duration::from_millis(1)).unwrap();
+    assert_call_deadline(&command.await);
+
+    // The process ends here, and the hung save with it.
+    drop(release);
+    let mut reopened = fixture.client();
+    let error = list_with_client(&parse_workspaces(&[]), &mut reopened, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            CentralCommandError::PersonLink(PersonLinkError::Credential(
+                FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor)
+            ))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(refresh_attempts(&fixture), listing.refreshes_before + 1);
+
+    drop(reopened);
     fixture.close().await;
 }
 

@@ -21,7 +21,7 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use workspace_ids::CentralSessionId;
 

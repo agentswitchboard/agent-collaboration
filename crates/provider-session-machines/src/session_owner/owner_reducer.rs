@@ -25,6 +25,7 @@ mod publication_projection;
 mod recording_wait;
 pub(super) use publication_projection::OwnerProjection;
 mod registry_effects;
+mod restore_settings;
 mod setting_effects;
 mod steer_effects;
 mod store_effects;
@@ -310,6 +311,12 @@ impl OwnerTransition {
             SessionWireResult::RestoreFailed { run, failure } => {
                 self.restore_failed_on_wire(run, failure)
             }
+            SessionWireResult::RestoreSetting {
+                run,
+                setting,
+                outcome,
+                catalogue,
+            } => self.restore_setting_on_wire(run, setting, outcome, catalogue),
             SessionWireResult::RestoreMode {
                 run,
                 setting,
@@ -408,9 +415,15 @@ impl OwnerTransition {
                 | super::SessionOwnerReply::ModelFastFinished { .. }),
             ) => self.effects.push(OwnerEffect::Reply(reply)),
             SessionOwnerEffect::Reply(reply) => self.record_terminal(reply),
-            SessionOwnerEffect::PrepareHost { run, catalogue } => self
-                .effects
-                .push(OwnerEffect::PrepareHost { run, catalogue }),
+            SessionOwnerEffect::PrepareHost {
+                run,
+                catalogue,
+                restore_notices,
+            } => self.effects.push(OwnerEffect::PrepareHost {
+                run,
+                catalogue,
+                restore_notices,
+            }),
             SessionOwnerEffect::ForwardTool {
                 generation,
                 tool_id,

@@ -2,6 +2,7 @@
 //! everything between a waiting message and the bytes that program receives. Never touches the
 //! server of the person who runs it. See tests/README.md.
 use crate::worker::{direct, notice, session};
+use router_clock::ClockNow as _;
 use router_clock::{RuntimeClock, SystemRuntimeClock, timeout};
 use serde_json::Value;
 use std::{

@@ -535,3 +535,5 @@ async fn legacy_rescue_accepts_credentials_store_already_advanced_ahead_of_legac
     assert_eq!(current_cred.sealed_secret(), b"rotated-sealed-gen-2");
     store.close().await.expect("close credentials store");
 }
+
+mod damaged_rows;

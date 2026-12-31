@@ -97,6 +97,19 @@ fn schedule_reply(
         tracing::warn!(ending = ?ending, lost = ?lost, "Central schedule answer lost");
     }
     match outcome {
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+            Err(Refusal::WaitLineDeadline)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::LinkChanged =>
+        {
+            Err(Refusal::LinkChanged)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::RunRetired =>
+        {
+            Err(Refusal::RunRetired)
+        }
         CentralWorkOutcome::Answered(reply) => Ok(reply.result),
         CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::SessionProofNotAccepted | LinkCallRefusal::AuthorityLapsed { .. },

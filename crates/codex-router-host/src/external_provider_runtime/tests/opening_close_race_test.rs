@@ -331,7 +331,7 @@ async fn resume_cannot_offer_a_held_move_before_the_reader_is_installed() {
         catalogue: Default::default(),
         router_auto_requested: false,
     };
-    let Err(refusal) = binding.accept_settings(OpenAttempt::Restore(run), &settings) else {
+    let Err(refusal) = binding.accept_settings(OpenAttempt::Restore(run), &settings, &[]) else {
         panic!("resume installed settings before the row had a reader");
     };
     assert_eq!(
@@ -361,7 +361,7 @@ async fn resume_cannot_offer_a_held_move_before_the_reader_is_installed() {
         Held::Held
     );
     binding
-        .accept_settings(OpenAttempt::Restore(run), &settings)
+        .accept_settings(OpenAttempt::Restore(run), &settings, &[])
         .expect("the held reader now supports its advertised continuation");
     binding
         .activate(

@@ -6,7 +6,7 @@ use codex_app_server_harness::{
 };
 use futures_util::{SinkExt, StreamExt};
 use provider_session_machines::harness_lifecycle::{SessionHarnessPayloads, SessionLifecycleFact};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use switchboard_approval_ports::{

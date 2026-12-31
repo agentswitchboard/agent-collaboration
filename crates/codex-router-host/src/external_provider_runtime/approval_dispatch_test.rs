@@ -15,7 +15,7 @@ fn interaction_script(
     } else {
         (callback, reply)
     };
-    ready_script()
+    ready_script_for(method == "cursor/ask_question")
         .expect_request("first", "session/prompt", json!({"sessionId":"session-a"}))
         .send(json!({"jsonrpc":"2.0","method":"session/update","params":{
             "sessionId":"session-a","update":{
@@ -39,23 +39,45 @@ fn interaction_script(
 }
 
 fn ready_script() -> AcpFixtureScript {
-    AcpFixtureScript::new()
-        .expect_request("initialize", "initialize", json!({"protocolVersion":1}))
-        .respond(
+    ready_script_for(false)
+}
+
+fn ready_script_for(cursor: bool) -> AcpFixtureScript {
+    let init = AcpFixtureScript::new().expect_request(
+        "initialize",
+        "initialize",
+        json!({"protocolVersion":1}),
+    );
+    let script = if cursor {
+        init.respond("initialize",json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"cursor_login","name":"Cursor login"}]}))
+            .expect_request("login","authenticate",json!({"methodId":"cursor_login"}))
+            .respond("login",json!({}))
+            .expect_request("models","cursor/list_available_models",json!({}))
+            .respond("models",json!({"models":[]}))
+    } else {
+        init.respond(
             "initialize",
-            json!({
-                "protocolVersion":1, "agentCapabilities":{},
-                "agentInfo":{"name":"managed-refusal-fixture","version":"1"}
-            }),
+            json!({"protocolVersion":1,"agentCapabilities":{},
+            "agentInfo":{"name":"managed-refusal-fixture","version":"1"}}),
         )
+    };
+    script
         .expect_request("create", "session/new", json!({}))
         .respond("create", json!({"sessionId":"session-a"}))
 }
 
 async fn start_scripted_provider(script: AcpFixtureScript) -> ExternalProviderRuntime {
+    start_provider_for(script, false).await
+}
+
+async fn start_provider_for(script: AcpFixtureScript, cursor: bool) -> ExternalProviderRuntime {
     let runtime = ExternalProviderRuntime::initialize(
         script.launch(),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        if cursor {
+            Arc::new(acp_provider_adapters::CursorAcpBehavior)
+        } else {
+            Arc::new(acp_provider_adapters::StandardAcpBehavior)
+        },
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
     )
     .await
@@ -88,19 +110,11 @@ async fn exercise_managed_acp_callbacks(duplicate_in_flight: bool) {
                 "requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}}}),
             json!({"action":"cancel"}),
         ),
-        (
-            "cursor/create_plan",
-            json!({"toolCallId":"interaction-tool","name":"Plan","overview":"Overview","plan":"# Plan",
-                "todos":[{"id":"one","content":"Step","status":"pending"}]}),
-            json!({"outcome":"cancelled"}),
-        ),
     ] {
-        let runtime = start_scripted_provider(interaction_script(
-            method,
-            params,
-            refusal,
-            duplicate_in_flight,
-        ))
+        let runtime = start_provider_for(
+            interaction_script(method, params, refusal, duplicate_in_flight),
+            method == "cursor/ask_question",
+        )
         .await;
         let first = runtime
             .prompt("session-a".into(), "request".into())
@@ -238,7 +252,7 @@ async fn assert_refusal_before_answer_model(method: &str, params: Value, refusal
     let diagnostics = root.path().join("diagnostics");
     let script =
         interaction_script(method, params, refusal, false).record_diagnostics(diagnostics.clone());
-    let runtime = start_scripted_provider(script).await;
+    let runtime = start_provider_for(script, method == "cursor/ask_question").await;
 
     let first = runtime
         .prompt("session-a".into(), "request".into())
@@ -291,4 +305,35 @@ async fn managed_cursor_question_is_refused_and_cancelled_before_answer_model() 
         json!({"outcome":{"outcome":"cancelled"}}),
     )
     .await;
+}
+
+#[tokio::test]
+async fn standard_agent_answers_prompt_without_undeclared_extensions() {
+    let mut script =
+        ready_script().expect_request("prompt", "session/prompt", json!({"sessionId":"session-a"}));
+    for method in [
+        "cursor/ask_question",
+        "cursor/create_plan",
+        "cursor/update_todos",
+    ] {
+        script = script
+            .send(json!({"jsonrpc":"2.0","id":method,"method":method,"params":{}}))
+            .expect_message(json!({"jsonrpc":"2.0","id":method,
+                "error":{"code":-32601,"message":"Method not found"}}));
+    }
+    let script = script
+        .send(json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"session-a","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"still here"}
+            }
+        }}))
+        .respond("prompt", json!({"stopReason":"end_turn"}));
+    let runtime = start_scripted_provider(script).await;
+    let answer = runtime
+        .prompt("session-a".into(), "hello".into())
+        .await
+        .expect("prompt");
+    assert_eq!(answer.output, "still here");
+    assert_eq!(answer.stop_reason, ProviderPromptStopReason::EndTurn);
+    runtime.shutdown().await;
 }

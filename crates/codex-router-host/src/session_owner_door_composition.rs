@@ -4,7 +4,7 @@ use collaboration_protocol::SessionRef;
 use provider_session_machines::session_owner::{
     ConnectionEpoch, OwnerEvent, SessionOwnerRejection, SessionSnapshot,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},

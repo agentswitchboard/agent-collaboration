@@ -1,6 +1,6 @@
 //! A known fork failure has a durable reason. Uncertain effects never start another fork.
 use crate::support::command_rig::{Rig, driver, person, workspace};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::Connection;
 use std::sync::{
     Arc,

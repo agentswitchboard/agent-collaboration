@@ -49,7 +49,7 @@ async fn check_managed_catalog(scenario: Scenario) {
         String::from(identity.clone()).parse().unwrap(),
     );
     let binding = crate::external_provider_supervisor::claude_sdk_test::sdk_package(&root);
-    let mut providers = vec![ExternalProviderStartup::Launch(binding)];
+    let mut providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
         &root.join("codex"),

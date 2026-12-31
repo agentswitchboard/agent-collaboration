@@ -4,7 +4,7 @@ use super::{
 };
 use super::{FlushJitter, MachineFlushJitter};
 use crate::flush_marks::mark_in_window;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 
 const MINUTE_MARK_MS: i64 = 1_763_380_800_000;
 

@@ -1,7 +1,7 @@
 //! Interpret the admitted-lane policy and own its event permits for one socket.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     future::{Future, pending},
     pin::pin,
     sync::Arc,
@@ -59,6 +59,7 @@ pub(super) struct AdmittedSocketLane<'fence> {
     withdrawal: Option<EventPermit>,
     local_fault: Option<LinkLocalFault>,
     operation: Option<PendingOperation>,
+    recent_correlations: VecDeque<CorrelationId>,
     used_correlations: BTreeSet<CorrelationId>,
     /// The Host's ticket authority receiver, and the sync session open on this socket.
     pub(super) ticket_authority: Option<Arc<dyn TicketAuthoritySink>>,
@@ -78,7 +79,6 @@ pub(super) enum FrameOffer {
         settle_before: Option<ClockInstant>,
     },
     Declined,
-    Reconnect,
 }
 
 impl<'fence> AdmittedSocketLane<'fence> {
@@ -100,6 +100,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
             withdrawal: None,
             local_fault: None,
             operation: None,
+            recent_correlations: VecDeque::new(),
             used_correlations: BTreeSet::new(),
             ticket_authority: owner.ticket_authority.clone(),
             ticket_sync: None,
@@ -117,6 +118,17 @@ impl<'fence> AdmittedSocketLane<'fence> {
         self.state = state;
         for LaneEffect::Settle(result) in effects {
             if let Some(operation) = self.operation.take() {
+                // Only one operation can own this lane. Its IDs stay with it until
+                // settlement, so a rolling history never displaces a live command.
+                for id in operation.correlations {
+                    if self.recent_correlations.len() == CONNECTION_CORRELATION_LIMIT
+                        && let Some(oldest) = self.recent_correlations.pop_front()
+                    {
+                        self.used_correlations.remove(&oldest);
+                    }
+                    self.used_correlations.insert(id.clone());
+                    self.recent_correlations.push_back(id);
+                }
                 let _ = operation.settled.send(result);
             }
         }
@@ -181,6 +193,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
     }
 
     pub(super) fn mark_local_fault(&mut self, cause: LinkLocalFault) {
+        tracing::warn!(?cause, "Central link local fault");
         self.local_fault = Some(cause);
     }
 
@@ -417,10 +430,6 @@ impl<'fence> AdmittedSocketLane<'fence> {
             return FrameOffer::Declined;
         }
         let correlations = expected.correlations();
-        if self.used_correlations.len() + correlations.len() > CONNECTION_CORRELATION_LIMIT {
-            reject_offer(settled, UntouchedCommand::ConnectionUnavailable);
-            return FrameOffer::Reconnect;
-        }
         if correlations
             .iter()
             .any(|id| self.used_correlations.contains(id))
@@ -445,14 +454,7 @@ impl<'fence> AdmittedSocketLane<'fence> {
     }
 
     pub(super) fn start_write(&mut self) -> bool {
-        if !self.apply(LaneInput::WriteStarted) {
-            return false;
-        }
-        if let Some(operation) = self.operation.as_mut() {
-            self.used_correlations
-                .extend(operation.correlations.drain(..));
-        }
-        true
+        self.apply(LaneInput::WriteStarted)
     }
 
     pub(super) fn reject_write(&mut self, cause: UntouchedCommand) {
@@ -508,3 +510,6 @@ impl Drop for AdmittedSocketLane<'_> {
         }
     }
 }
+#[cfg(test)]
+#[path = "admitted_lane_socket_test.rs"]
+mod tests;

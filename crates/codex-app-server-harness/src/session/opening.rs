@@ -211,6 +211,10 @@ pub(super) async fn publish_opening(
         },
         OpenAttempt::Restore(run) => {
             let readback = RestoreLoadReadback {
+                // Codex already applied the saved choices during open and has no fast toggle.
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
                 catalogue: held.settings.record(),
                 router_auto_requested: held.setup.work_roots.router_auto,
                 mode: if held.settings.catalog.current_mode.is_some() {

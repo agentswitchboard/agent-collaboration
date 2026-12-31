@@ -1,6 +1,6 @@
 use super::super::{Statement, support::*};
 use fleet_contracts::mail_link::MailReceiptSettlement;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult, MessageBody,
     MessageDelivery, MessageOutcome, ReceiptKind, ReceiptResult,

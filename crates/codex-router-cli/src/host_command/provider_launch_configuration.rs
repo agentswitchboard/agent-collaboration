@@ -122,12 +122,13 @@ pub(super) fn with_router_mcp_stdio_bridge(
     startups
         .into_iter()
         .map(|startup| match startup {
-            ExternalProviderStartup::Launch(binding) => ExternalProviderStartup::Launch(
-                binding.with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+            ExternalProviderStartup::Launch(mut binding) => {
+                binding.mcp_stdio_bridge = Some(codex_router_host::McpStdioBridge {
                     executable: executable.clone(),
                     arguments: vec!["mcp-stdio-bridge".to_owned()],
-                }),
-            ),
+                });
+                ExternalProviderStartup::Launch(binding)
+            }
             unavailable @ ExternalProviderStartup::Unavailable { .. } => unavailable,
         })
         .collect()
@@ -195,9 +196,8 @@ fn configured_provider(
         .iter()
         .find(|binding| binding.provider() == provider)
     {
-        return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
-            explicit.clone(),
-            entry,
+        return Ok(ExternalProviderStartup::Launch(Box::new(
+            with_entry_cache_warm(explicit.clone(), entry),
         )));
     }
     if !entry.enabled {
@@ -223,9 +223,8 @@ fn configured_provider(
             );
         }
         if let Some(path) = entry.sdk_path.as_deref() {
-            return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
-                claude_sdk_launch(path)?,
-                entry,
+            return Ok(ExternalProviderStartup::Launch(Box::new(
+                with_entry_cache_warm(claude_sdk_launch(path)?, entry),
             )));
         }
     }
@@ -247,8 +246,8 @@ fn configured_provider(
         }
         Err(error) => return Err(HostCommandError::RouterRoot(error.to_owned())),
     };
-    Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
-        binding, entry,
+    Ok(ExternalProviderStartup::Launch(Box::new(
+        with_entry_cache_warm(binding, entry),
     )))
 }
 

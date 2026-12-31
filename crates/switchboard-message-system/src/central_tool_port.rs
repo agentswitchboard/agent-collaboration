@@ -160,6 +160,10 @@ fn central_submission(submission: Submission) -> Result<CentralSubmission, LinkR
 fn link_refusal(reason: SubmitRefusal) -> LinkRefusal {
     let invalid = |reason| LinkRefusal::InvalidRequest { reason };
     match reason {
+        SubmitRefusal::LinkBusy => LinkRefusal::LinkBusy,
+        SubmitRefusal::SendWindowElapsed => LinkRefusal::SendWindowElapsed,
+        SubmitRefusal::RunNotRegistered => LinkRefusal::RunNotRegistered,
+        SubmitRefusal::InvalidFrame => invalid(InvalidRequestReason::MalformedFrame),
         SubmitRefusal::CentralUnavailable => LinkRefusal::CentralUnavailable,
         SubmitRefusal::SessionNotAdmitted => LinkRefusal::SessionNotAdmitted,
         SubmitRefusal::OutboxUnavailable => LinkRefusal::OutboxUnavailable,

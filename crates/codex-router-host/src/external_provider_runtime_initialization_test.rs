@@ -167,7 +167,7 @@ async fn initialization_authentication_deadline_cancels_and_settles_the_owned_co
         .prefix("sock-")
         .tempdir_in("/tmp")?;
     let release = tokio::net::UnixListener::bind(root.path().join("release.sock"))?;
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     let clock = acp_scripted_fixture::manual_clock();
     let initialization_budget = Duration::from_secs(60);
     let deadline = clock.monotonic_now().after(initialization_budget);

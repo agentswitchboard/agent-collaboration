@@ -8,7 +8,7 @@ use central_link_protocol::{
     keep_warm_rpc::{
         CentralSessionId, EffectiveKeepWarmView, HarnessKind, KeepWarmAnswer, KeepWarmCallRequest,
         KeepWarmCommandReply, KeepWarmCommandRpc, KeepWarmModelWire, KeepWarmOperation,
-        KeepWarmResult, KeepWarmScopeWire,
+        KeepWarmPolicyWire, KeepWarmResult, KeepWarmScopeWire,
     },
 };
 use router_clock::RuntimeClock;
@@ -109,14 +109,7 @@ impl KeepWarmCoordinator {
         model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-        resolve_for_session_with_link(
-            &self.link,
-            self.clock.as_ref(),
-            registered,
-            (session_id, model),
-            budget,
-        )
-        .await
+        resolve_for_session_with_link(&self.link, registered, (session_id, model), budget).await
     }
 }
 
@@ -125,13 +118,86 @@ impl KeepWarmCoordinator {
 #[derive(Clone)]
 pub struct KeepWarmRuntimePolicyClient {
     link: CentralWorkPort,
-    clock: Arc<dyn RuntimeClock>,
 }
 
 impl KeepWarmRuntimePolicyClient {
     #[must_use]
-    pub fn new(link: CentralWorkPort, clock: Arc<dyn RuntimeClock>) -> Self {
-        Self { link, clock }
+    pub fn new(link: CentralWorkPort) -> Self {
+        Self { link }
+    }
+
+    /// Use one registered link for the local lookup and Central reply. A missing
+    /// answer leaves the terminal policy unknown, even if the old link was replaced.
+    pub async fn resolve_terminal_claude_policy(
+        &self,
+        lookup: &dyn LocalToCentralSessionLookup,
+        session: &str,
+        budget: Duration,
+    ) -> Option<KeepWarmPolicyWire> {
+        let link = self.registered_link()?;
+        let address = workspace_ids::SessionRef {
+            machine_id: link.enrollment().machine_id.clone(),
+            session_id: session.to_owned().try_into().ok()?,
+        };
+        let id = lookup.central_id(&address, &link).await.ok()??;
+        let effective = self
+            .resolve_for_session_on(&link, id.clone(), None, budget)
+            .await
+            .ok()?;
+        (effective.subject.harness == HarnessKind::Claude
+            && effective.subject.session_id == id
+            && self.registered_link().as_ref() == Some(&link))
+        .then_some(effective.policy)
+    }
+
+    /// One stream per unresolved lookup. Poll again only after another failure.
+    /// Dropping the stream on settlement or session exit withdraws its slot.
+    pub fn owed_policy_wakes(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        let lane = self.link.current_lane()?;
+        let slot = lane.owed_work_slot();
+        Some(Box::pin(futures_util::stream::unfold(
+            (lane, slot),
+            |(lane, slot)| async move {
+                slot.after_fast_retries((), lane.call_deadline(Duration::ZERO)?);
+                slot.wait_due().await;
+                Some(((), (lane, slot)))
+            },
+        )))
+    }
+
+    /// Terminal sessions may be seen before their first admission.
+    pub fn terminal_changes(&self) -> futures_util::stream::BoxStream<'static, ()> {
+        use futures_util::StreamExt as _;
+        let admissions = futures_util::stream::unfold(
+            self.link.changes.session_admission_changes(),
+            |mut changes| async move {
+                changes.changed().await.ok()?;
+                Some(((), changes))
+            },
+        );
+        Box::pin(futures_util::stream::select(
+            self.changes().map(|_| ()),
+            admissions,
+        ))
+    }
+
+    pub fn changes(&self) -> futures_util::stream::BoxStream<'static, crate::KeepWarmInvalidation> {
+        let mut registrations = self.link.subscribe_registered_link();
+        registrations.skip_current();
+        let pushes = self.link.keep_warm_changes();
+        Box::pin(futures_util::stream::unfold(
+            (registrations, pushes),
+            |(mut registrations, mut pushes)| async move {
+                let change = tokio::select! {
+                    permit = registrations.next_reconnect() => {
+                        permit?;
+                        crate::KeepWarmInvalidation::default()
+                    }
+                    change = pushes.changed() => change?,
+                };
+                Some((change, (registrations, pushes)))
+            },
+        ))
     }
 
     #[must_use]
@@ -154,31 +220,22 @@ impl KeepWarmRuntimePolicyClient {
         model: Option<KeepWarmModelWire>,
         budget: Duration,
     ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-        resolve_for_session_with_link(
-            &self.link,
-            self.clock.as_ref(),
-            registered,
-            (session_id, model),
-            budget,
-        )
-        .await
+        resolve_for_session_with_link(&self.link, registered, (session_id, model), budget).await
     }
 }
 
 async fn resolve_for_session_with_link(
     link: &CentralWorkPort,
-    clock: &dyn RuntimeClock,
     registered: &RegisteredWorkLink,
     (session_id, model): (CentralSessionId, Option<KeepWarmModelWire>),
     budget: Duration,
 ) -> Result<EffectiveKeepWarmView, KeepWarmToolRefusal> {
-    let deadline = clock.monotonic_now().after(budget);
     let outcome = link
-        .call_on::<KeepWarmCommandRpc>(
+        .call_on_with_budget::<KeepWarmCommandRpc>(
             registered,
             registered.enrollment().organization_id.clone(),
             KeepWarmCallRequest::ResolveForRegisteredSession { session_id, model },
-            deadline,
+            budget,
         )
         .await;
     match keep_warm_reply(outcome, false)? {
@@ -444,6 +501,19 @@ fn keep_warm_reply(
     operation_may_have_committed: bool,
 ) -> Result<KeepWarmResult, KeepWarmToolRefusal> {
     match outcome {
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+            Err(KeepWarmToolRefusal::WaitLineDeadline {})
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::LinkChanged =>
+        {
+            Err(KeepWarmToolRefusal::LinkChanged {})
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::RunRetired =>
+        {
+            Err(KeepWarmToolRefusal::RunRetired {})
+        }
         CentralWorkOutcome::Answered(reply) => Ok(reply.result),
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
             Err(KeepWarmToolRefusal::SessionProofRequired {})

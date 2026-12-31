@@ -4,6 +4,7 @@
 //! starves the board-notice pass: each pass has its own budget and they take turns going
 //! first. An empty board notice is refused.
 
+use router_clock::ClockNow as _;
 use std::{
     path::Path,
     process::Command,

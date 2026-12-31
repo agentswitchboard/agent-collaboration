@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::{
     collections::BTreeMap,
     future::{Future, poll_fn},
@@ -108,7 +109,7 @@ impl Clock for ObservedClock {
     }
 }
 
-impl RuntimeClock for ObservedClock {
+impl router_clock::ClockNow for ObservedClock {
     fn utc_now(&self) -> Timestamp {
         self.clock.utc_now()
     }
@@ -116,7 +117,9 @@ impl RuntimeClock for ObservedClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for ObservedClock {
     fn wall_deadline(&self, deadline: SyncTime) -> ClockInstant {
         self.clock.wall_deadline(deadline)
     }

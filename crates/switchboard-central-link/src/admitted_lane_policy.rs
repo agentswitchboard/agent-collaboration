@@ -520,4 +520,4 @@ const fn transition(from: &'static str, event: &'static str, to: &'static str) -
 
 #[cfg(test)]
 #[path = "admitted_lane_policy_test.rs"]
-mod tests;
+pub(super) mod tests;

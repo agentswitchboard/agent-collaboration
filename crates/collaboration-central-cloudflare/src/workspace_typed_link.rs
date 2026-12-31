@@ -74,6 +74,7 @@ pub async fn call_machine<R: MacLinkRpc>(
             | MacCall::ApprovalNotice(_)
             | MacCall::StartScheduleRun(_)
             | MacCall::SessionAdmissionApproved(_)
+            | MacCall::MachineChangeNotice(_)
     ) {
         return Err(CallFailure::NeverReached);
     }
@@ -414,6 +415,7 @@ impl CentralObject {
             MacCall::ApprovalNotice(_)
                 | MacCall::StartScheduleRun(_)
                 | MacCall::SessionAdmissionApproved(_)
+                | MacCall::MachineChangeNotice(_)
         );
         let result = if is_service_owned || is_raw_ending && !fixture_ending {
             Err(CallFailure::NeverReached)
@@ -562,4 +564,4 @@ fn bind_registered_run(
 #[path = "workspace_call_probes.rs"]
 mod workspace_call_probes;
 #[cfg(feature = "test-support")]
-pub(super) use workspace_call_probes::{probe, probe_ending};
+pub(super) use workspace_call_probes::{probe, probe_change, probe_ending};

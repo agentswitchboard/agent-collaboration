@@ -18,7 +18,7 @@ use collaboration_protocol::{
         RemoteSessionAction, SessionRef as Address, WorkspaceSessionsInput,
     },
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     let root = stack.root.path();
@@ -54,7 +54,9 @@ async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     [claude, cursor, agy]
         .into_iter()
         .map(|binding| {
-            Startup::Launch(binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()))
+            Startup::Launch(Box::new(
+                binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()),
+            ))
         })
         .collect()
 }

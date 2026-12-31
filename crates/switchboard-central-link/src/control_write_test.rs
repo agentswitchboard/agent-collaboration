@@ -15,7 +15,7 @@ use central_link_protocol::{
     RequestScope, RequestStatusQuery, decode_text, encode_text,
 };
 use futures_util::{FutureExt, Sink, SinkExt, Stream, StreamExt};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use tokio::{
     io::{AsyncReadExt, DuplexStream},
     sync::watch,
@@ -170,6 +170,7 @@ pub(super) async fn send_welcome(
     let central_time = fixture.clock.utc_now();
     let wire = encode_text(
         &LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: None,
             machine_id: fixture.machine.clone(),
             central_time,
             effective_expires_at: central_time + Duration::from_secs(lifetime_seconds),
@@ -532,4 +533,85 @@ async fn expired_queued_command_never_leaves_even_if_driver_has_not_polled() {
     assert!(drive.as_mut().now_or_never().is_none());
     assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
     assert!(peer.next().now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn announcement_uses_this_welcome_and_preserves_legacy_admission() {
+    use central_link_protocol::{MacCallKind, MacVocabulary};
+    for vocabulary in [None, Some(MacVocabulary::V5), Some(MacVocabulary::V6)] {
+        let calls = HandledMacCalls::try_from(vec![
+            MacCallKind::SessionAdmissionApproved,
+            MacCallKind::MachineChangeNotice,
+        ])
+        .unwrap();
+        let fixture = HeartbeatFixture::new();
+        let mut driver = fresh_driver(&fixture, 1);
+        let attempt = start_attempt(&mut driver, 1);
+        let (_settings_sender, mut settings) = watch::channel(test_settings());
+        let (_shutdown_sender, mut shutdown) = watch::channel(false);
+        let mut control = Control {
+            settings: &mut settings,
+            shutdown: &mut shutdown,
+            observed: test_settings(),
+        };
+        let (lane, mut lane_owner) = crate::link_lane::link_lane_channel_with_handled_calls(calls);
+        let transport = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+        let probe = SocketProbe::default();
+        let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
+        let mut drive = Box::pin(driver.drive_socket(
+            ProbedSocket {
+                socket: transport.socket,
+                clock: &fixture.clock,
+                boundary: &transport.boundary,
+                probe: &probe,
+            },
+            &attempt,
+            &1,
+            SocketAttemptTiming {
+                started: elapsed_tick(0),
+                writes: &transport.boundary,
+            },
+            &mut control,
+            &mut lane_owner,
+        ));
+
+        let central_time = fixture.clock.utc_now();
+        let wire = encode_text(
+            &LinkFrame::Data(DataFrame::Welcome {
+                central_vocabulary: vocabulary,
+                machine_id: fixture.machine.clone(),
+                central_time,
+                effective_expires_at: central_time + Duration::from_secs(120),
+            }),
+            FrameDirection::ToRouter,
+        )
+        .unwrap();
+        peer.send(Message::Text(wire.into())).await.unwrap();
+
+        assert!(drive.as_mut().now_or_never().is_none());
+        assert!(matches!(
+            lane.next_event().now_or_never(),
+            Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
+        ));
+        complete_registration(&mut peer).await;
+        assert!(drive.as_mut().now_or_never().is_none());
+        let LinkFrame::Data(DataFrame::MacCapabilities(caps)) = read_frame(&mut peer).await else {
+            panic!("no capabilities")
+        };
+        assert!(
+            caps.handled_calls
+                .contains(MacCallKind::SessionAdmissionApproved)
+        );
+        assert_eq!(
+            caps.handled_calls
+                .contains(MacCallKind::MachineChangeNotice),
+            vocabulary == Some(MacVocabulary::V6)
+        );
+        fixture.clock.advance(Duration::from_secs(25)).unwrap();
+        assert!(drive.as_mut().now_or_never().is_none());
+        assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
+        peer.send(Message::Text("pong".into())).await.unwrap();
+        assert!(drive.as_mut().now_or_never().is_none());
+        assert!(lane.watch_registered().borrow().is_some());
+    }
 }

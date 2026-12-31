@@ -99,7 +99,7 @@ async fn relative_timer_replay_precedes_new_time_validation() {
 
 #[tokio::test]
 async fn same_host_replay_rearms_after_interrupted_alarm_publication() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let fixture = Fixture::new().await;
     let runtime = fixture
         .host
@@ -183,7 +183,7 @@ async fn same_host_replay_rearms_after_interrupted_alarm_publication() {
 
 #[tokio::test]
 async fn retained_wake_replays_after_due_but_fresh_creation_refuses() {
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
 
     let fixture = Fixture::new().await;
     let due = fixture.clock.utc_now() + chrono::Duration::minutes(5);

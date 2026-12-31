@@ -7,7 +7,7 @@ use collaboration_central_conformance::{
     signin_fixtures::machine_token,
 };
 use collaboration_central_tokio::test_support::MachineLinkFixture;
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use std::{collections::BTreeSet, time::Duration};
 use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_machine_core_store::{

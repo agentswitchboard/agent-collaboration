@@ -3,7 +3,7 @@ use super::{SqlValue, Statement, support::*};
 use collaboration_central_core::WorkspaceCaller;
 
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model as m;
 
 async fn joined_observer(

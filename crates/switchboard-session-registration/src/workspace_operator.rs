@@ -7,7 +7,7 @@ use crate::{
     InteractiveHarness, InteractiveSessionAdmissionService, ResolvedWorkspace,
     SessionApprovalSummary, WorkspacePreferences, WorkspaceSelectionError as Error,
     WorkspaceSource,
-    machine_workspace_read::{link_error, read_allowed},
+    machine_workspace_read::{link_error, read_allowed, require_current_link},
     session_workspace_resolution::{resolve_new, select_workspace},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -189,9 +189,7 @@ impl InteractiveSessionAdmissionService {
                 if self.retired.is_cancelled() {
                     return Err(Error::Stopping);
                 }
-                if calls.registered_link().as_ref().ok() != Some(&link) {
-                    return Err(Error::EnrollmentMismatch);
-                }
+                require_current_link(calls, &link)?;
                 store
                     .set(&scope, &workspace_id, clock.utc_now())
                     .await

@@ -4,15 +4,8 @@ use crate::{ExternalProviderLaunchBinding, built_in_provider_profile::built_in_p
 use collaboration_protocol::{NonEmptyText, ProviderKind};
 use std::io;
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    any(test, feature = "test-support", feature = "runtime-test-support"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold in fixture builds"
-    )
-)]
 pub enum ExternalProviderStartup {
-    Launch(ExternalProviderLaunchBinding),
+    Launch(Box<ExternalProviderLaunchBinding>),
     Unavailable {
         provider: ProviderKind,
         reason: NonEmptyText,
@@ -94,7 +87,10 @@ impl ExternalProviderStartup {
     #[must_use]
     pub fn with_work_roots(self, work_roots: &[std::path::PathBuf]) -> Self {
         match self {
-            Self::Launch(binding) => Self::Launch(binding.with_work_roots(work_roots.to_vec())),
+            Self::Launch(mut binding) => {
+                binding.work_roots = work_roots.to_vec();
+                Self::Launch(binding)
+            }
             unavailable @ Self::Unavailable { .. } => unavailable,
         }
     }

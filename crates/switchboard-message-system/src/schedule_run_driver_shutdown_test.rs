@@ -142,7 +142,7 @@ async fn shutdown_saves_an_outcome_that_waits_for_its_next_try() {
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         Arc::new(FinishImmediately),
         clock.clone(),
@@ -192,7 +192,7 @@ async fn shutdown_saves_an_outcome_that_waits_for_its_next_try() {
 }
 
 #[tokio::test]
-async fn periodic_flush_does_not_block_new_start_intake() {
+async fn reconnect_flush_does_not_block_new_start_intake() {
     struct BlockFallbackFlushStore {
         inner: Arc<Mutex<ScheduleAttemptStore>>,
         first_run: ScheduleRunId,
@@ -282,8 +282,10 @@ async fn periodic_flush_does_not_block_new_start_intake() {
     let (stop_tx, stop_rx) = watch::channel(false);
     let this_mac = target();
 
+    let (reconnected, mut notices) = mpsc::unbounded_channel::<()>();
+    let reconnects = futures_util::stream::poll_fn(move |cx| notices.poll_recv(cx));
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), reconnects),
         this_mac.clone(),
         Arc::new(FinishImmediately),
         clock.clone(),
@@ -318,9 +320,9 @@ async fn periodic_flush_does_not_block_new_start_intake() {
         tokio::task::yield_now().await;
     }
 
-    // Now allow flush to block inside store.record() and trigger the 5s resume tick.
+    // Now allow flush to block inside store.record() and signal a reconnect.
     store.fail_initial_retries.store(false, Ordering::SeqCst);
-    clock.advance(REPORT_RESUME_BACKOFF).unwrap();
+    reconnected.send(()).unwrap();
     store.entered_flush.notified().await;
 
     // While periodic fallback flush is blocked inside store.record(), a fresh StartScheduleRun
@@ -397,8 +399,10 @@ async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_b
     let executor = Arc::new(CountingExecutor(AtomicUsize::new(0)));
     let this_mac = target();
 
+    let (reconnected, mut notices) = mpsc::unbounded_channel::<()>();
+    let reconnects = futures_util::stream::poll_fn(move |cx| notices.poll_recv(cx));
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), reconnects),
         this_mac.clone(),
         executor.clone(),
         clock.clone(),
@@ -412,8 +416,8 @@ async fn overlapping_contended_admissions_preserve_recovery_within_single_lock_b
     }
     let guard = bounded.store_mutex().lock().await;
 
-    // Trigger periodic resume scan while the mutex is held.
-    clock.advance(REPORT_RESUME_BACKOFF).unwrap();
+    // Trigger reconnect recovery while the mutex is held.
+    reconnected.send(()).unwrap();
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
@@ -609,7 +613,7 @@ async fn graceful_stop_records_start_failed_for_committed_but_undispatched_admis
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         executor.clone(),
         clock.clone(),
@@ -682,7 +686,7 @@ async fn delayed_outbound_frame_respects_remaining_reply_budget() {
     let this_mac = target();
 
     let loop_task = tokio::spawn(run_schedule_calls_with_reporter(
-        ChannelCalls(calls_rx),
+        (ChannelCalls(calls_rx), futures_util::stream::pending()),
         this_mac.clone(),
         Arc::new(FinishImmediately),
         clock.clone(),

@@ -286,7 +286,7 @@ async fn host_delivery_resumes_only_idle_threads_and_answers_mcp_before_draining
 
 #[tokio::test]
 async fn restart_reads_the_exact_turn_and_retries_only_until_the_deadline() {
-    use router_clock::RuntimeClock as _;
+    use router_clock::ClockNow as _;
     use std::time::Duration;
     for (first, expected) in [
         ("completed", Outcome::TurnFinished {}),

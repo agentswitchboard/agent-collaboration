@@ -18,7 +18,7 @@ use super::{
 use central_person_link_client::FleetCredentialError;
 
 #[cfg(target_os = "macos")]
-use super::person_connection::build_person_client;
+use super::person_connection::with_person_client;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WorkspaceCreateExit {
@@ -155,28 +155,31 @@ pub(super) async fn login(
     arguments: &LoginArguments,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {
-    let mut client = build_person_client(
+    let over_ssh =
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    with_person_client(
         target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+        async |client| {
+            login_with_session(
+                arguments,
+                client,
+                over_ssh,
+                open_browser_address,
+                stdout,
+                &mut std::io::stderr(),
+            )
+            .await
+        },
     )
     .await
     .map_err(|error| match error {
+        // Only reading the target file, before the login starts, fails this way.
         CentralCommandError::FleetTarget(target) => {
             central_person_link_client::FleetLoginError::Target(target).into()
         }
         other => other,
-    })?;
-    let over_ssh =
-        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
-    login_with_session(
-        arguments,
-        &mut client,
-        over_ssh,
-        open_browser_address,
-        stdout,
-        &mut std::io::stderr(),
-    )
-    .await
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -186,27 +189,27 @@ pub(super) async fn run(
     interactive: bool,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), CentralCommandError> {
-    let mut client = build_person_client(
+    with_person_client(
         target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-    )
-    .await?;
-    loop {
-        list_with_client(arguments, &mut client, stdout).await?;
-        if !arguments.watch || !interactive {
-            return Ok(());
-        }
+        async |client| loop {
+            list_with_client(arguments, client, stdout).await?;
+            if !arguments.watch || !interactive {
+                return Ok(());
+            }
 
-        writeln!(stdout, "Press Return to refresh or Ctrl-D to exit.")?;
-        stdout.flush()?;
-        let bytes_read =
-            tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
-                .await
-                .map_err(|_| CentralCommandError::LocalTask)??;
-        if bytes_read == 0 {
-            return Ok(());
-        }
-    }
+            writeln!(stdout, "Press Return to refresh or Ctrl-D to exit.")?;
+            stdout.flush()?;
+            let bytes_read =
+                tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
+                    .await
+                    .map_err(|_| CentralCommandError::LocalTask)??;
+            if bytes_read == 0 {
+                return Ok(());
+            }
+        },
+    )
+    .await
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -285,12 +288,12 @@ pub(super) async fn create(
     arguments: &WorkspaceCreateArguments,
     stdout: &mut (impl Write + Send),
 ) -> Result<WorkspaceCreateExit, CentralCommandError> {
-    let mut client = build_person_client(
+    with_person_client(
         target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+        async |client| create_with_client(arguments, client, stdout).await,
     )
-    .await?;
-    create_with_client(arguments, &mut client, stdout).await
+    .await
 }
 
 #[cfg(any(target_os = "macos", test))]

@@ -74,6 +74,9 @@ fn every_refusal_and_description_stays_free_of_credentials() {
         ApprovalToolRefusal::UnexpectedReply,
         ApprovalToolRefusal::AnswerLost(ApprovalLostAnswer::Read {}),
         ApprovalToolRefusal::CentralBusy,
+        ApprovalToolRefusal::WaitLineDeadline,
+        ApprovalToolRefusal::LinkChanged,
+        ApprovalToolRefusal::RunRetired,
         ApprovalToolRefusal::TransportUnavailable,
     ];
 

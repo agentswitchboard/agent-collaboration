@@ -1,7 +1,7 @@
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, DirectOfferMessage, TimeLeft};
 use collaboration_service::collaboration_application::message_operations::MessageCallerAdmission;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { z } from "zod";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
@@ -171,7 +172,10 @@ const session = {
   sessionId: "session",
 };
 const caller = { address: { machineId: "here", sessionId: "caller" }, routerVersion: "test" };
-function stubCli(handler: (args: readonly string[]) => unknown): RouterCli {
+function stubCli(
+  handler: (args: readonly string[]) => unknown,
+  target: Partial<RouterCli["target"]> = {},
+): RouterCli {
   return {
     target: {
       name: "test",
@@ -181,6 +185,7 @@ function stubCli(handler: (args: readonly string[]) => unknown): RouterCli {
       areaId: "area",
       programs: [program],
       otherMac: { machineId: "there", label: "remote", folder: "/remote" },
+      ...target,
     },
     call: async (args): Promise<unknown> => handler(args),
     caller: () => Promise.resolve(caller),
@@ -246,6 +251,67 @@ void test("failed starts close a known session and preserve the original failure
       result instanceof Error && !(result instanceof RouterRefusal)
         ? []
         : [closeSessionArguments(session)],
+    );
+  }
+});
+
+void test("empty local creation verifies the workspace before the first prompt and always closes", async (t) => {
+  const serviceDirectory = mkdtempSync(join(tmpdir(), "empty-registration-"));
+  const db = new DatabaseSync(join(serviceDirectory, "session-log.sqlite"));
+  t.after(() => {
+    db.close();
+    rmSync(serviceDirectory, { recursive: true, force: true });
+  });
+  db.exec("CREATE TABLE session_headers(agent_session_id TEXT, workspace_id TEXT)");
+  const workspaceId = "019f0000-0000-7000-8000-00000000d101";
+  for (const state of ["missing", "wrong", "duplicate", "wrong answer", "ready"]) {
+    db.exec("DELETE FROM session_headers");
+    const calls: string[] = [];
+    const cli = stubCli(
+      (args) => {
+        if (args.includes("--new")) throw new Error("separate journey");
+        if (args[1] === "create") {
+          calls.push("create");
+          assert.ok(!args.includes("--text"));
+          const insert = db.prepare("INSERT INTO session_headers VALUES (?, ?)");
+          if (state !== "missing")
+            insert.run(
+              session.sessionId,
+              state === "wrong" ? "019f0000-0000-7000-8000-00000000d102" : workspaceId,
+            );
+          if (state === "duplicate") insert.run(session.sessionId, workspaceId);
+          return { kind: "created", target: session };
+        }
+        if (args[1] === "prompt") {
+          calls.push("prompt");
+          assert.equal(args[args.indexOf("--to") + 1], JSON.stringify(session));
+          const mark = args[args.indexOf("--text") + 1]?.match(/first-[0-9a-f]{8}/u)?.[0];
+          assert.ok(mark);
+          const text = state === "wrong answer" ? "no" : mark;
+          return {
+            kind: "completed",
+            target: session,
+            settlement: { stopReason: "completed", detail: { output: { text } } },
+          };
+        }
+        assert.deepEqual(args, closeSessionArguments(session));
+        calls.push("close");
+        return {};
+      },
+      { serviceDirectory, workspaceId, otherMac: undefined },
+    );
+    const rows = await checkSessions(cli, caller);
+    assert.deepEqual(
+      calls,
+      state === "ready" || state === "wrong answer"
+        ? ["create", "prompt", "close"]
+        : ["create", "close"],
+      state,
+    );
+    assert.equal(
+      rows.find((entry) => entry.check === "an empty session accepts its first message")?.status,
+      state === "ready" ? "passed" : "failed",
+      state,
     );
   }
 });

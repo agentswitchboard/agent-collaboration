@@ -8,7 +8,7 @@ use std::{
 
 use central_storage::{SqlValue, Statement};
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_message_system::{
     MessageSystemStatus,

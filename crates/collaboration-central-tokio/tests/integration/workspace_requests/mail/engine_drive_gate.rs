@@ -6,7 +6,7 @@ use super::engine_probe_support::*;
 use collaboration_central_core::WorkspaceCaller;
 
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model as m;
 
 /// Seeds due probe work and publishes its alarm, so the native driver wakes at `due`.

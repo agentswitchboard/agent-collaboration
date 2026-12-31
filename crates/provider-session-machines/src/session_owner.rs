@@ -26,8 +26,9 @@ pub use switchboard_harness_contracts::{
 };
 pub use switchboard_harness_contracts::{
     CancelDrainStart, CancelDrainWait, CancelReservationRefusal, HarnessBinding, RefusedWorkMove,
-    ReplyAdmission, ReservedWorkReply, RestoreModeOutcome, RestoredMode, RunAttempt, SettingOffer,
-    SteerIdlePolicy, TakeBackRefusal, WorkOfferRefusal, WriterState,
+    ReplyAdmission, ReservedWorkReply, RestoreModeOutcome, RestoreSettingOutcome, RestoredMode,
+    RestoredSetting, RunAttempt, SettingOffer, SteerIdlePolicy, TakeBackRefusal, WorkOfferRefusal,
+    WriterState,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -192,6 +193,12 @@ pub enum SessionWireResult {
         run: RunAttempt<LoadAttempt>,
         failure: RestoreFailure,
     },
+    RestoreSetting {
+        run: RunAttempt<LoadAttempt>,
+        setting: OwnerSetting,
+        outcome: RestoreSettingOutcome,
+        catalogue: Option<Arc<ProviderSettingsCatalog>>,
+    },
     RestoreMode {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
@@ -282,6 +289,8 @@ pub(in crate::session_owner) enum RoutedSessionToolEvent {
 pub(in crate::session_owner) enum RestoreWait {
     Setup,
     Wire,
+    Model,
+    Effort,
     Mode,
     FastOff,
     Preparation,
@@ -334,6 +343,18 @@ pub enum SessionWireRequest {
     Restore {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
+    },
+    RestoreModel {
+        run: RunAttempt<LoadAttempt>,
+        setting: OwnerSetting,
+        value: SettingValueId,
+        catalogue: Arc<ProviderSettingsCatalog>,
+    },
+    RestoreEffort {
+        run: RunAttempt<LoadAttempt>,
+        setting: OwnerSetting,
+        value: SettingValueId,
+        catalogue: Arc<ProviderSettingsCatalog>,
     },
     RestoreMode {
         run: RunAttempt<LoadAttempt>,
@@ -399,6 +420,14 @@ pub(in crate::session_owner) enum PendingRestore {
         after_queue_evidence: Option<uuid::Uuid>,
     },
     Wire {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Model {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Effort {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
     },

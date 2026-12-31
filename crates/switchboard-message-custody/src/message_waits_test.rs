@@ -1,5 +1,5 @@
 use super::*;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::sync::Mutex;
 use switchboard_machine_core_store::DirectHandoff;
 

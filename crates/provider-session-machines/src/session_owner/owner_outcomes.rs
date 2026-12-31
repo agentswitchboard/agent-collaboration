@@ -171,6 +171,7 @@ pub(in crate::session_owner) enum SessionOwnerEffect {
     Publish(SessionPublication),
     Reply(SessionOwnerReply),
     PrepareHost {
+        restore_notices: Vec<String>,
         run: RunAttempt<LoadAttempt>,
         catalogue: Arc<ProviderSettingsCatalog>,
     },

@@ -12,6 +12,7 @@
 
 mod admission_support;
 
+use router_clock::ClockNow as _;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -375,7 +376,7 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(claude_binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(claude_binding))],
         MessageSystemTestStart {
             router_root: root.clone(),
             message_system: fixture,

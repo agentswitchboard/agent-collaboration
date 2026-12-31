@@ -550,7 +550,7 @@ impl ProvisionalCreate {
     }
 }
 
-#[path = "session_owner_create_effects.rs"]
+#[path = "session_owner_door_creation/create_effects.rs"]
 mod create_effects;
 
 fn take<T>(value: &Mutex<Option<T>>) -> Option<T> {

@@ -17,7 +17,7 @@ use central_person_link_client::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
     },
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use tokio::net::TcpListener;
 use workspace_ids::WorkspaceId;
 
@@ -181,7 +181,11 @@ async fn a_refresh_that_never_reached_signin_keeps_the_saved_login() {
 
 #[tokio::test]
 async fn a_refused_refresh_still_asks_for_a_new_login() {
-    for status in [StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED] {
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
         let mut issuer = TestIssuer::new().await;
         let store = FixtureCredential::new();
         let signin = issuer.refresh_routes(store.clone());

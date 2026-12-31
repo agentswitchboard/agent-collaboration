@@ -14,6 +14,9 @@ use crate::removed_field::RemovedField;
     deny_unknown_fields
 )]
 pub enum LinkRefusal {
+    LinkBusy,
+    SendWindowElapsed,
+    RunNotRegistered,
     /// Central could not be reached and nothing was sent.
     CentralUnavailable,
     /// The calling session is not registered with Central on this Mac, so nothing was sent.
@@ -23,15 +26,23 @@ pub enum LinkRefusal {
     /// The request ID names a different stored write.
     RequestIdConflict,
     /// The link would not frame the request.
-    InvalidRequest { reason: InvalidRequestReason },
+    InvalidRequest {
+        reason: InvalidRequestReason,
+    },
     /// The input names a field this tool no longer accepts.
-    RemovedInput { field: RemovedField },
+    RemovedInput {
+        field: RemovedField,
+    },
     /// The input does not match the tool's schema.
     InvalidArguments,
     /// The calling session could not be admitted on this Mac.
-    Caller { reason: MessageCallerRefusal },
+    Caller {
+        reason: MessageCallerRefusal,
+    },
     /// The Router's link to Central is not running for this call.
-    RouterNotReady { state: MessageFrontRefusal },
+    RouterNotReady {
+        state: MessageFrontRefusal,
+    },
     /// The Router's clock could not stamp a fresh write ID, so nothing was sent.
     RequestIdUnavailable,
 }

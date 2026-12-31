@@ -21,7 +21,7 @@ use central_tool_port::{
     PendingThreadPost, RequestEndReason, RequestScope, RequestStatus,
 };
 use collaboration_central_tokio::test_support::start_machine_link_fixture;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use switchboard_message_custody::flush_clock::{FlushJitter, MachineFlushJitter, wake_for_mark};
 use switchboard_message_system::{

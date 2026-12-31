@@ -1,8 +1,8 @@
 use super::{
-    AdmittedInboxReader, AdmittedLocalSession, Arc, CustodyEventSink, CustodyTaskEvent, Future,
-    MessageCallerAdmission, MessageFront, MessageOperationFuture, MessageSessionDirectory,
-    MessageSessionPresence, Pin, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
-    RecipientSessionDirectory, RuntimeClock, SessionId, V0MessageAdmission,
+    AdmittedInboxReader, AdmittedLocalSession, Arc, Future, MessageCallerAdmission, MessageFront,
+    MessageOperationFuture, MessageSessionDirectory, MessageSessionPresence, Pin,
+    RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer, RecipientSessionDirectory, RuntimeClock,
+    SessionId, V0MessageAdmission,
 };
 struct LocalMessageDirectory {
     directory: Arc<dyn RecipientSessionDirectory>,
@@ -87,20 +87,6 @@ pub(crate) fn v0_message_admission_for_test(
     )
 }
 
-pub(in super::super) struct HostCustodyEvents;
-
-impl CustodyEventSink for HostCustodyEvents {
-    fn record_event(&self, event: CustodyTaskEvent) {
-        match event {
-            CustodyTaskEvent::Flush(report) if !report.issues.is_empty() => {
-                tracing::warn!(
-                    count = report.issues.len(),
-                    "Mac message custody flush issues"
-                );
-            }
-            CustodyTaskEvent::Failed(_) => tracing::warn!("Mac message custody task failed"),
-            CustodyTaskEvent::Operator(_) => tracing::warn!("Mac message custody needs attention"),
-            CustodyTaskEvent::Flush(_) | CustodyTaskEvent::Receipt(_) => {}
-        }
-    }
-}
+#[cfg(test)]
+#[path = "message_caller_admission_test.rs"]
+mod tests;

@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::time::Duration;
 
 use router_clock::ManualClock;

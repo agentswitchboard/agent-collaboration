@@ -151,7 +151,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .expect("owning collaboration runtime");

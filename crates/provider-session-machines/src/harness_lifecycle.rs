@@ -24,9 +24,9 @@ pub use switchboard_harness_contracts::{
     LifecycleRefusal, LifecycleReply, McpSessionAuth, NotAppliedProviderSetting,
     ObservedRunActivity, ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpenSetup,
     OpeningFact, OpeningFailure, OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness,
-    RequestedProviderSettings, ReservedReply, RestoreLoadReadback, RestoreSettingRefusal,
-    RestoredOpening, RunRetirement, SessionWorkRoots, SettingAttempt, SettingFact, SetupReport,
-    SlotEvidence, StreamTurn, TransportRun, WorkReply,
+    RequestedProviderSettings, ReservedReply, RestoreLoadReadback, RestoreSettingOutcome,
+    RestoreSettingRefusal, RestoredOpening, RestoredSetting, RunRetirement, SessionWorkRoots,
+    SettingAttempt, SettingFact, SetupReport, SlotEvidence, StreamTurn, TransportRun, WorkReply,
 };
 
 pub struct SessionHarnessPayloads<ApprovalContext>(PhantomData<fn() -> ApprovalContext>);
@@ -74,6 +74,17 @@ pub fn owner_event_for_restore_setting(fact: SettingFact) -> OwnerEvent {
         SettingFact::NotSent { restore, setting } => {
             owner_event_for_unsent_restore_setting(restore, setting)
         }
+        SettingFact::Setting {
+            restore: run,
+            setting,
+            outcome,
+            catalogue: record,
+        } => OwnerEvent::Wire(SessionWireResult::RestoreSetting {
+            run,
+            setting,
+            outcome,
+            catalogue: record.map(catalogue),
+        }),
         SettingFact::Mode {
             restore: run,
             setting,
@@ -107,7 +118,17 @@ pub fn owner_event_for_unsent_restore_setting(
     use switchboard_harness_contracts::{
         ObservationCause, ObservedSetting, ProviderSettingKind, RestoreModeOutcome, SettingEvidence,
     };
-    if setting.kind == ProviderSettingKind::Fast {
+    if matches!(
+        setting.kind,
+        ProviderSettingKind::Model | ProviderSettingKind::Effort
+    ) {
+        OwnerEvent::Wire(SessionWireResult::RestoreSetting {
+            run,
+            setting,
+            outcome: RestoreSettingOutcome::Unconfirmed,
+            catalogue: None,
+        })
+    } else if setting.kind == ProviderSettingKind::Fast {
         OwnerEvent::Prepare(RestorePreparation::FastOff {
             run,
             setting,
