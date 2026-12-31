@@ -159,8 +159,8 @@ pub fn refuse_existing_operation_if_central_grant(
 #[path = "create_admission_policy_test.rs"]
 mod create_admission_policy_tests;
 
-/// Validate on both Macs before allowing a native launch.
-pub(crate) fn check_remote_codex_settings(
+/// Validate the model, effort and auto mode required by the managed Codex adapter.
+pub fn check_remote_codex_settings(
     request: &collaboration_protocol::ConversationCreateRequest,
 ) -> Result<(), &'static str> {
     let Some(settings) = &request.settings else {
@@ -179,6 +179,35 @@ pub(crate) fn check_remote_codex_settings(
         })
     {
         return Err("Codex needs both model and effort without whitespace");
+    }
+    Ok(())
+}
+
+pub(crate) fn check_target_codex_settings(
+    creator: &central_link_protocol::session_create_rpc::RemoteCreateCreator,
+    request: &ConversationCreateRequest,
+) -> Result<(), &'static str> {
+    use central_link_protocol::session_create_rpc::RemoteCreateCreator;
+    if !matches!(creator, RemoteCreateCreator::Person { .. }) {
+        return check_remote_codex_settings(request);
+    }
+    let settings = request.settings.as_ref();
+    if !matches!(
+        settings.and_then(|s| s.mode.as_deref()),
+        None | Some("auto" | "default" | "plan")
+    ) {
+        return Err("Codex accepts only auto, default or plan mode");
+    }
+    if !request.work_roots.is_empty() || settings.is_some_and(|s| s.fast.is_some()) {
+        return Err("Codex remote starts do not accept fast or work roots");
+    }
+    if let Some(settings) = settings
+        && [settings.model.as_deref(), settings.effort.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| text.is_empty() || text.chars().any(char::is_whitespace))
+    {
+        return Err("Codex model and effort must be non-empty and contain no whitespace");
     }
     Ok(())
 }

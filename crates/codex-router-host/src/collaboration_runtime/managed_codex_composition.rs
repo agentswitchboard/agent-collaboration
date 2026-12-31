@@ -281,6 +281,11 @@ impl CodexCreateAdapter {
         admitted: switchboard_session_registration::AdmittedProviderStart,
     ) -> Result<SessionRef, switchboard_session_registration::RemoteCreateRefusal> {
         use switchboard_session_registration::remote_create_execution_failed;
+        // A Mac without the supervisor binding still needs the adapter's stricter settings.
+        switchboard_session_registration::create_admission_policy::check_remote_codex_settings(
+            admitted.request(),
+        )
+        .map_err(remote_create_execution_failed)?;
         let params = collaboration_client::codex_remote_session_new_params(
             &self.service_directory,
             admitted.request(),

@@ -2,6 +2,19 @@
 use super::{Arc, ConversationCreateRequest, ProviderConversationFuture};
 
 impl super::super::HostSupervisor {
+    pub fn remote_create_with_adapter_for_test(
+        self: &Arc<Self>,
+        endpoint: collaboration_protocol::EndpointRef,
+        run: switchboard_session_registration::RunAdmittedRemoteCreate,
+    ) -> Arc<dyn switchboard_message_system::remote_create_port::RemoteCreateExecutionPort> {
+        Self::compose_remote_create_executor(
+            Some(self.clone()),
+            Some((endpoint, run)),
+            self.registration_slot(),
+            None,
+        )
+    }
+
     pub fn new_with_mcp_tokens_for_test(
         bindings: Vec<crate::ExternalProviderBinding>,
         store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,

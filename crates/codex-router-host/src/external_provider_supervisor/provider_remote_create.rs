@@ -1,16 +1,25 @@
 //! Thin Host wiring for cross-Mac session creation (Target Mac `CallMac(CreateSession)`
 //! and Calling Mac `CentralCall::CreateSession` forwarding).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use collaboration_contracts::{AuthenticatedSessionCreator, ProviderConversationBackend};
 use collaboration_protocol::{
     ConversationCreateOutcome, ConversationCreateRequest, ConversationOperationFailureKind,
     ConversationOperationFailureStage, ConversationOperationSettlement,
-    ConversationOperationWaitOutput, ConversationOperationWaitRequest, PositiveSeconds,
-    ProviderOperationEffect, WorkspaceId,
+    ConversationOperationWaitOutput, ConversationOperationWaitRequest, EndpointRef,
+    PositiveSeconds, ProviderKind, ProviderOperationEffect, WorkspaceId,
 };
-use switchboard_message_system::remote_create_port::RemoteCreateExecutionPort;
+use switchboard_message_system::{
+    remote_create_port::RemoteCreateExecutionPort, remote_session_ops_port::RemoteSessionOpsPort,
+};
+use switchboard_session_registration::{
+    HarnessKind, ProviderSessionRegistration, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
+    RunAdmittedRemoteCreate, remote_create_execution_failed,
+};
 
 use super::{ProviderConversationFuture, failure};
 
@@ -71,65 +80,54 @@ impl super::HostSupervisor {
 
     pub(crate) fn compose_remote_create_executor(
         providers: Option<Arc<Self>>,
-        codex: Option<(
-            collaboration_protocol::EndpointRef,
-            switchboard_session_registration::RunAdmittedRemoteCreate,
-        )>,
-        registration: Arc<
-            std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>,
-        >,
-        operations: Option<
-            Arc<dyn switchboard_message_system::remote_session_ops_port::RemoteSessionOpsPort>,
-        >,
+        codex: Option<(EndpointRef, RunAdmittedRemoteCreate)>,
+        registration: Arc<OnceLock<ProviderSessionRegistration>>,
+        operations: Option<Arc<dyn RemoteSessionOpsPort>>,
     ) -> Arc<dyn RemoteCreateExecutionPort> {
-        use collaboration_protocol::ProviderKind;
-        use switchboard_session_registration::{
-            HarnessKind, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
-        };
-        let lookup_supervisor = providers.clone();
-        let codex_endpoint = codex.as_ref().map(|(endpoint, _)| endpoint.clone());
+        let lookup = providers.clone();
+        let find = move |kind| lookup.as_ref()?.endpoint_for_provider(kind);
+        let native = find(ProviderKind::Codex);
+        let has_native_codex = native.is_some();
+        let codex_endpoint =
+            native.or_else(|| codex.as_ref().map(|(endpoint, _)| endpoint.clone()));
+        let codex_target = codex_endpoint.clone();
         switchboard_session_registration::remote_create_with_operations(
             Arc::new(move |harness| {
-                let registrar = registration.get()?.clone();
                 let endpoint = match harness {
                     HarnessKind::Codex => codex_endpoint.clone()?,
-                    HarnessKind::Claude => lookup_supervisor
-                        .as_ref()?
-                        .endpoint_for_provider(ProviderKind::ClaudeCode)?,
-                    HarnessKind::Cursor => lookup_supervisor
-                        .as_ref()?
-                        .endpoint_for_provider(ProviderKind::Cursor)?,
-                    HarnessKind::Antigravity => lookup_supervisor
-                        .as_ref()?
-                        .endpoint_for_provider(ProviderKind::Antigravity)?,
+                    HarnessKind::Claude => find(ProviderKind::ClaudeCode)?,
+                    HarnessKind::Cursor => find(ProviderKind::Cursor)?,
+                    HarnessKind::Antigravity => find(ProviderKind::Antigravity)?,
                 };
                 Some(RemoteCreateRuntimeTarget {
-                    registrar,
+                    registrar: registration.get()?.clone(),
                     endpoint,
                 })
             }),
             Arc::new(move |admitted| {
-                if let Some((endpoint, run)) = &codex
-                    && admitted.request().endpoint == *endpoint
+                let endpoint = &admitted.request().endpoint;
+                // The first prompt must use the connection that holds the empty thread.
+                if codex_target.as_ref() == Some(endpoint)
+                    && !(has_native_codex && admitted.is_person_create())
                 {
-                    return run(admitted);
+                    return match &codex {
+                        Some((legacy, run)) if legacy == endpoint => run(admitted),
+                        _ => Box::pin(async { Err(RemoteCreateRefusal::UnsupportedProgram {}) }),
+                    };
                 }
                 let supervisor = providers.clone();
                 Box::pin(async move {
                     let supervisor =
                         supervisor.ok_or(RemoteCreateRefusal::UnsupportedProgram {})?;
                     let operation_id = admitted.operation_id().clone();
-                    if let Err(error) = supervisor.create_admitted(admitted).await {
-                        return Err(map_local_failure(&error));
-                    }
-                    let Ok(timeout_seconds) = PositiveSeconds::try_from(REMOTE_CREATE_WAIT_SECONDS)
-                    else {
-                        return Err(
-                            switchboard_session_registration::remote_create_execution_failed(
-                                "invalid remote create wait timeout",
-                            ),
-                        );
-                    };
+                    supervisor
+                        .create_admitted(admitted)
+                        .await
+                        .map_err(|error| map_local_failure(&error))?;
+                    let timeout_seconds = PositiveSeconds::try_from(REMOTE_CREATE_WAIT_SECONDS)
+                        .map_err(|_| {
+                            remote_create_execution_failed("invalid remote create wait timeout")
+                        })?;
                     let waited = supervisor
                         .wait(ConversationOperationWaitRequest {
                             operation_id,
@@ -145,11 +143,9 @@ impl super::HostSupervisor {
                                     target, ..
                                 },
                         } => Ok(target),
-                        _ => Err(
-                            switchboard_session_registration::remote_create_execution_failed(
-                                "remote provider create did not settle with a live target session",
-                            ),
-                        ),
+                        _ => Err(remote_create_execution_failed(
+                            "remote provider create did not settle with a live target session",
+                        )),
                     }
                 })
             }),
@@ -163,25 +159,22 @@ mod registration_test_support;
 
 fn map_local_failure(
     error: &collaboration_protocol::ConversationOperationFailure,
-) -> switchboard_session_registration::RemoteCreateRefusal {
-    use switchboard_session_registration::RemoteCreateRefusal as Refusal;
+) -> RemoteCreateRefusal {
     // Full-access modes are rejected at the machine boundary. A diagnostic
     // from a provider after launch cannot establish a zero-effect refusal.
-    if error.effect == ProviderOperationEffect::None {
-        match error.kind {
-            ConversationOperationFailureKind::MachineOwnerNotMember => {
-                return Refusal::MachineOwnerNotMember {};
-            }
-            ConversationOperationFailureKind::CreatorNotAllowed => {
-                return Refusal::CreatorNotAllowed {};
-            }
-            ConversationOperationFailureKind::CrossWorkspaceDelegateDenied => {
-                return Refusal::CrossWorkspaceDelegateDenied {};
-            }
-            _ => {}
+    use ConversationOperationFailureKind as Kind;
+    match (&error.effect, &error.kind) {
+        (ProviderOperationEffect::None, Kind::MachineOwnerNotMember) => {
+            RemoteCreateRefusal::MachineOwnerNotMember {}
         }
+        (ProviderOperationEffect::None, Kind::CreatorNotAllowed) => {
+            RemoteCreateRefusal::CreatorNotAllowed {}
+        }
+        (ProviderOperationEffect::None, Kind::CrossWorkspaceDelegateDenied) => {
+            RemoteCreateRefusal::CrossWorkspaceDelegateDenied {}
+        }
+        _ => remote_create_execution_failed(
+            "Remote creation failed. Reconcile the original operation on the target Mac.",
+        ),
     }
-    switchboard_session_registration::remote_create_execution_failed(
-        "Remote creation failed. Reconcile the original operation on the target Mac.",
-    )
 }
