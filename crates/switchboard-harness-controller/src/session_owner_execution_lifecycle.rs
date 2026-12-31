@@ -150,8 +150,12 @@ impl SessionOwnerExecution {
             .storage
             .explicit_working_directory(run.attempt)
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
-        let mut setup =
-            crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
+        let mut setup = crate::provider_session_setup::restore_setup(
+            &self.work_roots,
+            cwd,
+            saved.requested_policy.access,
+            &saved.resume,
+        );
         let lease_revoker = match self
             .mcp_token_custody
             .as_mut()

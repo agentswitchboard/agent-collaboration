@@ -72,6 +72,7 @@ impl ExternalProviderSupervisor {
         let mut setup = crate::provider_session_setup::restore_setup(
             &self.work_roots_for(&parent.endpoint),
             PathBuf::from(String::from(record.working_directory)),
+            record.requested_policy.access,
             &record.resume,
         );
         setup.mcp_session_auth = Some(auth);

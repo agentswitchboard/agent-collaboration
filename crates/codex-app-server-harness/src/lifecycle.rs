@@ -11,8 +11,9 @@ mod turn_work;
 #[path = "session/opening.rs"]
 mod opening;
 use crate::{
+    projection::item_projection::session_notice,
     provider::{Active, Binding, ObservedLease, lock},
-    session::connection::{Failure, open_parameters},
+    session::connection::{Failure, validate_setup},
 };
 use live_session::Reader;
 use opening::{failure_fact, prepare, publish_opening};
@@ -25,9 +26,9 @@ use switchboard_harness_contracts::{
     CreateAttempt, CreatedSetupFact, CreatedSetupReport, FastRequest, Held, LifecycleRefusal,
     LifecycleReply, OpenAttempt, OpenRequest, OpeningFact, OwnerHarnessBinding,
     PermissionModeReport, ProviderSettingKind, ReplyAdmission, RequestedProviderSettings,
-    RestoreModeOutcome, RestoreSettingRefusal, RestoreVia, RunAttempt, RunRetirement,
-    SessionGeneration, SettingAttempt, SettingFact, SettingObservation, SetupReport, TransportRun,
-    TurnMembership,
+    RestoreModeOutcome, RestoreSettingOutcome, RestoreSettingRefusal, RestoreVia, RunAttempt,
+    RunRetirement, SessionGeneration, SettingAttempt, SettingFact, SettingObservation, SetupReport,
+    TransportRun, TurnMembership,
 };
 use tokio::sync::mpsc;
 
@@ -103,15 +104,16 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         {
             requested.mode = None;
         }
-        if matches!(requested.fast, FastRequest::Explicit(_))
-            || !matches!(requested.mode.as_deref(), None | Some("default" | "plan"))
+        if session.is_none()
+            && (matches!(requested.fast, FastRequest::Explicit(_))
+                || !matches!(requested.mode.as_deref(), None | Some("default" | "plan")))
         {
             return Err(LifecycleRefusal::SettingValueNotOffered);
         }
         if owner != self.owner {
             return Err(LifecycleRefusal::AttemptMismatch);
         }
-        let params = open_parameters(&setup, &self.inputs)?;
+        validate_setup(&setup, &self.inputs)?;
         let route = self.route.clone();
         let inputs = self.inputs.clone();
         let stopped = {
@@ -142,14 +144,13 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                         attempt,
                         session,
                         setup,
-                        params,
-                        requested,
+                        &requested,
                         (via == RestoreVia::Load).then(|| events.clone()),
                     ),
                 )
                 .await
                 .map_err(|_| Failure::Lost)??;
-                publish_opening(held, via, events).await
+                publish_opening(held, via, events, requested).await
             };
             let result = tokio::select! {
                 biased;
@@ -220,9 +221,7 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
             value,
             ..
         } = attempt;
-        if setting.kind != ProviderSettingKind::Mode
-            || !matches!(value.0.as_str(), "default" | "plan")
-        {
+        if setting.kind == ProviderSettingKind::Fast {
             return Err(Harness(LifecycleRefusal::SettingValueNotOffered));
         }
         let mut state = lock(&self.route);
@@ -234,21 +233,43 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let ReplyAdmission::Reserved(reply) = reserve() else {
             return Err(RestoreSettingRefusal::ReplyReservation);
         };
-        let outcome = match held.settings.apply(setting.kind, value) {
-            SettingObservation::AppliedWithReadback(readback) => {
-                RestoreModeOutcome::Confirmed(readback.value)
-            }
-            SettingObservation::Refused { current, .. } => RestoreModeOutcome::Refused { current },
-            _ => RestoreModeOutcome::Unconfirmed,
-        };
+        let observation = held.settings.apply(setting.kind, value);
         let catalogue = Some(held.settings.record());
         drop(state);
-        reply.send(SettingFact::Mode {
-            restore,
-            setting,
-            outcome,
-            catalogue,
-        });
+        let fact = if setting.kind == ProviderSettingKind::Mode {
+            let outcome = match observation {
+                SettingObservation::AppliedWithReadback(readback) => {
+                    RestoreModeOutcome::Confirmed(readback.value)
+                }
+                SettingObservation::Refused { current, .. } => {
+                    RestoreModeOutcome::Refused { current }
+                }
+                _ => RestoreModeOutcome::Unconfirmed,
+            };
+            SettingFact::Mode {
+                restore,
+                setting,
+                outcome,
+                catalogue,
+            }
+        } else {
+            let outcome = match observation {
+                SettingObservation::AppliedWithReadback(readback) => {
+                    RestoreSettingOutcome::Confirmed(readback.value)
+                }
+                SettingObservation::Refused { .. } => RestoreSettingOutcome::Rejected {
+                    reason: "setting is no longer offered".into(),
+                },
+                _ => RestoreSettingOutcome::Unconfirmed,
+            };
+            SettingFact::Setting {
+                restore,
+                setting,
+                outcome,
+                catalogue,
+            }
+        };
+        reply.send(fact);
         Ok(())
     }
     fn close(
@@ -274,14 +295,15 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         &self,
         attempt: OpenAttempt,
         _: &AcceptedRunSettings,
-        _restore_notices: &[String],
+        restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
-        let state = lock(&self.route);
+        let mut state = lock(&self.route);
         let held = state
             .held
-            .as_ref()
+            .as_mut()
             .filter(|h| h.attempt == attempt)
             .ok_or(LifecycleRefusal::OpeningNotHeld)?;
+        held.settings.restore_notices = restore_notices.to_vec();
         Ok(held.settings.report(capabilities()))
     }
     fn activate(
@@ -338,12 +360,26 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let approvals = self.approvals.clone();
         let policy = self.policy.clone();
         self.tasks.spawn(async move {
+            let notices = std::mem::take(&mut held.settings.restore_notices);
             let mut reader = Reader::new(run, held, events, approvals, policy, observed_lease);
+            let drive = async {
+                for text in notices {
+                    let key = (reader.held.connection.inputs.next_id)().to_string();
+                    if reader
+                        .flush(None, session_notice(&key, text))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                reader.drive(receiver, owner).await;
+            };
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {},
                 () = retired => {},
-                () = reader.drive(receiver, owner) => {},
+                () = drive => {},
             }
             reader.end_requests(false);
             reader.unsubscribe().await;

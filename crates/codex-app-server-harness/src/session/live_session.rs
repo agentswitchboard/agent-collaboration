@@ -34,9 +34,16 @@ const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
 pub(super) struct PendingPrompt {
     pub(super) turn: TurnId,
     pub(super) client_id: Option<String>,
+    pub(super) interrupt_requested: bool,
     pub(super) auth: DispatchAuthorization,
     pub(super) reply: ReservedWorkReply,
     pub(super) response: String,
+}
+
+#[derive(Default)]
+pub(super) struct TurnError {
+    pub(super) message: Option<String>,
+    pub(super) http_status: Option<i64>,
 }
 
 pub(super) struct Reader<P: HarnessRequestPayloads> {
@@ -45,6 +52,7 @@ pub(super) struct Reader<P: HarnessRequestPayloads> {
     pub(crate) awaiting_lease: VecDeque<AwaitingLease>,
     pub(crate) running_reported_at: Option<ClockInstant>,
     initialized: bool,
+    pub(super) terminal_error: TurnError,
     pub(crate) items: item_projection::ItemStream,
     pub(crate) prompt: Option<PendingPrompt>,
     pub(crate) run: TransportRun,
@@ -74,6 +82,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             awaiting_lease: VecDeque::new(),
             running_reported_at: None,
             initialized: false,
+            terminal_error: TurnError::default(),
             items: item_projection::ItemStream::default(),
             prompt: None,
             run,
@@ -145,8 +154,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     return Err(Failure::Migrated);
                 }
                 self.link.advance(LinkEvent::Opened);
-                let params =
-                    open_parameters(&self.held.setup, &inputs).map_err(|_| Failure::Invalid)?;
+                let params = open_parameters(&self.held.setup, &inputs)
+                    .await
+                    .map_err(|_| Failure::Invalid)?;
                 next.resume(&self.held.session, params).await?;
                 let history = next.history(&self.held.session.0).await?;
                 self.held.connection = next;
@@ -253,6 +263,14 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         }
         match frame.get("method").unwrap_or(&Value::Null).as_str() {
             Some("serverRequest/resolved") => self.resolved(&params["requestId"]),
+            Some("error") => {
+                if params["willRetry"] == false
+                    && let Some(id) = self.native.as_deref()
+                    && params["turnId"].as_str() == Some(id)
+                {
+                    self.terminal_error = TurnError::from_report(params);
+                }
+            }
             Some("turn/started") => {
                 let id = params
                     .pointer("/turn/id")
@@ -268,6 +286,13 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     && self.turn.advance(TurnEvent::Ours)
                 {
                     self.native = Some(id.into());
+                    if self
+                        .prompt
+                        .as_mut()
+                        .is_some_and(|p| std::mem::take(&mut p.interrupt_requested))
+                    {
+                        self.interrupt_turn(id).await?;
+                    }
                 } else if self.turn.advance(TurnEvent::Other) {
                     self.native = Some(id.into());
                     let turn = TurnId((self.held.connection.inputs.next_id)());
@@ -297,13 +322,14 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     self.awaiting_lease.clear();
                     let usage = self.items.finish_turn(id);
                     self.flush(Some(id), usage).await?;
+                    let failure = self.publish_failure(id, &params["turn"]).await?;
                     self.running_reported_at = None;
                     self.observed_lease.end_turn();
                     self.finished.clear();
                     self.finished.insert(id.into());
                     self.native = None;
                     if self.prompt.is_some() {
-                        self.complete(&params["turn"])
+                        self.complete(&params["turn"], failure)
                     } else {
                         self.activity(ObservedRunActivity::Idle).await?
                     }

@@ -71,11 +71,15 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         frame: Value,
         received_at: router_clock::ClockInstant,
     ) -> Result<(), Failure> {
+        // Even an error would answer a broadcast on behalf of the owning client.
+        let params = frame.get("params").unwrap_or(&Value::Null);
+        if params.get("threadId").and_then(Value::as_str) != Some(self.held.session.0.as_str()) {
+            return Ok(());
+        }
         let id = frame.get("id").ok_or(Failure::Invalid)?;
         if !(id.is_string() || id.is_i64()) {
             return Err(Failure::Invalid);
         }
-        let params = frame.get("params").unwrap_or(&Value::Null);
         let Some(method) = frame
             .get("method")
             .and_then(Value::as_str)
@@ -83,13 +87,6 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         else {
             return self.held.connection.send(json!({"id":id,"error":{"code":-32601,"message":"Unsupported or invalid server request"}})).await;
         };
-        if params["threadId"] != self.held.session.0 {
-            return self
-                .held
-                .connection
-                .send(json!({"id":id,"result":refusal(method)}))
-                .await;
-        }
         if let Some(legacy_owns) = &self.held.connection.inputs.legacy_turn_owned
             && let Some(turn) = params["turnId"].as_str()
             && legacy_owns(&self.held.session.0, turn)

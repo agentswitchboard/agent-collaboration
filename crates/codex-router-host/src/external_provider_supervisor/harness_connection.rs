@@ -129,14 +129,14 @@ impl ExternalProviderBinding {
     pub(crate) fn native_codex(
         identity: ProviderBindingIdentity,
         gate: collaboration_runtime::NativeGenerationGate,
-        servers: &[acp_client_runtime::McpHttpServer],
+        tools: crate::codex_thread_loading::CodexThreadTools,
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Self {
         use crate::host_request_policy::HostRequestPolicy;
         use codex_app_server_harness::{CodexAppServerHarnessProvider, runtime as native};
         use native::{CodexRuntimeControls as Controls, PromptPrepareError};
         let legacy = gate.clone();
-        let inputs = native::native_inputs(
+        let mut inputs = native::native_inputs(
             Arc::new(native::GateLookup(move || {
                 let child = gate.acquire().ok()?;
                 Some(native::NativeChild {
@@ -147,10 +147,9 @@ impl ExternalProviderBinding {
             })),
             Arc::new(move |thread, turn| legacy.has_live_turn(thread, turn)),
             clock,
-            servers
-                .iter()
-                .map(|server| (server.name.clone(), server.url.clone())),
+            std::iter::empty(),
         );
+        inputs.thread_configurator = Some(Arc::new(tools));
         let ingress = Arc::new(SessionOwnerIngress::default());
         let policy = Arc::new(HostRequestPolicy(ingress.clone()));
         let retirement = CancellationToken::new();

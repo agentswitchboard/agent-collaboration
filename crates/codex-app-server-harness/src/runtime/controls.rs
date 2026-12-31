@@ -38,7 +38,7 @@ impl CodexRuntimeControls {
             if opening.cut_message_id.is_some() {
                 return ForkReply::Unsupported;
             }
-            let Ok(mut params) = open_parameters(&opening.setup, &self.inputs) else {
+            let Ok(mut params) = open_parameters(&opening.setup, &self.inputs).await else {
                 return ForkReply::NotAsked;
             };
             let Some(fields) = params.as_object_mut() else {
@@ -138,7 +138,7 @@ impl CodexRuntimeControls {
             let result = match router_clock::timeout_at(
                 clock,
                 deadline,
-                side_call::<ThreadForkParams>(&mut link, params),
+                side_call::<ThreadForkParams>(&mut link, None, params),
             )
             .await
             {
@@ -211,8 +211,7 @@ fn settle_fork(
     Ok(child)
 }
 
-// The ordinary reader buffers requests during RPCs. This socket has no
-// approval owner, so decline even a callback preceding the turn/start response.
+// Only the read-only child's own callbacks are declined on this connection.
 async fn submit<R: CodexRequest>(link: &mut Connection, params: Value) -> Result<String, Failure> {
     let request: R = serde_json::from_str(&params.to_string()).map_err(|_| Failure::Invalid)?;
     let id = (link.inputs.next_id)().to_string();
@@ -221,7 +220,7 @@ async fn submit<R: CodexRequest>(link: &mut Connection, params: Value) -> Result
     Ok(id)
 }
 
-async fn receive(link: &mut Connection) -> Result<Value, Failure> {
+async fn receive(link: &mut Connection, expected_thread: Option<&str>) -> Result<Value, Failure> {
     loop {
         let (_, frame) = match link.pop_buffered() {
             Some(buffered) => buffered,
@@ -232,6 +231,11 @@ async fn receive(link: &mut Connection) -> Result<Value, Failure> {
         else {
             return Ok(frame);
         };
+        if expected_thread.is_none()
+            || frame.pointer("/params/threadId").and_then(Value::as_str) != expected_thread
+        {
+            continue;
+        }
         let result = refusal(method);
         let reply = if result.is_null() {
             json!({"id":id,"error":{"code":-32601,"message":"Unsupported request on a read-only fork"}})
@@ -264,11 +268,12 @@ fn response(mut frame: Value) -> Result<Value, Failure> {
 
 async fn side_call<R: CodexRequest>(
     link: &mut Connection,
+    expected_thread: Option<&str>,
     params: Value,
 ) -> Result<Value, Failure> {
     let id = submit::<R>(link, params).await?;
     loop {
-        let frame = receive(link).await?;
+        let frame = receive(link, expected_thread).await?;
         if frame.get("id").and_then(Value::as_str) == Some(&id) {
             return response(frame);
         }
@@ -285,7 +290,8 @@ async fn ask(
     let mut params =
         json!({"threadId":child, "input":[{"type":"text","text":question,"text_elements":[]}]});
     if let Some(model) = model
-        && let Ok(list) = side_call::<CollaborationModeListParams>(link, json!({})).await
+        && let Ok(list) =
+            side_call::<CollaborationModeListParams>(link, Some(child), json!({})).await
         && list
             .get("data")
             .and_then(Value::as_array)
@@ -302,7 +308,7 @@ async fn ask(
     let request = submit::<TurnStartParams>(link, params).await?;
     let mut answer = None;
     loop {
-        let frame = receive(link).await?;
+        let frame = receive(link, Some(child)).await?;
         if frame.get("id").and_then(Value::as_str) == Some(&request) {
             let result = response(frame)?;
             record_turn(turn, &result)?;
@@ -379,7 +385,7 @@ async fn cleanup(link: &mut Connection, child: &str, turn: Option<&str>, ephemer
     }
     let params = json!({"threadId":child});
     let _ = submit::<ThreadUnsubscribeParams>(link, params.clone()).await;
-    let result = side_call::<ThreadArchiveParams>(link, params).await;
+    let result = side_call::<ThreadArchiveParams>(link, Some(child), params).await;
     result.is_ok() || (ephemeral && absent(&result, child))
 }
 

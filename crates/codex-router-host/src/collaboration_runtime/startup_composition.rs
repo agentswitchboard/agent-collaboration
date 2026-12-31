@@ -74,8 +74,11 @@ impl CollaborationRuntime {
             )?,
         );
         // Every harness gets all three endpoints until a client's configuration narrows it.
-        let harness_mcp_servers =
-            crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
+        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
+            servers: crate::provider_mcp_servers::HarnessMcpEndpoints::default()
+                .servers(&mcp_selectors),
+            codex_home: inputs.codex_home.clone(),
+        };
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // Repair the log before attaching sessions, approval links and readers. Drain it last.
@@ -152,7 +155,11 @@ impl CollaborationRuntime {
             inputs.backend_socket,
         )?;
         let startup = crate::provider_startup_composition::compose_provider_startup(
-            Some((endpoint.clone(), publication.admission_gate())),
+            Some((
+                endpoint.clone(),
+                publication.admission_gate(),
+                codex_thread_tools.clone(),
+            )),
             provider_launches,
             startup_accounts
                 .as_ref()
@@ -164,7 +171,7 @@ impl CollaborationRuntime {
             provider_store.clone(),
             &service_id,
             &service_epoch,
-            &harness_mcp_servers,
+            &codex_thread_tools.servers,
             inputs
                 .directory
                 .parent()
@@ -208,10 +215,6 @@ impl CollaborationRuntime {
                 registration.clone(), CodexBearers(codex_bearers.clone()), shutdown.clone(),
             ),
         ));
-        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
-            servers: harness_mcp_servers,
-            codex_home: inputs.codex_home.clone(),
-        };
         let unmaterialized_threads = Arc::new(CodexAccess::holder(
             codex_lifecycle.clone(),
             native_backend.endpoint.clone(),

@@ -1,6 +1,6 @@
 //! The writer publishes each taken input once. Recovery consults the persisted client id.
-use super::live_session::{PendingPrompt, Reader};
-use crate::projection::thread_history::History;
+use super::live_session::{PendingPrompt, Reader, TurnError};
+use crate::projection::{item_projection, thread_history::History};
 use crate::session::{
     connection::Failure,
     session_machines::{TurnEvent, TurnState},
@@ -9,9 +9,94 @@ use crate::session::{
 use serde_json::{Value, json};
 use session_event_model::HarnessRequestPayloads;
 use switchboard_harness_contracts::{
-    DispatchResult, PromptCompletion, SteerIdlePolicy, StopReason, TurnId, WireOutcome, WorkReply,
+    DispatchResult, PromptCompletion, ProviderWireFailure, ProviderWireFailureKind,
+    SteerIdlePolicy, StopReason, TurnId, WireOutcome, WorkReply,
 };
 use vendor_protocol::codex::{TurnInterruptParams, TurnStartParams, TurnSteerParams};
+
+fn turn_error_message(payload: &Value) -> Option<String> {
+    let message = payload.pointer("/error/message")?.as_str()?.trim();
+    // Some providers put a complete error response in the message string.
+    // Read only its message, never the other fields in the response.
+    let envelope = if message.starts_with('{') {
+        serde_json::from_str::<Value>(message).ok()
+    } else {
+        None
+    };
+    let message = match &envelope {
+        Some(value) => value
+            .pointer("/error/message")
+            .or_else(|| value.get("message"))?
+            .as_str()?,
+        None => message,
+    };
+    let mut detail = String::new();
+    for ch in message.trim().chars().filter(|ch| *ch != '\0') {
+        if detail.len() + ch.len_utf8() > 384 {
+            break;
+        }
+        detail.push(
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                ch
+            },
+        );
+    }
+    if detail.trim().is_empty() {
+        return None;
+    }
+    let lower = detail.to_ascii_lowercase();
+    if [
+        "bearer ",
+        "basic ",
+        "token=",
+        "token:",
+        "token\":",
+        "secret\":",
+        "secret:",
+        "authorization",
+        "api_key",
+        "api-key",
+        "api key:",
+        "api key=",
+        "sk-",
+        "oauth_token",
+        "access_token",
+        "auth_token",
+        "password",
+        "secret=",
+        "cookie:",
+        "://",
+        "data:",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return Some("[sensitive diagnostic withheld]".into());
+    }
+    Some(detail)
+}
+
+impl TurnError {
+    pub(super) fn from_report(payload: &Value) -> Self {
+        // Codex nests the upstream HTTP status inside the error-info variant.
+        let error = payload.get("error");
+        let status = error.and_then(|e| e.get("httpStatusCode")).or_else(|| {
+            error?
+                .get("codexErrorInfo")?
+                .as_object()?
+                .values()
+                .find_map(|details| details.get("httpStatusCode"))
+        });
+        Self {
+            message: turn_error_message(payload),
+            http_status: status
+                .and_then(Value::as_i64)
+                .filter(|code| (100..=599).contains(code)),
+        }
+    }
+}
 
 impl PendingPrompt {
     fn settle(self, outcome: WireOutcome<PromptCompletion>) {
@@ -24,6 +109,19 @@ impl PendingPrompt {
 }
 
 impl<P: HarnessRequestPayloads> Reader<P> {
+    pub(super) async fn interrupt_turn(&mut self, id: &str) -> Result<(), Failure> {
+        let params = json!({"threadId": self.held.session.0, "turnId": id});
+        match self
+            .held
+            .connection
+            .request::<TurnInterruptParams>(params)
+            .await
+        {
+            Ok(_) | Err(Failure::Refused(..)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn settle_unknown(&mut self) {
         if let Some(pending) = self.prompt.take() {
             pending.settle(WireOutcome::Unknown)
@@ -55,10 +153,49 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             self.settle_unknown()
         }
     }
-    pub(crate) fn complete(&mut self, turn: &Value) {
+    pub(super) async fn publish_failure(
+        &mut self,
+        id: &str,
+        turn: &Value,
+    ) -> Result<Option<ProviderWireFailure>, Failure> {
+        let previous = std::mem::take(&mut self.terminal_error);
+        if turn["status"] != "failed" {
+            return Ok(None);
+        }
+        let terminal = TurnError::from_report(turn);
+        let message = terminal
+            .message
+            .or(previous.message)
+            .unwrap_or_else(|| "Codex turn failed".into());
+        let code = terminal
+            .http_status
+            .or(previous.http_status)
+            .unwrap_or(-32000);
+        let correlation_id = (self.held.connection.inputs.next_id)();
+        tracing::warn!(%correlation_id, code, detail=%message, "Codex turn failed");
+        let notice = item_projection::session_notice(&format!("{id}/turn-error"), message);
+        self.flush(Some(id), notice).await?;
+        // A failed turn may have executed tools, even on an auth or quota failure.
+        Ok(Some(ProviderWireFailure {
+            kind: ProviderWireFailureKind::Rejected,
+            code,
+            correlation_id,
+        }))
+    }
+
+    pub(super) fn complete(&mut self, turn: &Value, failure: Option<ProviderWireFailure>) {
         let Some(mut pending) = self.prompt.take() else {
             return;
         };
+        if let Some(failure) = failure {
+            pending
+                .reply
+                .send(WorkReply::Dispatch(DispatchResult::PromptFailed {
+                    authorization: pending.auth,
+                    failure,
+                }));
+            return;
+        }
         if let Some(text) = turn["items"]
             .as_array()
             .and_then(|items| {
@@ -116,6 +253,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     turn,
                     reply,
                     client_id: None,
+                    interrupt_requested: false,
                     response: String::new(),
                 };
                 match link
@@ -133,23 +271,23 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 }
             }
             Work::Interrupt(turn) => {
-                if (self.prompt.as_ref().is_some_and(|p| p.turn == turn)
-                    || (self.turn == TurnState::PairedClientTurn
-                        && self
-                            .observed_lease
-                            .matches(switchboard_harness_contracts::ExactTurn {
-                                run: self.run,
-                                turn,
-                            })))
-                    && let Some(id) = &self.native
-                {
-                    match link
-                        .request::<TurnInterruptParams>(json!({"threadId":thread,"turnId":id}))
-                        .await
-                    {
-                        Ok(_) | Err(Failure::Refused(..)) => {}
-                        Err(e) => return Err(e),
+                if let Some(pending) = self.prompt.as_mut().filter(|pending| pending.turn == turn) {
+                    if self.native.is_none() {
+                        pending.interrupt_requested = true;
+                        return Ok(());
                     }
+                } else if self.turn != TurnState::PairedClientTurn
+                    || !self
+                        .observed_lease
+                        .matches(switchboard_harness_contracts::ExactTurn {
+                            run: self.run,
+                            turn,
+                        })
+                {
+                    return Ok(());
+                }
+                if let Some(id) = self.native.clone() {
+                    self.interrupt_turn(&id).await?;
                 }
             }
             Work::Input {
@@ -175,6 +313,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     turn,
                     auth,
                     client_id: Some(client_id.clone()),
+                    interrupt_requested: false,
                     reply,
                     response: String::new(),
                 });

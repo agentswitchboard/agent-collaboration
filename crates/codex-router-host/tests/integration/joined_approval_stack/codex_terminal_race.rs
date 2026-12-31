@@ -147,7 +147,7 @@ async fn terminal_then_parent_win_distinct_command_approvals_in_one_turn() {
         assert_eq!(terminal.read().await.unwrap(), resolved(2));
         // A round trip on the same socket fences the resolution and detects duplicate replies.
         turn.peer
-            .send(json!({"method":"unknown/request","id":"after-resolution","params":{}}))
+            .send(json!({"method":"unknown/request","id":"after-resolution","params":{"threadId":THREAD}}))
             .await
             .unwrap();
         let fence = turn.peer.read().await.unwrap();

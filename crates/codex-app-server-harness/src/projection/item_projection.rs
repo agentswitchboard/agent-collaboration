@@ -193,25 +193,45 @@ fn facts(key: &str, family: ItemFamily, body: DraftItemBody, done: bool) -> Vec<
     }
     facts
 }
-pub(crate) fn read_only_notice() -> Vec<TypedItemFact> {
+pub(crate) fn session_notice(key: &str, text: String) -> Vec<TypedItemFact> {
     facts(
-        "codex-external-writer",
+        key,
         ItemFamily::SessionNote,
-        DraftItemBody::Session(SessionBody::Notice {
-            text: "This Codex chat is currently open in another terminal; history is read-only until that terminal exits.".into(),
-        }),
+        DraftItemBody::Session(SessionBody::Notice { text }),
         true,
     )
 }
-pub(crate) fn truncated_turn_notice(turn: &str) -> Vec<TypedItemFact> {
-    facts(
-        &format!("{turn}/history-gap"),
-        ItemFamily::SessionNote,
-        DraftItemBody::Session(SessionBody::Notice {
-            text: "Older parts of this turn are not shown.".into(),
-        }),
-        true,
+pub(crate) fn read_only_notice() -> Vec<TypedItemFact> {
+    session_notice(
+        "codex-external-writer",
+        "This Codex chat is currently open in another terminal; history is read-only until that terminal exits.".into(),
     )
+}
+pub(crate) fn truncated_turn_notice(turn: &str) -> Vec<TypedItemFact> {
+    session_notice(
+        &format!("{turn}/history-gap"),
+        "Older parts of this turn are not shown.".into(),
+    )
+}
+
+fn user_message_text(item: &Value) -> String {
+    let parts = item["content"].as_array().into_iter().flatten();
+    let text = parts
+        .clone()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !text.trim().is_empty() {
+        return text;
+    }
+    match parts
+        .filter(|part| matches!(part["type"].as_str(), Some("image" | "localImage")))
+        .count()
+    {
+        0 => text,
+        1 => "[Image]".into(),
+        count => format!("[{count} images]"),
+    }
 }
 
 pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
@@ -220,15 +240,24 @@ pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
     };
     let bounded = |s: &str| bounded_head_and_tail(s, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
     let kind = item["type"].as_str().unwrap_or("unknown");
+    let notice = match kind {
+        "enteredReviewMode" => Some("Entered review mode"),
+        "exitedReviewMode" => Some("Exited review mode"),
+        "contextCompaction" => Some("Compacted conversation context"),
+        "hookPrompt" => Some("Applied hook prompt"),
+        _ => None,
+    };
+    if let Some(text) = notice {
+        return facts(
+            id,
+            ItemFamily::SessionNote,
+            DraftItemBody::Session(SessionBody::Notice { text: text.into() }),
+            done,
+        );
+    }
     let (family, body) = match kind {
         "userMessage" => {
-            let text = item["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = user_message_text(item);
             return facts(
                 id,
                 ItemFamily::UserMessage,
@@ -273,14 +302,6 @@ pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
         | "subAgentActivity"
         | "functionCallOutput"
         | "sleep" => (ItemFamily::ToolCall, tool(kind, item, done)),
-        "enteredReviewMode" | "exitedReviewMode" | "contextCompaction" | "hookPrompt" => {
-            return facts(
-                id,
-                ItemFamily::SessionNote,
-                DraftItemBody::Session(SessionBody::Notice { text: kind.into() }),
-                done,
-            );
-        }
         _ => (
             ItemFamily::AgentMessage,
             AssistantBody::Other {

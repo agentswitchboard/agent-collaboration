@@ -16,7 +16,7 @@ fn profile(access: RouterAccess) -> RouterSessionProfile {
     RouterSessionProfile::with_host(
         access,
         Path::new("/repo"),
-        Path::new(SCRATCH),
+        Some(Path::new(SCRATCH)),
         &host(BTreeSet::new()),
     )
 }
@@ -145,7 +145,7 @@ fn symlinked_tool_locations_are_not_granted() {
     let profile = RouterSessionProfile::with_host(
         RouterAccess::WorkspaceWrite,
         Path::new("/repo"),
-        Path::new(SCRATCH),
+        Some(Path::new(SCRATCH)),
         &host(BTreeSet::from([".cache"])),
     );
 
@@ -269,7 +269,7 @@ fn canonical_scratch_reports_exact_permission_differences_and_keeps_read_excepti
     let restricted = RouterSessionProfile::with_host(
         RouterAccess::WriteRestricted,
         Path::new("/repo"),
-        Path::new("/private/tmp/owned/scratch/session-root"),
+        Some(Path::new("/private/tmp/owned/scratch/session-root")),
         &host(BTreeSet::new()),
     );
     let mut granted = under_home(&RESTRICTED_TOOL_LOCATIONS);

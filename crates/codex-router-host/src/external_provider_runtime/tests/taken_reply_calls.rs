@@ -418,6 +418,7 @@ fn take_open(
                         provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                     requested: Default::default(),
                     setup: OpenSetup {
+                        requested_access: None,
                         cwd: fixture._root.path().to_owned(),
                         work_roots: Default::default(),
                         scratch_folder: None,

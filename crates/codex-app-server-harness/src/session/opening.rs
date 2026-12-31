@@ -3,7 +3,7 @@ use crate::{
     projection::{item_projection, thread_history::History},
     provider::HeldThread,
     server_lookup::{CodexServerRequest, ConnectionInputs},
-    session::connection::{Connection, Failure},
+    session::connection::{Connection, Failure, open_parameters},
 };
 use provider_session_machines::harness_lifecycle::{SessionLifecyclePort, SessionObservation};
 use serde_json::{Value, json};
@@ -11,8 +11,9 @@ use session_event_model::HarnessRequestPayloads;
 use std::{num::NonZeroUsize, sync::Arc};
 use switchboard_harness_contracts::{
     CreationEffect, HarnessSessionId, LifecycleFact, OpenAttempt, OpenSetup, OpeningFact,
-    OpeningFailure, ProviderWireFailure, ProviderWireFailureKind, ReplayCompleteness,
-    RequestedProviderSettings, RestoreLoadReadback, RestoreVia, RestoredMode, RestoredOpening,
+    OpeningFailure, ProviderSettingKind, ProviderWireFailure, ProviderWireFailureKind,
+    ReplayCompleteness, RequestedProviderSettings, RestoreLoadReadback, RestoreVia, RestoredMode,
+    RestoredOpening, RestoredSetting, SettingApplication, SettingValueId,
 };
 use vendor_protocol::codex::ThreadStartParams;
 pub(super) async fn prepare(
@@ -20,10 +21,12 @@ pub(super) async fn prepare(
     attempt: OpenAttempt,
     session: Option<HarnessSessionId>,
     setup: OpenSetup,
-    mut params: Value,
-    requested: RequestedProviderSettings,
+    requested: &RequestedProviderSettings,
     load_events: Option<SessionLifecyclePort>,
 ) -> Result<HeldThread, Failure> {
+    let mut params = open_parameters(&setup, &inputs)
+        .await
+        .map_err(|_| Failure::Refused(-32602, "Codex launch setup was refused".into()))?;
     let request = session
         .clone()
         .map_or_else(|| inputs.new_request(), CodexServerRequest::Existing);
@@ -31,21 +34,28 @@ pub(super) async fn prepare(
     let mut settings = match connection.catalogue().await {
         Ok(settings) => settings,
         Err(Failure::Refused(..))
-            if requested.model.is_none()
-                && requested.effort.is_none()
-                && requested.mode.is_none() =>
+            if session.is_some()
+                || (requested.model.is_none()
+                    && requested.effort.is_none()
+                    && requested.mode.is_none()) =>
         {
             Default::default()
         }
         Err(error) => return Err(error),
     };
-    if !settings.validate(&requested) {
+    if session.is_none() && !settings.validate(requested) {
         return Err(Failure::Refused(
             -32602,
             "setting value is not offered for this session".into(),
         ));
     }
-    if let Some(model) = &requested.model {
+    let offered_model = requested.model.as_ref().filter(|id| {
+        settings
+            .catalog
+            .unavailable_selection(ProviderSettingKind::Model, id)
+            .is_none()
+    });
+    if let Some(model) = offered_model {
         params
             .as_object_mut()
             .ok_or(Failure::Invalid)?
@@ -76,7 +86,15 @@ pub(super) async fn prepare(
                 return Err(error);
             }
         };
-        settings.read_opening(&result, requested);
+        // The owner compares saved choices with this readback, model first.
+        // In particular the effort choices belong to the resumed thread's model.
+        settings.read_opening(
+            &result,
+            RequestedProviderSettings {
+                model: offered_model.cloned(),
+                ..Default::default()
+            },
+        );
         let history = connection.history(&id.0).await?;
         (id, history)
     } else {
@@ -86,7 +104,7 @@ pub(super) async fn prepare(
             .ok_or(Failure::Invalid)?
             .insert("ephemeral".into(), json!(false));
         let result = connection.request::<ThreadStartParams>(start).await?;
-        settings.read_opening(&result, requested);
+        settings.read_opening(&result, requested.clone());
         let id = result
             .pointer("/thread/id")
             .unwrap_or(&Value::Null)
@@ -203,6 +221,7 @@ pub(super) async fn publish_opening(
     mut held: HeldThread,
     via: RestoreVia,
     events: SessionLifecyclePort,
+    requested: RequestedProviderSettings,
 ) -> Result<(HeldThread, OpeningFact), Failure> {
     let fact = match held.attempt {
         OpenAttempt::Create(attempt) => OpeningFact::Created {
@@ -210,18 +229,34 @@ pub(super) async fn publish_opening(
             session: held.session.clone(),
         },
         OpenAttempt::Restore(run) => {
+            let application = || SettingApplication((held.connection.inputs.next_id)());
+            let reapply = |value| RestoredSetting::Reapply {
+                application: application(),
+                value: SettingValueId(value),
+            };
+            let catalog = &held.settings.catalog;
+            let mode = match requested.mode {
+                Some(value) if !catalog.modes.iter().any(|choice| choice.value == value) => {
+                    RestoredMode::NotOffered {
+                        current: catalog.current_mode.clone().map(SettingValueId),
+                    }
+                }
+                Some(value) if catalog.current_mode.as_ref() != Some(&value) => {
+                    RestoredMode::Reapply {
+                        application: application(),
+                        value: SettingValueId(value),
+                    }
+                }
+                _ if catalog.current_mode.is_some() => RestoredMode::Observed,
+                _ => RestoredMode::NotOffered { current: None },
+            };
             let readback = RestoreLoadReadback {
-                // Codex already applied the saved choices during open and has no fast toggle.
-                model: None,
-                effort: None,
+                model: requested.model.map(reapply),
+                effort: requested.effort.map(reapply),
                 fast_fallback_application: None,
                 catalogue: held.settings.record(),
                 router_auto_requested: held.setup.work_roots.router_auto,
-                mode: if held.settings.catalog.current_mode.is_some() {
-                    RestoredMode::Observed
-                } else {
-                    RestoredMode::NotOffered { current: None }
-                },
+                mode,
                 fast_on: None,
             };
             let opening = match via {

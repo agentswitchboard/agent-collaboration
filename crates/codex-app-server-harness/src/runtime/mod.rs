@@ -64,6 +64,7 @@ pub fn native_inputs(
 ) -> ConnectionInputs {
     let source = clock.clone();
     ConnectionInputs {
+        thread_configurator: None,
         clock,
         lookup,
         workspace: None,

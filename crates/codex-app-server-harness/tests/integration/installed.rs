@@ -1,5 +1,7 @@
 //! The real Unix listener, with a private home and a scripted Responses provider.
 #![cfg(unix)]
+mod restricted_resume;
+
 use super::fixture::{Events, Provider, id, prompt, provider, receipt};
 use codex_app_server_harness::UnixConnector;
 use codex_app_server_harness::runtime::{
@@ -100,15 +102,10 @@ async fn model(listener: TcpListener) {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires codex-cli 0.179.0 and a permitted private Unix socket"]
-async fn installed_program_uses_the_scripted_provider() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let temp = root.path().join("tmp");
-    let home = root.path().join("codex");
-    let cwd = root.path().join("work");
-    let endpoint = root.path().join("s");
-    for dir in [&home, &cwd, &endpoint, &temp] {
+async fn prepare_home(root: &Path) -> TcpListener {
+    let home = root.join("codex");
+    let cwd = root.join("work");
+    for dir in [&home, &cwd, &root.join("s"), &root.join("tmp")] {
         std::fs::create_dir(dir).unwrap()
     }
     let skill = home.join("skills/m5c-test");
@@ -118,7 +115,6 @@ async fn installed_program_uses_the_scripted_provider() {
         "---\nname: m5c-test\ndescription: Fixture skill.\n---\nRead fixture context.\n",
     )
     .unwrap();
-    let path = endpoint.join("rpc");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = format!(
@@ -137,11 +133,18 @@ trust_level = "trusted"
 "#
     );
     std::fs::write(home.join("config.toml"), config).unwrap();
+    listener
+}
+
+async fn launch(root: &Path, path: &Path, overrides: &[&str]) -> tokio::process::Child {
+    let temp = root.join("tmp");
+    let home = root.join("codex");
+    let cwd = root.join("work");
     let mut command = Command::new("codex");
     command
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", root.path())
+        .env("HOME", root)
         .env("CODEX_HOME", &home)
         .env("TMPDIR", &temp)
         .current_dir(&cwd)
@@ -151,7 +154,7 @@ trust_level = "trusted"
     let output = Command::new(&version)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", root.path())
+        .env("HOME", root)
         .env("CODEX_HOME", &home)
         .env("TMPDIR", &temp)
         .arg("--version")
@@ -163,6 +166,7 @@ trust_level = "trusted"
         "codex-cli 0.179.0"
     );
     let mut child = command
+        .args(overrides)
         .args([
             "app-server",
             "--listen",
@@ -170,13 +174,25 @@ trust_level = "trusted"
         ])
         .spawn()
         .unwrap();
-    let clock: Arc<dyn RuntimeClock> =
-        Arc::new(ManualClock::new("2026-12-30T00:00:00Z".parse().unwrap()));
-    let tasks = TaskTracker::new();
     while !path.exists() {
         assert!(child.try_wait().unwrap().is_none());
         tokio::task::yield_now().await;
     }
+    child
+}
+
+#[tokio::test]
+#[ignore = "requires codex-cli 0.179.0 and a permitted private Unix socket"]
+async fn installed_program_uses_the_scripted_provider() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let listener = prepare_home(root.path()).await;
+    let cwd = root.path().join("work");
+    let endpoint = root.path().join("s");
+    let path = endpoint.join("rpc");
+    let mut child = launch(root.path(), &path, &[]).await;
+    let clock: Arc<dyn RuntimeClock> =
+        Arc::new(ManualClock::new("2026-12-30T00:00:00Z".parse().unwrap()));
+    let tasks = TaskTracker::new();
     let relay = endpoint.join("observed");
     let listener_socket = tokio::net::UnixListener::bind(&relay).unwrap();
     let frames = Arc::new(Mutex::new(Vec::new()));
@@ -323,6 +339,7 @@ async fn drive_installed(
     let attempt = CreateAttempt(id(42));
     let setup = OpenSetup {
         cwd: cwd.into(),
+        requested_access: Some(switchboard_harness_contracts::OpenAccess::WorkspaceWrite),
         work_roots: SessionWorkRoots::default(),
         scratch_folder: None,
         mcp_session_auth: None,
@@ -489,6 +506,7 @@ fn verify_discovery(frames: &[Value], image: &str) {
                 .any(|skill| skill["name"] == "m5c-test" && skill["enabled"] == true))
     );
     let (turn, _) = find_reply(frames, "turn/start");
+    assert_eq!(turn["approvalsReviewer"], "auto_review");
     assert_eq!(turn["model"], "gpt-5.5");
     assert_eq!(turn["effort"], "medium");
     assert_eq!(turn["collaborationMode"]["mode"], "plan");

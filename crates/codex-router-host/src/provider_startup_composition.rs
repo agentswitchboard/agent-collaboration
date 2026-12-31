@@ -65,7 +65,11 @@ pub(crate) struct ProviderStartupComposition {
     reason = "Provider startup uses the Host's identity, endpoints, and runtime clock."
 )]
 pub(crate) async fn compose_provider_startup(
-    native: Option<(EndpointRef, collaboration_runtime::NativeGenerationGate)>,
+    native: Option<(
+        EndpointRef,
+        collaboration_runtime::NativeGenerationGate,
+        crate::codex_thread_loading::CodexThreadTools,
+    )>,
     configured: Vec<ExternalProviderStartup>,
     harness_accounts: Option<Arc<crate::HarnessAccountsRuntime>>,
     account_owner: Option<workspace_ids::PersonId>,
@@ -544,7 +548,7 @@ pub(crate) async fn compose_provider_startup(
             }
         }
     }
-    if let Some((endpoint, gate)) = native
+    if let Some((endpoint, gate, tools)) = native
         && store.is_some()
     {
         let identity = ProviderBindingIdentity {
@@ -570,7 +574,7 @@ pub(crate) async fn compose_provider_startup(
         bindings.push(crate::ExternalProviderBinding::native_codex(
             identity,
             gate,
-            mcp_servers,
+            tools,
             clock.clone(),
         ));
     }

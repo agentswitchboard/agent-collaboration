@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn review_compaction_and_hook_items_use_readable_notices() {
+    for (kind, expected) in [
+        ("enteredReviewMode", "Entered review mode"),
+        ("exitedReviewMode", "Exited review mode"),
+        ("contextCompaction", "Compacted conversation context"),
+        ("hookPrompt", "Applied hook prompt"),
+    ] {
+        for done in [false, true] {
+            let projected = project(&json!({"id":"note","type":kind}), done);
+            assert!(matches!(projected.first(), Some(TypedItemFact::Drafted {
+                body: DraftItemBody::Session(SessionBody::Notice {text}), ..
+            }) if text == expected));
+            assert_eq!(projected.len(), if done { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
+fn image_only_messages_show_a_count_without_exposing_local_paths_or_data() {
+    let image = json!({"type":"image","url":"data:image/png;base64,AA=="});
+    let local = json!({"type":"localImage","path":"/private/photo.png"});
+    for (content, expected) in [
+        (json!([image]), "[Image]"),
+        (json!([local, {"type":"text","text":"  "}]), "[Image]"),
+        (json!([image, local]), "[2 images]"),
+        (json!([image, {"type":"text","text":"Caption"}]), "Caption"),
+    ] {
+        let projected = project(
+            &json!({"id":"question","type":"userMessage","content":content}),
+            true,
+        );
+        assert!(matches!(projected.first(), Some(TypedItemFact::Drafted {
+            body: DraftItemBody::User(UserBody::Message {text, ..}), ..
+        }) if text.text() == expected));
+    }
+}
+
+#[test]
 fn snapshot_and_live_completion_have_one_identity() {
     let mut items = ItemStream::default();
     let command =

@@ -59,6 +59,7 @@ fn modes(reply: &Value) -> Vec<ProviderSettingChoice> {
 #[derive(Default)]
 pub(crate) struct ActiveSettings {
     pub catalog: ProviderSettingsCatalog,
+    pub restore_notices: Vec<String>,
     text_only: HashSet<String>,
 }
 
@@ -133,6 +134,7 @@ impl Connection {
                 },
                 ..Default::default()
             }),
+            restore_notices: Vec::new(),
             text_only,
         };
         settings.select_model(model, None);
@@ -279,6 +281,7 @@ impl ActiveSettings {
     }
     pub fn turn_parameters(&self, mut params: Value) -> Result<Value, Failure> {
         let fields = params.as_object_mut().ok_or(Failure::Invalid)?;
+        fields.insert("approvalsReviewer".into(), json!("auto_review"));
         let settings = self.catalog.effective_settings();
         if let Some(model) = settings.model {
             fields.insert("model".into(), json!(model));

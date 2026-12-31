@@ -67,8 +67,23 @@ pub struct SessionMcpServer {
 }
 pub type LegacyTurnOwner = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
+// Launch overrides can contain a private session bearer and must not be logged.
+pub struct CodexThreadLaunchConfig {
+    pub config: serde_json::Map<String, serde_json::Value>,
+    pub approvals_reviewer: String,
+}
+pub type CodexConfigFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<CodexThreadLaunchConfig, ()>> + Send + 'a>>;
+pub trait CodexThreadConfigurator: Send + Sync {
+    fn configure<'a>(
+        &'a self,
+        setup: &'a switchboard_harness_contracts::OpenSetup,
+    ) -> CodexConfigFuture<'a>;
+}
+
 #[derive(Clone)]
 pub struct ConnectionInputs {
+    pub thread_configurator: Option<Arc<dyn CodexThreadConfigurator>>,
     pub legacy_turn_owned: Option<LegacyTurnOwner>,
     pub mcp_servers: Vec<SessionMcpServer>,
     pub lookup: Arc<dyn CodexServerLookup>,

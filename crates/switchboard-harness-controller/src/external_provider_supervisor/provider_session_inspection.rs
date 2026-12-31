@@ -136,6 +136,7 @@ fn effective_work_roots(
     let setup = crate::provider_session_setup::restore_setup(
         configured,
         std::path::PathBuf::from(String::from(record.working_directory.clone())),
+        record.requested_policy.access,
         &record.resume,
     );
     existing_folders_once(

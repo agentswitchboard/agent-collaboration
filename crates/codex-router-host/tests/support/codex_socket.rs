@@ -1,15 +1,11 @@
 // The provider store is populated before the new reader or the session owner exists.
 use super::compose_provider_startup;
 use collaboration_contracts::ProviderConversationBackend;
-use collaboration_protocol::{
-    EndpointRef, ProviderIdentity, ProviderRequestedPolicy, ProviderTransport, RouterAccess,
-    SessionRef,
-};
+use collaboration_protocol::{EndpointRef, ProviderIdentity, ProviderTransport, SessionRef};
 use futures_util::{SinkExt, StreamExt};
 use provider_session_machines::session_owner::{RestoreDisposition, SessionOwnerReply};
 use serde_json::{Value, json};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use switchboard_session_events::{SessionLogWriter, session_log_key};
 use switchboard_session_log::{ItemCut, PlaceWindow, SessionLogKey};
 use switchboard_session_store::ProviderOperationStore;
@@ -23,34 +19,12 @@ pub(crate) const THREAD: &str = "019f0000-0000-7000-8000-00000000ce01";
 const TURN: &str = "019f0000-0000-7000-8000-00000000ce02";
 const SERVICE: &str = "019f0000-0000-7000-8000-00000000ce03";
 
-async fn seed_previous_release(path: &Path, dir: &Path) {
-    let mut db = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true),
-    )
-    .await
-    .unwrap();
-    let all = sqlx::migrate!("../switchboard-session-store/migrations");
-    sqlx::migrate::Migrator::with_migrations(
-        all.iter()
-            .filter(|m| m.version <= 20261229000001)
-            .cloned()
-            .collect(),
-    )
-    .run(&mut db)
-    .await
-    .unwrap();
-    let actor =
-        serde_json::to_string(&ProviderIdentity::try_human("mac-owner".into()).unwrap()).unwrap();
-    let policy = serde_json::to_string(&ProviderRequestedPolicy {
-        access: RouterAccess::WorkspaceWrite,
-    })
-    .unwrap();
-    sqlx::query("INSERT INTO provider_session_records(target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,requested_mode) VALUES (?,'codex-local',?,?,?,?,?,1,'auto')")
-        .bind(SERVICE).bind(THREAD).bind(dir.to_str().unwrap()).bind(policy).bind(&actor).bind(&actor).execute(&mut db).await.unwrap();
-    db.close().await.unwrap();
-}
+#[path = "codex_launch_access.rs"]
+mod launch_access;
+use launch_access::SavedLaunch;
+
+#[path = "codex_restore_settings.rs"]
+mod restore_settings;
 
 pub(crate) struct Peer(WebSocketStream<UnixStream>);
 impl Peer {
@@ -86,9 +60,9 @@ impl Peer {
         )
         .await;
     }
-    async fn accept(listener: &UnixListener, locked: bool) -> Self {
+    async fn accept(host: &Host, locked: bool) -> Self {
         let mut peer = Self(
-            tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+            tokio_tungstenite::accept_async(host.listener.accept().await.unwrap().0)
                 .await
                 .unwrap(),
         );
@@ -96,9 +70,7 @@ impl Peer {
         peer.read("initialized").await;
         peer.catalogue().await;
         let resume = peer.read("thread/resume").await;
-        assert_eq!(resume["params"]["threadId"], THREAD);
-        assert_eq!(resume["params"]["sandbox"], "workspace-write");
-        assert_eq!(resume["params"]["approvalPolicy"], "on-request");
+        host.assert_resume(&resume["params"]);
         if locked {
             peer.send(json!({"id":resume["id"],"error":{"code":-32600,"message":"already has an active writer"}})).await;
             peer.answer(
@@ -128,6 +100,8 @@ impl Peer {
 pub(crate) struct Host {
     pub(crate) directory: collaboration_runtime::EndpointDirectory,
     _root: tempfile::TempDir,
+    launch: SavedLaunch,
+    tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     pub(crate) publication: crate::BackendPublication,
     pub(crate) supervisor: Arc<crate::ExternalProviderSupervisor>,
     pub(crate) target: SessionRef,
@@ -149,9 +123,7 @@ impl Host {
         .await
     }
     pub(crate) async fn with_clock(stale: bool, clock: Arc<router_clock::ManualClock>) -> Self {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        seed_previous_release(&root.path().join("provider-operations.sqlite"), root.path()).await;
-        Self::boot(root, stale, clock, "app.sock").await
+        SavedLaunch::Legacy.start(stale, clock).await
     }
 
     async fn boot(
@@ -159,6 +131,7 @@ impl Host {
         stale: bool,
         clock: Arc<router_clock::ManualClock>,
         name: &str,
+        launch: SavedLaunch,
     ) -> Self {
         let socket = root.path().join(name);
         let listener = UnixListener::bind(&socket).unwrap();
@@ -172,7 +145,8 @@ impl Host {
             session_id: THREAD.to_owned().try_into().unwrap(),
         };
         let saved = store.session_record(&target).await.unwrap().unwrap();
-        assert_eq!(saved.resume.requested_mode.as_deref(), Some("auto"));
+        assert_eq!(saved.requested_policy.access, launch.access());
+        assert_eq!(saved.resume.requested_mode.as_deref(), launch.mode());
         assert!(saved.resume.requested_model.is_none() && saved.resume.requested_effort.is_none());
         let log_path = root.path().join("session-log.sqlite");
         if stale {
@@ -197,8 +171,11 @@ impl Host {
                 None,
             )
             .unwrap();
+        let tools = launch_access::thread_tools(root.path());
+        let servers = tools.servers.clone();
+        let tokens = Arc::new(collaboration_service::SessionMcpTokenRegistry::new());
         let startup = compose_provider_startup(
-            Some((endpoint.clone(), publication.admission_gate())),
+            Some((endpoint.clone(), publication.admission_gate(), tools)),
             vec![],
             None,
             None,
@@ -206,12 +183,9 @@ impl Host {
             Some(Arc::new(Mutex::new(store))),
             &service,
             &service,
-            &[acp_client_runtime::McpHttpServer::new(
-                "router",
-                "http://127.0.0.1:8080/mcp",
-            )],
+            &servers,
             None,
-            Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
+            tokens.clone(),
             clock.clone(),
         )
         .await
@@ -227,6 +201,8 @@ impl Host {
         let key = session_log_key(&ProviderIdentity::session_to_board(&target).unwrap());
         Self {
             _root: root,
+            launch,
+            tokens,
             publication,
             directory,
             supervisor,
@@ -248,7 +224,7 @@ impl Host {
                     .await
                     .unwrap()
             },
-            Peer::accept(&self.listener, locked)
+            Peer::accept(self, locked)
         );
         let SessionOwnerReply::RestoreFinished(result) = result.reply else {
             panic!("missing restore result")
@@ -327,7 +303,7 @@ async fn saved_auto_replays_then_records_a_paired_turn() {
         host.supervisor.shutdown().await.unwrap();
         (host._root, host.clock, first)
     };
-    let host = Host::boot(root, false, clock, "second.sock").await;
+    let host = Host::boot(root, false, clock, "second.sock", SavedLaunch::Legacy).await;
     let mut peer = host.restore(false, 2).await;
     let items = host.saved(2).await;
     assert_eq!(items, first);
@@ -443,7 +419,7 @@ async fn saved_auto_replays_then_records_a_paired_turn() {
         .await
         .unwrap();
     assert_eq!(settings.mode.as_deref(), Some("plan"));
-    app_follow_up(&host, &mut peer).await;
+    app_follow_up(&host, &mut peer, "plan", "high").await;
     host.supervisor.shutdown().await.unwrap();
 }
 
@@ -535,7 +511,7 @@ async fn assert_no_queues(host: &Host) {
     }
 }
 
-async fn app_follow_up(host: &Host, peer: &mut Peer) {
+async fn app_follow_up(host: &Host, peer: &mut Peer, mode: &str, effort: &str) {
     use collaboration_protocol::{
         ConversationOperationSettlement, ConversationOperationWaitOutput,
         ConversationOperationWaitRequest, ConversationPromptRequest, MessageContent,
@@ -560,8 +536,9 @@ async fn app_follow_up(host: &Host, peer: &mut Peer) {
         let call = peer.read("turn/start").await;
         assert_eq!(call["params"]["input"][0]["text"], "app follow up");
         assert_eq!(call["params"]["model"], "fixture");
-        assert_eq!(call["params"]["effort"], "high");
-        assert_eq!(call["params"]["collaborationMode"]["mode"], "plan");
+        assert_eq!(call["params"]["effort"], effort);
+        assert_eq!(call["params"]["approvalsReviewer"], "auto_review");
+        assert_eq!(call["params"]["collaborationMode"]["mode"], mode);
         let id = "019f0000-0000-7000-8000-00000000cf15";
         peer.send(
             json!({"id":call["id"],"result":{"turn":{"id":id,"status":"inProgress","items":[]}}}),

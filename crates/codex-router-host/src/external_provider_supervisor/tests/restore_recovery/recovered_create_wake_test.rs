@@ -39,6 +39,7 @@ async fn real_create_result_wakes_with_the_adopted_owner_already_live() {
         rig.target.endpoint.clone(),
         operation.clone(),
         provider_session_machines::harness_lifecycle::OpenSetup {
+            requested_access: None,
             cwd: rig.root.path().to_owned(),
             scratch_folder: None,
             work_roots: Default::default(),

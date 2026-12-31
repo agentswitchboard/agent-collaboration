@@ -13,8 +13,11 @@ pub use provider::CodexAppServerHarnessProvider;
 #[cfg(unix)]
 pub use server_lookup::UnixConnector;
 pub use server_lookup::{
-    AppServerLiveness, ByteStream, CodexServer, CodexServerLookup, CodexServerRequest,
-    CodexServerUnavailable, ConnectFuture, ConnectionInputs, CreationClaim, EmptyClaim,
-    LegacyTurnOwner, LookupFuture, SessionMcpServer, SocketConnector,
+    AppServerLiveness, ByteStream, CodexConfigFuture, CodexServer, CodexServerLookup,
+    CodexServerRequest, CodexServerUnavailable, CodexThreadConfigurator, CodexThreadLaunchConfig,
+    ConnectFuture, ConnectionInputs, CreationClaim, EmptyClaim, LegacyTurnOwner, LookupFuture,
+    SessionMcpServer, SocketConnector,
 };
 pub use session::session_machines;
+
+pub use switchboard_harness_contracts::{OpenAccess, OpenSetup};

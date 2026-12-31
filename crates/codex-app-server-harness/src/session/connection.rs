@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use router_clock::ClockInstant;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
-use switchboard_harness_contracts::{HarnessSessionId, LifecycleRefusal, OpenSetup};
+use switchboard_harness_contracts::{HarnessSessionId, LifecycleRefusal, OpenAccess, OpenSetup};
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
@@ -27,11 +27,15 @@ pub(crate) enum Failure {
     NotFound,
 }
 
-pub(crate) fn open_parameters(
+pub(crate) fn validate_setup(
     setup: &OpenSetup,
     inputs: &ConnectionInputs,
-) -> Result<Value, LifecycleRefusal> {
+) -> Result<(), LifecycleRefusal> {
     if !setup.cwd.is_absolute()
+        || setup
+            .scratch_folder
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
         || setup
             .work_roots
             .roots
@@ -40,9 +44,43 @@ pub(crate) fn open_parameters(
     {
         return Err(LifecycleRefusal::Encoding);
     }
-    let mut params =
-        json!({"cwd":setup.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
-    if !setup.work_roots.roots.is_empty() {
+    if setup.mcp_session_auth.is_some()
+        && inputs.thread_configurator.is_none()
+        && inputs.mcp_servers.is_empty()
+    {
+        return Err(LifecycleRefusal::OperationNotOffered);
+    }
+    Ok(())
+}
+
+pub(crate) async fn open_parameters(
+    setup: &OpenSetup,
+    inputs: &ConnectionInputs,
+) -> Result<Value, LifecycleRefusal> {
+    validate_setup(setup, inputs)?;
+    if let Some(configurator) = &inputs.thread_configurator {
+        let launch = configurator
+            .configure(setup)
+            .await
+            .map_err(|()| LifecycleRefusal::Encoding)?;
+        let profile = launch
+            .config
+            .get("default_permissions")
+            .and_then(Value::as_str)
+            .filter(|profile| !profile.is_empty())
+            .ok_or(LifecycleRefusal::Encoding)?;
+        return Ok(
+            json!({"cwd":setup.cwd,"approvalPolicy":"on-request","approvalsReviewer":launch.approvals_reviewer,"permissions":profile,"config":launch.config}),
+        );
+    }
+    let writable = setup.requested_access == Some(OpenAccess::WorkspaceWrite);
+    let sandbox = if writable {
+        "workspace-write"
+    } else {
+        "read-only"
+    };
+    let mut params = json!({"cwd":setup.cwd,"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandbox":sandbox});
+    if writable && !setup.work_roots.roots.is_empty() {
         params
             .as_object_mut()
             .ok_or(LifecycleRefusal::Encoding)?
@@ -52,13 +90,10 @@ pub(crate) fn open_parameters(
             );
     }
     if let Some(auth) = &setup.mcp_session_auth {
-        if inputs.mcp_servers.is_empty() {
-            return Err(LifecycleRefusal::OperationNotOffered);
-        }
         let mut servers = serde_json::Map::new();
         for server in &inputs.mcp_servers {
             let config = json!({
-                "url":server.url,
+                "url":server.url, "required":true, "default_tools_approval_mode":"approve",
                 "http_headers":{"Authorization":format!("Bearer {}",auth.bearer_token())}
             });
             if servers.insert(server.name.clone(), config).is_some() {
@@ -80,6 +115,7 @@ pub(crate) fn open_parameters(
 pub(crate) struct Connection {
     pub inputs: Arc<ConnectionInputs>,
     pub server: CodexServer,
+    bound_thread: Option<String>,
     socket: WebSocketStream<Box<dyn ByteStream>>,
     pending: VecDeque<(usize, ClockInstant, Value)>,
     pending_bytes: usize,
@@ -137,6 +173,7 @@ impl Connection {
             inputs,
             server,
             socket,
+            bound_thread: None,
             pending: VecDeque::new(),
             pending_bytes: 0,
             skipped_notifications: 0,
@@ -191,6 +228,13 @@ impl Connection {
                     Some("turn/started" | "turn/completed" | "serverRequest/resolved")
                 )
         }
+        // Foreign callbacks must not take a slot or receive an overflow error on this socket.
+        if msg.get("id").is_some()
+            && let Some(thread) = self.bound_thread.as_deref()
+            && msg.pointer("/params/threadId").and_then(Value::as_str) != Some(thread)
+        {
+            return Ok(());
+        }
         let size = msg.to_string().len();
         while self.pending.len() >= 512 || self.pending_bytes.saturating_add(size) > LIMIT {
             if let Some(index) = self.pending.iter().position(|(_, _, item)| !critical(item)) {
@@ -220,7 +264,12 @@ impl Connection {
                 };
                 if let Some(request) = refused {
                     let id = request.get("id").ok_or(Failure::Invalid)?;
-                    self.send(json!({"id":id,"error":{"code":-32000,"message":"Codex callback buffer full"}})).await?;
+                    if let Some(thread) = self.bound_thread.as_deref()
+                        && request.pointer("/params/threadId").and_then(Value::as_str)
+                            == Some(thread)
+                    {
+                        self.send(json!({"id":id,"error":{"code":-32000,"message":"Codex callback buffer full"}})).await?;
+                    }
                     self.skipped_notifications += 1;
                     if msg.get("id").is_some() {
                         return Ok(());
@@ -262,7 +311,14 @@ impl Connection {
                         error["message"].as_str().unwrap_or_default().to_owned(),
                     ));
                 }
-                return msg.get("result").cloned().ok_or(Failure::Invalid);
+                let result = msg.get("result").ok_or(Failure::Invalid)?;
+                if method == codex::ThreadStartParams::METHOD {
+                    self.bound_thread = result
+                        .pointer("/thread/id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
+                return Ok(result.clone());
             }
         })
         .await
@@ -281,6 +337,7 @@ impl Connection {
         id: &HarnessSessionId,
         mut params: Value,
     ) -> Result<Value, Failure> {
+        self.bound_thread = Some(id.0.clone());
         let fields = params.as_object_mut().ok_or(Failure::Invalid)?;
         fields.insert("threadId".into(), json!(id.0));
         fields.insert("excludeTurns".into(), json!(true));

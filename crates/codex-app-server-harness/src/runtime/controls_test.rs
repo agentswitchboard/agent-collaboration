@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use switchboard_harness_contracts::{
-    ForkOpening, ForkReply, HarnessSessionId, OpenSetup, SessionWorkRoots,
+    ForkOpening, ForkReply, HarnessSessionId, OpenAccess, OpenSetup, SessionWorkRoots,
 };
 use switchboard_session_payloads::side_question::{
     SideQuestionFailureReason as Reason, SideQuestionReply as Reply,
@@ -29,12 +29,20 @@ const PARENT: &str = "01900000-0000-7000-8000-000000000101";
 const CHILD: &str = "01900000-0000-7000-8000-000000000102";
 const TURN: &str = "01900000-0000-7000-8000-000000000103";
 
+fn command_request(id: u64, thread: &str) -> Value {
+    json!({"id":id,"method":"item/commandExecution/requestApproval","params":{
+        "threadId":thread,"turnId":TURN,"itemId":format!("item-{id}"),
+        "command":"echo fixture","cwd":"/project","startedAtMs":1
+    }})
+}
+
 fn opening() -> ForkOpening {
     ForkOpening {
         parent: HarnessSessionId(PARENT.into()),
         mode: "default".into(),
         cut_message_id: None,
         setup: OpenSetup {
+            requested_access: Some(OpenAccess::WorkspaceWrite),
             cwd: "/project".into(),
             work_roots: SessionWorkRoots {
                 roots: vec!["/work".into()],
@@ -67,6 +75,7 @@ fn fixture<const N: usize>() -> (CodexRuntimeControls, Arc<ManualClock>, [Duplex
     clients.reverse();
     let next = AtomicU64::new(10);
     let inputs = ConnectionInputs {
+        thread_configurator: None,
         clock: clock.clone(),
         legacy_turn_owned: None,
         workspace: None,
@@ -139,7 +148,7 @@ async fn whole_fork_uses_bounded_work_roots_and_discards_only_the_child_on_a_new
             params,
             json!({
                 "threadId":PARENT,"cwd":"/project","excludeTurns":true,"ephemeral":false,
-                "approvalPolicy":"on-request","sandbox":"workspace-write",
+                "approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandbox":"workspace-write",
                 "config":{"sandbox_workspace_write":{"writable_roots":["/work"]}}
             })
         );
@@ -176,6 +185,7 @@ async fn a_refused_fork_does_not_create_a_session_or_settle_the_parent_as_its_ow
 #[derive(Clone, Copy, PartialEq)]
 enum Ending {
     Answer,
+    Broadcast,
     Cancel,
     Timeout,
     NoCustody,
@@ -215,19 +225,20 @@ async fn question(ending: Ending) -> Reply {
     );
     let (reply, ()) = tokio::join!(run, async {
         let mut peer = Peer::open(stream).await;
-        let params = peer
-            .answer(
-                "thread/fork",
-                json!({
-                    "thread":{"id":CHILD,"ephemeral":ending != Ending::Persistent},
-                    "model":"fixture",
-                    "sandbox":{"type":if ending == Ending::Writable {"workspaceWrite"} else {"readOnly"}},
-                    "approvalPolicy":if ending == Ending::Prompting {"on-request"} else {"never"},
-                }),
-            )
-            .await;
+        let fork = peer.read("thread/fork").await;
+        if ending == Ending::Broadcast {
+            // Before the fork reply there is no owned thread, even for this future id.
+            peer.send(command_request(10, CHILD)).await;
+        }
+        let result = json!({
+            "thread":{"id":CHILD,"ephemeral":ending != Ending::Persistent},
+            "model":"fixture",
+            "sandbox":{"type":if ending == Ending::Writable {"workspaceWrite"} else {"readOnly"}},
+            "approvalPolicy":if ending == Ending::Prompting {"on-request"} else {"never"},
+        });
+        peer.send(json!({"id":fork["id"],"result":result})).await;
         assert_eq!(
-            params,
+            fork["params"],
             json!({
                 "threadId":PARENT,"cwd":"/project","excludeTurns":true,"ephemeral":true,
                 "approvalPolicy":"never","sandbox":"read-only"
@@ -251,7 +262,15 @@ async fn question(ending: Ending) -> Reply {
                 call["params"]["collaborationMode"]["settings"]["model"],
                 "fixture"
             );
-            peer.send(json!({"id":1,"method":"item/commandExecution/requestApproval","params":{"threadId":CHILD,"turnId":TURN}})).await;
+            if ending == Ending::Broadcast {
+                // The first response must be for our own child, never a broadcast.
+                peer.send(command_request(11, PARENT)).await;
+                peer.send(
+                    json!({"id":12,"method":"account/chatgptAuthTokens/refresh","params":{}}),
+                )
+                .await;
+            }
+            peer.send(command_request(1, CHILD)).await;
             assert_eq!(
                 peer.read("").await,
                 json!({"id":1,"result":{"decision":"decline"}})
@@ -302,6 +321,16 @@ async fn question(ending: Ending) -> Reply {
     });
     assert_eq!(deleted.is_cancelled(), ending != Ending::ArchiveFailed);
     reply
+}
+
+#[tokio::test]
+async fn side_question_ignores_parent_and_server_wide_requests_and_declines_its_own() {
+    assert_eq!(
+        question(Ending::Broadcast).await,
+        Reply::Answered {
+            text: "answer".into()
+        }
+    );
 }
 
 #[tokio::test]

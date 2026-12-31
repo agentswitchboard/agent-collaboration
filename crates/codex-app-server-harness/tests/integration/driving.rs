@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 fn setup() -> OpenSetup {
     OpenSetup {
+        requested_access: None,
         cwd: "/fixture".into(),
         work_roots: SessionWorkRoots::default(),
         scratch_folder: None,
@@ -119,6 +120,7 @@ async fn changing_model_replaces_efforts_and_refusals_preserve_the_next_turn() {
     let done = rig.offer(8, false);
     let params = peer.answer("turn/start", json!({"turn":active()})).await;
     assert_eq!(params["model"], "alternative");
+    assert_eq!(params["approvalsReviewer"], "auto_review");
     assert_eq!(params["effort"], "medium");
     assert_eq!(params["collaborationMode"]["mode"], "plan");
     assert_eq!(
@@ -172,6 +174,53 @@ async fn refused_settings_cannot_allocate_a_thread() {
     }
     assert_eq!(rig.claim_counts(), (0, 2));
     rig.finish().await;
+}
+
+async fn restore_selection(
+    rig: &Rig,
+    run: RunAttempt<LoadAttempt>,
+    kind: Kind,
+    selection: RestoredSetting,
+    catalogue: std::sync::Arc<ProviderSettingsCatalogRecord>,
+) -> (
+    RestoreSettingOutcome,
+    std::sync::Arc<ProviderSettingsCatalogRecord>,
+) {
+    let RestoredSetting::Reapply { application, value } = selection else {
+        panic!("Codex settings are scoped to the thread")
+    };
+    let setting = OwnerSetting {
+        kind,
+        change: RunAttempt {
+            generation: run.generation,
+            attempt: application,
+        },
+    };
+    let (reply, rx) = receipt();
+    let mut reserved = Some(reply);
+    rig.binding
+        .put_setting_back(
+            SettingAttempt {
+                restore: run,
+                setting,
+                value,
+                catalogue,
+            },
+            &mut || ReplyAdmission::Reserved(reserved.take().unwrap()),
+        )
+        .unwrap();
+    let SettingFact::Setting {
+        restore,
+        setting: actual,
+        outcome,
+        catalogue: Some(catalogue),
+    } = rx.await.unwrap()
+    else {
+        panic!("missing setting result")
+    };
+    assert_eq!(run, restore);
+    assert_eq!(setting, actual);
+    (outcome, catalogue)
 }
 
 #[tokio::test]
@@ -229,6 +278,18 @@ async fn restore_uses_saved_model_and_effort_and_reapplies_only_offered_modes() 
             .len(),
         3
     );
+    let (outcome, catalogue) = restore_selection(
+        &rig,
+        run,
+        Kind::Effort,
+        readback.effort.unwrap(),
+        readback.catalogue,
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        RestoreSettingOutcome::Confirmed(SettingValueId("high".into()))
+    );
     let setting = OwnerSetting {
         kind: Kind::Mode,
         change: RunAttempt {
@@ -244,7 +305,7 @@ async fn restore_uses_saved_model_and_effort_and_reapplies_only_offered_modes() 
                 restore: run,
                 setting,
                 value: SettingValueId("plan".into()),
-                catalogue: readback.catalogue.clone(),
+                catalogue,
             },
             &mut || ReplyAdmission::Reserved(reserved.take().unwrap()),
         )
@@ -283,6 +344,128 @@ async fn restore_uses_saved_model_and_effort_and_reapplies_only_offered_modes() 
     );
     finish_prompt(&mut peer, done).await;
     rig.finish().await;
+}
+
+#[tokio::test]
+async fn retired_model_and_mode_are_not_sent_or_substituted_for_thread_readback() {
+    let mut rig = Rig::new();
+    let run = RunAttempt {
+        generation: generation(),
+        attempt: LoadAttempt(id(4)),
+    };
+    let opening = rig
+        .submit_open(OpenRequest::Restore {
+            owner: owner(),
+            run,
+            session: HarnessSessionId(thread()),
+            via: RestoreVia::Load,
+            setup: setup(),
+            requested_mode: Some("retired-mode".into()),
+            requested_model: Some("retired-model".into()),
+            requested_effort: Some("high".into()),
+        })
+        .unwrap();
+    let mut peer = rig.accept().await;
+    let resume = peer.answer("thread/resume",json!({"thread":{"id":thread()},"model":"fixture","reasoningEffort":"low","collaborationMode":{"mode":"default"}})).await;
+    assert!(resume.get("model").is_none());
+    peer.history(vec![], vec![]).await;
+    let OpeningFact::Restored {
+        opening: RestoredOpening::Loaded { readback, .. },
+        ..
+    } = opening.await.unwrap()
+    else {
+        panic!("retired model prevented restore")
+    };
+    assert_eq!(
+        readback.mode,
+        RestoredMode::NotOffered {
+            current: Some(SettingValueId("default".into()))
+        }
+    );
+    let model = readback.model.unwrap();
+    assert!(matches!(&model, RestoredSetting::Reapply{value,..} if value.0=="retired-model"));
+    let (outcome, catalogue) =
+        restore_selection(&rig, run, Kind::Model, model, readback.catalogue).await;
+    assert!(matches!(outcome, RestoreSettingOutcome::Rejected { .. }));
+    let effective = provider_session_machines::ProviderSettingsCatalog::from_record(catalogue)
+        .effective_settings();
+    assert_eq!(effective.model.as_deref(), Some("fixture"));
+    assert_eq!(effective.effort.as_deref(), Some("low"));
+    rig.activate(&mut peer, ActivationSetup::Restored(run))
+        .await;
+    let done = rig.offer(1, false);
+    let params = peer.answer("turn/start", json!({"turn":active()})).await;
+    assert_eq!(params["model"], "fixture");
+    assert_eq!(params["effort"], "low");
+    assert_eq!(params["collaborationMode"]["mode"], "default");
+    finish_prompt(&mut peer, done).await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn effort_without_saved_model_uses_the_resumed_model_in_both_directions() {
+    for (effort, offered) in [("medium", true), ("high", false)] {
+        let mut rig = Rig::new();
+        let run = RunAttempt {
+            generation: generation(),
+            attempt: LoadAttempt(id(4)),
+        };
+        let opening = rig
+            .submit_open(OpenRequest::Restore {
+                owner: owner(),
+                run,
+                session: HarnessSessionId(thread()),
+                via: RestoreVia::Resume,
+                setup: setup(),
+                requested_mode: None,
+                requested_model: None,
+                requested_effort: Some(effort.into()),
+            })
+            .unwrap();
+        let mut peer = rig.accept().await;
+        let params = peer
+            .answer(
+                "thread/resume",
+                json!({"thread":{"id":thread()},"model":"alternative","reasoningEffort":"medium"}),
+            )
+            .await;
+        assert!(params.get("model").is_none());
+        peer.history(vec![], vec![]).await;
+        let OpeningFact::Restored {
+            opening: RestoredOpening::Resumed { readback, .. },
+            ..
+        } = opening.await.unwrap()
+        else {
+            panic!("saved effort prevented restore")
+        };
+        assert!(readback.model.is_none());
+        let (outcome, catalogue) = restore_selection(
+            &rig,
+            run,
+            Kind::Effort,
+            readback.effort.unwrap(),
+            readback.catalogue,
+        )
+        .await;
+        if offered {
+            assert_eq!(
+                outcome,
+                RestoreSettingOutcome::Confirmed(SettingValueId("medium".into()))
+            );
+        } else {
+            assert!(matches!(outcome, RestoreSettingOutcome::Rejected { .. }));
+        }
+        let settings = provider_session_machines::ProviderSettingsCatalog::from_record(catalogue);
+        assert_eq!(settings.advertised_values(Kind::Effort), ["medium"]);
+        rig.activate(&mut peer, ActivationSetup::Restored(run))
+            .await;
+        let done = rig.offer(1, false);
+        let params = peer.answer("turn/start", json!({"turn":active()})).await;
+        assert_eq!(params["model"], "alternative");
+        assert_eq!(params["effort"], "medium");
+        finish_prompt(&mut peer, done).await;
+        rig.finish().await;
+    }
 }
 
 #[tokio::test]

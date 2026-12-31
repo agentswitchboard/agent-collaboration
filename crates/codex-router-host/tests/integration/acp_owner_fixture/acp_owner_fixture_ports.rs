@@ -159,6 +159,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
             self.id.clone(),
             via,
             OwnerSessionOpenSetup {
+                requested_access: None,
                 cwd,
                 work_roots: setup.work_roots,
                 scratch_folder: setup.scratch_folder,

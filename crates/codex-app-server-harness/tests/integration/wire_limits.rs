@@ -31,10 +31,14 @@ async fn authenticated_open_and_repair_use_session_http_headers_without_a_comman
         };
         let expected = json!({"router":{
             "url":"http://127.0.0.1:8080/mcp",
+            "required":true,"default_tools_approval_mode":"approve",
             "http_headers":{"Authorization":"Bearer fixture-only"}
         }});
         let params = peer.answer(method, json!({"thread":{"id":thread()}})).await;
         assert_eq!(params["config"]["mcp_servers"], expected);
+        assert_eq!(params["sandbox"], "read-only");
+        assert_eq!(params["approvalsReviewer"], "auto_review");
+        assert!(params["config"].get("sandbox_workspace_write").is_none());
         if !restore {
             assert!(matches!(
                 opening.await.unwrap(),
@@ -57,6 +61,9 @@ async fn authenticated_open_and_repair_use_session_http_headers_without_a_comman
             .answer("thread/resume", json!({"thread":{"id":thread()}}))
             .await;
         assert_eq!(params["config"]["mcp_servers"], expected);
+        assert_eq!(params["sandbox"], "read-only");
+        assert_eq!(params["approvalsReviewer"], "auto_review");
+        assert!(params["config"].get("sandbox_workspace_write").is_none());
         repaired.repair_history(vec![active()], vec![]).await;
         repaired.fence().await;
         rig.finish().await;

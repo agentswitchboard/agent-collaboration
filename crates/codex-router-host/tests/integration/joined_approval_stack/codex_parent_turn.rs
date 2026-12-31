@@ -205,6 +205,7 @@ async fn with_parent_turn(exercise: impl AsyncFnOnce(ParentTurn<'_>)) {
                 session: HarnessSessionId(THREAD.into()),
                 via: RestoreVia::Load,
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd: root.path().to_path_buf(),
                     work_roots: SessionWorkRoots::default(),
                     scratch_folder: None,

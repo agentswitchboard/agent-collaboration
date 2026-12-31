@@ -124,6 +124,7 @@ impl Fixture {
             via: RestoreVia::Load,
             setup: OpenSetup {
                 cwd: cwd.into(),
+                requested_access: None,
                 work_roots: Default::default(),
                 scratch_folder: None,
                 mcp_session_auth: None,
@@ -281,6 +282,7 @@ async fn creating_with_unapproved_full_access_names_the_required_approval() {
                 registration: CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: "/work".into(),
+                    requested_access: None,
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,
@@ -409,6 +411,7 @@ async fn created_session_uses_held_settings_and_reports_plan_model_drift() {
                 registration: CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: "/work".into(),
+                    requested_access: None,
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,

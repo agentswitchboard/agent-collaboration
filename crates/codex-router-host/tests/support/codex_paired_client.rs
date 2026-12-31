@@ -223,7 +223,7 @@ async fn restart_reissues_wait_and_each_client_can_win_once_on_the_same_turn() {
     }
     assert_eq!(endings.recv().await.unwrap().into_parts().0, next);
     app.send(json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":TURN,"status":"completed","items":[]}}})).await;
-    app.send(json!({"method":"unknown/request","id":"end","params":{}}))
+    app.send(json!({"method":"unknown/request","id":"end","params":{"threadId":THREAD}}))
         .await;
     assert_eq!(app.receive().await["id"], "end");
     assert!(requests.try_recv().is_err());

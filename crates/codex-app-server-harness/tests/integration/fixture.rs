@@ -168,6 +168,7 @@ pub fn routed_provider(
     let next = AtomicU64::new(20);
     Provider::new(
         ConnectionInputs {
+            thread_configurator: None,
             legacy_turn_owned: None,
             lookup,
             connector,
@@ -200,6 +201,7 @@ pub async fn prompt(provider: &Provider, cwd: PathBuf) {
                 attempt,
                 registration: CreateRegistration::Standalone,
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd,
                     work_roots: SessionWorkRoots::default(),
                     scratch_folder: None,

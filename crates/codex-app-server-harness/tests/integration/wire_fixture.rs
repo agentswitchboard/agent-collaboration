@@ -178,6 +178,7 @@ pub fn generation() -> SessionGeneration {
 }
 fn setup() -> OpenSetup {
     OpenSetup {
+        requested_access: None,
         cwd: "/fixture".into(),
         work_roots: SessionWorkRoots::default(),
         scratch_folder: None,
@@ -268,7 +269,7 @@ impl Peer {
         }
     }
     pub async fn fence(&mut self) {
-        self.send(json!({"method":"unknown/request","id":"marker","params":{}}))
+        self.send(json!({"method":"unknown/request","id":"marker","params":{"threadId":thread()}}))
             .await;
         let answer = self.receive().await;
         assert_eq!(answer["id"], "marker");
