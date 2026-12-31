@@ -32,18 +32,29 @@ use crate::{
 /// The managed ACP tier of wake delivery. It answers for every session a live managed
 /// owner runs, busy or not, so such a wake never reaches another harness.
 struct ManagedAcpWakeAdapter {
+    loader: Option<super::SleepingSessionLoader>,
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
     machine_label: MachineLabel,
 }
 
 impl crate::external_provider_supervisor::HostSupervisor {
+    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pub(crate) fn wake_delivery_tier(
         self: &Arc<Self>,
         machine: MachineId,
         machine_label: MachineLabel,
     ) -> Arc<dyn WakeDeliveryTier> {
+        self.wake_tier_with_loader(machine, machine_label, None)
+    }
+    pub(crate) fn wake_tier_with_loader(
+        self: &Arc<Self>,
+        machine: MachineId,
+        machine_label: MachineLabel,
+        loader: Option<super::SleepingSessionLoader>,
+    ) -> Arc<dyn WakeDeliveryTier> {
         Arc::new(ManagedAcpWakeAdapter {
+            loader,
             supervisor: self.clone(),
             machine,
             machine_label,
@@ -57,7 +68,32 @@ impl WakeDeliveryTier for ManagedAcpWakeAdapter {
         request: &'call WakeDeliveryRequest,
     ) -> WakeTierFuture<'call> {
         Box::pin(async move {
-            match self.resolve(request) {
+            if request.target.machine_id != self.machine {
+                return WakeTierOutcome::NotMine;
+            }
+            let mut resolved = self.resolve(request);
+            if matches!(resolved, Ok(None))
+                && let Some(loader) = &self.loader
+            {
+                use super::ManagedRecipient;
+                use WakeHandoverOutcome::{Deferred, Refused};
+                resolved = match loader
+                    .restore(&self.supervisor, &request.target, Some(request.delivery))
+                    .await
+                {
+                    ManagedRecipient::Live(expected) => match self.resolve(request) {
+                        Ok(Some((target, run))) if expected == target => Ok(Some((target, run))),
+                        Err(reason) => Err(reason),
+                        Ok(_) => Err(Deferred),
+                    },
+                    ManagedRecipient::Other => Ok(None),
+                    ManagedRecipient::Closed => Err(Refused(MessageRefusal::SessionClosed)),
+                    ManagedRecipient::Missing => Err(Refused(MessageRefusal::UnknownSession)),
+                    ManagedRecipient::CannotSteer => Err(Refused(MessageRefusal::CannotSteer)),
+                    ManagedRecipient::Waiting => Err(Deferred),
+                };
+            }
+            match resolved {
                 Ok(Some((target, run))) => {
                     WakeTierOutcome::Handled(self.submit(request, target, run).await)
                 }

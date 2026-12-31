@@ -13,6 +13,7 @@ mod agent_faults;
 mod held_session_mailbox;
 mod restore_fast_off;
 mod scripted_line_agent;
+mod silent_restore;
 mod superseded_restore;
 
 use crate::acp_owner_fixture::FixtureClient as AgentSessionClient;

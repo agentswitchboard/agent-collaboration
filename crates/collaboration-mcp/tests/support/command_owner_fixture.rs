@@ -21,6 +21,7 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 
 /// The agent behind the session: a turn is always running.
 struct AgentWithRunningTurn {
+    restore_error: Option<RestoreOutcome>,
     refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
     gate: Arc<switchboard_session_read_service::RevocationGate>,
     program: switchboard_session_calls::session_client::AgentProgram,
@@ -284,10 +285,13 @@ impl CommandAgentPort for AgentWithRunningTurn {
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, RestoreOutcome> {
         Box::pin(async move {
+            if let Some(reason) = &self.restore_error {
+                return reason.clone();
+            }
             if !self.loaded.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 RestoreOutcome::Restored
             } else {
-                RestoreOutcome::Lost
+                RestoreOutcome::Lost { detail: None }
             }
         })
     }
@@ -361,6 +365,7 @@ pub(crate) fn command_owner(
         switchboard_session_calls::session_client::AgentProgram::Claude,
         true,
         None,
+        None,
     )
 }
 
@@ -370,6 +375,7 @@ pub(crate) fn command_owner_for(
     central: Arc<CentralTitles>,
     program: switchboard_session_calls::session_client::AgentProgram,
     loaded: bool,
+    restore_error: Option<RestoreOutcome>,
     refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
 ) -> SessionCommandService {
     SessionCommandService::new(CommandServiceParts {
@@ -380,6 +386,7 @@ pub(crate) fn command_owner_for(
             refusal,
             gate: Arc::clone(feed.gate.gate()),
             program,
+            restore_error,
             loaded: std::sync::atomic::AtomicBool::new(loaded),
         }),
         central,

@@ -544,10 +544,15 @@ impl RestoreFailure {
             Self::Disconnected => {
                 "the provider disconnected before confirming the restore, so reconnect and retry this session"
             }
-            Self::OutcomeUnknown => "the provider did not confirm whether it restored the session",
+            Self::OutcomeUnknown => {
+                "The provider did not confirm the restore. Check this session before retrying."
+            }
             Self::NoAnswer => {
                 "the provider did not answer the restore in time, so retry this session"
             }
+            Self::LocalPrerequisite {
+                stage: PreparationStage::Route,
+            } => "The Router could not prepare the local session. Try again.",
             Self::LocalPrerequisite { .. } => {
                 "retry the restore when the Router can prepare the session"
             }

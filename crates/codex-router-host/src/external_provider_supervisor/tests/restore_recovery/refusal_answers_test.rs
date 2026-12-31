@@ -511,7 +511,10 @@ async fn a_prompt_to_a_session_that_is_live_elsewhere_loads_and_sends_nothing() 
         .expect_err("nothing is sent");
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
-    assert_eq!(String::from(refusal.message), "session is live elsewhere");
+    assert_eq!(
+        String::from(refusal.message),
+        "This session is open in another window or terminal. Close it there and try again."
+    );
     assert!(!rig.root.path().join("wire.json").exists());
     host.shutdown().await.expect("fixture shutdown");
 }

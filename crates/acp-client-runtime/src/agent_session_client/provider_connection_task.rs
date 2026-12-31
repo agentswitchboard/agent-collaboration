@@ -380,6 +380,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                 &connection, connection_behavior.as_ref(), clock.as_ref(), initialize_deadline, &task_shutdown,
                             ).await;
                             let configuration = crate::owner_session_open::OwnerOpenConfiguration {
+                                clock: clock.clone(),
                                 behavior: connection_behavior,
                                 mcp_servers: configured_mcp_servers,
                                 supports_mcp_http: admission.supports_mcp_http,

@@ -473,7 +473,8 @@ async fn cold_compaction_claims_before_restore_and_refuses_inexact_history() {
         let session = rig.add_session("cold", Some(&shared)).await;
         let sender = driver(person(1), &shared);
         rig.agent.set_loaded(false);
-        rig.agent.set_restore(RestoreOutcome::NotExact);
+        rig.agent
+            .set_restore(RestoreOutcome::NotExact { detail: None });
         let request = rig.command(&session, &rig.new_request_id(), action);
         let result = rig.ending(&sender, request.clone()).await;
         assert!(

@@ -265,6 +265,13 @@ pub(super) async fn start_message_services(
         clock.clone(),
         inventories.shutdown.clone(),
     )?;
+    if let (Some(route), Some(binding)) = (&inventories.provider_delivery, &rex_binding) {
+        route
+            .ownership
+            .rex
+            .set((binding.machine.clone(), binding.registrar.services.clone()))
+            .map_err(|_| io::Error::other("terminal ownership already installed"))?;
+    }
     let fallback = rex_binding
         .as_ref()
         .and_then(|binding| binding.fallback.clone());

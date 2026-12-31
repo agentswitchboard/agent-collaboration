@@ -260,13 +260,12 @@ impl SessionCommandService {
                 return denied(NotAdmitted::Refused);
             }
             if view.state == AgentLoadState::NotLoaded {
-                if matches!(
-                    core.agent.restore_session(key).await,
-                    crate::RestoreOutcome::Restored
-                ) && let Some(loaded) = core
-                    .agent
-                    .capabilities_for_client(key, true, true, true)
-                    .await
+                let restore = core.agent.restore_session(key).await;
+                if matches!(restore, crate::RestoreOutcome::Restored)
+                    && let Some(loaded) = core
+                        .agent
+                        .capabilities_for_client(key, true, true, true)
+                        .await
                     && loaded.state == AgentLoadState::Loaded
                 {
                     result.current = loaded.current;
@@ -274,7 +273,12 @@ impl SessionCommandService {
                     result.refused = Some(SettingRefusal {
                         setting: first,
                         reason: SettingReason::NotKnown,
-                        detail: "Could not load this session.".into(),
+                        detail: match restore {
+                            crate::RestoreOutcome::NotExact { detail }
+                            | crate::RestoreOutcome::Lost { detail } => detail,
+                            crate::RestoreOutcome::Restored => None,
+                        }
+                        .unwrap_or_else(|| "Could not load this session.".into()),
                     });
                 }
             }

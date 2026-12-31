@@ -68,6 +68,7 @@ async fn disconnected_target_pushes_once_on_the_next_registered_link_without_pol
 // and is how that prompt ends.
 #[derive(Default)]
 struct NoDispatch {
+    load_error: Option<String>,
     settles: Option<Settlement>,
 }
 
@@ -81,9 +82,12 @@ impl RemoteHarnessPort for NoDispatch {
     fn reopen(&self, _: SessionRef) -> RuntimeFuture<'_, ()> {
         panic!("unexpected reopen")
     }
-    fn load(&self, _: SessionRef) -> RuntimeFuture<'_, bool> {
+    fn load(&self, _: SessionRef) -> RuntimeFuture<'_, Result<(), String>> {
+        if let Some(reason) = &self.load_error {
+            return Box::pin(std::future::ready(Err(reason.clone())));
+        }
         assert!(self.settles.is_some(), "unexpected load");
-        Box::pin(std::future::ready(true))
+        Box::pin(std::future::ready(Ok(())))
     }
     fn submit(
         &self,
@@ -261,6 +265,7 @@ async fn a_steer_that_started_a_turn_on_this_mac_is_no_unknown_outcome_for_the_o
     .unwrap();
     let requester = ProviderIdentity::try_human("central-session:asker".to_owned()).unwrap();
     let runtime = runtime_over(NoDispatch {
+        load_error: None,
         settles: Some(Settlement::SteerStartedTurn {
             target: target.clone(),
             turn_id: "019f0000-0000-7000-8000-000000000007"
@@ -586,5 +591,43 @@ impl crate::remote_session_runtime::RemoteReplyLogPort for SessionLogRemoteReply
                 .await
                 .ok()?
         })
+    }
+}
+
+#[tokio::test]
+async fn failed_load_returns_the_specific_reason_without_dispatch() {
+    for reason in [
+        "the provider did not answer the restore in time, so retry this session",
+        "the provider no longer knows this session, so start a new session with the same setup",
+        "the provider failed while restoring this session, so retry it",
+        "This session is open in another window or terminal. Close it there and try again.",
+        "The Router could not prepare the local session. Try again.",
+    ] {
+        let requester = ProviderIdentity::try_human("central-session:asker".to_owned()).unwrap();
+        let runtime = runtime_over(NoDispatch {
+            load_error: Some(reason.into()),
+            settles: None,
+        });
+        let operation = OperationId::try_from(CHILD_ID.to_owned()).unwrap();
+        let id = operation.as_str().parse().unwrap();
+        let answer = runtime
+            .run_provider(
+                ConversationPromptRequest {
+                    operation_id: operation,
+                    target: crate::registration_fixture::parent(),
+                    input_id: None,
+                    generation: None,
+                    requested_by: requester.clone(),
+                    approver: requester,
+                    prompt: MessageContent::HumanUser {
+                        text: "continue".to_owned().try_into().unwrap(),
+                    },
+                    delivery: MessageDelivery::Auto,
+                },
+                &id,
+                None,
+            )
+            .await;
+        assert!(matches!(answer, Answer::Failed(detail) if detail == reason));
     }
 }

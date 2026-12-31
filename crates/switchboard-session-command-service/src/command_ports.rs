@@ -194,13 +194,17 @@ pub enum StopOutcome {
 }
 
 /// How a restore of an unloaded session ended (R64).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreOutcome {
     /// The exact saved history is running again.
     Restored,
     /// It could not be restored exactly; nothing is sent.
-    NotExact,
-    Lost,
+    NotExact {
+        detail: Option<String>,
+    },
+    Lost {
+        detail: Option<String>,
+    },
 }
 
 /// How a native fork ended (R76).

@@ -20,6 +20,10 @@ impl WriterReplySignals {
         }
     }
 
+    pub(super) fn stopping(&self) -> bool {
+        self.shutdown.is_cancelled() || self.transport_ending.is_cancelled()
+    }
+
     pub(super) fn transport_ended(&self, incoming_closed: bool, error: &Error) -> bool {
         self.transport_ending.is_cancelled()
             || incoming_closed

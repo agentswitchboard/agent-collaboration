@@ -168,6 +168,27 @@ impl ScriptedLineAgent {
         self.loads_released.notify_waiters();
     }
 
+    pub(super) fn release_first_load(&self) {
+        self.load_released.store(true, Ordering::SeqCst);
+        self.loads_released.notify_waiters();
+    }
+
+    pub(super) async fn received_loads(&self, count: usize) {
+        loop {
+            let changed = self.changed.notified();
+            if self
+                .methods()
+                .iter()
+                .filter(|method| *method == "session/load")
+                .count()
+                >= count
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub(super) fn hold_next_restore_answer(&self) {
         self.load_released.store(false, Ordering::SeqCst);
         self.hold_next_load.store(true, Ordering::SeqCst);

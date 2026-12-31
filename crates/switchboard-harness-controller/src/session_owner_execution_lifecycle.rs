@@ -451,8 +451,12 @@ fn restore_reply(
                         stage: PreparationStage::Route,
                     },
                     OpeningFailure::Disconnected => RestoreFailure::Disconnected,
-                    OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
-                        RestoreFailure::OutcomeUnknown
+                    OpeningFailure::OutcomeUnknown => RestoreFailure::OutcomeUnknown,
+                    OpeningFailure::Unavailable { diagnostic } => {
+                        tracing::warn!(%diagnostic,"could not prepare the local restore route");
+                        RestoreFailure::LocalPrerequisite {
+                            stage: PreparationStage::Route,
+                        }
                     }
                 },
             ))

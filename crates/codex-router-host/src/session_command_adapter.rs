@@ -536,24 +536,30 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     ) -> PortCall<'call, RestoreOutcome> {
         Box::pin(async move {
             let Some(target) = provider_session(session) else {
-                return RestoreOutcome::NotExact;
+                return RestoreOutcome::NotExact { detail: None };
             };
             use crate::provider_acp_session_loading::ProviderSessionLoadOutcome;
-            match crate::provider_acp_session_loading::ensure_provider_session_loaded(
+            let outcome = crate::provider_acp_session_loading::ensure_provider_session_loaded(
                 &self.supervisor,
                 &self.restore_store,
                 self.ownership.as_ref(),
                 &target,
                 collaboration_contracts::LoadPolicy::MayLoad,
             )
-            .await
-            {
-                ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {
-                    RestoreOutcome::Restored
-                }
+            .await;
+            let lost = matches!(
+                outcome,
                 ProviderSessionLoadOutcome::Unavailable { .. }
-                | ProviderSessionLoadOutcome::ClosedWhileLoading { .. } => RestoreOutcome::Lost,
-                _ => RestoreOutcome::NotExact,
+                    | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
+            );
+            match crate::prompt_session_loader::load_result(outcome) {
+                Ok(()) => RestoreOutcome::Restored,
+                Err(failure) if lost => RestoreOutcome::Lost {
+                    detail: Some(failure.reason),
+                },
+                Err(failure) => RestoreOutcome::NotExact {
+                    detail: Some(failure.reason),
+                },
             }
         })
     }

@@ -93,9 +93,35 @@ impl LoadRig {
         Self::with_recovery(hold_load, false).await
     }
     async fn with_recovery(hold_load: bool, human: bool) -> Self {
+        Self::with_agent(
+            hold_load,
+            human,
+            collaboration_protocol::ProviderKind::Cursor,
+            None,
+        )
+        .await
+    }
+    async fn with_agent(
+        hold_load: bool,
+        human: bool,
+        program: collaboration_protocol::ProviderKind,
+        load_error: Option<i32>,
+    ) -> Self {
+        use collaboration_protocol::ProviderKind;
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new("2026-12-27T12:00:00Z".parse().unwrap()));
-        let identity = ExternalProviderSupervisor::schedule_fixture_binding();
+        let mut identity = ExternalProviderSupervisor::schedule_fixture_binding();
+        identity.endpoint.endpoint_id = program
+            .canonical_endpoint_id()
+            .to_owned()
+            .try_into()
+            .unwrap();
+        identity.runtime.provider = program;
+        let harness = match program {
+            ProviderKind::Antigravity => StoredHarness::Antigravity,
+            ProviderKind::ClaudeCode => StoredHarness::Claude,
+            ProviderKind::Cursor => StoredHarness::Cursor,
+        };
         let target = SessionRef {
             endpoint: identity.endpoint.clone(),
             session_id: SESSION.to_owned().try_into().unwrap(),
@@ -113,7 +139,8 @@ impl LoadRig {
             .record_provider_launch(
                 &ProviderSessionRecord {
                     desired_state: SessionDesiredState::Open,
-                    antigravity_account_id: None,
+                    antigravity_account_id: (program == ProviderKind::Antigravity)
+                        .then(|| "019c0000-0000-7000-8000-00000000aa09".parse().unwrap()),
                     target: target.clone(),
                     working_directory: root.path().display().to_string().try_into().unwrap(),
                     requested_policy: ProviderRequestedPolicy {
@@ -134,7 +161,7 @@ impl LoadRig {
                 &attachment,
                 &ProviderRegistrationLaunch {
                     central_grant_origin: false,
-                    agent_program: StoredHarness::Cursor,
+                    agent_program: harness,
                     creator: ProviderRegistrationCreator::RouterOperator,
                     session_kind: StoredSessionKind::Ordinary {},
                 },
@@ -155,9 +182,11 @@ impl LoadRig {
         let id = json!({"sessionId":SESSION});
         let script = AcpFixtureScript::new()
             .expect_request("init","initialize",json!({"protocolVersion":1}))
-            .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{}}}}))
+            .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":load_error!=Some(-32601),"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{}}}}))
             .expect_recorded_request("load","session/load",id.clone(),&wire);
-        let script = if human {
+        let script = if let Some(code) = load_error {
+            script.respond_error("load", code)
+        } else if human {
             script
                 .respond("load", json!({}))
                 .expect_recorded_request("prompt", "session/prompt", id, &wire)
@@ -174,7 +203,11 @@ impl LoadRig {
             identity,
             script.launch(),
             store.clone(),
-            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+            if program == ProviderKind::Antigravity {
+                Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+            } else {
+                Arc::new(acp_provider_adapters::StandardAcpBehavior)
+            },
             clock.clone(),
         )
         .await
@@ -536,3 +569,6 @@ async fn archive_command_retires_loading_before_the_late_agent_reply() {
 async fn central_archive_catch_up_retires_loading_before_the_late_agent_reply() {
     Box::pin(archive_during_load(ArchiveSource::Central)).await;
 }
+
+#[path = "sleeping_delivery_test.rs"]
+mod sleeping_delivery;

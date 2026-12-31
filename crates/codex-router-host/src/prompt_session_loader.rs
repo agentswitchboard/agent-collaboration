@@ -1,15 +1,14 @@
 //! Loads the session of a prompt through the loader that messages and wakes use.
 use crate::{
     ExternalProviderSupervisor, LiveSessionOwnershipCheck,
-    provider_acp_session_loading::{
-        ProviderSessionLoadOutcome, ProviderSessionLoadRejection, closed_restore_reason,
-        ensure_provider_session_loaded,
-    },
+    provider_acp_session_loading::ensure_provider_session_loaded,
 };
 use collaboration_contracts::LoadPolicy;
 use collaboration_protocol::{ConversationOperationFailureKind, SessionRef};
 use futures_util::future::BoxFuture;
 use std::sync::{Arc, Weak};
+use switchboard_harness_controller::external_provider_supervisor::restore_outcome::failure;
+pub(crate) use switchboard_harness_controller::external_provider_supervisor::restore_outcome::load_result;
 use switchboard_harness_controller::external_provider_supervisor::{
     PromptSessionLoadFailure, PromptSessionLoader,
 };
@@ -60,55 +59,6 @@ impl PromptSessionLoader for SavedSessionPromptLoader {
                 .await,
             )
         })
-    }
-}
-
-pub(crate) fn load_result(
-    outcome: ProviderSessionLoadOutcome,
-) -> Result<(), PromptSessionLoadFailure> {
-    use ConversationOperationFailureKind as Kind;
-    Err(match outcome {
-        ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {
-            return Ok(());
-        }
-        ProviderSessionLoadOutcome::NotLoaded => {
-            failure(Kind::Unavailable, "the session could not be loaded")
-        }
-        ProviderSessionLoadOutcome::UnsupportedLoad => failure(
-            Kind::UnsupportedCapability,
-            "this session's program cannot load a saved session",
-        ),
-        ProviderSessionLoadOutcome::MissingRecord => {
-            failure(Kind::NotFound, "provider session record is missing")
-        }
-        ProviderSessionLoadOutcome::LiveElsewhere => {
-            failure(Kind::Unavailable, "session is live elsewhere")
-        }
-        ProviderSessionLoadOutcome::Rejected { reason, .. } => failure(
-            match reason {
-                ProviderSessionLoadRejection::SessionNotFound { .. } => {
-                    Kind::ProviderSessionNotFound
-                }
-                ProviderSessionLoadRejection::ProviderRejected { .. } => Kind::Unavailable,
-            },
-            reason.safe_detail(),
-        ),
-        ProviderSessionLoadOutcome::Unavailable { reason, .. } => {
-            failure(Kind::Unavailable, reason)
-        }
-        ProviderSessionLoadOutcome::ClosedWhileLoading { phase } => {
-            failure(Kind::Unavailable, closed_restore_reason(phase))
-        }
-    })
-}
-
-fn failure(
-    kind: ConversationOperationFailureKind,
-    reason: impl Into<String>,
-) -> PromptSessionLoadFailure {
-    PromptSessionLoadFailure {
-        kind,
-        reason: reason.into(),
     }
 }
 

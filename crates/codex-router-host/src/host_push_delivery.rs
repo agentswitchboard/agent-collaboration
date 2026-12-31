@@ -58,10 +58,20 @@ pub(crate) struct HostPushDelivery {
 }
 
 impl HostPushDelivery {
+    fn sleeping_loader(
+        &self,
+    ) -> Option<crate::external_provider_supervisor::SleepingSessionLoader> {
+        Some(crate::external_provider_supervisor::SleepingSessionLoader {
+            credentials: self.credentials.clone(),
+            store: self.provider_store.clone()?,
+            ownership: self.ownership.clone()?,
+        })
+    }
     pub(crate) fn notice_port(&self, machine: &MachineId) -> Arc<dyn ManagedNoticePort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
             Arc::new(
                 ManagedAcpNoticeAdapter::new(supervisor.clone(), machine.clone())
+                    .with_loader(self.sleeping_loader())
                     .with_helper_turn_notifier(self.helper_turn_notifier.clone()),
             ) as Arc<dyn ManagedNoticePort>
         });
@@ -84,7 +94,11 @@ impl HostPushDelivery {
 
     pub(crate) fn wake_port(&self, machine: &MachineId) -> Arc<dyn WakeDeliveryPort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
-            supervisor.wake_delivery_tier(machine.clone(), self.machine_label.clone())
+            supervisor.wake_tier_with_loader(
+                machine.clone(),
+                self.machine_label.clone(),
+                self.sleeping_loader(),
+            )
         });
         Arc::new(
             CompositeWakeDeliveryPort::new(

@@ -199,3 +199,76 @@ fn replay_custody_agrees_with_the_overlap_oracle_for_reused_and_fresh_generation
         }
     }
 }
+
+#[tokio::test]
+async fn late_fence_counts_only_idle_frames_and_releases_state_on_both_exits() {
+    for prompt in [false, true] {
+        let updates = RestoreUpdates::default();
+        let current = run(
+            OwnerIncarnation(Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0369)),
+            1,
+        );
+        let (first, mut receive) = updates.open(current, SAVED_SESSION.into());
+        let retry = updates.retry_if_silent(current, &first).expect("silent");
+        updates
+            .ordered_reply(current, &retry, std::future::ready(Ok::<_, ()>(())))
+            .await
+            .expect("retry settled");
+        for method in ["session/update", STATE_METHOD] {
+            assert!(!observed(
+                &updates,
+                current,
+                &first,
+                &mut receive,
+                SAVED_SESSION,
+                method
+            ));
+        }
+        for (signal, active) in [
+            (None, true),
+            (Some(crate::OwnTurnSignal::Works), false),
+            (None, false),
+            (Some(crate::OwnTurnSignal::Ended), false),
+        ] {
+            assert!(
+                updates
+                    .forward_with_signal(
+                        SAVED_SESSION,
+                        RestoreSelection::Registered {
+                            run: current,
+                            instance: first.clone()
+                        },
+                        notification(SAVED_SESSION, "session/update"),
+                        signal,
+                        active
+                    )
+                    .is_none()
+            );
+            assert!(receive.try_recv().is_ok());
+        }
+        assert!(matches!(
+            updates
+                .0
+                .lock()
+                .expect("taps")
+                .last()
+                .map(|tap| &tap.overlap),
+            Some(Overlap::Fenced { dropped_frames: 2 })
+        ));
+        if prompt {
+            updates.prompt_dispatched(current);
+        } else {
+            updates.reply_settled(current, &first);
+        }
+        for method in [STATE_METHOD, "session/update"] {
+            assert!(observed(
+                &updates,
+                current,
+                &first,
+                &mut receive,
+                SAVED_SESSION,
+                method
+            ));
+        }
+    }
+}

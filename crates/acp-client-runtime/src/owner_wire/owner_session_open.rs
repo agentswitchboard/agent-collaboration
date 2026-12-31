@@ -133,6 +133,7 @@ impl OwnerOpenedSession {
 
 #[derive(Clone)]
 pub(crate) struct OwnerOpenConfiguration {
+    pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     pub(crate) behavior: Arc<dyn ProviderBehavior>,
     pub(crate) capabilities: ProviderCapabilityReport,
     pub(crate) mcp_servers: crate::mcp_http_server::RouterMcpServers,
@@ -294,6 +295,7 @@ impl OpenFrame {
                 let servers = config.mcp_servers_for_session(setup.mcp_session_auth.as_ref());
                 let config = config.clone();
                 let reply_signals = signals.clone();
+                let pending = tasks.clone();
                 let start = async move {
                     let requested_session = SessionId::new(provider_id);
                     let sdk = match via {
@@ -303,12 +305,16 @@ impl OpenFrame {
                                     .mcp_servers(servers)
                                     .additional_directories(folders.additional_directories);
                             request.meta = folders.meta;
-                            connection
-                                .load_session_from(request)
-                                .block_task()
-                                .start_session()
-                                .await
-                                .map(|restored| restored.into_session())
+                            RestoreLoad {
+                                run,
+                                tap,
+                                updates: restore_updates,
+                                config: &config,
+                                signals: &reply_signals,
+                                pending,
+                            }
+                            .send(&connection, request)
+                            .await
                         }
                         RestoreVia::Resume => {
                             let mut request =
@@ -316,10 +322,15 @@ impl OpenFrame {
                                     .mcp_servers(servers)
                                     .additional_directories(folders.additional_directories);
                             request.meta = folders.meta;
-                            connection
-                                .resume_session_from(request)
-                                .block_task()
-                                .start_session()
+                            restore_updates
+                                .ordered_reply(
+                                    run,
+                                    &tap,
+                                    connection
+                                        .resume_session_from(request)
+                                        .block_task()
+                                        .start_session(),
+                                )
                                 .await
                                 .map(|restored| restored.into_session())
                         }
@@ -348,7 +359,6 @@ impl OpenFrame {
                 // enqueues load/resume before the next writer entry.
                 if let Some(ready) = start.as_mut().now_or_never() {
                     self.respond.deliver(ready);
-                    restore_updates.reply_settled(run, &tap);
                 } else {
                     tasks.spawn(async move {
                         #[cfg(feature = "test-observation")]
@@ -382,7 +392,6 @@ impl OpenFrame {
                         if !self.respond.deliver(result) {
                             tracing::debug!(?run, ?attempt, "settled retired ACP restore");
                         }
-                        restore_updates.reply_settled(run, &tap);
                     });
                 }
             }
@@ -407,4 +416,66 @@ async fn receive_created_handoff(
         };
     }
     activation.await.ok()
+}
+
+struct RestoreLoad<'a> {
+    run: crate::acp_transport::TransportRun,
+    tap: switchboard_harness_shared_mechanics::opening::OpeningInstance,
+    updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
+    config: &'a OwnerOpenConfiguration,
+    signals: &'a WriterReplySignals,
+    pending: TaskTracker,
+}
+
+impl RestoreLoad<'_> {
+    async fn send(
+        self,
+        connection: &ConnectionTo<Agent>,
+        request: LoadSessionRequest,
+    ) -> Result<ActiveSession<'static, Agent>, agent_client_protocol::Error> {
+        let run = self.run;
+        let send = |tap, request| {
+            let updates = self.updates.clone();
+            let connection = connection.clone();
+            async move {
+                let reply = connection
+                    .load_session_from(request)
+                    .block_task()
+                    .start_session();
+                updates
+                    .ordered_reply(run, &tap, reply)
+                    .await
+                    .map(|restored| restored.into_session())
+            }
+        };
+        let Some(policy) = self.config.behavior.silent_restore_retry() else {
+            return send(self.tap, request).await;
+        };
+        let mut first = Box::pin(send(self.tap.clone(), request.clone()));
+        // Borrow the future. Dropping it on timeout would cancel the SDK request.
+        if let Ok(answer) = router_clock::timeout(
+            self.config.clock.as_ref(),
+            policy.first_attempt_timeout,
+            &mut first,
+        )
+        .await
+        {
+            return answer;
+        }
+        if self.signals.stopping() || connection.is_incoming_closed() {
+            return first.await;
+        }
+        let Some(next) = self.updates.retry_if_silent(run, &self.tap) else {
+            return first.await;
+        };
+        let stop = self.signals.shutdown.clone();
+        self.pending.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = first => {}
+                () = stop.cancelled() => {}
+            }
+        });
+        send(next, request).await
+    }
 }

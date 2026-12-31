@@ -77,8 +77,12 @@ pub mod provider_session_scratch;
 pub(crate) mod provider_session_scratch;
 pub use provider_session_scratch::PrepareProviderScratch;
 mod client_settings;
+#[path = "external_provider_supervisor/delivery_restore/load_session.rs"]
+pub mod load_session;
 pub mod provider_settings_control;
 pub mod restore_failure_text;
+#[path = "external_provider_supervisor/delivery_restore/restore_outcome.rs"]
+pub mod restore_outcome;
 mod session_client;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_settings_control::snapshot_settings;

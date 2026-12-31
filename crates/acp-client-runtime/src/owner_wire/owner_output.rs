@@ -156,6 +156,9 @@ impl OwnerAcpOutput {
                     {
                         turn.capture(&replies).await;
                     }
+                    if matches!(&correlation, ResponseKind::Prompt { .. }) {
+                        self.restore_updates.prompt_dispatched(run);
+                    }
                     let request = connection.send_request(message);
                     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
                     if let Some((authorization, method)) = witness {

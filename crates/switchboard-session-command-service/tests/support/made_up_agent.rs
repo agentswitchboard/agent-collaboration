@@ -659,7 +659,7 @@ impl CommandAgentPort for MadeUpAgent {
                     script.running = Some(turn_id);
                 }
             }
-            script.restore
+            script.restore.clone()
         })
     }
 

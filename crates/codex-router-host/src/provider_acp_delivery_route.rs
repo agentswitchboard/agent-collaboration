@@ -50,7 +50,7 @@ pub struct ProviderAcpDeliveryRoute {
     claim: ProviderAcpRouteClaim,
     supervisor: Arc<ExternalProviderSupervisor>,
     store: Arc<Mutex<ProviderOperationStore>>,
-    ownership: Arc<dyn LiveSessionOwnershipCheck>,
+    pub(crate) ownership: Arc<crate::live_session_ownership_check::TerminalOwnership>,
     #[cfg(feature = "test-support")]
     queue_plan_pause: std::sync::Mutex<Option<QueuePlanPause>>,
 }
@@ -118,7 +118,10 @@ impl ProviderAcpDeliveryRoute {
             claim,
             supervisor,
             store,
-            ownership,
+            ownership: Arc::new(crate::live_session_ownership_check::TerminalOwnership {
+                peer: ownership,
+                rex: Default::default(),
+            }),
             #[cfg(feature = "test-support")]
             queue_plan_pause: std::sync::Mutex::new(None),
         }

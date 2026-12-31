@@ -824,3 +824,55 @@ async fn saved_state_refusal_prevents_settings_and_uploads_from_restoring_sessio
         assert_eq!(view["can"]["fork"]["yes"], true);
     }
 }
+
+#[tokio::test]
+async fn settings_explain_why_the_saved_session_could_not_load() {
+    use switchboard_session_calls::session_client::AgentProgram;
+    use switchboard_session_command_service::RestoreOutcome;
+    for (lost, reason) in [
+        (
+            true,
+            "the provider did not answer the restore in time, so retry this session",
+        ),
+        (
+            false,
+            "the provider no longer knows this session, so start a new session with the same setup",
+        ),
+        (
+            true,
+            "the provider failed while restoring this session, so retry it",
+        ),
+        (
+            false,
+            "This session is open in another window or terminal. Close it there and try again.",
+        ),
+        (
+            true,
+            "The Router could not prepare the local session. Try again.",
+        ),
+    ] {
+        let detail = Some(reason.to_owned());
+        let outcome = if lost {
+            RestoreOutcome::Lost { detail }
+        } else {
+            RestoreOutcome::NotExact { detail }
+        };
+        let rig = CommandRig::with_restore(
+            ReadTicketFixture::synced(1),
+            Some(1),
+            Some(AgentProgram::Claude),
+            None,
+            Some(outcome),
+        )
+        .await;
+        let owner = [ticket(&ReadTicketFixture::ticket_granting(
+            OWNER,
+            1,
+            WorkspacePermissions::ReadWrite,
+        ))];
+        let change = json!({"readVersion":2,"address":rig.session.address(),"model":"second"});
+        let result = rig.call("session_settings_change", &change, &owner).await.2;
+        assert_eq!(result["refused"]["detail"], reason, "{result}");
+        assert_eq!(result["applied"], json!({}));
+    }
+}

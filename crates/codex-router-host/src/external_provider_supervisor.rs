@@ -11,7 +11,7 @@ pub use core::{
 };
 pub(crate) use core::{
     ExactTurnSteer, OwnerPromptPlacement, PrepareProviderScratch, RuntimeBinding, SessionQueuePlan,
-    failure, operation_store_deadline_failed, restore_failure_text, unavailable_failure,
+    failure, operation_store_deadline_failed, unavailable_failure,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use core::{
@@ -40,6 +40,7 @@ pub(crate) mod retention_fixture;
 #[cfg(test)]
 mod retention_signals_test;
 pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
+pub(crate) use provider_notice_delivery::SleepingSessionLoader;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
 pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{

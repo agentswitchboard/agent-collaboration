@@ -73,7 +73,16 @@ impl OwnerAcpWire {
         selected: RestoreSelection,
         message: Dispatch,
     ) -> Option<Dispatch> {
-        self.restore_updates.forward(session, selected, message)
+        let signal = match &message {
+            Dispatch::Notification(n) if n.method() == "session/update" => n
+                .params()
+                .get("update")
+                .and_then(|update| self.behavior.own_turn_signal(update)),
+            _ => None,
+        };
+        let active_turn = matches!(&selected, RestoreSelection::Registered{run,..} if self.current_turn(*run).is_some());
+        self.restore_updates
+            .forward_with_signal(session, selected, message, signal, active_turn)
     }
 }
 

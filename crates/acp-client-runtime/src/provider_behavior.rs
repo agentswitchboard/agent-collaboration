@@ -56,7 +56,17 @@ pub trait ExtensionQuestionReplyCodec: Send + Sync {
     fn encode_cancelled(&self) -> serde_json::Value;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SilentRestoreRetry {
+    pub first_attempt_timeout: std::time::Duration,
+}
+
 pub trait ProviderBehavior: Send + Sync {
+    /// Opt in only when overlapping loads on one connection are safe.
+    fn silent_restore_retry(&self) -> Option<SilentRestoreRetry> {
+        None
+    }
+
     fn question_extension(&self) -> Option<&dyn ProviderQuestionExtension> {
         None
     }

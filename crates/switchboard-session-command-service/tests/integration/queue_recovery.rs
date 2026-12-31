@@ -188,7 +188,8 @@ async fn explicit_release_restores_before_changing_a_paused_queue() {
             rig.agent.end_turn();
             let rig = Box::pin(rig.restart()).await;
             rig.agent.set_loaded(false);
-            rig.agent.set_restore(RestoreOutcome::NotExact);
+            rig.agent
+                .set_restore(RestoreOutcome::NotExact { detail: None });
             let before = rig.waiting(&session).await;
             let action = if named {
                 send_now(&ids, 2)
