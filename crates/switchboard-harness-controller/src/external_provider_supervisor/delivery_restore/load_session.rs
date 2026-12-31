@@ -28,7 +28,9 @@ pub async fn load_for_delivery(
     load_policy: LoadPolicy,
 ) -> ProviderSessionLoadOutcome {
     if !supervisor.has_binding(&target.endpoint) {
-        return unavailable("provider runtime is unavailable");
+        return unavailable(
+            "The provider runtime is not available right now. Wait a moment and try again.",
+        );
     }
     use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
     let is_live = supervisor
@@ -72,7 +74,9 @@ async fn load_on_its_turn(
                     return ProviderSessionLoadOutcome::NotLoaded;
                 }
                 let Ok(owner) = supervisor.session_owner_for(target) else {
-                    return unavailable("provider session owner is unavailable");
+                    return unavailable(
+                        "The Router could not reach this session's owner. Retry this session.",
+                    );
                 };
                 return match owner
                     .join_restore(
@@ -126,13 +130,15 @@ async fn load_on_its_turn(
     // A cold managed pool selects the pinned worker in fence_load. Verify
     // that worker before attempting a restore, while the ticket is held.
     let Some(capabilities) = supervisor.session_capabilities(target).await else {
-        return unavailable("provider runtime is unavailable");
+        return unavailable(
+            "The provider runtime is not available right now. Wait a moment and try again.",
+        );
     };
     if !capabilities.load {
         return ProviderSessionLoadOutcome::UnsupportedLoad;
     }
     let Ok(owner) = supervisor.session_owner_for(target) else {
-        return unavailable("provider session owner is unavailable");
+        return unavailable("The Router could not reach this session's owner. Retry this session.");
     };
     match owner
         .restore_for_delivery(restore_operation_id(supervisor))
@@ -148,7 +154,9 @@ async fn load_on_its_turn(
                 }
                 owner_restore_outcome(result)
             }
-            _ => unavailable("provider session owner returned another result"),
+            _ => {
+                unavailable("The Router received an unexpected restore result. Retry this session.")
+            }
         },
         Err(error) => unavailable(error.to_string()),
     }

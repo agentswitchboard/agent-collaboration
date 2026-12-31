@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     ManagedAcpNoticeAdapter,
     composite_wake_delivery::WakeTierOutcome,
-    external_provider_supervisor::SleepingSessionLoader,
+    host_push_delivery::SleepingPorts,
     push_delivery_test_support::{claimed_notice, mail_target_for, wake_request_for},
 };
 use collaboration_protocol::ProviderKind;
@@ -21,7 +21,7 @@ use switchboard_rex_delivery::{
 
 struct Recipient {
     rig: LoadRig,
-    loader: SleepingSessionLoader,
+    loader: SleepingPorts,
 }
 impl Recipient {
     async fn start(kind: ProviderKind, error: Option<i32>) -> Self {
@@ -54,19 +54,16 @@ impl Recipient {
             .unwrap();
         let slot = Arc::new(OnceLock::from(Arc::new(Mutex::new(credentials))));
 
-        let loader = SleepingSessionLoader {
+        let loader = SleepingPorts {
+            supervisor: rig.supervisor.clone(),
             credentials: slot,
             store: Arc::downgrade(&rig.store),
             ownership: rig.ownership.clone(),
         };
         Self { rig, loader }
     }
-    fn loader(&self) -> SleepingSessionLoader {
-        SleepingSessionLoader {
-            credentials: self.loader.credentials.clone(),
-            store: self.loader.store.clone(),
-            ownership: self.loader.ownership.clone(),
-        }
+    fn loader(&self) -> Arc<SleepingPorts> {
+        Arc::new(self.loader.clone())
     }
     fn notice(&self) -> ManagedAcpNoticeAdapter {
         ManagedAcpNoticeAdapter::new(self.rig.supervisor.clone(), MACHINE.parse().unwrap())
@@ -261,12 +258,44 @@ async fn shutdown_drains_an_abandoned_visit_even_if_terminal_preflight_never_rep
     recipient.finish(&[]).await;
 }
 
-#[tokio::test]
-async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_loading() {
-    let mut recipient = Recipient::start(ProviderKind::Antigravity, None).await;
+async fn pane_recipient() -> (Recipient, Arc<FakeRex>, RexBindRequest<'static>) {
+    let recipient = Recipient::start(ProviderKind::Antigravity, None).await;
     let target = mail_target_for(MACHINE, SESSION);
     let fake = Arc::new(FakeRex::default());
     fake.state().name = "agy".into();
+    let request = RexBindRequest {
+        session: target,
+        harness: RexInteractiveHarness::Antigravity,
+        server: "unix:///private/test-rex.sock",
+        block: "block:019c0000-0000-7000-8000-00000000aa08",
+        peer_uid: 501,
+        peer_pid: 41,
+    };
+    (recipient, fake, request)
+}
+
+fn install_terminal(recipient: &mut Recipient, services: RexServices) {
+    recipient.rig.ownership.release.notify_one();
+    let terminal = crate::live_session_ownership_check::TerminalOwnership {
+        peer: recipient.rig.ownership.clone(),
+        terminal: OnceLock::new(),
+    };
+    assert!(
+        terminal
+            .terminal
+            .set((
+                MACHINE.parse().unwrap(),
+                Arc::new(crate::live_session_ownership_check::RexTerminal(services))
+            ))
+            .is_ok()
+    );
+    recipient.loader.ownership = Arc::new(terminal);
+}
+
+#[tokio::test]
+async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_loading() {
+    let (mut recipient, fake, request) = pane_recipient().await;
+    let target = request.session.clone();
     let mut services = RexServices {
         registry: RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
@@ -279,21 +308,11 @@ async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_lo
         services: services.clone(),
         enabled: true,
     }
-    .bind(RexBindRequest {
-        session: target.clone(),
-        harness: RexInteractiveHarness::Antigravity,
-        server: "unix:///private/test-rex.sock",
-        block: "block:019c0000-0000-7000-8000-00000000aa08",
-        peer_uid: 501,
-        peer_pid: 40,
-    })
+    .bind(request)
     .await
     .unwrap();
     services.registry = RexBindingRegistry::new(fake.clone());
-    recipient.loader.ownership = Arc::new(crate::live_session_ownership_check::TerminalOwnership {
-        peer: recipient.rig.ownership.clone(),
-        rex: OnceLock::from((target.machine_id.clone(), services)),
-    });
+    install_terminal(&mut recipient, services);
     fake.state().failure = Some("load");
     assert!(matches!(
         recipient.notice().ready(&target).await,
@@ -314,3 +333,9 @@ async fn unreadable_rex_store_defers_then_recovers_to_a_live_terminal_without_lo
     );
     recipient.finish(&[]).await;
 }
+
+#[path = "sleeping_terminal_test.rs"]
+mod terminal;
+
+#[path = "sleeping_visits_test.rs"]
+mod visits;

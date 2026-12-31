@@ -119,14 +119,23 @@ async fn the_last_outcome_and_the_reason_without_a_pane_can_be_read() {
 }
 
 #[tokio::test]
-async fn switched_off_rex_is_asked_nothing_and_the_chat_is_remembered() {
+async fn switched_off_nudges_still_verify_and_remember_terminal_presence() {
     let mut rig = Rig::start(
         Arc::new(FakeRex::default()),
         Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         RexFallbackConfig::default(),
     );
     assert!(!rig.bind(1).await);
-    assert!(rig.fake.state().calls.is_empty() && rig.fake.state().saved.is_empty());
+    assert!(rig.fake.state().calls.contains(&"status"));
+    assert_eq!(rig.fake.state().saved.len(), 1);
+    assert!(rig.registrar.services.registry.get(&session(1)).is_none());
+    assert_eq!(
+        rig.registrar
+            .services
+            .live_terminal_status(&session(1))
+            .await,
+        switchboard_rex_delivery::LiveTerminalPresence::Live
+    );
     let chats = rig.registrar.services.registry.report();
     let RexChatState::NotBound(reason) = &chats.first().unwrap().1.state else {
         panic!("bound while switched off")
@@ -138,4 +147,29 @@ async fn switched_off_rex_is_asked_nothing_and_the_chat_is_remembered() {
         () = &mut rig.worker => {}
         () = std::future::ready(()) => panic!("a switched-off worker keeps running")
     }
+    assert!(rig.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_pane_check_resolves_uncertainty_for_that_chat_only() {
+    use switchboard_rex_delivery::LiveTerminalPresence::{Absent, Live, Unknown};
+    let rig = Rig::start(
+        Arc::new(FakeRex::default()),
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        RexFallbackConfig::default(),
+    );
+    let services = &rig.registrar.services;
+    rig.fake.state().failure = Some("status");
+    assert!(!rig.bind(1).await);
+    assert!(!rig.bind(2).await);
+    assert_eq!(services.live_terminal_status(&session(1)).await, Unknown);
+    rig.fake.state().failure = None;
+    rig.fake.state().descendant = false;
+    assert!(!rig.bind(1).await);
+    assert_eq!(services.live_terminal_status(&session(1)).await, Absent);
+    assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+    rig.fake.state().descendant = true;
+    assert!(!rig.bind(2).await);
+    assert!(!services.registry.is_presence_unknown(&session(2)));
+    assert_eq!(services.live_terminal_status(&session(2)).await, Live);
 }

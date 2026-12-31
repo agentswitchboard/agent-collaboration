@@ -99,8 +99,8 @@ pub use interactive_session_admission::{
 pub use interactive_session_credentials::{
     AdmissionApprovalRefused, AdmittedInteractiveSession, InteractiveAdmissionDisposition,
     InteractiveAdmissionFailure, InteractiveAdmissionRequest, InteractiveAdmissionStep,
-    InteractiveHarness, InteractiveSessionCredentials, PendingInteractiveAdmission,
-    StoredInteractiveSessions, UnknownInteractiveHarness,
+    InteractiveHarness, InteractiveSessionCredentials, LocalSessionKind,
+    PendingInteractiveAdmission, StoredInteractiveSessions, UnknownInteractiveHarness,
 };
 use local_approval_records::LocalApprovalRecordCache;
 pub use manual_title_ownership::{ManualTitleCheck, ManualTitleCheckError, ManualTitleOwnership};

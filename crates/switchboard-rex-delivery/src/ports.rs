@@ -65,6 +65,9 @@ pub enum ProcessStart {
     NoAnswer,
 }
 pub trait ProcessIncarnationPort: Send + Sync {
+    fn router_pid(&self) -> Option<i32> {
+        None
+    }
     fn owner_uid(&self) -> u32;
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;
     /// The caller itself, its parent and so on, from one look at all processes.
@@ -73,11 +76,15 @@ pub trait ProcessIncarnationPort: Send + Sync {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct RexBindingStoreError(pub String);
-type SavedPanes = Vec<(SessionRef, SavedRexPane)>;
+#[derive(Debug, Default)]
+pub struct LoadedRexPanes {
+    pub panes: Vec<(SessionRef, SavedRexPane)>,
+    pub unreadable: usize,
+}
 /// Where bindings outlive the Router: one pane for each chat, and one chat for each pane. A saved
 /// chat takes the place of the earlier one in its pane.
 pub trait RexBindingStorePort: Send + Sync {
-    fn load(&self) -> BoxFuture<'_, Result<SavedPanes, RexBindingStoreError>>;
+    fn load(&self) -> BoxFuture<'_, Result<LoadedRexPanes, RexBindingStoreError>>;
     fn save<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -94,7 +101,33 @@ pub trait RexBindingStorePort: Send + Sync {
 }
 #[derive(Debug)]
 pub struct AdmittedSessionLookupError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RexSessionKind {
+    InteractiveAdmitted,
+    Managed,
+    NotKnown,
+}
+
 pub trait AdmittedSessionLookupPort: Send + Sync {
+    fn session_kind<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        harness: RexInteractiveHarness,
+    ) -> BoxFuture<'a, Result<RexSessionKind, AdmittedSessionLookupError>> {
+        Box::pin(async move {
+            Ok(
+                if self
+                    .is_admitted_interactive_session(session, harness)
+                    .await?
+                {
+                    RexSessionKind::InteractiveAdmitted
+                } else {
+                    RexSessionKind::NotKnown
+                },
+            )
+        })
+    }
+
     fn is_admitted_interactive_session<'a>(
         &'a self,
         session: &'a SessionRef,

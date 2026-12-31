@@ -1,45 +1,26 @@
-//! Provider load veto for a session currently owned by another live client.
-use collaboration_contracts::DeliveryFuture;
-use collaboration_protocol::SessionRef;
+//! Adapt the local pane service to the controller's ownership check.
+use futures_util::future::BoxFuture;
+pub use switchboard_harness_controller::external_provider_supervisor::terminal_ownership::{
+    LiveSessionOwnership, LiveSessionOwnershipCheck, TerminalOwnership,
+};
+use switchboard_harness_controller::external_provider_supervisor::terminal_ownership::{
+    TerminalPresence, TerminalPresencePort,
+};
+use switchboard_rex_delivery::{LiveTerminalPresence, registrar::RexServices};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LiveSessionOwnership {
-    NotLive,
-    LiveWritable,
-    LiveUnsupported,
-}
+pub(crate) struct RexTerminal(pub RexServices);
 
-pub trait LiveSessionOwnershipCheck: Send + Sync {
-    fn check<'a>(&'a self, target: &'a SessionRef) -> DeliveryFuture<'a, LiveSessionOwnership>;
-}
-
-pub(crate) struct TerminalOwnership {
-    pub(crate) peer: std::sync::Arc<dyn LiveSessionOwnershipCheck>,
-    pub(crate) rex: std::sync::OnceLock<(
-        workspace_ids::MachineId,
-        switchboard_rex_delivery::registrar::RexServices,
-    )>,
-}
-
-impl LiveSessionOwnershipCheck for TerminalOwnership {
-    fn check<'a>(&'a self, target: &'a SessionRef) -> DeliveryFuture<'a, LiveSessionOwnership> {
+impl TerminalPresencePort for RexTerminal {
+    fn presence<'a>(
+        &'a self,
+        session: &'a workspace_ids::SessionRef,
+    ) -> BoxFuture<'a, TerminalPresence> {
         Box::pin(async move {
-            use collaboration_contracts::DeliveryContractError::ClientOperation;
-            use switchboard_rex_delivery::LiveTerminalPresence;
-            if let Some((machine, rex)) = self.rex.get() {
-                let session = workspace_ids::SessionRef {
-                    machine_id: machine.clone(),
-                    session_id: String::from(target.session_id.clone())
-                        .parse()
-                        .map_err(|_| ClientOperation)?,
-                };
-                match rex.live_terminal_status(&session).await {
-                    LiveTerminalPresence::Live => return Ok(LiveSessionOwnership::LiveWritable),
-                    LiveTerminalPresence::Unknown => return Err(ClientOperation),
-                    LiveTerminalPresence::Absent => {}
-                }
+            match self.0.live_terminal_status(session).await {
+                LiveTerminalPresence::Live => TerminalPresence::Live,
+                LiveTerminalPresence::Unknown => TerminalPresence::Unknown,
+                LiveTerminalPresence::Absent => TerminalPresence::Absent,
             }
-            self.peer.check(target).await
         })
     }
 }

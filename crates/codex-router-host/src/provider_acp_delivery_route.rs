@@ -120,7 +120,7 @@ impl ProviderAcpDeliveryRoute {
             store,
             ownership: Arc::new(crate::live_session_ownership_check::TerminalOwnership {
                 peer: ownership,
-                rex: Default::default(),
+                terminal: Default::default(),
             }),
             #[cfg(feature = "test-support")]
             queue_plan_pause: std::sync::Mutex::new(None),

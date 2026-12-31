@@ -265,8 +265,13 @@ pub(super) async fn start_message_services(
     if let (Some(route), Some(binding)) = (&inventories.provider_delivery, &rex_binding) {
         route
             .ownership
-            .rex
-            .set((binding.machine.clone(), binding.registrar.services.clone()))
+            .terminal
+            .set((
+                binding.machine.clone(),
+                Arc::new(crate::live_session_ownership_check::RexTerminal(
+                    binding.registrar.services.clone(),
+                )),
+            ))
             .map_err(|_| io::Error::other("terminal ownership already installed"))?;
     }
     let fallback = rex_binding

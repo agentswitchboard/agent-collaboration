@@ -8,7 +8,7 @@ use crate::{
     },
     ports::{
         AdmittedSessionLookupPort, OpenChatPort, ProcessIncarnationPort, ProcessStart,
-        RexDeliveryPort,
+        RexDeliveryPort, RexSessionKind,
     },
 };
 use router_clock::RuntimeClock;
@@ -42,20 +42,25 @@ impl RexServices {
     /// An unreadable pane store or process cannot establish that it is safe to resume.
     pub async fn live_terminal_status(&self, session: &SessionRef) -> LiveTerminalPresence {
         use LiveTerminalPresence::{Absent, Live, Unknown};
-        if !self.registry.ensure_loaded(self.process.owner_uid()).await {
-            return Unknown;
+        let loaded = self.registry.ensure_loaded(self.process.owner_uid()).await;
+        if let Some(binding) = self.registry.presence(session) {
+            match self.run_of(&binding).await {
+                BoundRun::Ended => {}
+                BoundRun::Unknown => return Unknown,
+                BoundRun::StillRuns => match self.open_chat_of(&binding).await {
+                    OpenChat::Is(other) if other != session.session_id => {}
+                    OpenChat::NoAnswer => return Unknown,
+                    OpenChat::Is(_) | OpenChat::NeverTold => return Live,
+                },
+            }
         }
-        let Some(binding) = self.registry.get(session) else {
-            return Absent;
-        };
-        match self.run_of(&binding).await {
-            BoundRun::Ended => Absent,
-            BoundRun::Unknown => Unknown,
-            BoundRun::StillRuns => match self.open_chat_of(&binding).await {
-                OpenChat::Is(other) if other != session.session_id => Absent,
-                OpenChat::NoAnswer => Unknown,
-                OpenChat::Is(_) | OpenChat::NeverTold => Live,
-            },
+        if !loaded
+            || self.registry.has_unreadable_panes()
+            || self.registry.is_presence_unknown(session)
+        {
+            Unknown
+        } else {
+            Absent
         }
     }
     /// The same run of the program, or another one: the system reuses process numbers.
@@ -108,7 +113,7 @@ impl RexServices {
     }
     /// Whether the chat is bound to another run that still lives and may still show it.
     async fn is_open_elsewhere(&self, session: &SessionRef, pid: i32) -> bool {
-        let Some(live) = self.registry.get(session) else {
+        let Some(live) = self.registry.presence(session) else {
             return false;
         };
         live.harness_pid != pid
@@ -130,8 +135,7 @@ impl RexServices {
 #[derive(Clone)]
 pub struct RexBindingRegistrar {
     pub services: RexServices,
-    /// While messages to Rex are switched off, a chat that asks is remembered, and Rex is asked
-    /// nothing.
+    /// Controls nudges only. Checking terminal ownership remains mandatory.
     pub enabled: bool,
 }
 pub struct RexBindRequest<'a> {
@@ -153,34 +157,45 @@ impl RexBindingRegistrar {
         }
         // First, because the command that asks may end at any moment.
         let ancestors = services.process.with_ancestors(request.peer_pid).await;
-        match services
+        if services
+            .process
+            .router_pid()
+            .is_some_and(|pid| ancestors.contains(&pid))
+        {
+            // A child launched by this Router can inherit its own pane environment.
+            return Err(Failure::ChatNotInPane);
+        }
+        let refusal = match services
             .admission
-            .is_admitted_interactive_session(&session, request.harness)
+            .session_kind(&session, request.harness)
             .await
         {
-            Ok(true) => {}
-            Ok(false) => return Err(Failure::NotAdmitted),
-            Err(_) => return Err(Failure::AdmissionUnknown),
-        }
-        if let Some(binding) = self.still_holds(&request, &ancestors).await {
-            services.registry.keep_saved(&session, &binding).await;
-            return Ok(());
-        }
-        let checked = if self.enabled {
-            self.check_pane(&request, &ancestors).await
-        } else {
-            Err(Failure::FeatureDisabled)
+            Ok(RexSessionKind::InteractiveAdmitted) => {
+                (!self.enabled).then_some(Failure::FeatureDisabled)
+            }
+            Ok(RexSessionKind::Managed) => Some(Failure::NotAdmitted),
+            Ok(RexSessionKind::NotKnown) => return Err(Failure::NotAdmitted),
+            Err(_) => {
+                services.registry.refuse(session, Failure::AdmissionUnknown);
+                return Err(Failure::AdmissionUnknown);
+            }
         };
-        match checked {
-            Ok(binding) => {
-                services.registry.bind(session, binding).await;
-                Ok(())
+        let binding = if let Some(binding) = self.still_holds(&request, &ancestors).await {
+            binding
+        } else {
+            match self.check_pane(&request, &ancestors).await {
+                Ok(binding) => binding,
+                Err(reason) => {
+                    services.registry.refuse(session, reason);
+                    return Err(reason);
+                }
             }
-            Err(reason) => {
-                services.registry.refuse(session, reason);
-                Err(reason)
-            }
-        }
+        };
+        services
+            .registry
+            .record_presence(session, binding, refusal)
+            .await;
+        refusal.map_or(Ok(()), Err)
     }
 
     /// The same pane and the same run of the program, in which the caller runs. Rex ends its
@@ -191,7 +206,7 @@ impl RexBindingRegistrar {
         ancestors: &[i32],
     ) -> Option<VerifiedRexBinding> {
         let services = &self.services;
-        let live = services.registry.get(&request.session)?;
+        let live = services.registry.presence(&request.session)?;
         let holds = live.harness == request.harness
             && live.target.server.uri == request.server
             && live.target.rex_block_id.as_str() == request.block

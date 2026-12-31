@@ -42,6 +42,11 @@ follows. After the retry succeeds, suppress idle late frames until the
 first reply or the next prompt, whichever arrives first. Record the
 number suppressed when the fence closes.
 
+If retry frames interleave with the first load before its late success,
+clearing the buffer on the next replay frame can also discard those retry
+frames. The risk appears low because in `OVERLAP_TWO_LOADS`, `agy` ended
+the first request with an error and delivered the second replay intact.
+
 If both loads stay silent until the original deadline,
 `AntigravityAcpBehavior` supplies this guidance.
 

@@ -28,6 +28,7 @@ use switchboard_rex_delivery::{
         RexInteractiveHarness as Harness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
         RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
+    ports::{BoxFuture, ProcessIncarnationPort, ProcessStart},
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -291,7 +292,36 @@ fn stand_in_program() {
     }
 }
 
-/// The product around the real Rex. Only admission and the saved panes are stand-ins.
+// The test runner starts the private server. Model an external Router for
+// the nudge journeys while keeping the real process tree and start times.
+struct ExternalRouterProcesses(PsProcessIncarnationAdapter);
+impl ProcessIncarnationPort for ExternalRouterProcesses {
+    fn owner_uid(&self) -> u32 {
+        self.0.owner_uid()
+    }
+    fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
+        self.0.started_at(pid)
+    }
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+        self.0.with_ancestors(caller)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Rex 1.0.2 or later on this Mac; starts a server of its own"]
+async fn a_pane_descended_from_the_router_cannot_announce_external_ownership() {
+    let rex = OwnRex::start().await;
+    let pane = rex.open_stand_in("claude", "claude").await;
+    let mut router = Router::start(&rex, Arc::new(FakeRex::default()));
+    let services = &mut router.registrar.services;
+    services.process = Arc::new(PsProcessIncarnationAdapter(services.clock.clone()));
+    assert_eq!(
+        router.bind(&rex, 1, Harness::Claude, &pane).await,
+        Err(Failure::ChatNotInPane)
+    );
+    assert!(router.registrar.services.registry.report().is_empty());
+    router.stop.cancel();
+}
 pub(super) struct Router {
     fake: Arc<FakeRex>,
     port: Arc<RexFallbackNudgeHandle>,
@@ -321,7 +351,9 @@ impl Router {
                 config.rex_binary_path.clone(),
                 None,
             )),
-            process: Arc::new(PsProcessIncarnationAdapter(clock.clone())),
+            process: Arc::new(ExternalRouterProcesses(PsProcessIncarnationAdapter(
+                clock.clone(),
+            ))),
             admission: fake.clone(),
             open_chat: fake.clone(),
             clock,

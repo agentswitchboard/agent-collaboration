@@ -21,6 +21,7 @@ pub struct Surface {
     pub admitted_only: Option<SessionRef>,
     /// Runs once, right after a line was typed without its Enter.
     pub after_line: Option<Box<dyn FnOnce() + Send>>,
+    pub router_pid: Option<i32>,
     pub descendant: bool,
     pub pid: i32,
     pub started: Option<i64>,
@@ -56,6 +57,7 @@ impl Default for Surface {
             admitted: true,
             admitted_only: None,
             after_line: None,
+            router_pid: None,
             descendant: true,
             pid: BOUND_PID,
             started: Some(1234),
@@ -116,6 +118,9 @@ impl AdmittedSessionLookupPort for FakeRex {
     }
 }
 impl ProcessIncarnationPort for FakeRex {
+    fn router_pid(&self) -> Option<i32> {
+        self.state().router_pid
+    }
     fn owner_uid(&self) -> u32 {
         501
     }
@@ -143,12 +148,15 @@ impl OpenChatPort for FakeRex {
     }
 }
 impl RexBindingStorePort for FakeRex {
-    fn load(&self) -> BoxFuture<'_, Result<Vec<(SessionRef, SavedRexPane)>, RexBindingStoreError>> {
+    fn load(&self) -> BoxFuture<'_, Result<crate::ports::LoadedRexPanes, RexBindingStoreError>> {
         let state = self.state();
         Box::pin(std::future::ready(if state.failure == Some("load") {
             Err(RexBindingStoreError("saved panes unavailable".into()))
         } else {
-            Ok(state.saved.clone())
+            Ok(crate::ports::LoadedRexPanes {
+                panes: state.saved.clone(),
+                unreadable: 0,
+            })
         }))
     }
     fn save<'a>(
@@ -187,6 +195,11 @@ impl RexDeliveryPort for FakeRex {
         &'a self,
         _: &'a VerifiedRexTarget,
     ) -> RexResult<'a, (RexInstanceId, u32)> {
+        if self.state().failure == Some("unreachable") {
+            return Box::pin(std::future::ready(Err(
+                RexUnavailableReason::ServerUnreachable,
+            )));
+        }
         self.read("status", |s| (RexInstanceId(s.instance), 501))
     }
     fn inspect<'a>(&'a self, _: &'a VerifiedRexTarget) -> RexResult<'a, RexSessionId> {

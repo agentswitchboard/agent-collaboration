@@ -38,135 +38,9 @@ use switchboard_message_custody::{
     },
 };
 
-use switchboard_message_custody::wake_handover::MessageDelivery;
-use switchboard_session_store_contracts::SavedSessionCommand;
-
-pub(crate) struct SleepingSessionLoader {
-    pub(crate) credentials: super::NoticeCredentials,
-    pub(crate) ownership: Arc<dyn crate::LiveSessionOwnershipCheck>,
-    pub(crate) store:
-        std::sync::Weak<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
-}
-
-enum ManagedRecipient {
-    Live(SessionRef),
-    Other,
-    Closed,
-    CannotSteer,
-    Missing,
-    Waiting,
-}
-
-impl SleepingSessionLoader {
-    async fn restore(
-        &self,
-        supervisor: &Arc<ExternalProviderSupervisor>,
-        target: &MailSessionRef,
-        wake: Option<MessageDelivery>,
-    ) -> ManagedRecipient {
-        use crate::provider_acp_session_loading::{
-            ensure_provider_session_loaded, saved_session_desired_state,
-        };
-        use ManagedRecipient::{CannotSteer, Closed, Other, Waiting};
-        let Some(credentials) = self.credentials.get() else {
-            return Other;
-        };
-        let credential = match credentials
-            .lock()
-            .await
-            .lookup_session_credential_by_agent_session_id(&target.session_id)
-            .await
-        {
-            Ok(Some(row)) if row.machine_id == target.machine_id => row,
-            Ok(None) => return Other,
-            _ => return Waiting,
-        };
-        let Ok(local) = serde_json::from_value::<SessionRef>(serde_json::json!({
-            "endpoint":{"serviceId":credential.endpoint_service_id,"endpointId":credential.endpoint_id},
-            "sessionId":credential.agent_session_id,
-        })) else {
-            return Waiting;
-        };
-        if !supervisor.has_binding(&local.endpoint) {
-            return Other;
-        }
-        let Some(store) = self.store.upgrade() else {
-            return Waiting;
-        };
-        let saved = match store.lock().await.session_record(&local).await {
-            Ok(Some(row)) => row.desired_state,
-            Ok(None) => return Other,
-            Err(_) => return Waiting,
-        };
-        let command = if wake.is_some() {
-            SavedSessionCommand::Wake
-        } else {
-            SavedSessionCommand::Prompt
-        };
-        match saved_session_desired_state(supervisor, &store, target.session_id.as_str()).await {
-            Ok(state) if state.unwrap_or(saved).authorize(command).is_err() => return Closed,
-            Err(_) => return Waiting,
-            Ok(_) => {}
-        }
-        if wake == Some(MessageDelivery::Steer) {
-            return CannotSteer;
-        }
-        // The supervisor owns the load. Expiry of a visit cannot release the
-        // lease, but a retiring supervisor must not wait on a stopped owner.
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let owner = supervisor.clone();
-        let ownership = self.ownership.clone();
-        supervisor.services.operation_tasks.spawn(async move {
-            let load = ensure_provider_session_loaded(
-                &owner,
-                &store,
-                ownership.as_ref(),
-                &local,
-                collaboration_contracts::LoadPolicy::MayLoad,
-            );
-            let outcome = tokio::select! {
-                biased;
-                () = owner.services.central_registration_stop.cancelled() => return,
-                outcome = load => outcome,
-            };
-            let _visit_ended = tx.send(ManagedRecipient::after_load(local, outcome));
-        });
-        rx.await.unwrap_or(Waiting)
-    }
-}
-
-impl ManagedRecipient {
-    fn after_load(
-        target: SessionRef,
-        outcome: crate::provider_acp_session_loading::ProviderSessionLoadOutcome,
-    ) -> Self {
-        use crate::provider_acp_session_loading::{
-            ProviderSessionLoadOutcome as Load, ProviderSessionLoadRejection as Rejection,
-        };
-        match outcome {
-            Load::Ready | Load::AlreadyLoaded => Self::Live(target),
-            Load::LiveElsewhere | Load::MissingRecord => Self::Other,
-            Load::ClosedWhileLoading { .. } => Self::Closed,
-            failure => {
-                let missing = matches!(
-                    failure,
-                    Load::Rejected {
-                        reason: Rejection::SessionNotFound { .. },
-                        ..
-                    }
-                );
-                if let Err(detail) = crate::prompt_session_loader::load_result(failure) {
-                    tracing::warn!(reason=%detail.reason,"could not restore the managed recipient");
-                }
-                if missing {
-                    Self::Missing
-                } else {
-                    Self::Waiting
-                }
-            }
-        }
-    }
-}
+use switchboard_harness_controller::external_provider_supervisor::sleeping_recipient::{
+    SleepingDelivery, SleepingRecipientPort,
+};
 
 struct ClaimedNoticeGate(ClaimedNotice, bool);
 
@@ -193,7 +67,7 @@ impl NoticeTakeGate for ClaimedNoticeGate {
 
 /// Resolves one exact managed ACP owner for a recipient already admitted by custody.
 pub struct ManagedAcpNoticeAdapter {
-    loader: Option<SleepingSessionLoader>,
+    loader: Option<Arc<dyn SleepingRecipientPort>>,
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
     helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
@@ -209,7 +83,7 @@ impl ManagedAcpNoticeAdapter {
         }
     }
 
-    pub(crate) fn with_loader(mut self, loader: Option<SleepingSessionLoader>) -> Self {
+    pub(crate) fn with_loader(mut self, loader: Option<Arc<dyn SleepingRecipientPort>>) -> Self {
         self.loader = loader;
         self
     }
@@ -244,13 +118,12 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
             let expected = if live().next().is_none()
                 && let Some(loader) = &self.loader
             {
-                match loader.restore(&self.supervisor, target, None).await {
-                    ManagedRecipient::Live(target) => Some(target),
-                    ManagedRecipient::Other | ManagedRecipient::Closed => {
-                        return Err(NoticeDeferred::NotOpen);
-                    }
-                    _ => return Err(NoticeDeferred::WaitingForSession),
-                }
+                Some(
+                    self.supervisor
+                        .sleeping_recipient(loader.clone(), target, SleepingDelivery::Notice)
+                        .await
+                        .for_notice(NoticeDeferred::NotOpen, NoticeDeferred::WaitingForSession)?,
+                )
             } else {
                 None
             };

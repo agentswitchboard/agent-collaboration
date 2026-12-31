@@ -40,7 +40,6 @@ pub(crate) mod retention_fixture;
 #[cfg(test)]
 mod retention_signals_test;
 pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
-pub(crate) use provider_notice_delivery::SleepingSessionLoader;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
 pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{

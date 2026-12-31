@@ -14,8 +14,8 @@ use switchboard_rex_delivery::{
     cli_adapter::CliRexDeliveryAdapter,
     domain::{OpenChat, RexFallbackConfig, RexInteractiveHarness, SavedRexPane},
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, OpenChatPort,
-        RexBindingStoreError, RexBindingStorePort,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, LoadedRexPanes,
+        OpenChatPort, RexBindingStoreError, RexBindingStorePort, RexSessionKind,
     },
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindingRegistrar, RexServices},
@@ -35,6 +35,16 @@ impl AdmittedSessionLookupPort for LocalAdmission {
         harness: RexInteractiveHarness,
     ) -> BoxFuture<'a, Result<bool, AdmittedSessionLookupError>> {
         Box::pin(async move {
+            Ok(self.session_kind(session, harness).await? == RexSessionKind::InteractiveAdmitted)
+        })
+    }
+    fn session_kind<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        harness: RexInteractiveHarness,
+    ) -> BoxFuture<'a, Result<RexSessionKind, AdmittedSessionLookupError>> {
+        use switchboard_session_registration::LocalSessionKind;
+        Box::pin(async move {
             let sessions = self.sessions.upgrade().ok_or(AdmittedSessionLookupError)?;
             let harness = match harness {
                 RexInteractiveHarness::Antigravity => InteractiveHarness::Antigravity,
@@ -45,8 +55,13 @@ impl AdmittedSessionLookupPort for LocalAdmission {
             sessions
                 .get()
                 .ok_or(AdmittedSessionLookupError)?
-                .is_admitted_interactive_session(session, harness)
+                .local_session_kind(session, harness)
                 .await
+                .map(|kind| match kind {
+                    LocalSessionKind::InteractiveAdmitted => RexSessionKind::InteractiveAdmitted,
+                    LocalSessionKind::Managed => RexSessionKind::Managed,
+                    LocalSessionKind::NotKnown => RexSessionKind::NotKnown,
+                })
                 .map_err(|_| AdmittedSessionLookupError)
         })
     }
@@ -92,7 +107,7 @@ fn unsaved(error: SessionCredentialStoreError) -> RexBindingStoreError {
     RexBindingStoreError(error.to_string())
 }
 impl RexBindingStorePort for SavedPanes {
-    fn load(&self) -> BoxFuture<'_, Result<Vec<(SessionRef, SavedRexPane)>, RexBindingStoreError>> {
+    fn load(&self) -> BoxFuture<'_, Result<LoadedRexPanes, RexBindingStoreError>> {
         Box::pin(async move {
             let stored = self
                 .store()?
@@ -104,7 +119,7 @@ impl RexBindingStorePort for SavedPanes {
             if stored.unreadable > 0 {
                 tracing::warn!(rows = stored.unreadable, "saved Rex panes are not readable");
             }
-            Ok(stored
+            let panes = stored
                 .panes
                 .into_iter()
                 .map(|pane| {
@@ -129,7 +144,11 @@ impl RexBindingStorePort for SavedPanes {
                     };
                     (pane.session, saved)
                 })
-                .collect())
+                .collect();
+            Ok(LoadedRexPanes {
+                panes,
+                unreadable: stored.unreadable,
+            })
         })
     }
     fn save<'a>(

@@ -32,7 +32,7 @@ use crate::{
 /// The managed ACP tier of wake delivery. It answers for every session a live managed
 /// owner runs, busy or not, so such a wake never reaches another harness.
 struct ManagedAcpWakeAdapter {
-    loader: Option<super::SleepingSessionLoader>,
+    loader: Option<Arc<dyn super::SleepingRecipientPort>>,
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
     machine_label: MachineLabel,
@@ -51,7 +51,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
         self: &Arc<Self>,
         machine: MachineId,
         machine_label: MachineLabel,
-        loader: Option<super::SleepingSessionLoader>,
+        loader: Option<Arc<dyn super::SleepingRecipientPort>>,
     ) -> Arc<dyn WakeDeliveryTier> {
         Arc::new(ManagedAcpWakeAdapter {
             loader,
@@ -75,23 +75,25 @@ impl WakeDeliveryTier for ManagedAcpWakeAdapter {
             if matches!(resolved, Ok(None))
                 && let Some(loader) = &self.loader
             {
-                use super::ManagedRecipient;
+                use switchboard_harness_controller::external_provider_supervisor::sleeping_recipient::{SleepingDelivery, WakeReplies};
                 use WakeHandoverOutcome::{Deferred, Refused};
-                resolved = match loader
-                    .restore(&self.supervisor, &request.target, Some(request.delivery))
-                    .await
-                {
-                    ManagedRecipient::Live(expected) => match self.resolve(request) {
-                        Ok(Some((target, run))) if expected == target => Ok(Some((target, run))),
-                        Err(reason) => Err(reason),
-                        Ok(_) => Err(Deferred),
-                    },
-                    ManagedRecipient::Other => Ok(None),
-                    ManagedRecipient::Closed => Err(Refused(MessageRefusal::SessionClosed)),
-                    ManagedRecipient::Missing => Err(Refused(MessageRefusal::UnknownSession)),
-                    ManagedRecipient::CannotSteer => Err(Refused(MessageRefusal::CannotSteer)),
-                    ManagedRecipient::Waiting => Err(Deferred),
+                let delivery = match request.delivery {
+                    MessageDelivery::Steer => SleepingDelivery::Steer,
+                    MessageDelivery::Auto | MessageDelivery::Queue => SleepingDelivery::Wake,
                 };
+                resolved = self
+                    .supervisor
+                    .sleeping_recipient(loader.clone(), &request.target, delivery)
+                    .await
+                    .for_wake(
+                        || self.resolve(request),
+                        WakeReplies {
+                            closed: Refused(MessageRefusal::SessionClosed),
+                            missing: Refused(MessageRefusal::UnknownSession),
+                            cannot_steer: Refused(MessageRefusal::CannotSteer),
+                            waiting: Deferred,
+                        },
+                    );
             }
             match resolved {
                 Ok(Some((target, run))) => {
