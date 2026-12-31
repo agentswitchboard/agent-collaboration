@@ -9,6 +9,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -100,6 +101,15 @@ export function parseLinuxProcStat(stat: string): ListedProcess | undefined {
   return { pid, parent, startedAt: `linux-ticks:${startTicks}`, command };
 }
 
+function isExpectedProcError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    ["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR"].includes(error.code)
+  );
+}
+
 export function listLinuxProcesses(procDir = "/proc"): ListedProcess[] {
   const listed: ListedProcess[] = [];
   for (const name of readdirSync(procDir)) {
@@ -109,17 +119,21 @@ export function listLinuxProcesses(procDir = "/proc"): ListedProcess[] {
       stat = readFileSync(join(procDir, name, "stat"), "utf8");
     } catch (error) {
       // A process can exit or become inaccessible between readdir and readFile.
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        typeof error.code === "string" &&
-        ["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR"].includes(error.code)
-      )
-        continue;
+      if (isExpectedProcError(error)) continue;
       throw error;
     }
     const parsed = parseLinuxProcStat(stat);
-    if (parsed !== undefined && parsed.pid === Number(name)) listed.push(parsed);
+    if (parsed === undefined || parsed.pid !== Number(name)) continue;
+    // PR_SET_NAME can change comm after execve. The exe link survives thread
+    // renames and identifies the binary without exposing command-line arguments.
+    let command = parsed.command;
+    try {
+      const executable = readlinkSync(join(procDir, name, "exe"));
+      if (executable) command = executable;
+    } catch (error) {
+      if (!isExpectedProcError(error)) throw error;
+    }
+    listed.push({ ...parsed, command });
   }
   return listed;
 }

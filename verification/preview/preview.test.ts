@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -386,6 +387,43 @@ test("Linux process scans keep live descendants across reads and reject PID reus
   assert.deepEqual(descendantsOf([parent], reused), []);
 });
 
+test("Linux process identity survives a thread rename but rejects a different executable", () => {
+  const procDir = folder("proc");
+  const parentStat = join(procDir, "71", "stat");
+  const executable = join(procDir, "71", "exe");
+  mkdirSync(join(procDir, "71"));
+  mkdirSync(join(procDir, "72"));
+  writeFileSync(parentStat, `71 (node) S 1 ${statFields} 100`);
+  symlinkSync("/opt/node/bin/node", executable);
+  writeFileSync(join(procDir, "72", "stat"), `72 (worker) S 71 ${statFields} 101`);
+
+  const first = listLinuxProcesses(procDir).find((entry) => entry.pid === 71);
+  assert.ok(first);
+  const parent = { role: "host", ...first };
+  writeFileSync(parentStat, `71 (MainThread) S 1 ${statFields} 100`);
+  const second = listLinuxProcesses(procDir);
+  assert.ok(isSameProcess(parent, second));
+  assert.equal(parent.command, "/opt/node/bin/node");
+  const [child] = descendantsOf([parent], second);
+  assert.equal(child?.pid, 72);
+  assert.equal(child.command, "worker", "a missing exe falls back to comm");
+
+  rmSync(executable);
+  symlinkSync("/x/codex-router", executable);
+  const replaced = listLinuxProcesses(procDir);
+  assert.equal(replaced.find((entry) => entry.pid === 71)?.command, "/x/codex-router");
+  assert.ok(!isSameProcess(parent, replaced));
+  assert.deepEqual(descendantsOf([parent], replaced), []);
+});
+
+test("Linux process scans surface unexpected executable link errors", () => {
+  const procDir = folder("proc");
+  mkdirSync(join(procDir, "71"));
+  writeFileSync(join(procDir, "71", "stat"), `71 (node) S 1 ${statFields} 100`);
+  writeFileSync(join(procDir, "71", "exe"), "not a symlink");
+  assert.throws(() => listLinuxProcesses(procDir), { code: "EINVAL" });
+});
+
 test("Linux process scans surface unexpected stat read errors", () => {
   const procDir = folder("proc");
   mkdirSync(join(procDir, "71", "stat"), { recursive: true });
@@ -415,7 +453,7 @@ test("down stops the recorded process, its children and nothing with a changed i
          child.kill();
          throw error;
        }
-     });`,
+     });${childScript}`,
     parentLog,
   );
   try {
@@ -431,12 +469,16 @@ test("down stops the recorded process, its children and nothing with a changed i
     const [child] = children;
     if (!child) {
       const ready = existsSync(readyFile) ? readFileSync(readyFile, "utf8") : "missing";
+      const { pid, startedAt, command } = parent;
+      const parentAlive = livingRecords([parent]).length > 0;
+      const identity = JSON.stringify({ pid, startedAt, command });
       assert.fail(
-        `the child was never seen: child-ready=${ready}, parent alive=${livingRecords([parent]).length > 0}\n${logTail(parentLog)}`,
+        `the child was never seen: child-ready=${ready}, parent alive=${parentAlive}, parent=${identity}\n${logTail(parentLog)}`,
       );
     }
     assert.equal(child.pid, Number(readFileSync(readyFile, "utf8")));
     bystander = spawn(process.execPath, ["-e", childScript], { stdio: "ignore" });
+    await once(bystander, "spawn");
     assert.ok(bystander.pid);
     const real = identifyProcess("bystander", bystander.pid);
     // The number was recorded, but for a process that ended before this one began.
