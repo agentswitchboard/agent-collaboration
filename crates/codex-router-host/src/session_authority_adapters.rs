@@ -6,8 +6,35 @@ use switchboard_harness_controller::session_authority::{
     RegistrationDisposition, RegistrationFailure, ReservationHandle, SessionApprovalHookPort,
     SessionRegistrationPort,
 };
+use switchboard_session_events::{SessionLogWriter, session_log_input};
+use switchboard_session_log::SessionRegistrationBinding;
 use switchboard_session_registration as registration;
 use tokio_util::sync::CancellationToken;
+use workspace_ids::{CentralSessionId, WorkspaceId};
+
+pub(crate) struct SessionLogHeaderAdapter(pub(crate) std::sync::Arc<SessionLogWriter>);
+
+impl registration::SessionHeaderRecorder for SessionLogHeaderAdapter {
+    fn ensure_registered_session<'call>(
+        &'call self,
+        target: &'call SessionRef,
+        central_session_id: &'call CentralSessionId,
+        workspace_id: &'call WorkspaceId,
+    ) -> BoxFuture<'call, Result<(), String>> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target)?;
+            let binding = SessionRegistrationBinding {
+                central_session_id: central_session_id.clone(),
+                workspace_id: Some(workspace_id.clone()),
+            };
+            self.0
+                .ensure_registered_session(&session_log_input(&board), &binding)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+    }
+}
 
 use switchboard_approval_custody::SessionOwnerApprovalBindings;
 pub(crate) struct ApprovalHooks(

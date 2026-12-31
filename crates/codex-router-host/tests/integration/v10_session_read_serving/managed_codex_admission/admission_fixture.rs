@@ -103,7 +103,12 @@ pub(super) async fn register_managed_parent(
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WorkspaceWrite,
         },
-        settings: None,
+        settings: (String::from(endpoint.endpoint_id.clone()) != "codex-local").then(|| {
+            collaboration_protocol::ProviderRequestedSettings {
+                mode: Some("auto".to_owned()),
+                ..Default::default()
+            }
+        }),
         work_roots: vec![],
         target_machine_id: None,
         full_access_approval_id: None,

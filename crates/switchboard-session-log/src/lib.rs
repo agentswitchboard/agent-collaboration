@@ -32,6 +32,8 @@ pub use session_log_reader::{OpenApprovalWaitRow, SessionLogReader};
 mod item_agent_message_id_test;
 mod session_log_store;
 #[cfg(test)]
+mod session_log_store_test;
+#[cfg(test)]
 mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
