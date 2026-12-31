@@ -34,7 +34,10 @@ pub(super) fn restore_on_wire(
             run,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
-                catalogue: Arc::default(),
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
+                catalogue: super::tests::auto_catalogue(),
                 router_auto_requested: false,
                 mode,
                 fast_on: None,

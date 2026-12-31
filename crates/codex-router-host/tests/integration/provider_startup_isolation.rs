@@ -54,7 +54,7 @@ async fn missing_executable_isolated_from_other_provider_and_codex() {
     let mut runtime = CollaborationRuntime::start_with_external_providers(
         runtime_inputs(root.path()),
         vec![
-            ExternalProviderStartup::Launch({
+            ExternalProviderStartup::Launch(Box::new({
                 let mut binding = ExternalProviderLaunchBinding::claude(
                     root.path().join("missing-node"),
                     Vec::new(),
@@ -66,10 +66,10 @@ async fn missing_executable_isolated_from_other_provider_and_codex() {
                 )
                 .expect("declare test-owned global Claude executable");
                 binding
-            }),
-            ExternalProviderStartup::Launch(
+            })),
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor(cursor, Vec::new()).expect("Cursor binding"),
-            ),
+            )),
         ],
     )
     .await
@@ -144,7 +144,7 @@ async fn failed_initialize_isolated_from_other_provider() {
     let runtime = CollaborationRuntime::start_with_external_providers(
         runtime_inputs(root.path()),
         vec![
-            ExternalProviderStartup::Launch({
+            ExternalProviderStartup::Launch(Box::new({
                 let mut binding = ExternalProviderLaunchBinding::claude(
                     node_test_fixture::node_executable().expect("fixture Node"),
                     Vec::new(),
@@ -160,10 +160,10 @@ async fn failed_initialize_isolated_from_other_provider() {
                     sdk.to_string_lossy().into_owned(),
                 ));
                 binding
-            }),
-            ExternalProviderStartup::Launch(
+            })),
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor(cursor, Vec::new()).expect("Cursor binding"),
-            ),
+            )),
         ],
     )
     .await
@@ -212,9 +212,9 @@ async fn disabled_provider_is_listed_without_a_transport() {
         runtime_inputs(root.path()),
         vec![
             disabled,
-            ExternalProviderStartup::Launch(
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor(cursor, Vec::new()).expect("Cursor binding"),
-            ),
+            )),
         ],
     )
     .await

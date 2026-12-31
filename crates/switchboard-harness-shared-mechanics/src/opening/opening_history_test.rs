@@ -306,10 +306,13 @@ pub(super) fn run_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
                 }
                 row.step(
                     &mut table,
-                    Command::AcceptSettings(AcceptedRunSettings {
-                        catalogue: Default::default(),
-                        router_auto_requested: case.draw(gs::booleans()),
-                    }),
+                    Command::AcceptSettings(
+                        AcceptedRunSettings {
+                            catalogue: Default::default(),
+                            router_auto_requested: case.draw(gs::booleans()),
+                        },
+                        Vec::new(),
+                    ),
                     E::AcceptSettings,
                     P::PreparedRestore,
                 );

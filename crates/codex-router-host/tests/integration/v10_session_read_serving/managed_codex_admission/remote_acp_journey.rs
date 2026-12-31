@@ -54,7 +54,9 @@ async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     [claude, cursor, agy]
         .into_iter()
         .map(|binding| {
-            Startup::Launch(binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()))
+            Startup::Launch(Box::new(
+                binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()),
+            ))
         })
         .collect()
 }

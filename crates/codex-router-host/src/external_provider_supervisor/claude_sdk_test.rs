@@ -112,7 +112,9 @@ impl Host {
                 .await
                 .unwrap(),
         ));
-        let mut providers = vec![ExternalProviderStartup::Launch(sdk_package(&path))];
+        let mut providers = vec![ExternalProviderStartup::Launch(Box::new(sdk_package(
+            &path,
+        )))];
         let (accounts, owner) = if managed {
             let pins = ProviderSessionAccountPinStore::new(
                 store.clone(),

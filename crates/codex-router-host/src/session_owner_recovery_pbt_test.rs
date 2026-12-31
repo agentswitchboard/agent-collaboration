@@ -56,6 +56,10 @@ struct SpecModel {
     // separately and must not overwrite a carried observation (F1).
     observed: BTreeMap<Kind, &'static str>,
     reported: BTreeMap<Kind, &'static str>,
+    // Only successful explicit choices survive a replacement. The first
+    // model selection invalidates effort saved against the default model.
+    saved_model: Option<&'static str>,
+    saved_effort: Option<&'static str>,
     seeded: BTreeSet<Kind>,
     keep_fast_off: bool,
     seed_count: usize,
@@ -84,9 +88,9 @@ impl SpecModel {
             Step::Restore { fault: None, .. } => {
                 self.live = true;
                 self.reported = BTreeMap::from([
-                    (Kind::Model, "old"),
+                    (Kind::Model, self.saved_model.unwrap_or("old")),
                     (Kind::Mode, "ask"),
-                    (Kind::Effort, "low"),
+                    (Kind::Effort, self.saved_effort.unwrap_or("low")),
                     (Kind::Fast, if self.keep_fast_off { "off" } else { "on" }),
                 ]);
             }
@@ -115,6 +119,14 @@ impl SpecModel {
             Apply => {
                 self.holds.remove(&kind);
                 let (_, value) = request(kind);
+                match kind {
+                    Kind::Model if self.saved_model != Some(value) => {
+                        self.saved_model = Some(value);
+                        self.saved_effort = None;
+                    }
+                    Kind::Effort => self.saved_effort = Some(value),
+                    Kind::Model | Kind::Mode | Kind::Fast => {}
+                }
                 self.reported.insert(kind, value);
                 if kind == Kind::Fast {
                     self.keep_fast_off = true;
@@ -251,9 +263,22 @@ fn provider_dialogue(mut script: AcpFixtureScript, steps: &[Step]) -> AcpFixture
                         if model.keep_fast_off { "false" } else { "true" },
                     ),
                 ]);
-                script
+                let mut restored = script
                     .expect_request("load", "session/load", json!({"sessionId":"recovery"}))
-                    .respond("load", peer_catalogue(&values))
+                    .respond("load", peer_catalogue(&values));
+                for (kind, saved) in [
+                    (Kind::Model, model.saved_model),
+                    (Kind::Effort, model.saved_effort),
+                ] {
+                    if let Some(value) = saved {
+                        values.insert(kind, value);
+                        restored = restored.expect_request(
+                            "reapply", "session/set_config_option",
+                            json!({"sessionId":"recovery","configId":kind.as_str(),"value":value}),
+                        ).respond("reapply", peer_catalogue(&values));
+                    }
+                }
+                restored
             }
             Step::Set(_, PanicUnsent) => script,
             Step::Set(kind, outcome) => {

@@ -24,9 +24,9 @@ use switchboard_approval_ports::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AskingRun, CursorQuestionReplyTable, FormReplyOutcome, FormReplyTable, NoAnswerReason,
-    PermissionReplyTable, ReplyTranslationFault, encode_cursor_question_reply, encode_form_reply,
-    encode_permission_reply, no_answer_reason,
+    AskingRun, ExtensionQuestionReplyTable, FormReplyOutcome, FormReplyTable, NoAnswerReason,
+    PermissionReplyTable, ReplyTranslationFault, encode_extension_question_reply,
+    encode_form_reply, encode_permission_reply, no_answer_reason,
     unanswered_ask::{OpenAsk, OpenAskCounts},
 };
 use crate::{
@@ -40,9 +40,9 @@ pub enum PendingAgentResponder {
         responder: Responder<RequestPermissionResponse>,
         table: PermissionReplyTable,
     },
-    CursorQuestion {
+    ExtensionQuestion {
         responder: Responder<Value>,
-        table: CursorQuestionReplyTable,
+        table: ExtensionQuestionReplyTable,
     },
     Form {
         responder: Responder<Value>,
@@ -59,7 +59,7 @@ impl PendingAgentResponder {
     pub(crate) const fn ask_kind(&self) -> UnansweredAskKind {
         match self {
             Self::Permission { .. } => UnansweredAskKind::Permission,
-            Self::CursorQuestion { .. } | Self::Form { .. } => UnansweredAskKind::Question,
+            Self::ExtensionQuestion { .. } | Self::Form { .. } => UnansweredAskKind::Question,
         }
     }
 
@@ -82,8 +82,8 @@ impl PendingAgentResponder {
                 }
                 Err(fault) => Err(Box::new((Self::Permission { responder, table }, fault))),
             },
-            Self::CursorQuestion { responder, table } => {
-                match encode_cursor_question_reply(&table, reply) {
+            Self::ExtensionQuestion { responder, table } => {
+                match encode_extension_question_reply(&table, reply) {
                     Ok(wire) => {
                         let error = ask
                             .zip(no_answer.as_ref())
@@ -93,7 +93,10 @@ impl PendingAgentResponder {
                             no_answer,
                         })
                     }
-                    Err(fault) => Err(Box::new((Self::CursorQuestion { responder, table }, fault))),
+                    Err(fault) => Err(Box::new((
+                        Self::ExtensionQuestion { responder, table },
+                        fault,
+                    ))),
                 }
             }
             Self::Form { responder, table } => match encode_form_reply(&table, reply) {

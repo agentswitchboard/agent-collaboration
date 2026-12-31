@@ -368,8 +368,10 @@ async fn live_cursor_create_wait_prompt_wait_through_compiled_cli() {
             owner_human_id: None,
         },
         vec![codex_router_host::ExternalProviderStartup::Launch(
-            ExternalProviderLaunchBinding::cursor(executable, arguments)
-                .expect("Cursor provider binding"),
+            Box::new(
+                ExternalProviderLaunchBinding::cursor(executable, arguments)
+                    .expect("Cursor provider binding"),
+            ),
         )],
     ))
     .await

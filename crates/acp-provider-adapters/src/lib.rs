@@ -3,14 +3,14 @@
 mod antigravity_behavior;
 pub mod antigravity_profile_adapter;
 pub mod antigravity_steps;
-mod cursor_behavior;
+mod cursor;
 mod model_reasoning_metadata;
 mod offered_commands;
 mod selected_skill_content;
 mod standard_behavior;
 
 pub use antigravity_behavior::AntigravityAcpBehavior;
-pub use cursor_behavior::CursorAcpBehavior;
+pub use cursor::CursorAcpBehavior;
 pub use standard_behavior::StandardAcpBehavior;
 
 /// The owning checks of Router-owned contracts, shared by every part test and the live recording

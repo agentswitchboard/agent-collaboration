@@ -44,7 +44,7 @@ pub(super) async fn exercise_setter(reenter: bool) {
     let mut reserve = || {
         if reenter {
             binding
-                .accept_settings(OpenAttempt::Restore(run), &accepted)
+                .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
                 .expect("the reservation callback can prepare its own held opening");
         }
         ReplyAdmission::Reserved(Box::new(Reply(reply.take().expect("one reservation"))))
@@ -163,7 +163,7 @@ pub(super) async fn setter_take_schedule(taken: bool) {
         .await
         .expect("setter reached the real writer boundary");
     binding
-        .accept_settings(OpenAttempt::Restore(run), &accepted)
+        .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
         .expect("prepare while the setter is staged at its actual writer boundary");
     paused.release.send(()).expect("resume the setter");
     let result = pending.await.expect("setter task");

@@ -51,7 +51,7 @@ pub(super) fn step<A: OpeningAdapter>(
         | other @ Command::Configure(_)
         | other @ Command::Configured(_)
         | other @ Command::ConfigureClosed
-        | other @ Command::AcceptSettings(_)
+        | other @ Command::AcceptSettings(..)
         | other @ Command::PutSettingBack { .. }
         | other @ Command::SetterReserved(..)
         | other @ Command::SetterDone(_)
@@ -287,15 +287,15 @@ fn apply_edge<A: OpeningAdapter>(
         (State::ConfiguringCreate(_), Command::Configured(session)) => {
             store(State::ConfiguredCreate(session), Effect::None)
         }
-        (State::ConfiguredCreate(mut session), Command::AcceptSettings(accepted)) => {
-            let report = A::accept_catalogue(&mut session, accepted);
+        (State::ConfiguredCreate(mut session), Command::AcceptSettings(accepted, notices)) => {
+            let report = A::accept_catalogue(&mut session, accepted, notices);
             store(
                 State::ConfiguredCreate(session),
                 Effect::Settings(Box::new(report)),
             )
         }
-        (State::HeldRestore(mut restore), Command::AcceptSettings(accepted)) => {
-            let report = A::accept_catalogue(&mut restore.held.session, accepted);
+        (State::HeldRestore(mut restore), Command::AcceptSettings(accepted, notices)) => {
+            let report = A::accept_catalogue(&mut restore.held.session, accepted, notices);
             let setters = std::mem::take(&mut restore.held.setters);
             store(
                 State::PreparedRestore(restore),

@@ -36,7 +36,9 @@ fn legacy_launch(executable: PathBuf) -> ExternalProviderLaunch {
                 "/opt/claude/bin/claude".to_owned(),
             ),
         ],
-        persistence_target: ProviderPersistenceTarget::ClaudeSettingsRule,
+        persistence_target: ProviderPersistenceTarget::Disclosed(
+            "May add a Claude Code permission rule to its local settings, or apply only to this Session; Claude chooses and does not report which.",
+        ),
     }
 }
 

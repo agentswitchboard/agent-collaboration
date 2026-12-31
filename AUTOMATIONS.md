@@ -25,13 +25,13 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | --- | --- | --- |
 | Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude SDK bridge, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, source size limits (`check-source-sizes.ts`), Clippy, TLS graphs and TUI input ownership. The size check compares growth against the base commit. Only transient advisory fetch failures retry. |
-| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. |
+| Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. Test plans also run SQLx compile-fail schema controls for the selected `fleet-signin` and `fleet-workspace-service` packages. `cache_warm` skips these controls. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
 | Variants: Layers, Cycles and TLS | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Specta and TLS graphs, offline Central model, architecture suite including the external wasm32 client, full or edited-crate cycle ratchet. |
 | Variants: Binaries, Native SQL and Quota | `run_variants` (scoped on PRs with `CI_MERGE_QUEUE_ACTIVE=true`) | Both CLI builds and their TLS artifacts, exactly one declared binary named `codex-router`, executable present, native fixture SQL exclusion, preview launcher tests and selected quota integration. This checks binary shape without installing the CLI. |
 | Wire contracts and command authority doctests | Full, affected test packages or Ubicloud cache_warm checks | Standalone wire exports, TypeScript fixtures, authority and runtime crypto compile-fail doctests. Runs alongside the test builder. |
 | Build workspace tests | Tests | Archive binaries and count non-empty slices. Unexpected empty suites, empty full runs and missing cutover tests fail selection. |
-| Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. Offline dependency metadata still requires a fetch. |
+| Test Rust workspace (n/N) | Runnable selection | Up to six non-empty archive slices for full runs and up to four for scoped runs, with isolated default port cutover on its selected slice. Architecture runs in the cycles job. SQLx compile-fail schema controls run in **Checks: SQLx**. Offline dependency metadata still requires a fetch. |
 | Build production Central Worker WASM | Worker | Standalone wasm Clippy, portable conformance and both optimized production bundles with the production guard. Runs independently of test bundles. |
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
 | Central Worker workerd (n/3) | Worker test builder succeeds | Each job verifies archive digests and runs one of three hash-partitioned nextest slices for local storage conformance. A leak or surviving workerd fails the partition. |
@@ -144,16 +144,22 @@ gets up to three attempts, two seconds apart. A third failure fails the
 lookup. The guard
 saves `ledger.json` for two days, so repeated read-only alerts or invalid
 runner settings can carry progress forward. Missing, invalid or prior-month
-ledgers start empty. The guard reuses costs for completed CI runs whose update
-times match, checks active runs first, then fills in new and changed runs
-newest first.
+ledgers start empty. The guard reuses complete costs for unchanged runs.
+It checks active runs first, then reads new and changed runs newest first.
+It retries unchanged runs marked incomplete last.
 
 Historical reads stop after 200 requests, when GitHub reports fewer than
 `UBICLOUD_MIN_RATELIMIT_REMAINING` requests left (default 200), or when
 `UBICLOUD_SOFT_DEADLINE_SECONDS` elapse (default 360). The guard retries
-GETs on HTTP 502, 503 and 504 up to three attempts total. It saves completed
-runs for the next tick by atomically replacing the ledger. A partial estimate
-can still trigger failover. Restoration waits for a complete estimate.
+GETs on HTTP 502, 503 and 504 up to three attempts total. If a completed
+run's `filter=all` request still fails with one of these errors, the guard
+reads each attempt separately and counts each numeric job ID once.
+If an attempt remains unreadable, the guard marks the run incomplete and
+keeps the cost of readable attempts as a lower bound. A request limit or
+deadline stops the read without replacing any saved cost for that run.
+The guard saves progress by atomically replacing the ledger. Known spend
+can still trigger failover. Automatic Ubicloud restoration stays paused
+until the estimate is complete.
 
 - At **85% ($27.20 of $32)** the guard switches the builder to GitHub and
   records the UTC month in `UBICLOUD_CAP_TRIPPED_MONTH`. A Ubicloud job in

@@ -30,6 +30,7 @@ async fn owner_acp_opening_adapter_accepts_the_new_catalogue_and_reports_confirm
             catalogue: Arc::clone(&catalogue),
             router_auto_requested: false,
         },
+        Vec::new(),
     );
 
     assert_eq!(&**session.catalog(), catalogue.as_ref());

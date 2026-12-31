@@ -189,6 +189,7 @@ pub trait OwnerHarnessBinding<Payloads: HarnessLifecyclePayloads>:
         &self,
         attempt: OpenAttempt,
         accepted: &AcceptedRunSettings,
+        restore_notices: &[String],
     ) -> Result<SetupReport<Payloads::Capabilities, Payloads::Settings>, LifecycleRefusal>;
 
     /// Admit callbacks and install the folder grant before publishing the held skill view or

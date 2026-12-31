@@ -108,14 +108,14 @@ mod tests {
 
     fn launch_startups() -> Vec<ExternalProviderStartup> {
         vec![
-            ExternalProviderStartup::Launch(
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
                     .expect("Claude SDK launch binding"),
-            ),
-            ExternalProviderStartup::Launch(
+            )),
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor("agent".into(), vec!["acp".to_owned()])
                     .expect("Cursor launch binding"),
-            ),
+            )),
         ]
     }
 

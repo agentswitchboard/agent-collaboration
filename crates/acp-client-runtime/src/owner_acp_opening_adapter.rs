@@ -30,7 +30,9 @@ impl OpeningAdapter for AcpOpening {
     fn accept_catalogue(
         session: &mut Self::OpenedSession,
         accepted: AcceptedRunSettings,
+        restore_notices: Vec<String>,
     ) -> SetupReport<CapabilityReport, SessionSettings> {
+        session.restore_notices = restore_notices;
         session.accept_restore_catalogue(&ProviderSettingsCatalog::from_record(Arc::clone(
             &accepted.catalogue,
         )));

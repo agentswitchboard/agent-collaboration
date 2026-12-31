@@ -115,7 +115,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
                         .expect("owner human id"),
                 ),
             },
-            vec![ExternalProviderStartup::Launch(binding)],
+            vec![ExternalProviderStartup::Launch(Box::new(binding))],
         ),
     )
     .await

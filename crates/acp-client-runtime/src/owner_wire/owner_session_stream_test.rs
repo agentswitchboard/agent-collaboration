@@ -232,6 +232,7 @@ async fn yielding_own_turn_keeps_its_draft_and_stays_out_of_the_queued_reply() {
         behavior: Arc::new(OwnTurnBehavior),
         buffer: Arc::default(),
         projection: None,
+        restore_notices: Vec::new(),
         provisional_permission: None,
         observed_tool_calls: Arc::default(),
         opening_disposal: None,

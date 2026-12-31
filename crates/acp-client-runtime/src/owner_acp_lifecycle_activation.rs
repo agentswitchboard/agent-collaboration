@@ -56,11 +56,13 @@ impl OwnerOpenings {
                 Arc::clone(&events),
             )
             .ok_or(ActivationRefusal::RouteUnavailable)?;
-            session
+            let restore_notice_facts = session.take_restore_notice_facts(generation);
+            let (start, reader) = session
                 .prepare_stream(stream)
-                .map_err(|_| ActivationRefusal::ReaderUnavailable)
+                .map_err(|_| ActivationRefusal::ReaderUnavailable)?;
+            Ok((start, reader, restore_notice_facts))
         })();
-        let (start, reader) = match handoff {
+        let (start, reader, restore_notice_facts) = match handoff {
             Ok(reader) => reader,
             Err(reason) => {
                 #[cfg(any(test, feature = "test-observation"))]
@@ -131,6 +133,11 @@ impl OwnerOpenings {
                 }
                 if route.is_removed() {
                     return ReaderEnd::HandoffClosed;
+                }
+                for fact in restore_notice_facts {
+                    if events.send(fact).await.is_err() {
+                        return ReaderEnd::IngressClosed;
+                    }
                 }
                 if start.send(()).is_err() {
                     return ReaderEnd::HandoffClosed;
