@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_lifecycle_machine::SessionLifecycle;
 use crate::session_owner::FastReadback;
 use crate::session_owner::{
     EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
@@ -8,6 +9,7 @@ use crate::session_owner::{
         restore_live, send_prompt,
     },
 };
+use crate::session_owner::{ProviderWireFailure, ProviderWireFailureKind};
 use crate::session_setting_machine::SettingValueId;
 use crate::{
     ModelReasoningMetadata, ModelReasoningUnknown, ProviderConfigOption, ProviderConfigValue,
@@ -334,4 +336,73 @@ fn current_prompt_cannot_credit_a_still_pending_steer_from_an_ended_turn() {
         }),
     );
     end_turn(&mut state, successor);
+}
+
+/// A prompt on the wire and a second one behind it, when the agent refuses the first with `kind`.
+fn after_a_refused_prompt(
+    kind: ProviderWireFailureKind,
+) -> (
+    SessionOwnerState,
+    crate::SessionGeneration,
+    Vec<OwnerEffect>,
+) {
+    let mut owner = fresh();
+    let run = restore_live(&mut owner, 1);
+    let first = input(run.generation, 2);
+    let sent = send_prompt(&mut owner, &first);
+    let effects = apply(
+        &mut owner,
+        OwnerEvent::Dispatch(DispatchResult::PromptFailed {
+            authorization: sent,
+            failure: ProviderWireFailure {
+                kind,
+                code: -32_002,
+                correlation_id: uuid::uuid!("01981f2b-d79c-7abc-8000-000000000009"),
+            },
+        }),
+    );
+    (owner, run.generation, effects)
+}
+
+#[test]
+fn a_session_that_the_agent_no_longer_knows_is_unloaded_and_can_be_loaded_again() {
+    let (mut owner, lost, effects) =
+        after_a_refused_prompt(ProviderWireFailureKind::SessionNotFound);
+
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            OwnerEffect::Reply(SessionOwnerReply::PromptFailed {
+                remote: RemoteEffect::None,
+                failure,
+                ..
+            }) if failure.kind == ProviderWireFailureKind::SessionNotFound
+        )),
+        "the sender hears that nothing was sent: {effects:?}"
+    );
+    assert!(!matches!(
+        owner.snapshot().lifecycle,
+        SessionLifecycle::Live { .. }
+    ));
+    let restored = restore_live(&mut owner, 3);
+    assert_ne!(restored.generation, lost);
+    send_prompt(&mut owner, &input(restored.generation, 4));
+}
+
+#[test]
+fn a_prompt_refused_for_anything_else_leaves_the_session_loaded() {
+    for kind in [
+        ProviderWireFailureKind::ResourceNotFound,
+        ProviderWireFailureKind::InvalidParams,
+        ProviderWireFailureKind::Rejected,
+    ] {
+        let (mut owner, generation, _) = after_a_refused_prompt(kind);
+
+        assert_eq!(
+            owner.snapshot().lifecycle,
+            SessionLifecycle::Live { generation },
+            "{kind:?}"
+        );
+        send_prompt(&mut owner, &input(generation, 4));
+    }
 }

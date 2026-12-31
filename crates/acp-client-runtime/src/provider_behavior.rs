@@ -156,6 +156,13 @@ pub trait ProviderBehavior: Send + Sync {
         false
     }
 
+    /// Whether an error reply to a prompt says that the agent no longer knows the session,
+    /// while its connection goes on. The Router then ends the session's run, and the next
+    /// message loads it again. The default knows no such reply.
+    fn prompt_error_means_session_not_found(&self, _code: i32, _message: &str) -> bool {
+        false
+    }
+
     /// What a person can do about a refused start or restore, when this agent's typed
     /// reply says why. The agent's own text never goes into an answer.
     fn explain_session_refusal(

@@ -109,6 +109,12 @@ impl ProviderBehavior for AntigravityAcpBehavior {
             && message.contains("is waiting for a permission or question answer")
     }
 
+    /// With one process for each session, agy 1.6.7 answers so for a session whose own
+    /// process has ended. The front process and the other sessions go on.
+    fn prompt_error_means_session_not_found(&self, code: i32, message: &str) -> bool {
+        code == -32_002 && message.starts_with("Session not found")
+    }
+
     /// agy 1.5.20 compiles tool schema patterns with Go's RE2
     /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
     fn mcp_tool_schema_patterns(&self) -> acp_client_runtime::McpToolSchemaPatterns {

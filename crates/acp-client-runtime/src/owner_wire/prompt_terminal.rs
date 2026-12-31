@@ -3,7 +3,10 @@
 use crate::provider_prompt_result_codec::decode_prompt_result;
 use agent_client_protocol::Error;
 use provider_session_machines::{
-    session_owner::{DispatchAuthorization, DispatchResult, PromptCompletion, WireOutcome},
+    session_owner::{
+        DispatchAuthorization, DispatchResult, PromptCompletion, ProviderWireFailureKind,
+        WireOutcome,
+    },
     session_turn_machine::TurnId,
 };
 use session_event_model::{LocalCause, StopReason};
@@ -25,6 +28,8 @@ struct PromptReply {
     authorization: DispatchAuthorization,
     wire_result: Option<Result<serde_json::Value, Error>>,
     completion: ReservedWorkReply,
+    /// The agent refused the prompt because it no longer knows the session.
+    session_not_found: bool,
 }
 
 impl PromptTerminal {
@@ -43,8 +48,16 @@ impl PromptTerminal {
                 authorization,
                 wire_result,
                 completion,
+                session_not_found: false,
             }),
         }
+    }
+
+    pub(super) fn with_session_not_found(mut self, session_not_found: bool) -> Self {
+        if let Some(reply) = &mut self.owned_reply {
+            reply.session_not_found = session_not_found;
+        }
+        self
     }
 
     pub(super) fn with_quota(mut self, quota: Option<Box<super::turn_quota::TurnQuota>>) -> Self {
@@ -81,6 +94,7 @@ impl PromptTerminal {
     ) -> Self {
         if let Some(reply) = self.owned_reply.as_mut() {
             reply.wire_result = Some(wire_result);
+            reply.session_not_found = false;
         }
         self
     }
@@ -173,10 +187,13 @@ impl PromptReply {
     }
     fn finish_observed(self, response: String, local_cause: Option<LocalCause>) {
         if let Some(Err(error)) = &self.wire_result
-            && let Some(failure) =
+            && let Some(mut failure) =
                 crate::provider_acp_error_mapping::acp_operation_error(error.clone())
                     .coded_wire_failure()
         {
+            if self.session_not_found {
+                failure.kind = ProviderWireFailureKind::SessionNotFound;
+            }
             self.completion
                 .send(WorkReply::Dispatch(DispatchResult::PromptFailed {
                     authorization: self.authorization,

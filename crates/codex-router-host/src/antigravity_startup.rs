@@ -5,7 +5,7 @@ use super::{
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
     NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings,
-    prune_stale_router_mcp_cache_dirs,
+    prune_session_process_logs, prune_stale_router_mcp_cache_dirs,
 };
 use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
@@ -50,6 +50,9 @@ impl NativeAccountStarter {
                 Err(error) => {
                     tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP caches");
                 }
+            }
+            if let Err(error) = prune_session_process_logs(&router_root, &profile_home) {
+                tracing::warn!(error = %error.kind(), "could not prune Antigravity session logs");
             }
             Ok(())
         })

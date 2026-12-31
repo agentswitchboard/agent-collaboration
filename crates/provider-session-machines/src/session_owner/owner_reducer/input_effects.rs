@@ -8,9 +8,9 @@ use crate::session_owner::{
 };
 use crate::session_owner::{
     EffectOutcome, InputWait, LastLiveTurn, OwnerInput, PendingPrompt, PromptAdmission,
-    PromptCompletion, RemoteEffect, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
-    SessionOwnerReply, SessionPublication, SessionStoreRequest, SteerOrigin, TurnDispatchMark,
-    UndoProgress, WireOutcome,
+    PromptCompletion, ProviderWireFailureKind, RemoteEffect, RouteRetirement, SessionDeadline,
+    SessionOwnerEffect, SessionOwnerRefusal, SessionOwnerReply, SessionPublication,
+    SessionStoreRequest, SteerOrigin, TurnDispatchMark, UndoProgress, WireOutcome,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::{InputId, TurnLostReason, TurnOutcome};
@@ -582,6 +582,10 @@ impl OwnerTransition {
         input: &OwnerInput,
         outcome: WireOutcome<PromptCompletion>,
     ) -> OwnerResult {
+        let agent_lost_the_session = matches!(
+            &self.completing_prompt,
+            Some((_, Err(failure))) if failure.kind == ProviderWireFailureKind::SessionNotFound
+        );
         let (outcome, observed) = match outcome {
             WireOutcome::Confirmed(completion) => {
                 let observed = TurnOutcome::Ended {
@@ -615,6 +619,11 @@ impl OwnerTransition {
             self.is_live(input.generation),
         )?;
         self.continue_close()?;
+        if agent_lost_the_session && self.is_live(input.generation) {
+            // The connection goes on, so nothing else ends this run. The next message loads
+            // the session again.
+            return self.run_lost(input.generation, RouteRetirement::RunLost);
+        }
         if outcome == SentOutcome::Unknown {
             self.retire_waiting_inputs(RevokeReason::EarlierOutcomeUnknown {
                 operation: input.operation,

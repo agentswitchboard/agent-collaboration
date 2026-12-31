@@ -335,13 +335,21 @@ impl ResponseKind {
                 if connection_lost {
                     turns.primary_lost(key);
                     completion.send(WorkReply::ConnectionLost);
-                } else if let Some((terminal, reader)) = turns.primary_settled(
-                    key,
-                    PromptTerminal::new(turn, compact, authorization, reply, completion)
-                        .with_quota(quota),
-                    reader,
-                ) {
-                    terminal.route(reader);
+                } else {
+                    let session_not_found = matches!(&reply, Some(Err(error))
+                    if behavior.prompt_error_means_session_not_found(
+                        error.code.into(),
+                        &error.message,
+                    ));
+                    if let Some((terminal, reader)) = turns.primary_settled(
+                        key,
+                        PromptTerminal::new(turn, compact, authorization, reply, completion)
+                            .with_quota(quota)
+                            .with_session_not_found(session_not_found),
+                        reader,
+                    ) {
+                        terminal.route(reader);
+                    }
                 }
             }
             Self::ConcurrentSteer { ticket } => {
