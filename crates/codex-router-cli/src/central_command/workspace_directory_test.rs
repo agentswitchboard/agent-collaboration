@@ -7,7 +7,7 @@ use std::{
 };
 
 use central_person_link_client::{
-    FleetCredentialError, PersonLinkError, RefreshUncertainty,
+    PersonLinkError,
     test_support::{fixture_signin::RefreshGate, hung_successor_save::HungSuccessorSave},
     workspaces::{CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult},
 };
@@ -16,7 +16,8 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::central_command::{
-    CentralCommand, arguments::WorkspaceCommand, person_connection::with_drained_person_client,
+    CentralCommand, arguments::WorkspaceCommand, login_ready_marker::announce_saved_login,
+    person_connection::with_drained_person_client,
     real_central_fixture_test::RealCentralFixture as WorkspaceFixture,
 };
 
@@ -333,22 +334,18 @@ async fn a_command_whose_save_never_ends_returns_30_seconds_after_its_deadline()
     clock.advance(Duration::from_millis(1)).unwrap();
     assert_call_deadline(&command.await);
 
-    // The process ends here, and the hung save with it.
+    // The process ends here, and the hung save with it. The login it could not replace is
+    // still saved, and Sign-in gives its successor again.
     drop(release);
     let mut reopened = fixture.client();
-    let error = list_with_client(&parse_workspaces(&[]), &mut reopened, &mut Vec::new())
+    let mut stdout = Vec::new();
+    list_with_client(&parse_workspaces(&[]), &mut reopened, &mut stdout)
         .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            CentralCommandError::PersonLink(PersonLinkError::Credential(
-                FleetCredentialError::SignInAgain(RefreshUncertainty::NoSavedSuccessor)
-            ))
-        ),
-        "{error:?}"
-    );
-    assert_eq!(refresh_attempts(&fixture), listing.refreshes_before + 1);
+        .unwrap();
+    assert_eq!(String::from_utf8(stdout).unwrap(), "No workspaces.\n");
+    assert_eq!(refresh_attempts(&fixture), listing.refreshes_before + 2);
+    assert_eq!(fixture.signin.relay.evidence.lock().unwrap().replays, 1);
+    assert!(fixture.signin.relay.rotation_saved());
 
     drop(reopened);
     fixture.close().await;
@@ -465,6 +462,8 @@ async fn central_login_flushes_manual_instructions_and_opens_only_the_bare_uri_l
         let mut session = StubLoginSession::succeeding(stdout.clone());
         let mut stderr = Vec::new();
         let mut opened = None;
+        let mut announced_after = Vec::new();
+        let printed = stdout.clone();
         login_with_session(
             &parse_login(flags),
             &mut session,
@@ -477,6 +476,7 @@ async fn central_login_flushes_manual_instructions_and_opens_only_the_bare_uri_l
                     Ok(())
                 }
             },
+            || announced_after.push(printed.text()),
             &mut stdout,
             &mut stderr,
         )
@@ -486,6 +486,8 @@ async fn central_login_flushes_manual_instructions_and_opens_only_the_bare_uri_l
         assert_eq!(opened.as_deref(), should_open.then_some(SIGN_IN_ADDRESS));
         assert_eq!(session.flushes_during_wait, 1);
         assert!(session.text_during_wait.as_deref() == Some(WAITING));
+        // Gateways hear of the login once, when it is saved and before the owner does.
+        assert!(announced_after == [WAITING]);
         assert_eq!(stdout.flush_count(), 2);
         assert!(stdout.text() == format!("{WAITING}Central login saved.\n"));
         assert_eq!(
@@ -504,6 +506,7 @@ async fn central_login_never_reports_success_after_denial() {
         &mut session,
         false,
         |_| Ok(()),
+        || panic!("a denied login was announced to gateways"),
         &mut stdout,
         &mut Vec::new(),
     )
@@ -512,6 +515,33 @@ async fn central_login_never_reports_success_after_denial() {
 
     assert!(error.to_string().contains("denied"));
     assert!(stdout.text() == WAITING);
+}
+
+/// Wrong behavior rejected: a login that was saved is reported as failed because the file that
+/// wakes gateways could not be written.
+#[tokio::test]
+async fn a_saved_login_succeeds_whatever_state_the_broker_directory_is_in() {
+    let never_ran = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    std::fs::create_dir(shared.path().join("broker")).unwrap();
+    for router_root in [Some(never_ran.path()), Some(shared.path()), None] {
+        let mut stdout = FlushTrackingOutput::default();
+        let mut session = StubLoginSession::succeeding(stdout.clone());
+        let clock = ManualClock::new(chrono::DateTime::UNIX_EPOCH);
+        login_with_session(
+            &parse_login(&["--no-browser"]),
+            &mut session,
+            false,
+            |_| Ok(()),
+            || announce_saved_login(router_root, &clock),
+            &mut stdout,
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert!(stdout.text().ends_with("Central login saved.\n"));
+    }
+    assert!(!never_ran.path().join("broker").exists());
 }
 
 #[test]

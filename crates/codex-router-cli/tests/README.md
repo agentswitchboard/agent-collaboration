@@ -22,8 +22,10 @@ The colocated Central approvals and workspace membership tests exercise argument
 parsing, then run the command functions with an isolated TLS issuer and real Tokio Central. They
 capture text, wire JSON, exit classes and the operation ID flushed to stderr
 before a reply is lost. The workspace directory tests also hold the save of a rotated
-login past a command's deadline and check when the command returns and what the next
-one finds. These tests use an in-memory credential store and a fixture TLS root.
+login past a command's deadline and check when the command returns and that
+the next one gets the same successor. The login tests check that gateways are told of a
+saved login before the owner is, and that a missing or unsafe broker directory never fails
+the login; the marker tests check its logged outcomes and its injected-clock generation. These tests use an in-memory credential store and a fixture TLS root.
 
 Case expansions and fixture data retain their existing directories. The
 compiled Host child selector derives from `module_path!()`. The enrollment
