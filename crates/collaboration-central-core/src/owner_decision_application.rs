@@ -1,8 +1,6 @@
 //! Retain Session proposals in Central and commit their one Person decision in Workspace.
 
-#[path = "retention/retained_owner_proposal.rs"]
-mod retained_owner_proposal;
-use retained_owner_proposal::{RetainedProposal, decode_proposal};
+use crate::retained_owner_proposal::{RetainedProposal, decode_proposal};
 
 use central_link_protocol::owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest};
 use central_storage::{
