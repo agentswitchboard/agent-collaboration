@@ -24,7 +24,7 @@ use collaboration_central_conformance::signin_fixtures::OWNER;
 use collaboration_protocol::{EndpointRef, OperationId};
 use fleet_identity_protocol::HarnessKind;
 use futures_util::{SinkExt as _, StreamExt as _};
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},

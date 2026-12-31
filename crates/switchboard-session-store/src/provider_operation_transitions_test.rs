@@ -64,6 +64,139 @@ fn cutoff() -> i64 {
     super::super::provider_operation_retention_cutoff_ms(NOW_MS, None).expect("cutoff")
 }
 
+async fn prior_prompt(store: &mut ProviderOperationStore, index: usize) -> OperationId {
+    let binding = serde_json::from_value(serde_json::json!({
+        "kind":"externalProvider",
+        "binding":{
+            "endpoint":{"endpointId":"claude-local","serviceId":"019abcde-f001-7a23-8b45-6789abcdef20"},
+            "bindingId":"prior-binding",
+            "runtime":{"provider":"claudeCode","runtimeName":"fixture","runtimeVersion":"1"},
+            "transport":"stdioAcp",
+            "generation":{"serviceEpoch":"019abcde-f001-7a23-8b45-6789abcdef21","generation":1},
+            "capabilities":[{"name":"prompt","status":"supported","evidence":"advertised"}]
+        }
+    })).unwrap();
+    let operation_id = valid_id(index);
+    store
+        .admit(
+            switchboard_session_store_contracts::ProviderOperationAdmission {
+                operation_id: operation_id.clone(),
+                operation_kind: collaboration_protocol::ProviderOperationKind::ConversationPrompt,
+                binding,
+                admitted_at_ms: 1,
+            },
+        )
+        .await
+        .unwrap();
+    operation_id
+}
+
+#[tokio::test]
+async fn startup_skips_bad_rows_across_pages_without_skipping_the_next_prompt() {
+    let (_folder, mut store) = opened().await;
+    let current = UuidIdentity::try_from(valid_id(9).as_str().to_owned()).unwrap();
+    let first = prior_prompt(&mut store, 1).await;
+    let last = prior_prompt(&mut store, 3).await;
+    // The cursor itself lands on an invalid UTF-8 id. A shrinking result set
+    // must not shift the next valid prompt behind the cursor.
+    let count = i64::from(STARTUP_PAGE);
+    sqlx::query("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
+        INSERT INTO provider_operations(operation_id,operation_kind,binding_json,stage,effect,reconciliation_state,admitted_at_ms,updated_at_ms)
+        SELECT ? || CAST(X'FF' AS TEXT) || n,operation_kind,binding_json,stage,effect,reconciliation_state,1,1
+        FROM ids CROSS JOIN provider_operations WHERE operation_id=?")
+        .bind(count).bind(first.as_str()).bind(first.as_str())
+        .execute(store.connection_mut().await.unwrap()).await.unwrap();
+    let damaged = prior_prompt(&mut store, 2).await;
+    sqlx::query("UPDATE provider_operations SET dispatched_at_ms=2 WHERE operation_id=?")
+        .bind(damaged.as_str())
+        .execute(store.connection_mut().await.unwrap())
+        .await
+        .unwrap();
+    let warnings = Warnings::default();
+    let _capture = tracing::subscriber::set_default(warnings.clone());
+    assert_eq!(
+        store
+            .settle_prior_epoch_operations(&current, 3)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(warnings.0.load(Ordering::SeqCst) > 0);
+    for id in [first, last] {
+        let record = store.inspect(&id).await.unwrap().unwrap();
+        assert_eq!(record.stage, ProviderOperationStage::Terminal);
+        assert_eq!(record.effect, ProviderOperationEffect::None);
+    }
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM provider_operations WHERE terminal_at_ms IS NULL")
+            .fetch_one(store.connection_mut().await.unwrap())
+            .await
+            .unwrap();
+    assert_eq!(remaining, count + 1);
+}
+
+#[tokio::test]
+async fn startup_settlement_cost_ignores_completed_history() {
+    let mut costs = Vec::new();
+    for size in [100_i64, 5000] {
+        let (_folder, mut store) = opened().await;
+        let current = UuidIdentity::try_from(valid_id(9).as_str().to_owned()).unwrap();
+        let queued = prior_prompt(&mut store, 1).await;
+        let marked = prior_prompt(&mut store, 2).await;
+        store.mark_may_have_dispatched(&marked, 2).await.unwrap();
+        let db = store.connection_mut().await.unwrap();
+        let seeded = sqlx::query("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
+            INSERT INTO provider_operations(operation_id,operation_kind,binding_json,stage,effect,reconciliation_state,admitted_at_ms,terminal_at_ms,updated_at_ms)
+            SELECT printf('019abcde-f001-7a23-8b44-%012x',n),operation_kind,binding_json,'terminal','none','confirmed',1,3,3
+            FROM ids CROSS JOIN provider_operations WHERE operation_id=?")
+            .bind(size).bind(queued.as_str()).execute(&mut *db).await.unwrap();
+        assert_eq!(seeded.rows_affected(), u64::try_from(size).unwrap());
+        for cursor in [None, Some(1_i64)] {
+            let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {STARTUP_OPERATIONS}"
+            )))
+            .bind("terminal")
+            .bind(cursor)
+            .bind(i64::from(STARTUP_PAGE) + 1)
+            .fetch_all(&mut *db)
+            .await
+            .unwrap();
+            eprintln!("startup size={size} cursor={cursor:?} {plan:?}");
+            assert!(plan.iter().any(|row| row.3.contains(
+                "SEARCH provider_operations USING INDEX provider_operations_terminal_retention"
+            )));
+            assert!(!plan.iter().any(|row| row.3.contains("TEMP B-TREE")));
+        }
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        db.lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        let settled = store
+            .settle_prior_epoch_operations(&current, 4)
+            .await
+            .unwrap();
+        store
+            .connection_mut()
+            .await
+            .unwrap()
+            .lock_handle()
+            .await
+            .unwrap()
+            .remove_progress_handler();
+        assert_eq!(settled, 2);
+        let work = steps.load(Ordering::Relaxed);
+        eprintln!("startup size={size} steps={work}");
+        assert!(work > 0);
+        costs.push(work);
+    }
+    assert!(costs[1] < 2 * costs[0]);
+}
+
 #[derive(Clone, Default)]
 struct Warnings(Arc<AtomicUsize>);
 

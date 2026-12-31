@@ -12,7 +12,7 @@ use collaboration_protocol::{
     ConversationPromptRequest, MessageDelivery, OperationId, ProviderIdentity,
 };
 use provider_session_machines::session_turn_machine::SessionTurn;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::{TurnId, WaitingReason};
@@ -92,9 +92,6 @@ async fn attaching_after_the_saved_end_dispatches_without_another_command() {
 /// The fresh command owner's first TurnRunning report proves it has attached before the end.
 async fn hold_the_idle_snapshot(expire: bool) {
     let (mut rig, session, turn, request) = waiting_behind_provider_turn().await;
-    rig.clock
-        .advance(Duration::from_millis(1))
-        .expect("separate the new command owner");
     rig.restart_command_owner().await;
     let mut waiting = rig.service.subscribe(&session.key);
     drop(
@@ -113,11 +110,8 @@ async fn hold_the_idle_snapshot(expire: bool) {
         .expect("fixture door")
         .preparation_fixture
         .pause_terminal_publication();
-    // Separate this deadline from the title publisher's initial five-second wait.
+    // Only a deadline checked after startup can establish the snapshot wait.
     let budget = Duration::from_secs(5);
-    rig.clock
-        .not_due_check_now(rig.clock.monotonic_now() + budget)
-        .await;
     rig.clock
         .advance(Duration::from_millis(1))
         .expect("move past startup");

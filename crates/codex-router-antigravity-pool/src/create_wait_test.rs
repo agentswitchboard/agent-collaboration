@@ -6,7 +6,7 @@ use crate::DEFAULT_CREATE_WAIT_BUDGET;
 use central_engine_test_support::reach::ReachTracker;
 use futures_util::poll;
 use hegel::generators as gs;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, Copy)]

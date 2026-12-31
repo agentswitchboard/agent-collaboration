@@ -12,7 +12,7 @@ use crate::support::{
 };
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::{
     collections::VecDeque,
     sync::{Arc, atomic::Ordering},
