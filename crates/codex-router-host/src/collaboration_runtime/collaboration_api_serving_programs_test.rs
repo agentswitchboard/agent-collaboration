@@ -85,13 +85,21 @@ async fn the_local_listener_offers_nothing_to_a_session_that_a_router_started() 
 
     for (programs, credential, is_offered) in [
         (&["codex-router", "agy"][..], None, false),
+        // Antigravity serves each session in a process of its own, below the one the Router started.
+        (&["codex-router", "agy", "agy"][..], None, false),
         (&["codex-router", "node", "claude"][..], None, false),
         (&["codex-router", "agy"][..], credential, true),
+        (&["codex-router", "agy", "agy"][..], credential, true),
         // A person's own chat in the Codex server that all chats share.
         (&["codex-router", "codex"][..], None, true),
         // Programs that an agent starts.
         (&["codex-router", SHELL, "agy"][..], None, true),
-        (&["codex-router", "agy", "agy"][..], None, true),
+        (&["codex-router", "agy", "agy", "agy"][..], None, true),
+        (
+            &["codex-router", "agy", "agy", SHELL, "agy"][..],
+            None,
+            true,
+        ),
         (&["codex-router", "codex", SHELL, "agy"][..], None, true),
         // A person's own chat.
         (&["agy"][..], None, true),

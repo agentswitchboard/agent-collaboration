@@ -305,6 +305,23 @@ pub fn prune_stale_router_mcp_cache_dirs(
     Ok(pruned)
 }
 
+/// Removes what earlier runs left in a managed AGY profile, before it starts. A failure is logged
+/// and never holds up the start.
+pub fn prune_earlier_runs(router_root: &Path, profile_home: &Path) {
+    match prune_stale_router_mcp_cache_dirs(router_root, profile_home) {
+        Ok(pruned) => tracing::debug!(pruned, "pruned stale Antigravity MCP caches"),
+        Err(error) => {
+            tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP caches");
+        }
+    }
+    match prune_session_process_logs(router_root, profile_home) {
+        Ok(pruned) => tracing::debug!(pruned, "pruned Antigravity session logs"),
+        Err(error) => {
+            tracing::warn!(error = %error.kind(), "could not prune Antigravity session logs");
+        }
+    }
+}
+
 /// `agy acp --process-per-session` writes one log for each session beside the profile's own:
 /// `acp.log.<process>`. Removes those of earlier runs before a managed AGY profile starts.
 pub fn prune_session_process_logs(router_root: &Path, profile_home: &Path) -> io::Result<usize> {
