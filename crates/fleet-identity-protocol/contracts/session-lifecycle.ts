@@ -213,7 +213,7 @@ export type RegisterFleetSession_Serialize = {
  *  central rotates the secret of a matching session whose secret has not
  *  yet been used, and otherwise answers `AlreadyRegistered` (D77, D95).
  */
-export type RegisterMode = { kind: "initial" } | { kind: "crashRecovery" };
+export type RegisterMode = { kind: "initial" } | { kind: "crashRecovery" } | { kind: "ephemeral"; recovery: boolean };
 
 export type RegisterSessionRefusal =
 /**  An ordinary session names no workspace. */

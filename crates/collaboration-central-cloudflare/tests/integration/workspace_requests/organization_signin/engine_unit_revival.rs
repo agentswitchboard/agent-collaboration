@@ -118,6 +118,10 @@ fn corrupt_drain(count: i64, next: Time) -> Vec<Vec<SqlValue>> {
 async fn the_drain_unit_recovers_restarts_its_period_retires_at_60_days_and_returns_by_retry() {
     let engine = EngineOrg::new().await;
     install_attempt_id_witness(engine.runtime().await.statement_host()).await;
+    // Start on a ten-minute boundary so the +5m drain pass precedes the
+    // observer's +10m notification and its items still witness no drain.
+    let boundary = (engine.now().timestamp_millis().div_euclid(600_000) + 1) * 600_000;
+    engine.set(chrono::DateTime::from_timestamp_millis(boundary).unwrap());
     let thread = engine.thread().await;
     engine.observer(&thread).await;
     undrained_post(&engine, &thread).await;

@@ -43,6 +43,22 @@ for (const [name, example, message] of forbiddenExamples) {
   });
 }
 
+test("published guidance permits board search and rejects retired board forms", () => {
+  assert.deepEqual(
+    findAgentSkillsDrift(publishedGuide, "Run `agent-collaboration board search`."),
+    [],
+  );
+  assert.equal(findAgentSkillsDrift(publishedGuide, "agent-collaboration board list").length, 1);
+  assert.equal(findAgentSkillsDrift(publishedGuide, "agent-collaboration board").length, 1);
+});
+
+test("the board command declaration is exempt from the retired board rule", () => {
+  const boardCommands = "crates/agent-collaboration/src/board/board_commands.rs";
+  assert.deepEqual(findAgentSkillsDrift(boardCommands, 'name = "agent-collaboration board"'), []);
+  assert.deepEqual(findAgentSkillsDrift(boardCommands, "agent-collaboration board search"), []);
+  assert.deepEqual(findAgentSkillsDrift(boardCommands, "agent-collaboration board list"), []);
+});
+
 test("current admission guidance passes, including a scoped explicit prohibition", () => {
   const guidance = [
     "Ask the owner to approve https://sign-in.example/approvals/id.",

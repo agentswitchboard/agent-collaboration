@@ -14,7 +14,7 @@ async fn earlier_wake_queued_behind_timer_commit_owns_next_physical_alarm() {
     // only the window unit holds the central turn a request queues behind. A
     // window due at the event's instant keeps the held commit; the wakes keep
     // their original offsets from that instant.
-    let event = now + 900_000;
+    let event = now + 600_000;
     let later = chrono::DateTime::from_timestamp_millis(event + 600_000).unwrap();
     let earlier = chrono::DateTime::from_timestamp_millis(event + 300_000).unwrap();
     let wake = |due_at| CentralMailOperation::SetWake {

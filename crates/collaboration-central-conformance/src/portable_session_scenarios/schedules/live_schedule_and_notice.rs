@@ -4,7 +4,7 @@ use super::{
     ScheduleRunReportResult, ScheduleRunStateKind, Statement, TypedCallResult, VecDeque, WebSocket,
     accept_schedule_start, advance_keeping_links_alive, assert_no_pending_frames, create_area,
     create_schedule_json, create_thread, join_thread, json, next_delivery_from_buf_or_socket,
-    next_fifteen_minute_mark, next_five_minute_mark, open_fresh_owner, reattach_and_bind_capturing,
+    next_five_minute_mark, next_ten_minute_mark, open_fresh_owner, reattach_and_bind_capturing,
     receive_delivery, report_schedule_outcome, require_notice_offer, schedule_command,
     schedule_command_raw, send_receipt, text, thread_post, utc, uuid_key,
 };
@@ -177,7 +177,7 @@ pub(super) async fn resume(
     .await?;
 
     // Post 1 stages notice window N1 due at n_due1.
-    let n_due1 = next_fifteen_minute_mark(fixture.now_seconds());
+    let n_due1 = next_ten_minute_mark(fixture.now_seconds());
     let post1_reply = thread_post(
         &mut sock_b,
         &ws,
@@ -203,7 +203,7 @@ pub(super) async fn resume(
     assert_eq!(a_n1_gen, Some(s_g7.generation));
 
     // Post 2 stages a SECOND notice window N2 (due at n_due2, NOT yet fired!).
-    let n_due2 = next_fifteen_minute_mark(fixture.now_seconds());
+    let n_due2 = next_ten_minute_mark(fixture.now_seconds());
     thread_post(
         &mut sock_b,
         &ws,

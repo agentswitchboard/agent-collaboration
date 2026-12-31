@@ -36,7 +36,7 @@ use super::{
 use crate::{ConformanceResult as Result, approval_link_scenarios::receive_frame};
 
 const FIVE_MINUTES: i64 = 300;
-const FIFTEEN_MINUTES: i64 = 900;
+const TEN_MINUTES: i64 = 600;
 const WAKE_TEXT: &str = "portable live wake";
 const SCHEDULE_INSTRUCTION: &str = "portable live schedule instruction";
 
@@ -51,8 +51,8 @@ fn next_five_minute_mark(now_seconds: i64) -> i64 {
     due
 }
 
-fn next_fifteen_minute_mark(now_seconds: i64) -> i64 {
-    (now_seconds.div_euclid(FIFTEEN_MINUTES) + 1) * FIFTEEN_MINUTES
+fn next_ten_minute_mark(now_seconds: i64) -> i64 {
+    (now_seconds.div_euclid(TEN_MINUTES) + 1) * TEN_MINUTES
 }
 
 async fn next_delivery_from_buf_or_socket(

@@ -222,9 +222,16 @@ async fn restart_with_clock_behind_keeps_change_positions_and_current_only_rows(
             )
             .await
             .unwrap();
-        assert!(!schema.rows.iter().any(|row| row == &vec![text("status")]
-            || row == &vec![text("body")]
-            || row == &vec![text("snapshot")]));
+        assert_eq!(
+            schema.rows.contains(&vec![text("status")]),
+            table == "workspace_deliverables"
+        );
+        assert!(
+            !schema
+                .rows
+                .iter()
+                .any(|row| row == &vec![text("body")] || row == &vec![text("snapshot")])
+        );
     }
     f.host.close().await;
 }

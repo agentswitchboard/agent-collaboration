@@ -25,6 +25,7 @@ async fn providers(stack: &ManagedCodexStack) -> (Vec<Startup>, tempfile::TempDi
     let root = stack.root.path();
     let claude = crate::provider_fixture_launch::host_sdk(&root.join("capture.jsonl"), "daily");
     let cursor = crate::provider_send_behaviour::cursor_reactive(&root.join("cursor.jsonl"), &[]);
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).expect("profile parent");
     let agy_home_dir = tempfile::Builder::new()
         .prefix("agy-prof-")
         .permissions(std::fs::Permissions::from_mode(0o700))

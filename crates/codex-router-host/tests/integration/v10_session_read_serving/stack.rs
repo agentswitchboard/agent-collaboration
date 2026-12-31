@@ -339,6 +339,7 @@ impl V10Stack {
                     arguments: vec!["mcp-stdio-bridge".to_owned()],
                 });
                 // Keep Unix sockets short, but enroll the account outside Darwin's /tmp.
+                std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).expect("profile parent");
                 let profiles = tempfile::Builder::new()
                     .prefix("v10-profile-")
                     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
