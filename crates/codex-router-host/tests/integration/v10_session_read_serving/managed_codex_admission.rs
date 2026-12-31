@@ -216,6 +216,7 @@ impl ManagedCodexStack {
 }
 
 mod admission_fixture;
+mod empty_registration;
 use admission_fixture::{admission_input, admit_lead, create_input, load, register_managed_parent};
 
 #[tokio::test]

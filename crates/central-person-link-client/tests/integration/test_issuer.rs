@@ -5,7 +5,7 @@ use std::{io, sync::Arc};
 use axum::Router;
 use central_person_link_client::{FleetCredentialStore, FleetTarget, PersonLinkClient};
 use collaboration_central_conformance::signin_fixtures::ORGANIZATION;
-use router_clock::ManualClock;
+use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -54,6 +54,16 @@ impl TestIssuer {
         issuer: &str,
         store: Arc<dyn FleetCredentialStore>,
     ) -> PersonLinkClient {
+        self.client_on(self.clock.clone(), issuer, store)
+    }
+
+    /// A client that reads time through `clock`, which must follow this issuer's clock.
+    pub(crate) fn client_on(
+        &self,
+        clock: Arc<dyn RuntimeClock>,
+        issuer: &str,
+        store: Arc<dyn FleetCredentialStore>,
+    ) -> PersonLinkClient {
         let target = FleetTarget::from_json(
             &serde_json::to_vec(&json!({
                 "issuer": issuer,
@@ -66,13 +76,7 @@ impl TestIssuer {
             .unwrap(),
         )
         .unwrap();
-        PersonLinkClient::with_trusted_root(
-            target,
-            store,
-            self.clock.clone(),
-            self.certificate.clone(),
-        )
-        .unwrap()
+        PersonLinkClient::with_trusted_root(target, store, clock, self.certificate.clone()).unwrap()
     }
 
     /// Token and CLI-token routes without a Central: a CLI-token request that passes

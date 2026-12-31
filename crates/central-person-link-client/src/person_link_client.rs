@@ -27,6 +27,7 @@ use crate::{
     },
     fleet_login,
     person_socket::{PersonSocket, encode_call, receive_event, send_call},
+    refresh_coordinator::RefreshCoordinator,
 };
 
 #[path = "person_link_client/person/automation_calls.rs"]
@@ -75,10 +76,11 @@ pub struct ApprovalNotSent(#[source] PersonLinkError);
 
 /// One sequential person connection shared by directory and approval calls.
 pub struct PersonLinkClient {
-    target: FleetTarget,
+    target: Arc<FleetTarget>,
     store: Arc<dyn FleetCredentialStore>,
     clock: Arc<dyn RuntimeClock>,
     http: Client,
+    refresh_coordinator: Arc<RefreshCoordinator>,
     connection: tokio::sync::Mutex<PersonConnection>,
 }
 
@@ -126,12 +128,21 @@ impl PersonLinkClient {
             .build()
             .map_err(|_| PersonLinkError::HttpClient)?;
         Ok(Self {
-            target,
+            target: Arc::new(target),
             store,
             clock,
             http,
+            refresh_coordinator: Arc::new(RefreshCoordinator::new()),
             connection: tokio::sync::Mutex::default(),
         })
+    }
+
+    /// Refuses new login refreshes from now on and waits for the running one, with its
+    /// Keychain calls, to end. `false` when one still runs at `deadline`.
+    pub async fn drain_refreshes(&self, deadline: ClockInstant) -> bool {
+        self.refresh_coordinator
+            .drain(self.clock.as_ref(), deadline)
+            .await
     }
 
     pub async fn login(

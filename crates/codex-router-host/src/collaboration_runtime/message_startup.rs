@@ -341,6 +341,9 @@ pub(super) async fn start_message_services(
         ),
         None => (None, None, None),
     };
+    let headers = Arc::new(crate::session_authority_adapters::SessionLogHeaderAdapter(
+        log.clone(),
+    ));
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -348,7 +351,8 @@ pub(super) async fn start_message_services(
             Arc::clone(&credentials_store),
             provider_store_for_warm.clone(),
             clock.clone(),
-        ),
+        )
+        .with_session_header_recorder(headers.clone()),
     );
     let interactive_admission = Arc::new(
         InteractiveSessionAdmissionService::new(
@@ -404,6 +408,7 @@ pub(super) async fn start_message_services(
                 clock.clone(),
                 Some(crate::router_settings::workspace_preferences(&router_root)),
             )
+            .with_session_header_recorder(headers)
         });
         if let Err(error) = registrar
             .start_reconciliation_with_closes(

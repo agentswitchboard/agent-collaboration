@@ -256,6 +256,9 @@ impl ProviderSessionRegistration {
         {
             self.local_records
                 .record_registered(target, attachment, &binding.central_session_id);
+            drop(store);
+            self.ensure_session_header(target, attachment, &central_id)
+                .await;
             return Ok(central_id);
         }
         match store.reopen_registration_state(target).await {
@@ -266,6 +269,9 @@ impl ProviderSessionRegistration {
                         attachment,
                         &binding.central_session_id,
                     );
+                    drop(store);
+                    self.ensure_session_header(target, attachment, &central_id)
+                        .await;
                     return Ok(central_id);
                 }
                 SaveDisposition::Other => {

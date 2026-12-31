@@ -31,6 +31,7 @@ pub use device_login_answers::DeviceLoginInstructions;
 pub use fleet_login::DeviceLoginProgress;
 mod gateway_upgrade;
 pub use gateway_upgrade::GatewayUpgrade;
+mod refresh_coordinator;
 mod refresh_lock;
 mod sign_in_body;
 pub use fleet_credential::FleetCredentialStore;

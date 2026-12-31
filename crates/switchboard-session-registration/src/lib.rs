@@ -75,6 +75,8 @@ mod session_control_contract;
 mod session_control_lanes;
 mod session_control_operation;
 mod session_control_sync;
+mod session_header_port;
+pub use session_header_port::SessionHeaderRecorder;
 mod session_read_directory;
 mod session_read_disclosure;
 mod session_title_calls;
@@ -139,6 +141,7 @@ pub struct ProviderSessionRegistration {
     preferences: Option<WorkspacePreferences>,
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
+    session_header: Option<Arc<dyn SessionHeaderRecorder>>,
     session_controls: session_control_lanes::SessionControlLanes,
     sync_walk_lock: Arc<Mutex<()>>,
     pub(crate) prompt_waiters: Arc<Mutex<remote_prompt_state::CallerPromptWaiters>>,
@@ -277,6 +280,7 @@ impl ProviderSessionRegistration {
             preferences,
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
+            session_header: None,
             session_controls: session_control_lanes::SessionControlLanes::default(),
             sync_walk_lock: Arc::default(),
             prompt_waiters: Arc::default(),
@@ -352,17 +356,6 @@ impl ProviderSessionRegistration {
             request,
         )
         .await
-    }
-
-    /// The interactive-session credentials view over this registrar's own stores.
-    fn interactive_sessions(&self) -> InteractiveSessionCredentials {
-        InteractiveSessionCredentials::new(
-            self.calls.clone(),
-            self.custody.clone(),
-            Arc::clone(&self.credentials),
-            Some(Arc::clone(&self.store)),
-            Arc::clone(&self.clock),
-        )
     }
 
     async fn open_binding(

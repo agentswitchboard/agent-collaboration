@@ -326,6 +326,27 @@ impl ProviderSessionEventHub {
         self.session_log.as_ref()
     }
 
+    /// Repair a registered session that predates header creation at registration.
+    pub async fn ensure_registered_session_header(&self, session: &SessionRef) {
+        let Some(writer) = self.session_log() else {
+            return;
+        };
+        let Some((central_session_id, workspace_id)) = self.registered_workspace(session).await
+        else {
+            return;
+        };
+        let binding = switchboard_session_log::SessionRegistrationBinding {
+            central_session_id,
+            workspace_id: Some(workspace_id),
+        };
+        if let Err(error) = writer
+            .ensure_registered_session(&crate::session_log_input(session), &binding)
+            .await
+        {
+            tracing::warn!(?error, session_id = %session.session_id.as_str(), "could not restore session log header");
+        }
+    }
+
     /// Central's registration of a session, if it has one: its portable id and workspace.
     pub async fn registered_workspace(
         &self,

@@ -67,7 +67,15 @@ impl ProviderSessionRegistration {
                             .reopen_session_credential_by_central_id(&expected.central_session_id)
                             .await;
                         match cred {
-                            Ok(Some(_)) => return Ok(expected.central_session_id),
+                            Ok(Some(_)) => {
+                                self.ensure_session_header(
+                                    target,
+                                    attachment,
+                                    &expected.central_session_id,
+                                )
+                                .await;
+                                return Ok(expected.central_session_id);
+                            }
                             Ok(None) => {
                                 break RegistrationEndDuty::UncommittedBinding(
                                     expected.central_session_id,

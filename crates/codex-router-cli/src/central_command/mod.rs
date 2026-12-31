@@ -140,9 +140,11 @@ pub(crate) async fn run_central_command(
         CentralCommand::Workspace(arguments::WorkspaceCommand::Membership(command)) => {
             let target = command.fleet().resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
             let status =
-                workspace_members::run(command, &mut client, clock.as_ref(), stdout).await?;
+                person_connection::with_person_client(&target, clock.clone(), async |client| {
+                    workspace_members::run(command, client, clock.as_ref(), stdout).await
+                })
+                .await?;
             if status != WorkspaceMembershipExit::Done {
                 return Err(CentralCommandError::MembershipOutcome(status));
             }
@@ -159,8 +161,10 @@ pub(crate) async fn run_central_command(
         CentralCommand::Engine(command) => {
             let target = command.fleet().resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock).await?;
-            let status = engine::run(command, &mut client, stdout).await?;
+            let status = person_connection::with_person_client(&target, clock, async |client| {
+                engine::run(command, client, stdout).await
+            })
+            .await?;
             if status != EngineRepairExit::Success {
                 return Err(CentralCommandError::EngineRepairOutcome(status));
             }
@@ -168,8 +172,10 @@ pub(crate) async fn run_central_command(
         CentralCommand::MachineRemove(arguments) => {
             let target = arguments.fleet.resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock).await?;
-            let status = machines::remove(arguments, &mut client, stdout).await?;
+            let status = person_connection::with_person_client(&target, clock, async |client| {
+                machines::remove(arguments, client, stdout).await
+            })
+            .await?;
             if status != MachineRemoveExit::Ended {
                 return Err(CentralCommandError::MachineRemoveOutcome(status));
             }
@@ -177,14 +183,18 @@ pub(crate) async fn run_central_command(
         CentralCommand::Machines(arguments) => {
             let target = arguments.fleet.resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock).await?;
-            machines::list(&arguments, &mut client, stdout).await?;
+            person_connection::with_person_client(&target, clock, async |client| {
+                machines::list(&arguments, client, stdout).await
+            })
+            .await?;
         }
         CentralCommand::Machine(arguments) => {
             let target = arguments.target.fleet.resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock).await?;
-            let status = machines::set_allowance(&arguments, &mut client, stdout).await?;
+            let status = person_connection::with_person_client(&target, clock, async |client| {
+                machines::set_allowance(&arguments, client, stdout).await
+            })
+            .await?;
             if status != MachineAllowanceExit::Applied {
                 return Err(CentralCommandError::MachineAllowanceOutcome(status));
             }
@@ -198,7 +208,7 @@ pub(crate) async fn run_central_command(
                 }
             })?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock.clone())
+            let client = person_connection::build_person_client(&target, clock.clone())
                 .await
                 .map_err(|error| {
                     if matches!(command, arguments::ApprovalCommand::Decide(_)) {
@@ -207,13 +217,12 @@ pub(crate) async fn run_central_command(
                         error
                     }
                 })?;
-            let status = approvals::run(
-                command,
-                &target,
-                &mut client,
+            let status = person_connection::with_drained_person_client(
+                client,
                 clock.as_ref(),
-                stdout,
-                stderr,
+                async |client| {
+                    approvals::run(command, &target, client, clock.as_ref(), stdout, stderr).await
+                },
             )
             .await?;
             if status != ApprovalExit::Success {
@@ -223,8 +232,11 @@ pub(crate) async fn run_central_command(
         CentralCommand::Collaboration(command) => {
             let target = command.fleet().resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
-            let status = collaborations::run(command, &mut client, clock.as_ref(), stdout).await?;
+            let status =
+                person_connection::with_person_client(&target, clock.clone(), async |client| {
+                    collaborations::run(command, client, clock.as_ref(), stdout).await
+                })
+                .await?;
             if status != CollaborationExit::Done {
                 return Err(CentralCommandError::CollaborationOutcome(status));
             }
@@ -232,8 +244,11 @@ pub(crate) async fn run_central_command(
         CentralCommand::Bot(command) => {
             let target = command.fleet().resolve_target()?;
             let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-            let mut client = person_connection::build_person_client(&target, clock.clone()).await?;
-            let status = bots::run(command, &mut client, clock.as_ref(), stdout).await?;
+            let status =
+                person_connection::with_person_client(&target, clock.clone(), async |client| {
+                    bots::run(command, client, clock.as_ref(), stdout).await
+                })
+                .await?;
             if status != BotExit::Done {
                 return Err(CentralCommandError::BotOutcome(status));
             }

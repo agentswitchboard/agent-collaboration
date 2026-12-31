@@ -187,6 +187,30 @@ export async function askAgain(
   return finishedTurn(answer);
 }
 
+export async function startWithoutMessage(
+  cli: RouterCli,
+  program: AgentProgram,
+  settings: StartSettings,
+  access: "workspace-write" | "write-restricted",
+  timeoutSeconds = 120,
+): Promise<SessionRef> {
+  const answer = await cli.call(
+    [
+      "conversation",
+      "create",
+      "--endpoint",
+      program.endpoint,
+      ...settingArguments(settings),
+      "--access",
+      access,
+      "--cwd",
+      cli.target.folder,
+    ],
+    timeoutSeconds,
+  );
+  return createdSchema.parse(answer).target;
+}
+
 export async function startOnOtherMac(
   cli: RouterCli,
   program: AgentProgram,

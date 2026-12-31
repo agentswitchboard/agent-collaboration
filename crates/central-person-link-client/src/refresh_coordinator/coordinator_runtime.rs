@@ -1,0 +1,415 @@
+//! Runs the coordinator machine: one detached flight, and Keychain calls that keep the
+//! refresh lock on their own thread until they return.
+
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use router_clock::{ClockInstant, RuntimeClock, timeout_at};
+use state_machine_core::StateMachine;
+use tokio::sync::{Notify, futures::OwnedNotified, watch};
+
+use super::coordinator_machine::{
+    RefreshCoordinatorEffect as Effect, RefreshCoordinatorEvent as Event,
+    RefreshCoordinatorMachine as Machine, RefreshCoordinatorState as State,
+};
+use crate::{
+    error::PersonLinkError,
+    fleet_credential::{AccessDemand, FleetAccessGrant},
+    refresh_lock::RefreshLockGuard,
+};
+
+/// How long one refresh may take, whatever its callers' deadlines are.
+pub(crate) const DETACHED_REFRESH_BUDGET: Duration = Duration::from_secs(30);
+
+pub(crate) type FlightOutcome = Result<Arc<FleetAccessGrant>, PersonLinkError>;
+
+pub(crate) struct RefreshCoordinator {
+    shared: Arc<CoordinatorShared>,
+}
+
+struct CoordinatorShared {
+    /// Never held across an await or a Keychain call.
+    cell: Mutex<CoordinatorCell>,
+    late_op_settled: Arc<Notify>,
+    idle: Arc<Notify>,
+}
+
+struct CoordinatorCell {
+    state: State,
+    flight: Option<ActiveFlight>,
+    last_ordinal: u64,
+}
+
+struct ActiveFlight {
+    demand: AccessDemand,
+    wait: FlightWait,
+}
+
+impl CoordinatorCell {
+    fn next_ordinal(&mut self) -> u64 {
+        self.last_ordinal += 1;
+        self.last_ordinal
+    }
+}
+
+type Registered = Pin<Box<OwnedNotified>>;
+
+/// Call this with the coordinator locked. The waiter then exists before any later change
+/// can notify it, even when it is first polled after that notification.
+fn register_waiter(notify: &Arc<Notify>) -> Registered {
+    let mut notified = Box::pin(notify.clone().notified_owned());
+    notified.as_mut().enable();
+    notified
+}
+
+impl CoordinatorShared {
+    fn lock(&self) -> MutexGuard<'_, CoordinatorCell> {
+        self.cell.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` when the machine refuses the event, which leaves the state as it was.
+    fn apply(&self, cell: &mut CoordinatorCell, event: Event) -> Option<Vec<Effect>> {
+        let (next, effects) = Machine::transition(&cell.state, event).ok()?;
+        cell.state = next;
+        for effect in &effects {
+            match effect {
+                Effect::WakeLateWaiters => self.late_op_settled.notify_waiters(),
+                Effect::NotifyIdle => self.idle.notify_waiters(),
+                // The caller that applied the event acts on these.
+                Effect::SpawnDetachedFlight { .. }
+                | Effect::JoinActiveFlight { .. }
+                | Effect::LogLateSettlement { .. } => {}
+            }
+        }
+        Some(effects)
+    }
+}
+
+/// How a demand meets the coordinator's one flight.
+pub(crate) enum FlightAdmission {
+    /// This flight's outcome answers the demand.
+    Answers(FlightWait),
+    /// Another demand's flight is active. Read the saved login again once it settles.
+    MustSettleFirst(FlightWait),
+}
+
+#[derive(Clone)]
+pub(crate) struct FlightWait {
+    outcome: watch::Receiver<Option<FlightOutcome>>,
+    flight_deadline: ClockInstant,
+}
+
+impl FlightWait {
+    /// The flight's outcome, or `Deadline` when the caller's own time ends first. Leaving
+    /// early, or dropping this future, does not disturb the flight.
+    pub(crate) async fn settled(
+        mut self,
+        clock: &dyn RuntimeClock,
+        caller_deadline: ClockInstant,
+    ) -> Result<FlightOutcome, PersonLinkError> {
+        let settled = async {
+            match self.outcome.wait_for(Option::is_some).await {
+                Ok(outcome) => outcome.clone(),
+                Err(_) => None,
+            }
+            // The flight ended without an outcome: its task panicked or its runtime stopped.
+            .unwrap_or(Err(PersonLinkError::ConnectionState))
+        };
+        if caller_deadline >= self.flight_deadline {
+            // The flight ends itself by then and knows more than "the deadline passed".
+            return Ok(settled.await);
+        }
+        timeout_at(clock, caller_deadline, settled)
+            .await
+            .map_err(|_| PersonLinkError::Deadline)
+    }
+}
+
+impl RefreshCoordinator {
+    pub(crate) fn new() -> Self {
+        Self {
+            shared: Arc::new(CoordinatorShared {
+                cell: Mutex::new(CoordinatorCell {
+                    state: State::Idle {
+                        late_blocking_op: None,
+                    },
+                    flight: None,
+                    last_ordinal: 0,
+                }),
+                late_op_settled: Arc::default(),
+                idle: Arc::default(),
+            }),
+        }
+    }
+
+    /// Joins the active flight or starts one with `fly`. The flight is its own task, so it
+    /// outlives every caller. Fails once a drain has closed admission.
+    pub(crate) fn admit_or_join<Flight>(
+        &self,
+        clock: &Arc<dyn RuntimeClock>,
+        demand: AccessDemand,
+        fly: impl FnOnce(RefreshFlight) -> Flight,
+    ) -> Result<FlightAdmission, PersonLinkError>
+    where
+        Flight: Future<Output = FlightOutcome> + Send + 'static,
+    {
+        let (flight, settlement, wait) = {
+            let mut cell = self.shared.lock();
+            let flight_id = cell.next_ordinal();
+            let effects = self
+                .shared
+                .apply(&mut cell, Event::AdmitOrJoinFlight { flight_id })
+                .ok_or(PersonLinkError::ConnectionState)?;
+            let [
+                Effect::SpawnDetachedFlight {
+                    flight_id,
+                    wait_late_op,
+                },
+            ] = effects.as_slice()
+            else {
+                let active = cell
+                    .flight
+                    .as_ref()
+                    .ok_or(PersonLinkError::ConnectionState)?;
+                let wait = active.wait.clone();
+                return Ok(if demand.is_answered_by_refresh_for(&active.demand) {
+                    FlightAdmission::Answers(wait)
+                } else {
+                    FlightAdmission::MustSettleFirst(wait)
+                });
+            };
+            let (sender, outcome) = watch::channel(None);
+            let deadline = clock.monotonic_now().after(DETACHED_REFRESH_BUDGET);
+            let wait = FlightWait {
+                outcome,
+                flight_deadline: deadline,
+            };
+            cell.flight = Some(ActiveFlight {
+                demand,
+                wait: wait.clone(),
+            });
+            let flight = RefreshFlight {
+                shared: self.shared.clone(),
+                clock: clock.clone(),
+                deadline,
+                late_op: wait_late_op.map(|_| register_waiter(&self.shared.late_op_settled)),
+            };
+            let settlement = FlightSettlement {
+                shared: self.shared.clone(),
+                flight_id: *flight_id,
+                sender,
+                outcome: None,
+            };
+            (flight, settlement, wait)
+        };
+        // Spawned unlocked: a stopping runtime drops the task here, which settles the flight.
+        let flying = fly(flight);
+        tokio::spawn(async move {
+            let mut settlement = settlement;
+            settlement.outcome = Some(flying.await);
+        });
+        Ok(FlightAdmission::Answers(wait))
+    }
+
+    /// Refuses new flights from now on, then waits for the active flight and every Keychain
+    /// call to end. `false` when one is still running at `deadline`.
+    pub(crate) async fn drain(&self, clock: &dyn RuntimeClock, deadline: ClockInstant) -> bool {
+        let idle = {
+            let mut cell = self.shared.lock();
+            let idle = register_waiter(&self.shared.idle);
+            self.shared.apply(&mut cell, Event::BeginDrain);
+            idle
+        };
+        timeout_at(clock, deadline, idle).await.is_ok()
+    }
+}
+
+/// Settles the flight when its task ends, also by a panic or a dropped runtime.
+struct FlightSettlement {
+    shared: Arc<CoordinatorShared>,
+    flight_id: u64,
+    sender: watch::Sender<Option<FlightOutcome>>,
+    outcome: Option<FlightOutcome>,
+}
+
+impl Drop for FlightSettlement {
+    fn drop(&mut self) {
+        let mut cell = self.shared.lock();
+        cell.flight = None;
+        self.sender.send_replace(self.outcome.take());
+        self.shared.apply(
+            &mut cell,
+            Event::FlightSettled {
+                flight_id: self.flight_id,
+            },
+        );
+    }
+}
+
+/// The Keychain calls a refresh makes while it holds the lock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KeychainStep {
+    LoadCredential,
+    MarkLoginRequired,
+    RestoreUnspentLogin,
+    SaveSuccessor,
+}
+
+impl KeychainStep {
+    const fn entered(self, op_id: u64) -> Event {
+        match self {
+            Self::LoadCredential => Event::EnterBlockingLoad { op_id },
+            Self::MarkLoginRequired | Self::RestoreUnspentLogin | Self::SaveSuccessor => {
+                Event::EnterSaving { save_op_id: op_id }
+            }
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::LoadCredential => "load_credential",
+            Self::MarkLoginRequired => "mark_login_required",
+            Self::RestoreUnspentLogin => "restore_unspent_login",
+            Self::SaveSuccessor => "save_successor",
+        }
+    }
+
+    const fn late_str(self) -> &'static str {
+        match self {
+            Self::LoadCredential => "load_credential_late",
+            Self::MarkLoginRequired => "mark_login_required_late",
+            Self::RestoreUnspentLogin => "restore_unspent_login_late",
+            Self::SaveSuccessor => "save_successor_late",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KeychainStepFailure {
+    /// The call still runs, holding the refresh lock. What it did is not known yet.
+    TimedOut,
+    /// The call's thread ended without an answer.
+    NoAnswer,
+}
+
+/// What the flight's own task may do with the coordinator.
+pub(crate) struct RefreshFlight {
+    shared: Arc<CoordinatorShared>,
+    clock: Arc<dyn RuntimeClock>,
+    deadline: ClockInstant,
+    late_op: Option<Registered>,
+}
+
+impl RefreshFlight {
+    pub(crate) fn clock(&self) -> &dyn RuntimeClock {
+        self.clock.as_ref()
+    }
+
+    pub(crate) const fn deadline(&self) -> ClockInstant {
+        self.deadline
+    }
+
+    /// Waits for the Keychain call an earlier flight gave up on, when there is one.
+    pub(crate) async fn wait_for_late_keychain_call(&mut self) -> Result<(), PersonLinkError> {
+        let Some(late_op) = self.late_op.take() else {
+            return Ok(());
+        };
+        timeout_at(self.clock.as_ref(), self.deadline, late_op)
+            .await
+            .map_err(|_| {
+                tracing::warn!(
+                    step = "wait_late_keychain_io",
+                    failure_kind = "late_io_timeout",
+                    keychain_action = "unknown_timeout",
+                    "person login refresh gave up waiting for an earlier Keychain call"
+                );
+                PersonLinkError::Deadline
+            })
+    }
+
+    /// Runs one Keychain call on its own thread, which keeps `lock` until the call returns.
+    pub(crate) async fn run_keychain_step<Answer: Send + 'static>(
+        &self,
+        step: KeychainStep,
+        lock: &Arc<RefreshLockGuard>,
+        call: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Result<Answer, KeychainStepFailure> {
+        let op_id = {
+            let mut cell = self.shared.lock();
+            let op_id = cell.next_ordinal();
+            self.shared
+                .apply(&mut cell, step.entered(op_id))
+                .ok_or(KeychainStepFailure::NoAnswer)?;
+            op_id
+        };
+        let settlement = KeychainCallSettlement {
+            shared: self.shared.clone(),
+            op_id,
+            step,
+        };
+        let held_lock = lock.clone();
+        let mut running = tokio::task::spawn_blocking(move || {
+            // Locals drop in reverse: the lock is released before the call is settled, so
+            // whoever the settlement wakes finds the lock free.
+            let _settlement = settlement;
+            let _held_lock = held_lock;
+            call()
+        });
+        let answered = match timeout_at(self.clock.as_ref(), self.deadline, &mut running).await {
+            Ok(answered) => answered,
+            Err(_) if self.gave_up_on(op_id) => {
+                tracing::warn!(
+                    step = step.as_str(),
+                    failure_kind = "keychain_call_timeout",
+                    keychain_action = "unknown_timeout",
+                    "a Keychain call of the person login refresh is still running at its deadline"
+                );
+                return Err(KeychainStepFailure::TimedOut);
+            }
+            // The call finished before the timeout was recorded, so its answer stands.
+            Err(_) => running.await,
+        };
+        answered.map_err(|_| KeychainStepFailure::NoAnswer)
+    }
+
+    fn gave_up_on(&self, op_id: u64) -> bool {
+        let mut cell = self.shared.lock();
+        self.shared
+            .apply(&mut cell, Event::BlockingOpTimedOut { op_id })
+            .is_some()
+    }
+}
+
+/// Records on the Keychain call's own thread that the call ended, also when it panicked.
+struct KeychainCallSettlement {
+    shared: Arc<CoordinatorShared>,
+    op_id: u64,
+    step: KeychainStep,
+}
+
+impl Drop for KeychainCallSettlement {
+    fn drop(&mut self) {
+        let effects = {
+            let mut cell = self.shared.lock();
+            self.shared
+                .apply(&mut cell, Event::BlockingOpFinished { op_id: self.op_id })
+        };
+        if effects
+            .iter()
+            .flatten()
+            .any(|effect| matches!(effect, Effect::LogLateSettlement { .. }))
+        {
+            tracing::warn!(
+                step = self.step.late_str(),
+                "a Keychain call of the person login refresh ended after its deadline"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "coordinator_runtime_test.rs"]
+mod tests;
