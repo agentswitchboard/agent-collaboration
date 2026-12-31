@@ -206,6 +206,12 @@ impl SettingWaitScope {
                 Some(OwnerDeadline::Enqueue(authorization.clone())),
                 OwnerDeadline::SettingWire(*setting),
             ),
+            OwnerEffect::Wire(SessionWireRequest::RestoreModel { run, .. }) => {
+                (None, OwnerDeadline::RestoreModel(*run))
+            }
+            OwnerEffect::Wire(SessionWireRequest::RestoreEffort { run, .. }) => {
+                (None, OwnerDeadline::RestoreEffort(*run))
+            }
             OwnerEffect::Wire(SessionWireRequest::RestoreMode { run, .. }) => {
                 (None, OwnerDeadline::RestoreMode(*run))
             }
