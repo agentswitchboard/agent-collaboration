@@ -277,24 +277,17 @@ async fn retire_refused_login(
             Err(refusal.into())
         }
         Err(KeychainStepFailure::Refused(changed @ FleetCredentialError::Changed)) => {
-            let newer = load_while_locked(login, flight, lock).await.ok().flatten();
-            not_saved(
-                step,
-                changed.failure_kind(),
-                match newer {
-                    Some(_) => KeychainAction::PreservedNewerLogin,
-                    None => KeychainAction::PreservedChanged,
-                },
-            );
-            match newer.as_deref().map(|item| decode_item(item)) {
-                Some(Ok(StoredFleetCredential::Ready {
-                    private_key,
-                    access,
-                    ..
-                })) if demand.accepts(&access, flight.clock()) => {
-                    Ok(FleetAccessGrant::new(access, import_key(&private_key)?))
+            let newer = read_newer_login(login, flight, lock).await;
+            let kept = match newer {
+                Some(_) => KeychainAction::PreservedNewerLogin,
+                None => KeychainAction::PreservedChanged,
+            };
+            not_saved(step, changed.failure_kind(), kept);
+            match newer {
+                Some((access, key)) if demand.accepts(&access, flight.clock()) => {
+                    Ok(FleetAccessGrant::new(access, key))
                 }
-                _ => Err(changed.into()),
+                Some(_) | None => Err(changed.into()),
             }
         }
         Err(KeychainStepFailure::Refused(_)) => {
@@ -306,6 +299,35 @@ async fn retire_refused_login(
             Err(refusal.into())
         }
         Err(KeychainStepFailure::TimedOut) => Err(FleetCredentialError::Save.into()),
+    }
+}
+
+/// The login another program saved during this refresh. `None`, with the reason logged, when
+/// the item cannot be read or used; `None` alone when it is gone or marked as ended.
+async fn read_newer_login(
+    login: &FleetLogin,
+    flight: &RefreshFlight,
+    lock: &Arc<RefreshLockGuard>,
+) -> Option<(CachedFleetAccess, DpopKey)> {
+    let item = match load_while_locked(login, flight, lock).await {
+        Ok(item) => item?,
+        Err(KeychainStepFailure::Refused(error)) => {
+            not_loaded(error);
+            return None;
+        }
+        // The flight logged this when it gave up on the call.
+        Err(KeychainStepFailure::TimedOut) => return None,
+    };
+    match decode_item(&item).map_err(not_loaded).ok()? {
+        StoredFleetCredential::Ready {
+            private_key,
+            access,
+            ..
+        } => {
+            let key = DpopKey::import(&private_key).map_err(not_loaded).ok()?;
+            Some((access, key))
+        }
+        StoredFleetCredential::LoginRequired { .. } => None,
     }
 }
 

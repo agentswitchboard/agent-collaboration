@@ -207,6 +207,78 @@ async fn leave_a_save_late(
     release
 }
 
+/// Asks a drain, from inside the log call that reports a late call's end, whether it is over.
+struct DrainAskedByTheLog {
+    drain: Mutex<Pin<Box<dyn Future<Output = bool> + Send>>>,
+    was_over: Mutex<Option<bool>>,
+}
+
+impl DrainAskedByTheLog {
+    fn is_over(&self) -> bool {
+        let mut poll_context = Context::from_waker(Waker::noop());
+        let mut drain = self.drain.lock().unwrap();
+        drain.as_mut().poll(&mut poll_context).is_ready()
+    }
+}
+
+impl tracing::Subscriber for DrainAskedByTheLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target().starts_with(env!("CARGO_CRATE_NAME"))
+    }
+
+    fn event(&self, _: &tracing::Event<'_>) {
+        *self.was_over.lock().unwrap() = Some(self.is_over());
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+
+    fn enter(&self, _: &tracing::Id) {}
+
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+#[tokio::test]
+async fn a_late_calls_end_is_logged_before_a_drain_is_over() {
+    let coordinator = Arc::new(RefreshCoordinator::new());
+    let clock = manual_clock();
+    let lock = refresh_lock(&clock).await;
+    let release = leave_a_save_late(&coordinator, &clock, lock.guard.clone()).await;
+    let drain = {
+        let (coordinator, clock) = (coordinator.clone(), clock.clone());
+        async move {
+            let deadline = after_every_flight(&clock);
+            coordinator.drain(clock.as_ref(), deadline).await
+        }
+    };
+    let asked = Arc::new(DrainAskedByTheLog {
+        drain: Mutex::new(Box::pin(drain)),
+        was_over: Mutex::new(None),
+    });
+    assert!(!asked.is_over());
+    tracing::subscriber::set_global_default(asked.clone()).unwrap();
+
+    release.send(()).unwrap();
+    wait_for_state(&coordinator.shared, |state| {
+        matches!(
+            state,
+            State::Draining {
+                late_blocking_op: None,
+                ..
+            }
+        )
+    });
+
+    // Whoever sees the call as ended can also read how it ended.
+    assert_eq!(*asked.was_over.lock().unwrap(), Some(false));
+    assert!(asked.is_over());
+}
+
 #[tokio::test]
 async fn a_late_call_that_ends_before_the_next_flight_first_waits_still_wakes_it() {
     let coordinator = RefreshCoordinator::new();

@@ -398,7 +398,7 @@ pub(crate) async fn exchange_token(
             }
         })?;
     let status = response.status();
-    if !status.is_success() {
+    if status != StatusCode::OK {
         let oauth_error = if status == StatusCode::BAD_REQUEST {
             read_error_code(&mut response)
                 .await

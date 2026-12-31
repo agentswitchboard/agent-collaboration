@@ -2,6 +2,8 @@
 //! refresh or the mint. Only a login that a new `central login` must replace is reported as
 //! `LoginRequired`.
 
+use std::sync::atomic::Ordering;
+
 use axum::http::StatusCode;
 use central_person_link_client::test_support::{
     login_secrets::{TOKEN_STARTS, login_secrets},
@@ -62,12 +64,36 @@ async fn a_refresh_that_fails_for_now_keeps_the_login_and_the_next_mint_succeeds
     let log = CapturedLog::install_for_process();
     let mut secrets = Vec::new();
     let mut expected_log = Vec::new();
-    let cases: [(&str, ScriptedRefusal, _, &str); 4] = [
+    let cases: [(&str, ScriptedRefusal, _, &str); 8] = [
+        (
+            "a crash",
+            StatusCode::INTERNAL_SERVER_ERROR.into(),
+            UNAVAILABLE,
+            "http_5xx http_status=500",
+        ),
+        (
+            "a bad gateway",
+            StatusCode::BAD_GATEWAY.into(),
+            UNAVAILABLE,
+            "http_5xx http_status=502",
+        ),
         (
             "an outage",
             StatusCode::SERVICE_UNAVAILABLE.into(),
             UNAVAILABLE,
             "http_5xx http_status=503",
+        ),
+        (
+            "a slow upstream",
+            StatusCode::GATEWAY_TIMEOUT.into(),
+            UNAVAILABLE,
+            "http_5xx http_status=504",
+        ),
+        (
+            "a dropped connection",
+            ScriptedRefusal::hang_up(),
+            UNAVAILABLE,
+            "transport",
         ),
         (
             "a rate limit",
@@ -100,9 +126,8 @@ async fn a_refresh_that_fails_for_now_keeps_the_login_and_the_next_mint_succeeds
             MintRefusalReason::RateLimited => "rate_limited",
             _ => "provider_unavailable",
         };
-        let (kind, status) = logged.split_once(' ').unwrap();
         expected_log.push(format!(
-            "broker_mint broker_reason={reason} failure_kind={kind} {status}"
+            "broker_mint broker_reason={reason} failure_kind={logged}"
         ));
 
         gateway
@@ -115,6 +140,75 @@ async fn a_refresh_that_fails_for_now_keeps_the_login_and_the_next_mint_succeeds
         gateway.stop().await;
     }
     assert_eq!(broker_log(&log), expected_log);
+    assert_no_secret_logged(&log, &secrets);
+}
+
+#[tokio::test]
+async fn a_refreshed_login_that_cannot_be_saved_is_fetched_again_by_the_next_mint() {
+    let log = CapturedLog::install_for_process();
+    let gateway = GatewayBroker::start().await;
+    let saved = gateway.login.document();
+    let mut secrets = login_secrets(&saved);
+    let refuse_saves = |refuse| {
+        gateway
+            .login
+            .refuse_successor
+            .store(refuse, Ordering::SeqCst);
+    };
+
+    refuse_saves(true);
+    assert_refused(gateway.ask().await, UNAVAILABLE, "the unsaved login").await;
+    assert_eq!(gateway.login.document(), saved);
+    refuse_saves(false);
+    assert_minted(gateway.ask().await).await;
+
+    assert!(gateway.signin.rotation_saved());
+    {
+        let evidence = gateway.signin.evidence.lock().unwrap();
+        assert_eq!((evidence.refreshes, evidence.replays), (1, 1));
+    }
+    assert_eq!(
+        broker_log(&log),
+        ["broker_mint broker_reason=provider_unavailable failure_kind=keychain_save_failed"]
+    );
+    secrets.extend(login_secrets(&gateway.login.document()));
+    assert_no_secret_logged(&log, &secrets);
+    gateway.stop().await;
+}
+
+/// The owner runs `codex-router central login` while Sign-in refuses the old login's refresh.
+#[tokio::test]
+async fn a_login_saved_while_the_old_one_is_refused_serves_the_gateway() {
+    let log = CapturedLog::install_for_process();
+    let mut secrets = Vec::new();
+    // With 60 s left on its access token, the new login needs a refresh of its own first.
+    for (access_seconds, serves_this_mint) in [(300, true), (60, false)] {
+        let gateway = GatewayBroker::start().await;
+        secrets.extend(login_secrets(&gateway.login.document()));
+        gateway
+            .signin
+            .refuse_next_refresh(bad_request("invalid_grant"));
+        let (socket, gate) = gateway.ask_and_hold_the_refresh().await;
+        let old = gateway.login.load().unwrap().unwrap();
+        let newer = gateway.signin.log_in_again(access_seconds);
+        gateway.login.compare_and_save(Some(&old), &newer).unwrap();
+        gate.release.notify_one();
+
+        if serves_this_mint {
+            assert_minted(socket).await;
+        } else {
+            assert_refused(socket, UNAVAILABLE, "a login that needs a refresh").await;
+        }
+        assert!(gateway.login.load().unwrap().unwrap().as_slice() == newer.as_slice());
+        assert_eq!(gateway.signin.evidence.lock().unwrap().refresh_attempts, 1);
+        assert_minted(gateway.ask().await).await;
+        secrets.extend(login_secrets(&gateway.login.document()));
+        gateway.stop().await;
+    }
+    assert_eq!(
+        broker_log(&log),
+        ["broker_mint broker_reason=provider_unavailable failure_kind=keychain_changed"]
+    );
     assert_no_secret_logged(&log, &secrets);
 }
 

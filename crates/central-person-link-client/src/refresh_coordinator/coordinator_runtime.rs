@@ -58,6 +58,13 @@ impl CoordinatorCell {
         self.last_ordinal += 1;
         self.last_ordinal
     }
+
+    /// `None` when the machine refuses the event, which leaves the state as it was.
+    fn transition(&mut self, event: Event) -> Option<Vec<Effect>> {
+        let (next, effects) = Machine::transition(&self.state, event).ok()?;
+        self.state = next;
+        Some(effects)
+    }
 }
 
 type Registered = Pin<Box<OwnedNotified>>;
@@ -77,9 +84,13 @@ impl CoordinatorShared {
 
     /// `None` when the machine refuses the event, which leaves the state as it was.
     fn apply(&self, cell: &mut CoordinatorCell, event: Event) -> Option<Vec<Effect>> {
-        let (next, effects) = Machine::transition(&cell.state, event).ok()?;
-        cell.state = next;
-        for effect in &effects {
+        let effects = cell.transition(event)?;
+        self.wake_waiters(&effects);
+        Some(effects)
+    }
+
+    fn wake_waiters(&self, effects: &[Effect]) {
+        for effect in effects {
             match effect {
                 Effect::WakeLateWaiters => self.late_op_settled.notify_waiters(),
                 Effect::NotifyIdle => self.idle.notify_waiters(),
@@ -89,7 +100,6 @@ impl CoordinatorShared {
                 | Effect::LogLateSettlement { .. } => {}
             }
         }
-        Some(effects)
     }
 }
 
@@ -404,18 +414,19 @@ struct KeychainCallSettlement {
 
 impl Drop for KeychainCallSettlement {
     fn drop(&mut self) {
-        let effects = {
-            let mut cell = self.shared.lock();
-            self.shared
-                .apply(&mut cell, Event::BlockingOpFinished { op_id: self.op_id })
-        };
+        // Logged before the coordinator is unlocked or anyone is woken: whoever learns that
+        // this call ended can also read how.
+        let mut cell = self.shared.lock();
+        let effects = cell
+            .transition(Event::BlockingOpFinished { op_id: self.op_id })
+            .unwrap_or_default();
         if effects
             .iter()
-            .flatten()
             .any(|effect| matches!(effect, Effect::LogLateSettlement { .. }))
         {
             log_late_keychain_call(self.step, self.ended);
         }
+        self.shared.wake_waiters(&effects);
     }
 }
 

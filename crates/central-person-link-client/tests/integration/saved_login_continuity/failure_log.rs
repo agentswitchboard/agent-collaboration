@@ -4,20 +4,24 @@ use std::{sync::Arc, sync::mpsc, time::Duration};
 
 use axum::http::StatusCode;
 use central_person_link_client::{
-    FleetCredentialError, FleetCredentialStore, PersonLinkError,
+    FleetCredentialError, FleetCredentialStore, PersonLinkError, TokenExchangeError,
     test_support::{
         faulty_item::{FaultyItem, KeychainFault},
-        fixture_authority::{EXPIRED_INITIAL_ACCESS, FixtureCredential},
+        fixture_authority::{
+            EXPIRED_INITIAL_ACCESS, FixtureCredential, INITIAL_SECONDS, IssuerKey, fleet_claims,
+        },
         login_secrets::{TOKEN_STARTS, login_secrets},
         scripted_refusal::ScriptedRefusal,
     },
 };
+use collaboration_central_conformance::signin_fixtures::ORGANIZATION;
 use log_capture_test_support::CapturedLog;
 use router_clock::RuntimeClock;
+use serde_json::json;
 
 use super::{
-    GRANT_REFUSED, TestIssuer, accepted_by_signin, grant_refusal, log_in_during_a_grant_refusal,
-    passing_failures,
+    super::PERSON, GRANT_REFUSED, TestIssuer, accepted_by_signin, change_during_a_grant_refusal,
+    exchange_failed, grant_refusal, passing_failures, replace_item,
 };
 
 const REFRESH_BUDGET: Duration = Duration::from_secs(30);
@@ -81,6 +85,7 @@ async fn each_answer_to_a_refresh_logs_its_kind_status_and_the_kept_login() {
         "http_429",
         "http_5xx",
         "invalid_response",
+        "transport",
     ] {
         let named = format!("token_exchange failure_kind={kind} ");
         assert!(
@@ -125,8 +130,6 @@ async fn an_unreachable_a_dropped_and_a_late_sign_in_are_told_apart() {
 #[tokio::test]
 async fn a_refused_grant_logs_what_became_of_the_item() {
     let log = CapturedLog::install_for_process();
-    let refused_line =
-        "token_exchange failure_kind=invalid_grant http_status=400 keychain_action=preserved";
     let mut secrets = Vec::new();
     let answer = || {
         ScriptedRefusal::with_body(
@@ -150,44 +153,207 @@ async fn a_refused_grant_logs_what_became_of_the_item() {
     signin.refuse_next_refresh(answer());
     assert_eq!(call(&issuer, store).await, GRANT_REFUSED);
 
-    // A new login came first, and is read back.
-    let mut issuer = TestIssuer::new().await;
-    let store = FixtureCredential::new();
-    let signin = issuer.refresh_routes(store.clone());
-    log_in_during_a_grant_refusal(&issuer, &signin, &store, 300).await;
-    secrets.extend(login_secrets(&store.document()));
+    assert_eq!(
+        log.steps(),
+        [
+            REFUSED_GRANT,
+            "mark_login_required failure_kind=invalid_grant http_status=400 keychain_action=marked_login_required",
+            "load_credential failure_kind=already_login_required keychain_action=unchanged",
+            REFUSED_GRANT,
+            "mark_login_required failure_kind=keychain_save_failed keychain_action=failed",
+        ]
+    );
+    assert_no_secret_logged(&log, &secrets);
+}
 
-    // Something else changed the item, and it cannot be read back.
-    let store = FaultyItem::around(FixtureCredential::new());
-    *store.saves.lock().unwrap() = [KeychainFault::Refuse(FleetCredentialError::Changed)].into();
+const REFUSED_GRANT: &str =
+    "token_exchange failure_kind=invalid_grant http_status=400 keychain_action=preserved";
+const KEPT_CHANGED: &str =
+    "mark_login_required failure_kind=keychain_changed keychain_action=preserved_changed";
+const KEPT_NEWER_LOGIN: &str =
+    "mark_login_required failure_kind=keychain_changed keychain_action=preserved_newer_login";
+const NO_LOGIN_SAVED: &str =
+    "load_credential failure_kind=invalid_stored_credential keychain_action=unchanged";
+const ITEM_CHANGED: PersonLinkError = PersonLinkError::Credential(FleetCredentialError::Changed);
+
+/// Another program changes the item before the refused login can be marked. Only a login that
+/// is read back whole is called a newer login.
+#[tokio::test]
+async fn an_item_changed_during_a_refused_grant_logs_what_is_saved_now() {
+    enum Now {
+        /// A login whose access token lasts this many seconds.
+        Login(i64),
+        Item(&'static str),
+        Deleted,
+    }
+    let log = CapturedLog::install_for_process();
+    let mut secrets = Vec::new();
+    let mut expected = Vec::new();
+    let read_error = "load_credential failure_kind=keychain_read_error keychain_action=unchanged";
+    let cases: [(&str, Now, Option<FleetCredentialError>, _, &[&str]); 7] = [
+        (
+            "a usable login",
+            Now::Login(300),
+            None,
+            accepted_by_signin(),
+            &[KEPT_NEWER_LOGIN, ACCEPTED],
+        ),
+        (
+            "a login that needs its own refresh",
+            Now::Login(60),
+            None,
+            ITEM_CHANGED,
+            &[KEPT_NEWER_LOGIN],
+        ),
+        (
+            "an item the Keychain does not return",
+            Now::Login(300),
+            Some(FleetCredentialError::Read),
+            ITEM_CHANGED,
+            &[read_error, KEPT_CHANGED],
+        ),
+        (
+            "an item that is no login",
+            Now::Item(r#""echoed-refresh-token""#),
+            None,
+            ITEM_CHANGED,
+            &[NO_LOGIN_SAVED, KEPT_CHANGED],
+        ),
+        (
+            "a login without a usable key",
+            Now::Item(
+                r#"{"state":"ready","private_key":"echoed-refresh-token","refresh_token":"echoed-refresh-token","access":{"token":"echoed-refresh-token","expires_at_seconds":4000000000}}"#,
+            ),
+            None,
+            ITEM_CHANGED,
+            &[NO_LOGIN_SAVED, KEPT_CHANGED],
+        ),
+        (
+            "a login that another program marked as ended",
+            Now::Item(
+                r#"{"state":"loginRequired","refresh_attempt":"019f0000-0000-7000-8000-00000000b202"}"#,
+            ),
+            None,
+            ITEM_CHANGED,
+            &[KEPT_CHANGED],
+        ),
+        ("nothing", Now::Deleted, None, ITEM_CHANGED, &[KEPT_CHANGED]),
+    ];
+    for (case, now, unreadable, told, logged) in cases {
+        let mut issuer = TestIssuer::new().await;
+        let item = FixtureCredential::new();
+        secrets.extend(login_secrets(&item.document()));
+        let signin = issuer.refresh_routes(item.clone());
+        let store = FaultyItem::around(item.clone());
+        if let Some(error) = unreadable {
+            *store.loads.lock().unwrap() = [
+                KeychainFault::None,
+                KeychainFault::None,
+                KeychainFault::Refuse(error),
+            ]
+            .into();
+        }
+
+        let (seen, changed_to) =
+            change_during_a_grant_refusal(&signin, call(&issuer, store), || match now {
+                Now::Login(seconds) => Some(replace_item(&item, &signin.log_in_again(seconds))),
+                Now::Item(text) => Some(replace_item(&item, text.as_bytes())),
+                Now::Deleted => {
+                    item.delete();
+                    None
+                }
+            })
+            .await;
+
+        assert_eq!(seen, told, "{case}");
+        let saved = item.load().unwrap();
+        assert!(
+            saved.as_ref().map(|item| item.as_slice()) == changed_to.as_deref(),
+            "{case}: the refresh changed the item"
+        );
+        if saved.is_some() {
+            secrets.extend(login_secrets(&item.document()));
+        }
+        expected.push(REFUSED_GRANT);
+        expected.extend(logged);
+    }
+    assert_eq!(log.steps(), expected);
+    assert_no_secret_logged(&log, &secrets);
+}
+
+#[tokio::test]
+async fn a_changed_item_whose_reading_hangs_is_logged_as_changed() {
+    let log = CapturedLog::install_for_process();
+    let mut issuer = TestIssuer::new().await;
+    let item = FixtureCredential::new();
+    let mut secrets = login_secrets(&item.document());
+    let signin = issuer.refresh_routes(item.clone());
+    let store = FaultyItem::around(item.clone());
+    let (release, released) = mpsc::channel();
     *store.loads.lock().unwrap() = [
         KeychainFault::None,
         KeychainFault::None,
-        KeychainFault::Refuse(FleetCredentialError::Read),
+        KeychainFault::Hang(released),
     ]
     .into();
-    signin.refuse_next_refresh(answer());
-    assert_eq!(
-        call(&issuer, store).await,
-        PersonLinkError::Credential(FleetCredentialError::Changed)
+    let mut client = issuer.client(store.clone());
+
+    let refreshing = async { client.list_workspaces().await.unwrap_err() };
+    let ((seen, _), ()) = tokio::join!(
+        change_during_a_grant_refusal(&signin, refreshing, || {
+            replace_item(&item, &signin.log_in_again(300))
+        }),
+        async {
+            store.hanging.notified().await;
+            issuer.clock.advance(REFRESH_BUDGET).unwrap();
+        }
     );
+    assert_eq!(seen, ITEM_CHANGED);
+    drop(release);
+    let long = issuer.clock.monotonic_now().after(REFRESH_BUDGET);
+    assert!(client.drain_refreshes(long).await);
 
     assert_eq!(
         log.steps(),
         [
-            refused_line,
-            "mark_login_required failure_kind=invalid_grant http_status=400 keychain_action=marked_login_required",
-            "load_credential failure_kind=already_login_required keychain_action=unchanged",
-            refused_line,
-            "mark_login_required failure_kind=keychain_save_failed keychain_action=failed",
-            refused_line,
-            "mark_login_required failure_kind=keychain_changed keychain_action=preserved_newer_login",
-            ACCEPTED,
-            refused_line,
-            "mark_login_required failure_kind=keychain_changed keychain_action=preserved_changed",
+            REFUSED_GRANT,
+            "load_credential failure_kind=keychain_load_timeout keychain_action=unchanged",
+            KEPT_CHANGED,
+            "load_credential_late failure_kind=keychain_read_error keychain_action=unchanged",
         ]
     );
+    secrets.extend(login_secrets(&item.document()));
     assert_no_secret_logged(&log, &secrets);
+}
+
+#[tokio::test]
+async fn a_login_issued_for_another_key_logs_a_binding_mismatch() {
+    let log = CapturedLog::install_for_process();
+    let mut issuer = TestIssuer::new().await;
+    let store = FixtureCredential::new();
+    let saved = store.load().unwrap().unwrap();
+    let signin = issuer.refresh_routes(store.clone());
+    let claims = fleet_claims(PERSON, &issuer.origin, INITIAL_SECONDS, "another-key");
+    let login = json!({
+        "access_token":IssuerKey::generate().sign("at+jwt", &claims),
+        "token_type":"DPoP",
+        "refresh_token":ECHOED,
+    });
+    signin.refuse_next_refresh(ScriptedRefusal::with_body(
+        StatusCode::OK,
+        login.to_string(),
+    ));
+
+    assert_eq!(
+        call(&issuer, store.clone()).await,
+        exchange_failed(TokenExchangeError::Binding)
+    );
+    assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
+    assert_eq!(
+        log.steps(),
+        ["token_exchange failure_kind=binding_mismatch keychain_action=preserved"]
+    );
+    assert_no_secret_logged(&log, &login_secrets(&store.document()));
 }
 
 #[tokio::test]
@@ -307,8 +473,6 @@ async fn a_keychain_call_that_outlives_the_refresh_logs_its_timeout_and_later_it
     signin.refuse_next_refresh(grant_refusal());
     hang_one_call(&issuer, &store, hang_save, true).await;
 
-    let refused =
-        "token_exchange failure_kind=invalid_grant http_status=400 keychain_action=preserved";
     assert_eq!(
         log.steps(),
         [
@@ -320,10 +484,10 @@ async fn a_keychain_call_that_outlives_the_refresh_logs_its_timeout_and_later_it
             "save_successor_late failure_kind=keychain_save_failed keychain_action=preserved",
             "save_successor failure_kind=keychain_save_timeout keychain_action=unknown_timeout",
             "save_successor_late keychain_action=saved_successor",
-            refused,
+            REFUSED_GRANT,
             "mark_login_required failure_kind=keychain_save_timeout keychain_action=unknown_timeout",
             "mark_login_required_late failure_kind=keychain_save_failed keychain_action=failed",
-            refused,
+            REFUSED_GRANT,
             "mark_login_required failure_kind=keychain_save_timeout keychain_action=unknown_timeout",
             "mark_login_required_late failure_kind=invalid_grant keychain_action=marked_login_required",
         ]
@@ -404,6 +568,12 @@ async fn each_refused_or_unreadable_mint_logs_its_kind_and_no_body() {
     let signin = issuer.refresh_routes(store.clone());
     call(&issuer, store.clone()).await;
     let mut expected = vec![SAVED.to_owned(), ACCEPTED.to_owned()];
+    // Usable if it arrived whole and within the size limit.
+    let credential = json!({
+        "token":ECHOED,
+        "url":format!("wss://central.example.invalid/v1/organizations/{ORGANIZATION}/ws/cli"),
+    })
+    .to_string();
     for (answer, logged) in [
         (
             ScriptedRefusal::from(StatusCode::FORBIDDEN),
@@ -422,6 +592,19 @@ async fn each_refused_or_unreadable_mint_logs_its_kind_and_no_body() {
             ScriptedRefusal::with_body(StatusCode::OK, format!(r#"{{"token":"{ECHOED}"}}"#)),
             "invalid_mint_response",
         ),
+        (
+            ScriptedRefusal::with_body(StatusCode::OK, format!(r#"{{"token":"{ECHOED}"#)),
+            "invalid_mint_response",
+        ),
+        (
+            ScriptedRefusal::cut_off_after(StatusCode::OK, credential.clone()),
+            "invalid_mint_response",
+        ),
+        (
+            ScriptedRefusal::with_body(StatusCode::OK, credential + &" ".repeat(64 * 1024)),
+            "invalid_mint_response",
+        ),
+        (ScriptedRefusal::hang_up(), "mint_transport"),
     ] {
         signin.refuse_next_mints(1, answer);
         call(&issuer, store.clone()).await;

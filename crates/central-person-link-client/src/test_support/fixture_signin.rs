@@ -37,8 +37,8 @@ use super::approval_relay_fault::{
     approval_reply_with_fault, closes_after_allowance_reply, scripted_approval_reply,
 };
 use super::fixture_authority::{
-    ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, IssuerKey, authority_claims,
-    fleet_claims, fresh_request_id, verify_dpop,
+    ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, IssuerKey, LoginKey,
+    authority_claims, fleet_claims, fresh_request_id, verify_dpop,
 };
 use super::scripted_refusal::ScriptedRefusal;
 use crate::FleetCredentialStore;
@@ -157,6 +157,8 @@ pub struct SignInEvidence {
     /// Each ticket authority sync session a daemon subscription opened through the edge.
     pub ticket_subscriptions: Vec<workspace_ids::TicketAuthoritySyncId>,
     pub dropped_decisions: usize,
+    /// The key of the login that is signed in now.
+    login_key: Arc<LoginKey>,
     refresh_expected: String,
     refresh_predecessor: Option<String>,
     access_issued: Option<String>,
@@ -180,6 +182,7 @@ pub struct TestSignIn {
     refresh_gate: Mutex<Option<Arc<RefreshGate>>>,
     next_upgrade_refusal: Mutex<Option<StatusCode>>,
     next_refresh_refusal: Mutex<Option<ScriptedRefusal>>,
+    next_refresh_status: Mutex<Option<StatusCode>>,
     next_mint_refusals: Mutex<VecDeque<ScriptedRefusal>>,
     access_rejection_gate: Mutex<Option<Arc<RefreshGate>>>,
 }
@@ -322,6 +325,7 @@ impl TestSignIn {
         approval_bearer: Option<ApprovalBearer>,
     ) -> Arc<Self> {
         let refresh_expected = credential.initial_refresh();
+        let login_key = credential.initial_key.clone().unwrap();
         Arc::new(Self {
             clock,
             origin,
@@ -344,6 +348,7 @@ impl TestSignIn {
                 allowance_calls: Vec::new(),
                 ticket_subscriptions: Vec::new(),
                 dropped_decisions: 0,
+                login_key,
                 refresh_expected,
                 refresh_predecessor: None,
                 access_issued: None,
@@ -357,6 +362,7 @@ impl TestSignIn {
             refresh_gate: Mutex::new(None),
             next_upgrade_refusal: Mutex::new(None),
             next_refresh_refusal: Mutex::new(None),
+            next_refresh_status: Mutex::new(None),
             next_mint_refusals: Mutex::default(),
             access_rejection_gate: Mutex::new(None),
         })
@@ -401,6 +407,11 @@ impl TestSignIn {
         );
     }
 
+    /// The next refresh rotates the login and sends the new one, but with `status`.
+    pub fn send_next_refreshed_login_with(&self, status: StatusCode) {
+        *self.next_refresh_status.lock().unwrap() = Some(status);
+    }
+
     /// The next `count` CLI-token requests answer `401`, whatever access token they carry.
     pub fn reject_next_access_tokens(&self, count: usize) {
         self.refuse_next_mints(count, StatusCode::UNAUTHORIZED);
@@ -419,11 +430,13 @@ impl TestSignIn {
         gate
     }
 
-    /// Signs in again for the same key, as `codex-router central login` does, and returns the
-    /// item to save. The earlier login ends. The access token lasts `access_seconds`.
+    /// Signs in again with a new key, as `codex-router central login` does, and returns the
+    /// item to save. The earlier login and its key end. The access token lasts
+    /// `access_seconds`.
     pub fn log_in_again(&self, access_seconds: i64) -> Vec<u8> {
         let now = self.clock.utc_now().timestamp();
-        let mut claims = fleet_claims(self.person, &self.origin, now, &self.credential.jkt);
+        let login_key = LoginKey::generate();
+        let mut claims = fleet_claims(self.person, &self.origin, now, &login_key.jkt);
         claims
             .as_object_mut()
             .unwrap()
@@ -432,11 +445,12 @@ impl TestSignIn {
         let refresh = fresh_request_id(now);
         let item = json!({
             "state":"ready",
-            "private_key":self.credential.private_key,
+            "private_key":login_key.private_key,
             "refresh_token":refresh,
             "access":{"token":access, "expires_at_seconds":now + access_seconds},
         });
         let mut evidence = self.evidence.lock().unwrap();
+        evidence.login_key = login_key;
         evidence.refresh_expected = refresh;
         evidence.refresh_predecessor = None;
         evidence.access_issued = Some(access);
@@ -505,6 +519,13 @@ async fn refresh(
             &form,
         ),
     };
+    let status = signin.next_refresh_status.lock().unwrap().take();
+    let answer = match (answer, status) {
+        (Ok(Json(login)), Some(status)) => {
+            Err(ScriptedRefusal::with_body(status, login.to_string()))
+        }
+        (answer, _) => answer,
+    };
     let gate = signin.refresh_gate.lock().unwrap().take();
     if let Some(gate) = gate {
         gate.committed.notify_one();
@@ -525,7 +546,7 @@ fn rotate(
     let invalid = || ScriptedRefusal::naming(StatusCode::BAD_REQUEST, "invalid_dpop_proof");
     let proof = verify_dpop(
         header(headers, "dpop").ok_or_else(invalid)?,
-        &signin.credential,
+        &evidence.login_key,
         "POST",
         &format!("{}{TOKEN_PATH}", signin.origin),
         now,
@@ -552,7 +573,7 @@ fn rotate(
         ));
     }
 
-    let mut claims = fleet_claims(signin.person, &signin.origin, now, &signin.credential.jkt);
+    let mut claims = fleet_claims(signin.person, &signin.origin, now, &evidence.login_key.jkt);
     if signin.approval_bearer.is_some() {
         let claims = claims.as_object_mut().unwrap();
         claims.remove("second_factor_at");
@@ -621,9 +642,10 @@ async fn mint_cli_token(
         .and_then(|value| value.strip_prefix("DPoP "))
         .ok_or(invalid)?;
     let claims = signin.signing.read_access_token(token).ok_or(invalid)?;
+    let login_key = signin.evidence.lock().unwrap().login_key.clone();
     let proof = verify_dpop(
         header(&headers, "dpop").ok_or(invalid)?,
-        &signin.credential,
+        &login_key,
         "POST",
         &format!("{}{}", signin.origin, uri.path()),
         now,
@@ -632,8 +654,7 @@ async fn mint_cli_token(
     .ok_or(invalid)?;
     if organization != signin.person.organization
         || claims.get("token_profile").and_then(Value::as_str) != Some("person-fleet")
-        || claims.pointer("/cnf/jkt").and_then(Value::as_str)
-            != Some(signin.credential.jkt.as_str())
+        || claims.pointer("/cnf/jkt").and_then(Value::as_str) != Some(login_key.jkt.as_str())
         || claims
             .get("exp")
             .and_then(Value::as_i64)
