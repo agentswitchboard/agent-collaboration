@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use switchboard_session_events::{SessionLiveChange, SessionLogWriter, TypedItemsFollowPort};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
+use switchboard_session_payloads::TurnId;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::agent_output_watch::watch_agent_output;
+use crate::command_ports::PortCall;
 use crate::command_service::SessionCommandService;
 
 /// Asks for a session's turn ends and agent output to be watched; asking again for a session
@@ -236,6 +238,16 @@ async fn has_log_for_watch(
     }
 }
 
+type PendingSettlement = (TurnId, PortCall<'static, ()>);
+
+async fn settled_turn(pending: &mut Option<PendingSettlement>) -> TurnId {
+    let Some((turn, signal)) = pending else {
+        return std::future::pending().await;
+    };
+    signal.await;
+    turn.clone()
+}
+
 async fn watch_turn_ends(
     session: SessionLogKey,
     service: SessionCommandService,
@@ -263,11 +275,31 @@ async fn watch_turn_ends(
                 return;
             }
         }
-        service.dispatch_waiting(&session).await;
+        // The service has released the command lock before we subscribe.
+        // Keep one owned future across unrelated log events, never a detached task.
+        let subscribe = |turn: TurnId| {
+            let signal = service.core.agent.subscribe_turn_settled(&session, &turn)?;
+            Some((turn, signal))
+        };
+        let mut pending_settlement = service
+            .dispatch_waiting_awaiting_settlement(&session)
+            .await
+            .and_then(subscribe);
         loop {
             let change = tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                settled = settled_turn(&mut pending_settlement) => {
+                    pending_settlement = None;
+                    // Re-read the ending under the lock so an outside cancellation
+                    // parks the queue. A closed or premature signal must not spin.
+                    if let Some(next) = service.turn_ended_awaiting_settlement(&session, &settled).await
+                        && next != settled
+                    {
+                        pending_settlement = subscribe(next);
+                    }
+                    continue;
+                }
                 change = changes.recv() => change,
             };
             match change {
@@ -276,12 +308,18 @@ async fn watch_turn_ends(
                         && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
                             &event.record.payload
                     {
-                        service.turn_ended(&session, turn_id).await;
+                        pending_settlement = service
+                            .turn_ended_awaiting_settlement(&session, turn_id)
+                            .await
+                            .and_then(subscribe);
                     }
                 }
                 // A missed turn end still lets the next waiting prompt run if it may.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    service.dispatch_waiting(&session).await;
+                    pending_settlement = service
+                        .dispatch_waiting_awaiting_settlement(&session)
+                        .await
+                        .and_then(subscribe);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }

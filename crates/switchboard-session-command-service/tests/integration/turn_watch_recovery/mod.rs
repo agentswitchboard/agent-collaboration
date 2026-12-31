@@ -35,6 +35,7 @@ enum Race {
     Lagged,
     MissingLog,
     Deadline,
+    EditedDeadline,
     Restart,
 }
 
@@ -47,6 +48,7 @@ impl Race {
             Self::Lagged => "lag and late snapshot",
             Self::MissingLog => "reattach after missing log",
             Self::Deadline => "snapshot deadline",
+            Self::EditedDeadline => "queue edited after deadline",
             Self::Restart => "restart pause",
         }
     }
@@ -258,16 +260,6 @@ async fn after_pass(rig: &Rig, session: &TestSession, agent: &SnapshotAgent) {
     }
 }
 
-fn publish_end(rig: &Rig, ending: TurnEnding) {
-    if ending == TurnEnding::Cancelled {
-        rig.agent.begin_external_stop();
-    }
-    let id = rig.agent.end_turn().expect("active turn");
-    if ending == TurnEnding::Failed {
-        rig.agent.remember_end(id, ending);
-    }
-}
-
 async fn exercise(race: Race, ending: TurnEnding, edits: Vec<Edit>, delay_ms: u64) {
     let mut rig = Rig::open().await;
     let (watches, requests) = turn_end_channel();
@@ -320,12 +312,12 @@ async fn exercise(race: Race, ending: TurnEnding, edits: Vec<Edit>, delay_ms: u6
     match race {
         Race::Restart => {
             rig = rig.restart().await;
-            publish_end(&rig, TurnEnding::Finished);
+            agent.publish_end(TurnEnding::Finished);
             agent = SnapshotAgent::install(&mut rig, RESTARTED_RUN, None);
             model.paused = Some(WaitingReason::Restarted);
         }
         Race::AlreadyIdle | Race::Lagged => {
-            publish_end(&rig, TurnEnding::Finished);
+            agent.publish_end(TurnEnding::Finished);
             save_end(&rig, &session, &first).await;
             if race == Race::Lagged {
                 *rig.agent.placement_hold.lock().expect("placement") = Some(hold.clone());
@@ -333,7 +325,7 @@ async fn exercise(race: Race, ending: TurnEnding, edits: Vec<Edit>, delay_ms: u6
             model.settle(TurnEnding::Finished);
         }
         Race::EndBeforeAttach => save_end(&rig, &session, &first).await,
-        Race::LiveEnd | Race::MissingLog | Race::Deadline => {}
+        Race::LiveEnd | Race::MissingLog | Race::Deadline | Race::EditedDeadline => {}
     }
     if let Some(requests) = requests {
         // No explicit watch request here. A waiting session without a placement
@@ -355,7 +347,7 @@ async fn exercise(race: Race, ending: TurnEnding, edits: Vec<Edit>, delay_ms: u6
     )
     .await;
     match race {
-        Race::LiveEnd | Race::MissingLog | Race::Deadline => {
+        Race::LiveEnd | Race::MissingLog | Race::Deadline | Race::EditedDeadline => {
             after_pass(&rig, &session, &agent).await;
             model.check(&rig, &session).await;
             save_end(&rig, &session, &first).await;
@@ -378,27 +370,78 @@ async fn exercise(race: Race, ending: TurnEnding, edits: Vec<Edit>, delay_ms: u6
         )
         .await;
         model.check(&rig, &session).await;
-        if race == Race::Deadline {
+        let delay = Duration::from_millis(delay_ms);
+        let expired = matches!(race, Race::Deadline | Race::EditedDeadline) || delay >= BUDGET;
+        if expired {
             rig.clock.advance(BUDGET).expect("deadline");
             observe(&rig, "snapshot deadline", agent.expired.notified()).await;
-        } else {
+            // The watcher must subscribe again without retaining the command lock.
+            observe(
+                &rig,
+                "late snapshot subscription",
+                agent.settling.notified(),
+            )
+            .await;
+            observe(
+                &rig,
+                "command lock release",
+                after_pass(&rig, &session, &agent),
+            )
+            .await;
+            model.check(&rig, &session).await;
+            let reason = rig.service.subscribe(&session.key);
+            assert_eq!(
+                reason.borrow().as_ref().map(|wait| wait.reason),
+                Some(WaitingReason::TurnRunning)
+            );
+            if race == Race::EditedDeadline {
+                observe(
+                    &rig,
+                    "queue edits without a second budget",
+                    Box::pin(async {
+                        model.edit(&rig, &session, Edit::Delete).await;
+                        let next = model.waiting.front().expect("remaining request").clone();
+                        for action in [
+                            CommandAction::SendQueuedNow {
+                                target_request_id: next,
+                                expected_version: version(1),
+                            },
+                            CommandAction::ResumeQueue,
+                        ] {
+                            let command = rig.command(&session, &rig.new_request_id(), action);
+                            let answer =
+                                rig.ending(&driver(person(1), &workspace(1)), command).await;
+                            assert!(
+                                matches!(answer, CommandEnding::QueueChanged { .. }),
+                                "{answer:?}"
+                            );
+                            model.check(&rig, &session).await;
+                        }
+                    }),
+                )
+                .await;
+            }
             rig.clock
-                .advance(Duration::from_millis(delay_ms))
-                .expect("before deadline");
-            publish_end(&rig, ending);
-            agent.published.notify_one();
-            model.settle(ending);
+                .advance(Duration::from_secs(2))
+                .expect("late publication");
+        } else {
+            rig.clock.advance(delay).expect("before deadline");
+        }
+        let before = rig.waiting(&session).await;
+        agent.publish_end(ending);
+        model.settle(ending);
+        if expired {
+            // Only the snapshot changed. No command or second log event may wake the queue.
+            observe(
+                &rig,
+                "queue settlement after the snapshot deadline",
+                async { while rig.waiting(&session).await == before {} },
+            )
+            .await;
         }
     }
     after_pass(&rig, &session, &agent).await;
     model.check(&rig, &session).await;
-    if race == Race::Deadline {
-        let reason = rig.service.subscribe(&session.key);
-        assert_eq!(
-            reason.borrow().as_ref().map(|wait| wait.reason),
-            Some(WaitingReason::TurnRunning)
-        );
-    }
     listeners.stop().await;
     rig.close().await;
 }
@@ -439,8 +482,30 @@ async fn a_late_outside_cancellation_parks_the_queue() {
 }
 
 #[tokio::test]
-async fn a_stalled_snapshot_exhausts_one_budget_and_keeps_the_prompt_queued() {
+async fn late_finished_snapshot_alone_drains_the_queue_after_the_deadline() {
     exercise(Race::Deadline, TurnEnding::Finished, vec![], 0).await;
+}
+
+#[tokio::test]
+async fn late_cancelled_snapshot_alone_parks_the_queue_after_the_deadline() {
+    exercise(Race::Deadline, TurnEnding::Cancelled, vec![], 0).await;
+}
+
+#[tokio::test]
+async fn edits_after_the_deadline_return_immediately_and_only_the_remaining_prompt_runs() {
+    exercise(
+        Race::EditedDeadline,
+        TurnEnding::Finished,
+        vec![Edit::Enqueue],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn late_snapshot_recovers_after_missing_or_lagging_the_end() {
+    exercise(Race::EndBeforeAttach, TurnEnding::Failed, vec![], 7000).await;
+    exercise(Race::Lagged, TurnEnding::Cancelled, vec![], 7000).await;
 }
 
 #[test]
@@ -456,6 +521,9 @@ fn generated_queue_edits_and_watch_schedules_preserve_the_runnable_fifo() {
         "lag and late snapshot",
         "reattach after missing log",
         "snapshot deadline",
+        "finished after deadline",
+        "cancelled after deadline",
+        "failed after deadline",
         "restart pause",
         "outside stop",
         "failed turn",
@@ -492,6 +560,13 @@ fn generated_queue_edits_and_watch_schedules_preserve_the_runnable_fifo() {
         let delay = case.draw(gs::integers::<u64>().max_value(4999));
         runtime.block_on(exercise(race, ending, edits, delay));
         reach.mark(race.label());
+        if race == Race::Deadline {
+            reach.mark(match ending {
+                TurnEnding::Finished => "finished after deadline",
+                TurnEnding::Cancelled => "cancelled after deadline",
+                TurnEnding::Failed => "failed after deadline",
+            });
+        }
         if matches!(race, Race::LiveEnd | Race::MissingLog | Race::Deadline) {
             reach.mark("genuinely running");
         }

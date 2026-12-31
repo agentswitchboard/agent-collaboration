@@ -15,23 +15,38 @@ impl SessionCommandService {
     /// The hub saw `turn_id` end in `session`: a stop it settles parks the queue (D37), an
     /// ordinary end runs the next waiting prompt (R66).
     pub async fn turn_ended(&self, session: &SessionLogKey, turn_id: &TurnId) {
+        self.turn_ended_awaiting_settlement(session, turn_id).await;
+    }
+
+    pub(crate) async fn turn_ended_awaiting_settlement(
+        &self,
+        session: &SessionLogKey,
+        turn_id: &TurnId,
+    ) -> Option<TurnId> {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        self.core.turn_ended(&mut state, session, turn_id).await;
+        self.core.turn_ended(&mut state, session, turn_id).await
     }
 
     /// Runs the next waiting prompt if it may run now, as after recording caught up (D41).
     pub async fn dispatch_waiting(&self, session: &SessionLogKey) {
+        self.dispatch_waiting_awaiting_settlement(session).await;
+    }
+
+    pub(crate) async fn dispatch_waiting_awaiting_settlement(
+        &self,
+        session: &SessionLogKey,
+    ) -> Option<TurnId> {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        self.dispatch_waiting_locked(&mut state, session).await;
+        self.dispatch_waiting_locked(&mut state, session).await
     }
 
     pub(crate) async fn dispatch_waiting_locked(
         &self,
         state: &mut OwnerState,
         session: &SessionLogKey,
-    ) {
+    ) -> Option<TurnId> {
         // A lagged watcher may have missed the fenced turn's end. Only a
         // snapshot naming a different turn (or idle) proves it has settled.
         if let Some(turn) = state.gate.stop_fence.clone() {
@@ -42,13 +57,13 @@ impl SessionCommandService {
                 .await
                 .is_some_and(|live| live.running_turn() != Some(&turn))
             {
-                self.core.turn_ended(state, session, &turn).await;
+                return self.core.turn_ended(state, session, &turn).await;
             }
-            return;
+            return None;
         }
         self.core
             .dispatch_queue(state, session, crate::command_values::QueueTrigger::Next)
-            .await;
+            .await
     }
 
     /// The agent's first output carrying `request_id` arrived (R62).

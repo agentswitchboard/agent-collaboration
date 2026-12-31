@@ -15,6 +15,7 @@ use collaboration_protocol::{
 };
 
 use provider_session_machines::session_owner::SessionSnapshot;
+use provider_session_machines::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::CapabilityReport;
 
 use tokio::sync::Mutex;
@@ -148,6 +149,26 @@ impl ExternalProviderSupervisor {
 
     pub fn owner_session_snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot> {
         Some(self.owner_session_snapshots(target)?.borrow().clone())
+    }
+
+    /// Observe the existing owner until this turn leaves the snapshot or the owner closes.
+    pub fn wait_for_turn_settled(
+        &self,
+        target: &SessionRef,
+        ended: TurnId,
+    ) -> Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
+        let mut snapshots = self.owner_session_snapshots(target)?;
+        Some(Box::pin(async move {
+            let _ = snapshots
+                .wait_for(|snapshot| {
+                    !matches!(
+                        snapshot.turn,
+                        SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }
+                            if turn == ended
+                    )
+                })
+                .await;
+        }))
     }
 
     pub fn has_binding(&self, endpoint: &EndpointRef) -> bool {

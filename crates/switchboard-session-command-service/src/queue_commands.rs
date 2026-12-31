@@ -1,6 +1,8 @@
 //! Changes that name a waiting entry and its version (R67), resuming the queue, and running the
 //! next waiting prompt when a turn ends (R66, D37, D41, R70).
 
+use std::time::Duration;
+
 use crate::owner_state_machine::GateEvent;
 use switchboard_session_calls::{CommandEnding, QueueChange};
 use switchboard_session_log::{
@@ -279,7 +281,7 @@ impl CommandCore {
                     };
                 }
                 state.advance_gate(GateEvent::ResetRelease);
-                self.dispatch_queue(
+                self.dispatch_after_edit(
                     state,
                     &admitted.log_key,
                     QueueTrigger::Named(target.as_str()),
@@ -294,7 +296,7 @@ impl CommandCore {
                 || state.clear_authority_wait())
         {
             // The next sender may already be known on this same feed snapshot.
-            self.dispatch_queue(state, &admitted.log_key, QueueTrigger::Next)
+            self.dispatch_after_edit(state, &admitted.log_key, QueueTrigger::Next)
                 .await;
         }
         CommandEnding::QueueChanged {
@@ -355,12 +357,26 @@ impl CommandCore {
         state.advance_gate(GateEvent::AcceptRelease(snapshot.as_ref().cloned()));
         state.advance_gate(GateEvent::ResumeQueue);
         self.step(CommandStep::QueueChangeFlushed);
-        self.dispatch_queue(state, &admitted.log_key, QueueTrigger::Next)
+        self.dispatch_after_edit(state, &admitted.log_key, QueueTrigger::Next)
             .await;
         CommandEnding::QueueChanged {
             event_number: numbers.last().copied().unwrap_or_default(),
             change: QueueChange::Resumed,
         }
+    }
+
+    /// Bound the time spent holding the command lock. The watcher can keep
+    /// listening after the deadline if the saved end still precedes the snapshot.
+    pub(crate) async fn live_state_after_turn_end(
+        &self,
+        log_key: &SessionLogKey,
+        ended_turn: &TurnId,
+    ) -> Option<AgentLiveState> {
+        if let Some(settled) = self.agent.subscribe_turn_settled(log_key, ended_turn) {
+            let _ =
+                router_clock::timeout(self.clock.as_ref(), Duration::from_secs(5), settled).await;
+        }
+        self.agent.live_state(log_key).await
     }
 
     /// A turn ended (the hub saw it): a stop it settles lifts the fence and parks the waiting
@@ -370,7 +386,7 @@ impl CommandCore {
         state: &mut OwnerState,
         log_key: &SessionLogKey,
         turn_id: &TurnId,
-    ) {
+    ) -> Option<TurnId> {
         // A local fence is conclusive even if the agent is gone. Remember an
         // outside stop before recording can block dispatch and a later end
         // can replace this turn in the live snapshot.
@@ -378,14 +394,14 @@ impl CommandCore {
         let cancelled = if fenced {
             true
         } else {
-            let live = self.agent.live_state_after_turn_end(log_key, turn_id).await;
+            let live = self.live_state_after_turn_end(log_key, turn_id).await;
             if live.as_ref().and_then(AgentLiveState::running_turn) == Some(turn_id) {
                 // The bounded wait expired. Do not spend a second budget on this event.
                 self.report_wait(
                     log_key,
                     Some(switchboard_session_payloads::WaitingReason::TurnRunning),
                 );
-                return;
+                return Some(turn_id.clone());
             }
             matches!(live.and_then(|live| live.last_ended),
                 Some((ended, TurnEnding::Cancelled)) if &ended == turn_id)
@@ -397,7 +413,7 @@ impl CommandCore {
             ));
         }
         self.dispatch_queue(state, log_key, QueueTrigger::TurnEnded(turn_id))
-            .await;
+            .await
     }
 
     /// Settle the idle snapshot without dispatching ahead of a direct start.

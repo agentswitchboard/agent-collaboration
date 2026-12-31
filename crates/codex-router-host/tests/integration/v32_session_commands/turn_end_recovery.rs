@@ -143,11 +143,10 @@ async fn hold_the_idle_snapshot(expire: bool) {
             [e] if e.request_id == request && e.state == WaitingState::Queued));
         assert_eq!(rig.prompted_texts(), [FOREGROUND]);
         drop(guard);
+        rig.clock.advance(budget).expect("late idle snapshot");
     }
     release.send(()).expect("allow the idle snapshot");
-    if !expire {
-        assert_follow_up(&rig, &session, &request).await;
-    }
+    assert_follow_up(&rig, &session, &request).await;
     rig.shutdown().await;
 }
 
@@ -157,6 +156,6 @@ async fn a_saved_end_before_the_idle_snapshot_starts_the_next_prompt_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stalled_snapshot_releases_the_command_lock_without_starting_a_prompt() {
+async fn a_stalled_snapshot_releases_the_command_lock_then_idle_starts_the_prompt() {
     hold_the_idle_snapshot(true).await;
 }

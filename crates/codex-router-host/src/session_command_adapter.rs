@@ -9,7 +9,6 @@
 //! session owner is touched, since a prompt cannot carry them.
 
 use std::sync::Arc;
-use std::time::Duration;
 use switchboard_session_payloads::side_question::{
     SideQuestionAction, SideQuestionRefusalReason, SideQuestionReply,
 };
@@ -22,12 +21,14 @@ use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
-    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, SessionFolder,
-    StopOutcome, TurnEndWatches, TurnEnding,
+    CompactOutcome, ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome,
+    SavedAdmission, SavedSessionCommand as Action, SessionFolder, StopOutcome, TurnEndWatches,
+    TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::session_client::{
-    AttachmentMediaType, ClientSetting, SessionChoices, SettingReason, SettingRefusal,
+    AttachmentMediaType, ClientSetting, SessionCapabilities, SessionChoices, SettingReason,
+    SettingRefusal, StartAgent,
 };
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
@@ -258,9 +259,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     fn file_search(&self) -> Option<&dyn switchboard_session_command_service::SessionFileSearch> {
         Some(self)
     }
-    fn start_agents(
-        &self,
-    ) -> PortCall<'_, Vec<switchboard_session_payloads::session_client::StartAgent>> {
+    fn start_agents(&self) -> PortCall<'_, Vec<StartAgent>> {
         Box::pin(std::future::ready(self.supervisor.client_start_agents()))
     }
 
@@ -299,8 +298,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         driver: bool,
         owner: bool,
         open: bool,
-    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::SessionCapabilities>>
-    {
+    ) -> PortCall<'a, Option<SessionCapabilities>> {
         Box::pin(async move {
             let target = provider_session(session)?;
             let Some(record) = self.store.session_record(&target).await.ok()? else {
@@ -319,8 +317,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         session: &'a SessionLogKey,
         turn: &'a TurnId,
         sender: CommandSender,
-    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
-        use switchboard_session_command_service::CompactOutcome;
+    ) -> PortCall<'a, CompactOutcome> {
         Box::pin(async move {
             let (Some(target), Some(named), Some(requested_by)) = (
                 provider_session(session),
@@ -376,12 +373,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     fn check_saved_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
-        command: switchboard_session_command_service::SavedSessionCommand,
-    ) -> PortCall<
-        'call,
-        Result<(switchboard_session_command_service::SavedAdmission, u64), CommandRefusalCode>,
-    > {
-        use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
+        command: Action,
+    ) -> PortCall<'call, Result<(SavedAdmission, u64), CommandRefusalCode>> {
         use switchboard_session_registration::SessionCloseReopenError as Failure;
         use switchboard_session_store_contracts::{
             SavedSessionCommand as Store, SessionCommandRefusal, SessionDesiredState,
@@ -443,26 +436,13 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         self.turn_ends.watch(session);
     }
 
-    fn live_state_after_turn_end<'call>(
-        &'call self,
-        session: &'call SessionLogKey,
-        ended_turn: &'call TurnId,
-    ) -> PortCall<'call, Option<AgentLiveState>> {
-        Box::pin(async move {
-            let target = provider_session(session)?;
-            if let Some(ended) = owner_turn(ended_turn)
-                && let Some(mut snapshots) = self.supervisor.owner_session_snapshots(&target)
-            {
-                let clock = self.supervisor.clock();
-                let settled = snapshots.wait_for(|s| {
-                    !matches!(s.turn, SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }
-                        if turn == ended)
-                });
-                let _ =
-                    router_clock::timeout(clock.as_ref(), Duration::from_secs(5), settled).await;
-            }
-            self.live_state(session).await
-        })
+    fn subscribe_turn_settled(
+        &self,
+        session: &SessionLogKey,
+        ended_turn: &TurnId,
+    ) -> Option<PortCall<'static, ()>> {
+        self.supervisor
+            .wait_for_turn_settled(&provider_session(session)?, owner_turn(ended_turn)?)
     }
 
     fn live_state<'call>(

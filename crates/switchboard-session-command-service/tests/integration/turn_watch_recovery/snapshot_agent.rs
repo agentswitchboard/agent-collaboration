@@ -4,7 +4,6 @@ use crate::support::{
     command_rig::{MACHINE, Rig},
     made_up_agent::MadeUpAgent,
 };
-use router_clock::ManualClock;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -14,41 +13,59 @@ use switchboard_session_command_service::{
     AgentLiveState, AgentPrompt, CommandAgentPort, CommandSender, CommandServiceParts, CommandStep,
     CommandStepProbe, CompactOutcome, ControlOutcome, ForkOutcome, PlacementOutcome, PortCall,
     RestoreOutcome, SavedAdmission, SavedSessionCommand, SessionCommandService, SessionControl,
-    StopOutcome, TurnEndWatches,
+    StopOutcome, TurnEndWatches, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use workspace_ids::PersonId;
 
 pub(super) const BUDGET: Duration = Duration::from_secs(5);
 
+struct SnapshotWait {
+    inner: Arc<MadeUpAgent>,
+    ended: TurnId,
+    expired: Arc<Notify>,
+}
+
+impl SnapshotWait {
+    fn still_running(&self) -> bool {
+        self.inner.running().as_ref() == Some(&self.ended)
+    }
+}
+
+impl Drop for SnapshotWait {
+    fn drop(&mut self) {
+        if self.still_running() {
+            self.expired.notify_one();
+        }
+    }
+}
+
 pub(super) struct SnapshotAgent {
     inner: Arc<MadeUpAgent>,
-    clock: Arc<ManualClock>,
     reattach: Option<TurnEndWatches>,
     pub(super) requests: AtomicUsize,
     pub(super) subscribed: Notify,
     awaiting_initial_read: AtomicBool,
     pub(super) initial_read: Notify,
     pub(super) settling: Notify,
-    pub(super) published: Notify,
-    pub(super) expired: Notify,
+    published: watch::Sender<u64>,
+    pub(super) expired: Arc<Notify>,
 }
 
 impl SnapshotAgent {
     pub(super) fn install(rig: &mut Rig, run: &str, reattach: Option<TurnEndWatches>) -> Arc<Self> {
         let agent = Arc::new(Self {
             inner: rig.agent.clone(),
-            clock: rig.clock.clone(),
             reattach,
             requests: AtomicUsize::default(),
             subscribed: Notify::new(),
             awaiting_initial_read: AtomicBool::default(),
             initial_read: Notify::new(),
             settling: Notify::new(),
-            published: Notify::new(),
-            expired: Notify::new(),
+            published: watch::channel(0).0,
+            expired: Arc::new(Notify::new()),
         });
         rig.service = SessionCommandService::new(CommandServiceParts {
             writer: rig.writer.clone(),
@@ -67,6 +84,17 @@ impl SnapshotAgent {
 
     pub(super) fn expect_missing_head(&self) {
         assert!(self.awaiting_initial_read.swap(false, Ordering::SeqCst));
+    }
+
+    pub(super) fn publish_end(&self, ending: TurnEnding) {
+        if ending == TurnEnding::Cancelled {
+            self.inner.begin_external_stop();
+        }
+        let id = self.inner.end_turn().expect("active turn");
+        if ending == TurnEnding::Failed {
+            self.inner.remember_end(id, ending);
+        }
+        self.published.send_modify(|version| *version += 1);
     }
 }
 
@@ -94,23 +122,23 @@ impl CommandAgentPort for SnapshotAgent {
         self.inner.live_state(key)
     }
 
-    fn live_state_after_turn_end<'a>(
-        &'a self,
-        key: &'a SessionLogKey,
-        ended: &'a TurnId,
-    ) -> PortCall<'a, Option<AgentLiveState>> {
-        Box::pin(async move {
-            if self.inner.running().as_ref() == Some(ended) {
-                self.settling.notify_one();
-                if router_clock::timeout(&*self.clock, BUDGET, self.published.notified())
-                    .await
-                    .is_err()
-                {
-                    self.expired.notify_one();
-                }
-            }
-            self.inner.live_state(key).await
-        })
+    fn subscribe_turn_settled(
+        &self,
+        _key: &SessionLogKey,
+        ended: &TurnId,
+    ) -> Option<PortCall<'static, ()>> {
+        let mut updates = self.published.subscribe();
+        let wait = SnapshotWait {
+            inner: self.inner.clone(),
+            ended: ended.clone(),
+            expired: self.expired.clone(),
+        };
+        if wait.still_running() {
+            self.settling.notify_one();
+        }
+        Some(Box::pin(async move {
+            let _ = updates.wait_for(|_| !wait.still_running()).await;
+        }))
     }
 
     fn check_saved_state<'a>(
