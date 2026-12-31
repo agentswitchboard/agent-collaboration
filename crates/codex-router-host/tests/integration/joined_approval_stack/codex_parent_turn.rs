@@ -1,4 +1,7 @@
-//! Two requests from a single scripted Codex turn through the real parent coordination port.
+//! One scripted Codex server with real parent registration, approval custody and Central decisions.
+#![cfg(test)]
+#[path = "codex_terminal_race.rs"]
+mod terminal_race;
 use super::fixture::{JoinedApprovalStack, RefusalPolicy, WirePayloads};
 use codex_app_server_harness::{
     CodexAppServerHarnessProvider,
@@ -9,6 +12,9 @@ use provider_session_machines::harness_lifecycle::{SessionHarnessPayloads, Sessi
 use serde_json::{Value, json};
 use session_event_model::ProviderAuthStatus;
 use std::sync::Arc;
+use switchboard_approval_ports::{
+    ApprovalAsk, ApprovalCustodyPort, MacWaitEnded, ReplyHandleUnavailable, WaitingRequestId,
+};
 use switchboard_coordination_ports::approval_tools::{
     AdmittedLocalSession, ApprovalCoordinationPort, ApprovalDecideCall,
     DecideApprovalAsSessionReply, ListApprovalsForSessionReply, OfferedOptionId, ProviderAnswer,
@@ -25,7 +31,7 @@ use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
 use switchboard_session_registration::{ProviderStartAuthority, WakeSessionProof};
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::oneshot,
+    sync::{mpsc, oneshot},
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -83,8 +89,36 @@ impl Peer {
     }
 }
 
-#[tokio::test]
-async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
+// Observe the opaque local wait ID without substituting for Central custody.
+struct ObservedCustody {
+    inner: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+    admitted: mpsc::UnboundedSender<WaitingRequestId>,
+}
+impl ApprovalCustodyPort for ObservedCustody {
+    fn admit_ask(&self, ask: ApprovalAsk) {
+        let id = ask.waiting_request().clone();
+        self.inner.admit_ask(ask);
+        self.admitted.send(id).expect("wait observer");
+    }
+    fn wait_ended(&self, end: MacWaitEnded) {
+        self.inner.wait_ended(end);
+    }
+    fn reply_handle_unavailable(&self, event: ReplyHandleUnavailable) {
+        self.inner.reply_handle_unavailable(event);
+    }
+}
+
+struct ParentTurn<'a> {
+    peer: &'a mut Peer,
+    listener: &'a UnixListener,
+    approvals: &'a ApprovalCoordinator,
+    caller: &'a AdmittedLocalSession,
+    central: workspace_ids::CentralSessionId,
+    harness: Arc<codex_app_server_harness::CodexApprovalHarness>,
+    waits: &'a mut mpsc::UnboundedReceiver<WaitingRequestId>,
+}
+
+async fn with_parent_turn(exercise: impl AsyncFnOnce(ParentTurn<'_>)) {
     let stack = JoinedApprovalStack::start().await;
     let parent_id = "019f0000-0000-7000-8000-00000000ce20";
     stack.register_session_with_central(parent_id).await;
@@ -133,7 +167,13 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
         std::iter::empty(),
     );
     let tasks = TaskTracker::new();
-    let attachment = stack.core.codex_harness.clone();
+    let mut attachment = stack.core.codex_harness.clone();
+    let harness = attachment.harness.clone();
+    let (admitted, mut waits) = mpsc::unbounded_channel();
+    attachment.custody = Arc::new(ObservedCustody {
+        inner: attachment.custody,
+        admitted,
+    });
     let provider = CodexAppServerHarnessProvider::<WirePayloads>::new(
         inputs,
         Arc::new(RefusalPolicy),
@@ -272,55 +312,16 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
     )
     .await
     .expect("answer Codex frame");
-    let mut previous = None;
-    for (callback, expected, operation) in [
-        (
-            json!({"id":1,"method":"mcpServer/elicitation/request","params":{"threadId":THREAD,"turnId":TURN,"mode":"form","serverName":"router-coordination","message":"Send a message","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"message_send"}}}),
-            json!({"id":1,"result":{"action":"accept"}}),
-            "019f0000-0000-7000-8000-00000000ce28",
-        ),
-        (
-            json!({"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":THREAD,"turnId":TURN,"itemId":"command","command":"echo continued","cwd":"/fixture","reason":"require_escalated","startedAtMs":1,"availableDecisions":["accept","decline"]}}),
-            json!({"id":2,"result":{"decision":"accept"}}),
-            "019f0000-0000-7000-8000-00000000ce29",
-        ),
-    ] {
-        peer.send(callback).await.expect("send Codex frame");
-        let mut found = None;
-        for _ in 0..256 {
-            let ListApprovalsForSessionReply::Page { items, .. } =
-                approvals.list(&caller, None).await.unwrap();
-            if let Some(item) = items
-                .into_iter()
-                .find(|row| row.session_id == central && Some(&row.request_id) != previous.as_ref())
-            {
-                found = Some(item.request_id);
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let request = found.expect("parent should see the child request");
-        let decision = approvals
-            .decide(
-                &caller,
-                ApprovalDecideCall {
-                    request_id: request.clone(),
-                    operation_id: operation.parse().unwrap(),
-                    answer: ProviderAnswer::Approval {
-                        option_id: OfferedOptionId::new(1).unwrap(),
-                    },
-                },
-            )
-            .await
-            .unwrap();
-        assert!(matches!(
-            decision,
-            DecideApprovalAsSessionReply::SavedDecision { .. }
-        ));
-        assert_eq!(peer.read().await.expect("read Codex frame"), expected);
-        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":THREAD,"requestId":expected["id"]}})).await.expect("send Codex frame");
-        previous = Some(request);
-    }
+    exercise(ParentTurn {
+        peer: &mut peer,
+        listener: &listener,
+        approvals: &approvals,
+        caller: &caller,
+        central,
+        harness,
+        waits: &mut waits,
+    })
+    .await;
     peer.send(json!({"method":"item/completed","params":{"threadId":THREAD,"turnId":TURN,"item":{"type":"agentMessage","id":"final","text":"continued"}}})).await.expect("send Codex frame");
     peer.send(json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":TURN,"status":"completed","items":[]}}})).await.expect("send Codex frame");
     assert!(
@@ -334,4 +335,60 @@ async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
     drop(approvals);
     drop(bindings);
     stack.close().await;
+}
+
+#[tokio::test]
+async fn codex_parent_approves_message_send_and_escalation_in_one_turn() {
+    with_parent_turn(async |turn| {
+        let ParentTurn { peer, approvals, caller, central, .. } = turn;
+        let mut previous = None;
+        for (callback, expected, operation) in [
+            (
+                json!({"id":1,"method":"mcpServer/elicitation/request","params":{"threadId":THREAD,"turnId":TURN,"mode":"form","serverName":"router-coordination","message":"Send a message","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"message_send"}}}),
+                json!({"id":1,"result":{"action":"accept"}}),
+                "019f0000-0000-7000-8000-00000000ce28",
+            ),
+            (
+                json!({"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":THREAD,"turnId":TURN,"itemId":"command","command":"echo continued","cwd":"/fixture","reason":"require_escalated","startedAtMs":1,"availableDecisions":["accept","decline"]}}),
+                json!({"id":2,"result":{"decision":"accept"}}),
+                "019f0000-0000-7000-8000-00000000ce29",
+            ),
+        ] {
+            peer.send(callback).await.expect("send Codex frame");
+            let mut found = None;
+            for _ in 0..256 {
+                let ListApprovalsForSessionReply::Page { items, .. } =
+                    approvals.list(caller, None).await.unwrap();
+                if let Some(item) = items
+                    .into_iter()
+                    .find(|row| row.session_id == central && Some(&row.request_id) != previous.as_ref())
+                {
+                    found = Some(item.request_id);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let request = found.expect("parent should see the child request");
+            let decision = approvals
+                .decide(
+                    caller,
+                    ApprovalDecideCall {
+                        request_id: request.clone(),
+                        operation_id: operation.parse().unwrap(),
+                        answer: ProviderAnswer::Approval {
+                            option_id: OfferedOptionId::new(1).unwrap(),
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                decision,
+                DecideApprovalAsSessionReply::SavedDecision { .. }
+            ));
+            assert_eq!(peer.read().await.expect("read Codex frame"), expected);
+            peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":THREAD,"requestId":expected["id"]}})).await.expect("send Codex frame");
+            previous = Some(request);
+        }
+    }).await;
 }

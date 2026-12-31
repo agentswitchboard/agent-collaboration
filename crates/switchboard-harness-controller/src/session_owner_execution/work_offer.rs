@@ -1,12 +1,18 @@
 //! Offer one authorized operation to its exact binding.
 #[cfg(any(test, feature = "test-support"))]
 use super::ControllerPanic;
+#[cfg(any(
+    test,
+    feature = "test-support",
+    all(debug_assertions, unix, feature = "harness-work-observation")
+))]
+use super::DispatchResult;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 use super::WorkObservationKind;
 use super::{
-    ApprovalLeaseMoment, AuthorizedWork, DispatchAuthorization, DispatchResult, OwnerAddress,
-    OwnerCompletionPort, OwnerEvent, OwnerTaskError, SessionOwnerExecution, SettingOffer,
-    SteerIdlePolicy, SteerOrigin, definitely_unsent, reserve_work_reply, settle_refused_offer,
+    ApprovalLeaseMoment, AuthorizedWork, DispatchAuthorization, OwnerAddress, OwnerCompletionPort,
+    OwnerEvent, OwnerTaskError, SessionOwnerExecution, SettingOffer, SteerIdlePolicy, SteerOrigin,
+    definitely_unsent, reserve_work_reply, settle_refused_offer,
 };
 impl SessionOwnerExecution {
     pub(super) fn authorize(

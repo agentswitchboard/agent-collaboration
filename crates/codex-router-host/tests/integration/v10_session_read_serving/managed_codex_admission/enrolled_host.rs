@@ -110,13 +110,17 @@ impl ManagedCodexStack {
             collaboration_protocol::ProviderKind::Codex
         );
         let agents = supervisor.client_start_agents();
+        let mut native_agents = agents
+            .iter()
+            .filter(|a| a.endpoint.endpoint_id == "codex-local");
+        let codex = native_agents.next().expect("native Codex start agent");
+        assert!(native_agents.next().is_none(), "duplicate native Codex");
         assert_eq!(
-            agents
-                .iter()
-                .filter(|a| a.endpoint.endpoint_id == "codex-local")
-                .count(),
-            1
+            codex.catalogue,
+            switchboard_session_payloads::session_client::Catalogue::None
         );
+        assert!(codex.models.is_empty());
+        assert!(codex.modes.is_empty());
         assert_eq!(
             agents
                 .iter()

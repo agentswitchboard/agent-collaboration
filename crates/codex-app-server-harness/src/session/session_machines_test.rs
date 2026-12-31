@@ -121,6 +121,16 @@ fn ledger_and_reducers_match_model_under_repeated_moves() {
         .settings(hegel::Settings::new().test_cases(300))
         .run();
     eprintln!("Reducer transitions {reach:?}");
+    assert!(reach.histories > 0, "no histories reached: {reach:?}");
+    assert!(reach.steps > 0, "no steps reached: {reach:?}");
+    assert!(reach.opens > 0, "no opens reached: {reach:?}");
+    assert!(reach.prompts > 0, "no prompts reached: {reach:?}");
+    assert!(reach.steers > 0, "no steers reached: {reach:?}");
+    assert!(reach.stops > 0, "no stops reached: {reach:?}");
+    assert!(reach.new_requests > 0, "no new_requests reached: {reach:?}");
+    assert!(reach.decisions > 0, "no decisions reached: {reach:?}");
+    assert!(reach.resolutions > 0, "no resolutions reached: {reach:?}");
+    assert!(reach.reconnects > 0, "no reconnects reached: {reach:?}");
 }
 
 fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
@@ -147,11 +157,12 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
             _ => Action::Reconnect,
         };
         model.apply(action, n);
+        let mut counter = None;
         match action {
             Action::Open if ledger.session_of(run).is_none() => {
                 ledger.open_run(run, "fixture".into());
                 assert!(ledger.activate_run(run));
-                reach.opens += 1;
+                counter = Some(&mut reach.opens);
             }
             Action::Prompt | Action::Steer => {
                 let fresh = matches!(action, Action::Prompt);
@@ -186,9 +197,9 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                     sent.push(frame);
                     if fresh {
                         assert!(turn.advance(TurnEvent::Ours));
-                        reach.prompts += 1;
+                        counter = Some(&mut reach.prompts);
                     } else {
-                        reach.steers += 1;
+                        counter = Some(&mut reach.steers);
                     }
                     assert!(matches!(
                         ledger.check_hand_over(&auth),
@@ -206,7 +217,7 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                         },
                     );
                     assert!(turn.advance(TurnEvent::End));
-                    reach.stops += 1;
+                    counter = Some(&mut reach.stops);
                 }
                 for slot in requests.values_mut() {
                     let slot: &mut RequestState = slot;
@@ -214,10 +225,10 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                 }
             }
             Action::Request(id) if turn == TurnState::RouterTurn => {
-                requests.entry(id).or_insert_with(|| {
-                    reach.new_requests += 1;
-                    RequestState::Open
-                });
+                if let std::collections::btree_map::Entry::Vacant(entry) = requests.entry(id) {
+                    entry.insert(RequestState::Open);
+                    counter = Some(&mut reach.new_requests);
+                }
             }
             Action::Answer(id) | Action::Resolve(id) => {
                 if let Some(slot) = requests.get_mut(&id) {
@@ -231,9 +242,9 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                     );
                     if changed {
                         if matches!(action, Action::Answer(_)) {
-                            reach.decisions += 1;
+                            counter = Some(&mut reach.decisions);
                         } else {
-                            reach.resolutions += 1;
+                            counter = Some(&mut reach.resolutions);
                         }
                     }
                 }
@@ -247,7 +258,7 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                 ] {
                     assert!(link.advance(event))
                 }
-                reach.reconnects += 1;
+                counter = Some(&mut reach.reconnects);
             }
             Action::Open | Action::Request(_) | Action::Reconnect => {}
         }
@@ -263,6 +274,9 @@ fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
                 .collect::<std::collections::BTreeSet<_>>(),
             model.pending
         );
+        if let Some(count) = counter {
+            *count += 1;
+        }
         reach.steps += 1;
     }
     reach.histories += 1;
