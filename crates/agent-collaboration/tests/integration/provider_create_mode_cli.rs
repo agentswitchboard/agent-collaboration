@@ -34,7 +34,7 @@ async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> Colla
                 remote_control_server_name: None,
                 owner_human_id: Some("cli-owner".to_owned().try_into().expect("owner human id")),
             },
-            vec![ExternalProviderStartup::Launch(
+            vec![ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor(
                     node_test_fixture::node_executable().expect("Node"),
                     std::iter::once(
@@ -46,7 +46,7 @@ async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> Colla
                     .collect(),
                 )
                 .expect("Cursor ACP binding"),
-            )],
+            ))],
         ),
     )
     .await

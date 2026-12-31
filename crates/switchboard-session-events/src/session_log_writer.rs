@@ -346,6 +346,26 @@ impl SessionLogWriter {
         self.recording_health(session).into()
     }
 
+    /// Record a registration without publishing an event or replacing an existing history.
+    pub async fn ensure_registered_session(
+        &self,
+        input: &SessionLogSessionInput,
+        binding: &SessionRegistrationBinding,
+    ) -> Result<SessionLogHead, SessionLogReadError> {
+        self.check_ready()?;
+        let head = self
+            .store
+            .lock()
+            .await
+            .ensure_registered_session(input, binding, self.now_ms())
+            .await?;
+        self.known_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(input.session_key.clone(), head.history_id.clone());
+        Ok(head)
+    }
+
     /// Gives a session its log if it has none; idempotent.
     pub async fn ensure_session(
         &self,

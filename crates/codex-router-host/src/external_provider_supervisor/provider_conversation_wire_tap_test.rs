@@ -57,6 +57,7 @@ impl RegisterReplyHold {
 
 #[derive(Default)]
 struct CarrierObservation {
+    recovery_walk: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     hold_register: Option<RegisterReplyHold>,
     hold_run_registration: Option<RegisterReplyHold>,
     drop_register: Option<oneshot::Sender<CommittedRegistration>>,
@@ -314,6 +315,11 @@ impl CarrierObservation {
             return None;
         };
         match *request {
+            CentralCall::ListClosedMachineSessions(_) => {
+                if let Some(walk) = self.recovery_walk.take() {
+                    walk.send(()).unwrap();
+                }
+            }
             CentralCall::RegisterRun(_) => counts.register_run += 1,
             CentralCall::EndedSessionsSince(_) => counts.ended_since += 1,
             CentralCall::RegisterFleetSession(register) => {
@@ -404,4 +410,37 @@ impl CarrierObservation {
         }
         AnswerForwarding::Forward { ready: None }
     }
+}
+
+pub(in crate::external_provider_supervisor::provider_conversation_backend) async fn startup_recovery_tap(
+    upstream: String,
+    organization: &str,
+) -> (
+    DialAddress,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    JoinHandle<CentralWireCounts>,
+) {
+    let (listener, address) = bind_wire_tap(organization).await;
+    let (observed, walks) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let mut total = CentralWireCounts::default();
+        for _ in 0..3 {
+            let (incoming, _) = listener.accept().await.unwrap();
+            let counts = observe_carrier(
+                incoming,
+                &upstream,
+                CarrierObservation {
+                    recovery_walk: Some(observed.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            total.register_run += counts.register_run;
+            total.register_session += counts.register_session;
+            total.initial_registers += counts.initial_registers;
+            total.end_session += counts.end_session;
+        }
+        total
+    });
+    (address, walks, task)
 }

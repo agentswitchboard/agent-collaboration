@@ -14,7 +14,7 @@ use central_link_protocol::{
     approval_rpc::DeliverEndingReply, encode_text,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use tokio::{
     io::DuplexStream,

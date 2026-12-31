@@ -6,7 +6,7 @@ use super::{
 };
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef};
 use hegel::generators as gs;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,

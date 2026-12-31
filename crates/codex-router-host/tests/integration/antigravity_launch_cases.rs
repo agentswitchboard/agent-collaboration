@@ -1,5 +1,5 @@
 use super::{
-    AsyncReadExt, OperationId, Rig, RuntimeClock, SessionRef, UnixListener, fs, new_identity,
+    AsyncReadExt, ClockNow, OperationId, Rig, SessionRef, UnixListener, fs, new_identity,
     submit_provider_create, submit_provider_prompt,
 };
 use codex_router_host::{
@@ -102,7 +102,7 @@ async fn start_isolated_host(path: &Path) -> (CollaborationRuntime, Collaboratio
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

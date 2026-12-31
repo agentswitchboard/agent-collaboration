@@ -10,7 +10,7 @@ use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 pub use fleet_rpc::CallFailure;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use std::sync::Arc;
 use tokio::task::JoinHandle;

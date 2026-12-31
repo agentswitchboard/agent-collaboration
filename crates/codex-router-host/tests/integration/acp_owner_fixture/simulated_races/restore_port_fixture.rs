@@ -51,6 +51,9 @@ impl SessionOwnerPorts for RoutePreparationPorts {
                     run,
                     replay: Some(ReplayCompleteness::Complete),
                     outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                        model: None,
+                        effort: None,
+                        fast_fallback_application: None,
                         catalogue: Default::default(),
                         router_auto_requested: false,
                         mode: RestoredMode::Observed,

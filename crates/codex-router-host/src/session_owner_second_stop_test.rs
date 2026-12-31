@@ -1,6 +1,6 @@
 //! A second stop must wake every wait except a write already submitted to the disk.
 use super::*;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 
 #[tokio::test(flavor = "current_thread")]
 async fn full_disk_stop_reports_the_cause_and_count_again_at_the_second_request() {

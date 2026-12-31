@@ -5,6 +5,7 @@
 
 use super::*;
 use collaboration_contracts::{DeliveryContractError, NativeRefusalCode, UnsentCause};
+use router_clock::ClockNow as _;
 use std::{sync::Mutex, time::Duration};
 
 use collaboration_protocol::DeliveryClientReceipt;

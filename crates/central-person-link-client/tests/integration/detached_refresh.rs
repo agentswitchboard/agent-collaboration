@@ -28,7 +28,7 @@ use central_person_link_client::{
     },
 };
 use chrono::{DateTime, Utc};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use tokio::sync::Notify;
 use workspace_ids::MachineId;
@@ -180,7 +180,7 @@ impl Clock for ReadCountingClock {
     }
 }
 
-impl RuntimeClock for ReadCountingClock {
+impl ClockNow for ReadCountingClock {
     fn utc_now(&self) -> DateTime<Utc> {
         self.clock.utc_now()
     }
@@ -189,7 +189,9 @@ impl RuntimeClock for ReadCountingClock {
         self.elapsed_reads.fetch_add(1, Ordering::SeqCst);
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for ReadCountingClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.clock.sleep_until(deadline)
     }

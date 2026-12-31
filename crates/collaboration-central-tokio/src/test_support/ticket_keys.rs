@@ -10,7 +10,7 @@ use collaboration_central_core::ticket_key_custody::{
 use collaboration_central_core::ticket_key_envelope::KekDocument;
 use fleet_runtime::ClockIds;
 use fleet_runtime_ports::{Clock, SyncTime};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use crate::{NativeMlDsa65, NativeSeedKeyWrap};
 

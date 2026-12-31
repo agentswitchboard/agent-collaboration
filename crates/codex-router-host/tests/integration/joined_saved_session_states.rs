@@ -2,10 +2,9 @@
 //! Drive actual register, close, reopen and end calls on the machine link.
 //! Direct offers enter at custody's validated-delivery boundary.
 use super::{
-    CentralWorkOutcome, CloseReport, DialAddress, EndFleetSession, EndFleetSessionReply,
+    CentralWorkOutcome, ClockNow, CloseReport, DialAddress, EndFleetSession, EndFleetSessionReply,
     EndFleetSessionRpc, EndSessionTarget, JoinedRegistration, KnownRecipient,
-    ProviderOperationStore, ProviderSessionRecord, RouterEndCause, RuntimeClock, SqlValue,
-    Statement,
+    ProviderOperationStore, ProviderSessionRecord, RouterEndCause, SqlValue, Statement,
 };
 use crate::joined_remote_create_stack::fixture::EnrolledFixtureKey;
 use central_link_client::ValidatedDeliveryOffer;

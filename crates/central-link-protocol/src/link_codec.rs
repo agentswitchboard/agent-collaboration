@@ -60,6 +60,8 @@ define_data_frame! {
         machine_id: MachineId,
         central_time: Timestamp,
         effective_expires_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        central_vocabulary: Option<crate::MacVocabulary>,
     },
     MacCapabilities(MacCapabilities),
     Request {

@@ -4,7 +4,7 @@ use codex_account_adapter::{
     CodexRpcTransport, CodexTransportConnector, UnixSocketCodexConnector, build_launch_spec,
 };
 use futures_util::{SinkExt, StreamExt};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use std::{ffi::OsString, fs, path::Path, time::Duration};
 use switchboard_account_contracts::{

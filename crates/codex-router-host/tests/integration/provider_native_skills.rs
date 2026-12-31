@@ -96,7 +96,7 @@ async fn native_selected_refusal_is_correlated_before_any_send_and_valid_input_k
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 PathBuf::from("node"),
                 vec![
@@ -110,7 +110,7 @@ async fn native_selected_refusal_is_correlated_before_any_send_and_valid_input_k
                     "cursor_login".into(),
                 ],
             )?,
-        )],
+        ))],
     )
     .await?;
     let (mut client, _) = client_async(
@@ -348,7 +348,7 @@ async fn native_settings_reaches_provider_and_readback_retains_confirmed_partial
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 PathBuf::from("node"),
                 vec![
@@ -362,7 +362,7 @@ async fn native_settings_reaches_provider_and_readback_retains_confirmed_partial
                     "cursor_login".into(),
                 ],
             )?,
-        )],
+        ))],
     )
     .await?;
     let (mut client, _) = client_async(

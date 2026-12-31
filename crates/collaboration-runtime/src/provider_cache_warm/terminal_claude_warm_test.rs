@@ -1,8 +1,8 @@
 use super::{
-    Arc, BoxFuture, Duration, PolicyWarmCadence, REFRESH, TerminalClaudePeerPort,
+    Arc, BoxFuture, Duration, PolicyWarmCadence, TerminalClaudePeerPort,
     TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort, TerminalPeerSnapshot,
-    TerminalPeerStatus, TerminalWarmWriteOutcome, WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT,
-    WINDOW,
+    TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
+    WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT, WINDOW,
 };
 use router_clock::ManualClock;
 use std::sync::{
@@ -15,8 +15,11 @@ const EVERY: Duration = Duration::from_secs(240);
 const SECOND: Duration = Duration::from_secs(1);
 
 struct Terminal {
+    health: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
     peer: Mutex<Option<TerminalPeerSnapshot>>,
     enabled: AtomicBool,
+    unavailable: AtomicBool,
+    reads: AtomicUsize,
     writes: AtomicUsize,
 }
 
@@ -39,14 +42,28 @@ impl TerminalClaudePeerPort for Terminal {
 }
 
 impl TerminalKeepWarmPolicyPort for Terminal {
-    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>> {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        let mut signals = self.health.lock().unwrap().take()?;
+        Some(Box::pin(futures_util::stream::poll_fn(move |cx| {
+            signals.poll_recv(cx)
+        })))
+    }
+
+    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, TerminalWarmPolicyLookup> {
         assert_eq!(session_id, SESSION);
+        self.reads.fetch_add(1, Ordering::SeqCst);
         let cadence = PolicyWarmCadence {
             every: EVERY,
             keep_warm_for: WINDOW * 2,
         };
         Box::pin(std::future::ready(
-            self.enabled.load(Ordering::SeqCst).then_some(cadence),
+            if self.unavailable.load(Ordering::SeqCst) {
+                TerminalWarmPolicyLookup::Unavailable
+            } else {
+                TerminalWarmPolicyLookup::Resolved(
+                    self.enabled.load(Ordering::SeqCst).then_some(cadence),
+                )
+            },
         ))
     }
 }
@@ -61,6 +78,7 @@ impl Fixture {
     async fn start(enabled: bool) -> Self {
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let terminal = Arc::new(Terminal {
+            health: Mutex::default(),
             peer: Mutex::new(Some(TerminalPeerSnapshot {
                 session_id: SESSION.to_owned(),
                 started_at: 0,
@@ -68,6 +86,8 @@ impl Fixture {
                 status_updated_at: Some(0),
             })),
             enabled: AtomicBool::new(enabled),
+            unavailable: AtomicBool::new(false),
+            reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
         });
         let mut coordinator =
@@ -140,6 +160,7 @@ async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
     assert!(!fixture.in_flight());
     fixture.poll(EVERY, Idle, 240).await;
     assert_eq!(fixture.writes(), 2);
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -148,8 +169,14 @@ async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes()
     let mut fixture = Fixture::start(false).await;
     fixture.poll(EVERY, Idle, 0).await;
     assert_eq!(fixture.writes(), 0);
+    assert_eq!(fixture.coordinator.sessions[SESSION].cached, Some(None));
     fixture.terminal.enabled.store(true, Ordering::SeqCst);
-    fixture.poll(REFRESH, Idle, 0).await;
+    fixture.poll(Duration::from_secs(60), Idle, 0).await;
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.writes(), 0);
+    fixture.coordinator.invalidate_policy();
+    fixture.poll(Duration::ZERO, Idle, 0).await;
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.writes(), 1);
     fixture.poll(SECOND, Busy, 301).await;
     fixture.poll(EVERY, Busy, 301).await;
@@ -160,4 +187,70 @@ async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes()
     *fixture.terminal.peer.lock().unwrap() = None;
     fixture.coordinator.scan().await;
     assert!(fixture.coordinator.sessions.is_empty());
+}
+
+#[tokio::test]
+async fn terminal_lookup_parks_after_three_failures_and_warms_on_admission() {
+    let mut fixture = Fixture::start(false).await;
+    fixture.terminal.unavailable.store(true, Ordering::SeqCst);
+    fixture.coordinator.invalidate_policy();
+    let baseline = fixture.terminal.reads.load(Ordering::SeqCst);
+    for (seconds, reads) in [(0, 1), (4, 1), (1, 2), (29, 2), (1, 3), (600, 3)] {
+        fixture
+            .poll(Duration::from_secs(seconds), TerminalPeerStatus::Idle, 0)
+            .await;
+        assert_eq!(
+            fixture.terminal.reads.load(Ordering::SeqCst),
+            baseline + reads
+        );
+        assert!(fixture.coordinator.sessions[SESSION].cached.is_none());
+        assert_eq!(fixture.writes(), 0);
+    }
+    fixture.terminal.unavailable.store(false, Ordering::SeqCst);
+    fixture.terminal.enabled.store(true, Ordering::SeqCst);
+    fixture.coordinator.invalidate_policy();
+    fixture
+        .poll(Duration::ZERO, TerminalPeerStatus::Idle, 0)
+        .await;
+    assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), baseline + 4);
+    assert_eq!(fixture.writes(), 1);
+}
+
+#[tokio::test]
+async fn terminal_owed_work_releases_its_wake_on_resolution_or_disconnect() {
+    use futures_util::FutureExt as _;
+    for disconnect in [false, true] {
+        let Fixture {
+            terminal,
+            clock,
+            mut coordinator,
+        } = Fixture::start(false).await;
+        let (health, signals) = tokio::sync::mpsc::unbounded_channel();
+        *terminal.health.lock().unwrap() = Some(signals);
+        terminal.unavailable.store(true, Ordering::SeqCst);
+        coordinator.invalidate_policy();
+        let before = terminal.reads.load(Ordering::SeqCst);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let mut run = Box::pin(coordinator.run(stop.clone()));
+        for seconds in [0, 5, 30, 60] {
+            clock.advance(Duration::from_secs(seconds)).unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+        assert_eq!(terminal.reads.load(Ordering::SeqCst), before + 3);
+        terminal.unavailable.store(false, Ordering::SeqCst);
+        if disconnect {
+            *terminal.peer.lock().unwrap() = None;
+            clock.advance(SECOND).unwrap();
+        } else {
+            health.send(()).unwrap();
+        }
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(health.is_closed());
+        assert_eq!(
+            terminal.reads.load(Ordering::SeqCst),
+            before + 3 + usize::from(!disconnect)
+        );
+        stop.cancel();
+        run.await.unwrap();
+    }
 }

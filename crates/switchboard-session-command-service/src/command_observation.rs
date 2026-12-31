@@ -108,14 +108,23 @@ impl SessionCommandService {
         self.core.publish_pending_titles().await;
     }
 
-    /// Retries unmatched titles on the injected clock until shutdown (R75).
-    pub async fn run_title_publisher(self, shutdown: CancellationToken) {
+    /// Scan saved titles once on startup, then on a local rename or a new registration.
+    pub async fn run_title_publisher(
+        self,
+        shutdown: CancellationToken,
+        mut registrations: tokio::sync::watch::Receiver<()>,
+    ) {
         loop {
-            self.core.publish_pending_titles().await;
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => return,
-                () = self.core.clock.sleep_for(self.core.limits.title_retry_interval) => {}
+                () = self.core.publish_pending_titles() => {}
+            }
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                () = self.core.unpublished_title.notified() => {},
+                Ok(()) = registrations.changed() => {}
             }
         }
     }

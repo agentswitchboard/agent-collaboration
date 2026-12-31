@@ -64,10 +64,10 @@ async fn composed_acp_connection_admits_provider_without_codex_generation() {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
                 .expect("provider binding"),
-        )],
+        ))],
     )
     .await
     .expect("Host starts provider face");
@@ -189,10 +189,10 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
                 .expect("provider binding"),
-        )],
+        ))],
     )
     .await
     .expect("Host starts provider face");

@@ -67,6 +67,7 @@ pub struct OwnerOpenedSession {
     pub(crate) behavior: Arc<dyn ProviderBehavior>,
     pub(crate) buffer: Arc<ProjectionBuffer>,
     pub(crate) projection: Option<ProviderItemProjection>,
+    pub(crate) restore_notices: Vec<String>,
     pub(crate) provisional_permission:
         Option<crate::provisional_permission_routes::ProvisionalPermissionRoute>,
     #[cfg(any(test, feature = "test-observation"))]
@@ -115,6 +116,7 @@ impl OwnerOpenedSession {
             behavior: Arc::clone(&config.behavior),
             buffer: Arc::default(),
             projection: None,
+            restore_notices: Vec::new(),
             provisional_permission: None,
             #[cfg(any(test, feature = "test-observation"))]
             observed_tool_calls: config.observed_tool_calls.clone(),

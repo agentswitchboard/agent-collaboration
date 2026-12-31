@@ -18,7 +18,7 @@ use fleet_identity_protocol::{
     EndFleetSession, EndFleetSessionReply, EndSessionTarget, HarnessKind, RegisterFleetSession,
     RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator, SessionKind,
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_message_system::{
     CloseReport,

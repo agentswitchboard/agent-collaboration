@@ -169,7 +169,12 @@ async fn managed_archive_recovery_fences_reopen_until_the_ending_is_saved() {
     let fixture = RegistrationFixture::new().await;
     let registrar = seed_parent(&fixture).await;
     let target = parent();
-    let link = fixture.link();
+    let permit = registrar
+        .calls
+        .subscribe_registered_link()
+        .next_reconnect()
+        .await
+        .unwrap();
     let credentials = registrar.credentials.lock().await;
     let answered = tokio::sync::Notify::new();
     let retire = |session| {
@@ -178,7 +183,7 @@ async fn managed_archive_recovery_fences_reopen_until_the_ending_is_saved() {
     };
     let no_reopen = |_| async { panic!("an archive cannot reopen") };
     let recovery = fixture.drive(
-        registrar.catch_up_endings(&link, &retire, &no_reopen),
+        registrar.catch_up_endings(&permit, &retire, &no_reopen),
         |call| {
             let CentralCall::EndedSessionsSince(request) = call else {
                 panic!("expected ending check")

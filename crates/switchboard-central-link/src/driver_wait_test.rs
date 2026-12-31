@@ -9,7 +9,7 @@ use central_link_protocol::{
     TypedCallResult, encode_text, session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use tokio::sync::watch;
 use tokio_tungstenite::{
     WebSocketStream,

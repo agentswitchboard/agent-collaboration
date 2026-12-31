@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use central_link_client::ValidatedDeliveryOffer;
 use central_link_protocol::{MAX_TIME_LEFT_MS, SOCKET_DIRECT_MAIL_LIMIT, TimeLeft};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_machine_core_store::DirectHandoff;
 
 use super::{

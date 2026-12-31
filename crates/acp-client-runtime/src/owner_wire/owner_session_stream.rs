@@ -241,6 +241,30 @@ impl OwnerOpenedSession {
         ReplayedSessionFacts::from_projected(self.buffer.take(), completeness)
     }
 
+    /// Keep the same item handles across replay, restore notices and live updates.
+    pub(crate) fn take_restore_notice_facts(
+        &mut self,
+        run: provider_session_machines::SessionGeneration,
+    ) -> Vec<SessionLifecycleFact> {
+        if self.restore_notices.is_empty() {
+            return Vec::new();
+        }
+        let notices = std::mem::take(&mut self.restore_notices);
+        let projection = self.projection.get_or_insert_with(|| {
+            ProviderItemProjection::new(
+                self.provider_id.to_string(),
+                Arc::clone(&self.buffer) as Arc<dyn SessionEventSink>,
+                Arc::clone(&self.behavior),
+            )
+        });
+        for notice in notices {
+            if let Err(error) = projection.emit_notice(notice) {
+                tracing::warn!(?error, "could not project ACP restore notice");
+            }
+        }
+        live_facts(self.buffer.take(), run, None)
+    }
+
     /// Consume the SDK route as a stream executor. Scope and presentation
     /// changes are admitted by the owner against the captured run and turn.
     pub async fn read_stream(

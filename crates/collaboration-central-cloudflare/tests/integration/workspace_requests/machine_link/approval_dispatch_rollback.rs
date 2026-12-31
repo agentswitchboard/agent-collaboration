@@ -15,7 +15,7 @@ use collaboration_central_conformance::{
     },
 };
 use reqwest_websocket::WebSocket;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use super::fixture::Fixture;
 

@@ -47,6 +47,9 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                 self.tasks.spawn(async move {
                     let open = async {
                         let readback = RestoreLoadReadback {
+                            model: None,
+                            effort: None,
+                            fast_fallback_application: None,
                             catalogue: Arc::default(),
                             router_auto_requested: false,
                             mode: RestoredMode::Observed,
@@ -187,6 +190,7 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
         &self,
         attempt: OpenAttempt,
         _accepted: &AcceptedRunSettings,
+        _restore_notices: &[String],
     ) -> Result<SetupReport<CapabilityReport, SessionSettings>, LifecycleRefusal> {
         require_held(&self.state, attempt)?;
         Ok(setup_report())

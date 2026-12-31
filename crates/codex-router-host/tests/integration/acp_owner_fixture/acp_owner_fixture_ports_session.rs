@@ -63,7 +63,19 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {
                 self.restore(address, run, via, completions)
             }
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode {
+            OwnerEffect::Wire(SessionWireRequest::RestoreModel {
+                run,
+                setting,
+                value,
+                catalogue,
+            })
+            | OwnerEffect::Wire(SessionWireRequest::RestoreEffort {
+                run,
+                setting,
+                value,
+                catalogue,
+            })
+            | OwnerEffect::Wire(SessionWireRequest::RestoreMode {
                 run,
                 setting,
                 value,
@@ -153,7 +165,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                 preparation.send(OwnerEvent::Prepare(RestorePreparation::RouteReady(run)));
                 Ok(Some(OwnerEvent::Replay { run, history }))
             }
-            OwnerEffect::PrepareHost { run, catalogue } => {
+            OwnerEffect::PrepareHost { run, catalogue, .. } => {
                 let mut pending = lock(&self.restores);
                 let opened = pending
                     .get_mut(&run.attempt)

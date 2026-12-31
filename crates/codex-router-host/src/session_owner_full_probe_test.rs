@@ -2,7 +2,7 @@
 //! still has to show whether the disk has room, without losing the answer.
 use super::*;
 use provider_session_machines::session_owner::{PromptRecordingHold, RevokeReason};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction,
     TurnEndOutcome,

@@ -173,7 +173,7 @@ async fn dead_app_server_alternating_known_and_unknown_sessions_logs_only_once()
 async fn hung_codex_app_server_timed_out_by_directory_logs_no_answer_in_time_once_and_recovers() {
     use codex_native_integration::{NativePayloadSchemas, NativeSchemaBundle};
     use futures_util::{SinkExt as _, StreamExt as _};
-    use router_clock::{ManualClock, RuntimeClock as _};
+    use router_clock::{ClockNow as _, ManualClock};
     use serde_json::{Value, json};
     use std::time::Duration;
     use switchboard_message_custody::recipient_sessions::{

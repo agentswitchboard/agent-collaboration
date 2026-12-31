@@ -6,9 +6,15 @@ export const section: LedgerSection = {
   root: "crates/acp-provider-adapters",
   files: [
     {
-      file: `${R}cursor_behavior.rs`,
+      file: `${R}cursor/cursor_behavior.rs`,
       disposition: { kind: "defines", owners: ["cursor-extra"] },
-      note: "method names cursor_login (:21) and cursor/list_available_models (:33); auto permission realized by mode agent (:42-52); /name slash-command rewrite of selected skills (:67-107); command description-suffix skill classifier (:158-193)",
+      note: "Cursor login, model discovery, command interpretation and extension selection",
+    },
+    { file: `${R}cursor/mod.rs`, disposition: { kind: "none" }, note: "module list" },
+    {
+      file: `${R}cursor/question_extension.rs`,
+      disposition: { kind: "defines", owners: ["cursor-extra"] },
+      note: "cursor/ask_question method, wire parameters and reply codec",
     },
     { file: `${R}lib.rs`, disposition: { kind: "none" }, note: "module list" },
     {

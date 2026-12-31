@@ -1,7 +1,7 @@
 //! Exercise the actual SQLite queue, locked admission and sealed credentials with
 //! Central's answers controlled at the call lane. The Host tests own file custody.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, OnceLock, atomic::Ordering},
     time::Duration,
 };
@@ -19,7 +19,7 @@ use fleet_identity_protocol::{
 };
 use fleet_rpc::Envelope;
 use hegel::generators as gs;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_message_system::{
     SessionAdmissionApprovedPort,
     pending_session_admission_store::{NewPendingSessionAdmission, StoredInteractiveHarness},
@@ -27,7 +27,7 @@ use switchboard_message_system::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ClaimSchedule, Failure, Refusal, Selection, SessionAdmissionPushWake,
+    ClaimSchedule, ClaimTrigger, Failure, Refusal, Selection, SessionAdmissionPushWake,
     is_transient_claim_failure,
 };
 use crate::{
@@ -82,20 +82,34 @@ fn generated_claim_outcomes_keep_only_retryable_work() {
 }
 
 #[tokio::test]
-async fn an_earlier_sweep_leaves_each_new_card_its_full_first_poll_interval() {
+async fn pending_expires_locally_after_ten_minutes_and_new_approval_is_checked_immediately() {
     check_claim(Response::Pending, 0).await;
     check_claim(Response::Approved, 2).await;
 }
 
 #[tokio::test]
-async fn pushed_approval_bypasses_both_poll_gates_but_pending_sibling_waits() {
-    for has_scheduled_poll in [false, true] {
-        check_pushed_claim(has_scheduled_poll).await;
+async fn pushed_approval_checks_only_the_queued_matching_card() {
+    for pruned_locally in [false, true] {
+        Box::pin(check_pushed_claim(pruned_locally, 0, false)).await;
     }
 }
 
-async fn check_pushed_claim(has_scheduled_poll: bool) {
-    let fixture = RegistrationFixture::new().await;
+#[tokio::test]
+async fn pushed_claim_retries_lost_answers_then_recovers_or_parks() {
+    Box::pin(check_pushed_claim(true, 3, false)).await;
+    for failures in [1, 2, 3] {
+        Box::pin(check_pushed_claim(false, failures, false)).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_failure_preserves_the_targeted_push_for_retry() {
+    Box::pin(check_pushed_claim(false, 1, true)).await;
+}
+
+async fn check_pushed_claim(pruned_locally: bool, failures: usize, sqlite_failure: bool) {
+    let (fixture, mut socket) =
+        RegistrationFixture::with_heartbeats(pruned_locally && failures == 3).await;
     let registrar = fixture.open_registrar().await;
     let credentials = registrar.interactive_sessions();
     let clock = fixture.clock.as_ref();
@@ -153,52 +167,254 @@ async fn check_pushed_claim(has_scheduled_poll: bool) {
     queue.enqueue(waiting.clone(), now).await;
     assert_eq!(queue.unexpired(now).await.unwrap().len(), 2);
 
+    let settle = |call: &CentralCall| match call {
+        CentralCall::SessionActionApproval(call) => {
+            assert!(
+                matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id)
+            );
+            CentralCallReply::SessionActionApproval(Envelope {
+                target: call.target.clone(),
+                body: SessionActionApprovalReply::Status {
+                    approval: Box::new(approved.clone()),
+                },
+            })
+        }
+        CentralCall::RegisterFleetSession(call) => {
+            assert!(
+                matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval { approval_id } if approval_id == &pushed.approval_id)
+            );
+            CentralCallReply::RegisterFleetSession(Envelope {
+                target: call.target.clone(),
+                body: RegisterFleetSessionReply::Registered {
+                    central_session_id: PARENT_ID.parse().unwrap(),
+                    address: workspace_ids::SessionRef {
+                        machine_id: enrollment.machine_id.clone(),
+                        session_id: pushed.agent_session_id.clone(),
+                    },
+                    secret: parent_secret(),
+                },
+            })
+        }
+        _ => no_central_call(call),
+    };
+    if failures == 3 {
+        // Isolate a live push from the initial snapshot and its queued notification.
+        let warnings = root.path().join("admission-warnings.log");
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::fs::File::create(&warnings).unwrap())
+                .finish(),
+        );
+        queue.remove(&waiting.approval_id).await.unwrap();
+        queue.changed.notified().await;
+        let wake = SessionAdmissionPushWake::default();
+        let mut reconciler = std::pin::pin!(super::reconcile(&service, Some(&wake), clock));
+        let expiry = clock.monotonic_now().after(Duration::from_secs(900));
+        let mut pending = approved.clone();
+        pending.state = JoinRequestState::Pending;
+        pending.resolution_reason = None;
+        pending.decided_at = None;
+        pending.decided_by_person_id = None;
+        fixture
+            .drive(
+                async {
+                    tokio::select! {
+                        () = &mut reconciler => panic!("reconciler exited"),
+                        () = clock.not_due_check_now(expiry) => {}
+                    }
+                },
+                |call| {
+                    let CentralCall::SessionActionApproval(request) = call else {
+                        panic!("unexpected call")
+                    };
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: request.target.clone(),
+                        body: SessionActionApprovalReply::Status {
+                            approval: Box::new(pending.clone()),
+                        },
+                    })
+                },
+            )
+            .await;
+        wake.notify_approved(pushed.approval_id.clone());
+        for delay in [5, 30, 0] {
+            let call = std::future::poll_fn(|cx| {
+                assert!(reconciler.as_mut().poll(cx).is_pending());
+                fixture
+                    .expire_unanswered_call()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            assert!(matches!(call, CentralCall::SessionActionApproval(_)));
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            let log = std::fs::read_to_string(&warnings).unwrap();
+            assert_eq!(
+                log.lines()
+                    .filter(|line| line.contains("WARN")
+                        && line.contains("pending admissions still unavailable"))
+                    .count(),
+                usize::from(delay == 0),
+            );
+            let step = Duration::from_secs(delay);
+            if delay > 0 {
+                assert!(clock.has_not_due_check_now(clock.monotonic_now().after(step)));
+                if pruned_locally && delay == 30 {
+                    for seconds in [5, 20] {
+                        clock.advance(Duration::from_secs(seconds)).unwrap();
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                    clock.advance(Duration::from_secs(5)).unwrap();
+                } else {
+                    clock.advance(step).unwrap();
+                    if pruned_locally {
+                        socket.as_mut().unwrap().heartbeat().await.unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            clock
+                .active_waits()
+                .iter()
+                .map(|w| w.deadline)
+                .collect::<Vec<_>>(),
+            if pruned_locally {
+                vec![clock.monotonic_now(), expiry]
+            } else {
+                vec![expiry]
+            }
+        );
+        if pruned_locally {
+            assert_eq!(socket.as_ref().unwrap().calls().owed_slots_for_test(), 1);
+            socket.as_mut().unwrap().heartbeat().await.unwrap();
+            for _ in 0..3 {
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                assert!(fixture.expire_unanswered_call().is_none());
+                clock.advance(Duration::from_secs(20)).unwrap();
+                socket.as_mut().unwrap().heartbeat().await.unwrap();
+            }
+            // The mark clears on settlement, before the final SQLite delete.
+            // Keep driving the reconciler until it releases the queue lock too.
+            fixture
+                .drive(
+                    async {
+                        tokio::select! {
+                            biased;
+                            () = &mut reconciler => panic!("reconciler exited"),
+                            () = async {
+                                while socket.as_ref().unwrap().calls().owed_slots_for_test() != 0 {
+                                    tokio::task::yield_now().await;
+                                }
+                                assert!(queue.unexpired(clock.utc_now()).await.unwrap().is_empty());
+                            } => {}
+                        }
+                    },
+                    settle,
+                )
+                .await;
+            assert!(
+                credentials
+                    .holds_credential(&pushed.agent_session_id)
+                    .await
+                    .unwrap()
+            );
+            return;
+        }
+        clock.advance(Duration::from_secs(600)).unwrap();
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(reconciler.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert!(fixture.expire_unanswered_call().is_none());
+        let remaining = queue.unexpired(clock.utc_now()).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].approval_id, pushed.approval_id);
+        return;
+    }
     let mut schedule = ClaimSchedule::default();
-    let first_poll = clock.monotonic_now().after(Duration::from_secs(3));
-    if has_scheduled_poll {
+    let local_expiry = clock.monotonic_now().after(Duration::from_secs(900));
+    if pruned_locally {
         let due = fixture
             .drive(
-                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
+                schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
                 no_central_call,
             )
             .await
             .unwrap();
-        assert_eq!(due, Some(first_poll));
+        assert_eq!(due, Some(local_expiry));
     }
     let wake = SessionAdmissionPushWake::default();
     wake.notify_approved(pushed.approval_id.clone());
     wake.notify_approved(PARENT_ID.parse().unwrap()); // No queued row for this hint.
-    let due = fixture.drive(
-        schedule.sweep(queue, &service, clock, false, wake.take_notified_approvals().await),
-        |call| match call {
-            CentralCall::SessionActionApproval(call) => {
-                assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval { approval_id } if approval_id == &pushed.approval_id));
-                CentralCallReply::SessionActionApproval(Envelope {
-                    target: call.target.clone(),
-                    body: SessionActionApprovalReply::Status {
-                        approval: Box::new(approved.clone()),
-                    },
-                })
-            }
-            CentralCall::RegisterFleetSession(call) => {
-                assert!(matches!(&call.body.creator, SessionCreator::SessionAdmissionApproval { approval_id } if approval_id == &pushed.approval_id));
-                CentralCallReply::RegisterFleetSession(Envelope {
-                    target: call.target.clone(),
-                    body: RegisterFleetSessionReply::Registered {
-                        central_session_id: PARENT_ID.parse().unwrap(),
-                        address: workspace_ids::SessionRef {
-                            machine_id: enrollment.machine_id.clone(),
-                            session_id: pushed.agent_session_id.clone(),
-                        },
-                        secret: parent_secret(),
-                    },
-                })
-            }
-            _ => no_central_call(call),
-        },
-    ).await.unwrap();
-    assert_eq!(clock.utc_now(), now);
-    assert_eq!(due, Some(first_poll));
+    let mut trigger = ClaimTrigger::Pushed(wake.take_notified_approvals().await);
+    for delay in [5, 30].into_iter().take(failures) {
+        if sqlite_failure {
+            use sqlx::Connection;
+            let mut db = sqlx::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(
+                    root.path()
+                        .join(switchboard_message_system::MACHINE_LOCAL_DATABASE),
+                ),
+            )
+            .await
+            .unwrap();
+            sqlx::query("ALTER TABLE pending_session_admissions RENAME TO offline_admissions")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(
+                fixture
+                    .drive(
+                        schedule.sweep(queue, &service, clock, trigger),
+                        no_central_call
+                    )
+                    .await
+                    .is_err()
+            );
+            sqlx::query("ALTER TABLE offline_admissions RENAME TO pending_session_admissions")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+        } else {
+            let mut sweep = std::pin::pin!(schedule.sweep(queue, &service, clock, trigger));
+            let call = std::future::poll_fn(|cx| {
+                assert!(sweep.as_mut().poll(cx).is_pending());
+                fixture
+                    .expire_unanswered_call()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            assert!(
+                matches!(call, CentralCall::SessionActionApproval(request) if matches!(&request.body,SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &pushed.approval_id))
+            );
+            fixture.drive(sweep, no_central_call).await.unwrap();
+        }
+        let step = Duration::from_secs(delay);
+        assert_eq!(schedule.retry_due, Some(clock.monotonic_now().after(step)));
+        clock.advance(step).unwrap();
+        trigger = ClaimTrigger::BoundedRetry;
+    }
+    let before_success = clock.utc_now();
+    let due = fixture
+        .drive(schedule.sweep(queue, &service, clock, trigger), settle)
+        .await
+        .unwrap();
+    assert_eq!(clock.utc_now(), before_success);
+    assert_eq!(schedule.retry_due, None);
+    assert_eq!(due, Some(local_expiry));
     assert!(
         credentials
             .holds_credential(&pushed.agent_session_id)
@@ -216,10 +432,45 @@ async fn check_pushed_claim(has_scheduled_poll: bool) {
     assert_eq!(rows.first().unwrap().approval_id, waiting.approval_id);
 }
 
+#[test]
+fn link_change_is_transient_but_enrollment_mismatch_is_permanent() {
+    use crate::machine_workspace_read::link_error;
+    use switchboard_message_system::CentralWorkRefusalStatus as Status;
+
+    assert_eq!(
+        link_error(Status::EnrollmentMismatch),
+        Selection::EnrollmentMismatch
+    );
+    assert_eq!(
+        link_error(Status::LinkChanged),
+        Selection::CentralLinkUnavailable
+    );
+}
+
+enum LinkChange {
+    Retiring,
+    Replaced,
+}
+
+#[tokio::test]
+async fn retiring_socket_mid_claim_preserves_approval_until_reconnect() {
+    check_claim_with_link_change(Response::Approved, 0, Some(LinkChange::Retiring)).await;
+}
+
+#[tokio::test]
+async fn replaced_socket_mid_claim_preserves_approval_until_reconnect() {
+    check_claim_with_link_change(Response::Approved, 0, Some(LinkChange::Replaced)).await;
+}
+
 async fn check_claim(response: Response, age: i64) {
-    let fixture = RegistrationFixture::new().await;
+    check_claim_with_link_change(response, age, None).await;
+}
+
+async fn check_claim_with_link_change(response: Response, age: i64, change: Option<LinkChange>) {
+    let mut fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
-    let clock = fixture.clock.as_ref();
+    let manual_clock = fixture.clock.clone();
+    let clock = manual_clock.as_ref();
     let now = clock.utc_now();
     let root = tempfile::tempdir().unwrap();
     let bearers = Arc::new(RecordingBearers::default());
@@ -256,6 +507,9 @@ async fn check_claim(response: Response, age: i64) {
         updated_at: now,
         expires_at: now + chrono::Duration::minutes(15),
     };
+    if response == Response::Pending && age == 0 {
+        approval.expires_at = now + chrono::Duration::minutes(10);
+    }
     let mut row = NewPendingSessionAdmission {
         approval_id: approval.approval_id.clone(),
         agent_session_id: agent_session_id.clone(),
@@ -297,23 +551,102 @@ async fn check_claim(response: Response, age: i64) {
         .await
         .unwrap();
     assert_eq!(before.len(), 1);
-    let mut schedule = ClaimSchedule::default();
-    if age < 3 && response != Response::Expired {
-        // Another card's timer can fire before this card has had its first interval.
-        let remaining = Duration::from_secs(u64::try_from(3 - age).unwrap());
-        let due = fixture
+    if response == Response::Pending && age == 0 {
+        // Drive the real task, including the queue signal already pending at registration.
+        // Reading at the original timestamp cannot itself prune the expired card.
+        let expires = clock.monotonic_now().after(Duration::from_secs(600));
+        let mut checks = 0;
+        fixture
             .drive(
-                schedule.sweep(queue, &service, clock, false, BTreeSet::new()),
-                no_central_call,
+                async {
+                    tokio::select! {
+                        biased;
+                        () = super::reconcile(&service,None,clock) => panic!("reconciler stopped"),
+                        () = async {
+                            clock.not_due_check_now(expires).await;
+                            clock.advance(Duration::from_secs(600)).unwrap();
+                            while !queue.unexpired(now).await.unwrap().is_empty() {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                },
+                |call| {
+                    checks += 1;
+                    assert_eq!(
+                        clock.utc_now(),
+                        now,
+                        "the expiry timer must never call Central"
+                    );
+                    let CentralCall::SessionActionApproval(call) = call else {
+                        panic!("unexpected admission RPC")
+                    };
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: call.target.clone(),
+                        body: SessionActionApprovalReply::Status {
+                            approval: Box::new(approval.clone()),
+                        },
+                    })
+                },
             )
-            .await
-            .unwrap();
-        assert_eq!(due, Some(clock.monotonic_now().after(remaining)));
-        clock.advance(remaining).unwrap();
+            .await;
+        assert_eq!(checks, 1);
+        return;
+    }
+    let mut schedule = ClaimSchedule::default();
+    let mut trigger = ClaimTrigger::Queued;
+    if let Some(change) = change {
+        let original = fixture.link();
+        {
+            // Deliver the approved card, then change the socket before the reader resumes.
+            let answered = tokio::sync::Notify::new();
+            let mut sweep = Box::pin(schedule.sweep(queue, &service, clock, trigger));
+            tokio::select! {
+                biased;
+                () = answered.notified() => {}
+                result = fixture.drive(&mut sweep, |call| {
+                    let CentralCall::SessionActionApproval(call) = call else {
+                        panic!("expected admission card read")
+                    };
+                    answered.notify_one();
+                    CentralCallReply::SessionActionApproval(Envelope {
+                        target: call.target.clone(),
+                        body: SessionActionApprovalReply::Status { approval: Box::new(approval.clone()) },
+                    })
+                }) => panic!("claim finished before the link changed: {result:?}"),
+            }
+            match change {
+                LinkChange::Retiring => {
+                    fixture.request_retirement(&original);
+                    assert!(
+                        matches!(credentials.calls.registered_link(), Err(r) if r.status == switchboard_message_system::CentralWorkRefusalStatus::LinkChanged)
+                    );
+                }
+                LinkChange::Replaced => {
+                    fixture.disconnect();
+                    fixture.connect();
+                }
+            }
+            fixture.drive(sweep, no_central_call).await.unwrap();
+        }
+        assert_eq!(queue.unexpired(now).await.unwrap(), before);
+        assert!(
+            !credentials
+                .holds_credential(&agent_session_id)
+                .await
+                .unwrap()
+        );
+        if matches!(change, LinkChange::Retiring) {
+            fixture.disconnect();
+            fixture.connect();
+        }
+        assert_ne!(fixture.link(), original);
+        assert_eq!(fixture.link().enrollment(), original.enrollment());
+        trigger = ClaimTrigger::Reconnected;
     }
     let mut registrations = 0;
     let mut checks = 0;
-    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, false, BTreeSet::new()), |call| match call {
+    let deadline = fixture.drive(schedule.sweep(queue, &service, clock, trigger), |call| match call {
         CentralCall::SessionActionApproval(call) => {
             checks += 1;
             assert!(matches!(&call.body, SessionActionApprovalOp::CheckSessionActionApproval {approval_id} if approval_id == &approval.approval_id));
@@ -376,17 +709,31 @@ async fn check_claim(response: Response, age: i64) {
     let after = queue.unexpired(clock.utc_now()).await.unwrap();
     if retry {
         assert_eq!(after, before);
-        let seconds = if age < 120 {
-            3
-        } else if age < 600 {
-            10
-        } else {
-            30
-        };
         assert_eq!(
             deadline,
-            Some(clock.monotonic_now().after(Duration::from_secs(seconds)))
+            Some(clock.monotonic_now().after(Duration::from_secs(900)))
         );
+        clock.advance(Duration::from_secs(600)).unwrap();
+        let expiry = fixture
+            .drive(
+                schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
+                no_central_call,
+            )
+            .await
+            .unwrap();
+        assert_eq!(expiry, deadline);
+        clock.advance(Duration::from_secs(300)).unwrap();
+        assert_eq!(
+            fixture
+                .drive(
+                    schedule.sweep(queue, &service, clock, ClaimTrigger::LocalExpiry),
+                    no_central_call
+                )
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(queue.unexpired(now).await.unwrap().is_empty());
     } else {
         assert!(after.is_empty());
         assert_eq!(deadline, None);

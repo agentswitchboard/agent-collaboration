@@ -11,7 +11,7 @@ use central_person_link_client::{
     test_support::{fixture_signin::RefreshGate, hung_successor_save::HungSuccessorSave},
     workspaces::{CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult},
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use tokio::sync::Notify;
 
 use super::*;

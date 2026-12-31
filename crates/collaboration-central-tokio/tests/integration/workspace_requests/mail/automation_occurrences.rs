@@ -10,7 +10,7 @@ use super::super::support::*;
 use super::engine_alarm::driver_settled;
 use fleet_contracts::EventCompletion;
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Operation, CentralMailRequest,
     CentralMailResult as MailResult,

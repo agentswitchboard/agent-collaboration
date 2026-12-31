@@ -23,7 +23,7 @@ pub(super) async fn reader_retirement_schedule() {
         router_auto_requested: false,
     };
     binding
-        .accept_settings(OpenAttempt::Restore(run), &accepted)
+        .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
         .expect("prepare actual reader");
     let reader_retired = CancellationToken::new();
     binding

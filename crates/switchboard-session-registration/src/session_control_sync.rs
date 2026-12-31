@@ -7,7 +7,7 @@ use central_link_protocol::session_lifecycle_rpc::EndedSessionsSinceRpc;
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{EndedSessionsPage, EndedSessionsSince, SessionSettlement};
 use std::collections::BTreeMap;
-use switchboard_message_system::{CentralWorkOutcome, RegisteredWorkLink};
+use switchboard_message_system::CentralWorkOutcome;
 use switchboard_session_store_contracts::{ProviderRegistrationState, ProviderSessionEnding};
 
 fn valid_ending_page(request: &EndedSessionsSince, page: &EndedSessionsPage) -> bool {
@@ -31,7 +31,7 @@ fn valid_ending_page(request: &EndedSessionsSince, page: &EndedSessionsPage) -> 
 impl ProviderSessionRegistration {
     pub(super) async fn sync_session_controls<Retire, Close, Reopen>(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         retire: &impl Fn(SessionRef) -> Retire,
         close: &impl Fn(SessionRef) -> Close,
         reopen: &impl Fn(SessionRef) -> Reopen,
@@ -41,12 +41,13 @@ impl ProviderSessionRegistration {
         Close: Future<Output = ()>,
         Reopen: Future<Output = ()>,
     {
+        let link = permit.link();
         let _walk = self.sync_walk_lock.lock().await;
         if self.registered_link().as_ref().ok() != Some(link) {
             return Err(Failure::Unavailable);
         }
-        let pending = self.catch_up_closed_sessions(link, close).await?;
-        self.reconcile_endings(link, retire, Some(pending), close, reopen)
+        let pending = self.catch_up_closed_sessions(permit, close).await?;
+        self.reconcile_endings(permit, retire, Some(pending), close, reopen)
             .await?;
         if self.registered_link().as_ref().ok() != Some(link) {
             return Err(Failure::Unavailable);
@@ -54,18 +55,19 @@ impl ProviderSessionRegistration {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn catch_up_endings<
         Close: Future<Output = ()>,
         Reopen: Future<Output = ()>,
     >(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         close_local: &impl Fn(SessionRef) -> Close,
         reopen: &impl Fn(SessionRef) -> Reopen,
     ) {
         let _walk = self.sync_walk_lock.lock().await;
         if let Err(error) = self
-            .reconcile_endings(link, close_local, None, close_local, reopen)
+            .reconcile_endings(permit, close_local, None, close_local, reopen)
             .await
         {
             tracing::warn!(%error, "session ending recovery incomplete");
@@ -78,12 +80,13 @@ impl ProviderSessionRegistration {
         Reopen: Future<Output = ()>,
     >(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         close_local: &impl Fn(SessionRef) -> Close,
         mut pending: Option<PendingReopens>,
         close: &impl Fn(SessionRef) -> Reversible,
         reopen: &impl Fn(SessionRef) -> Reopen,
     ) -> Result<(), Failure> {
+        let link = permit.link();
         let rows = self
             .store
             .lock()
@@ -118,11 +121,11 @@ impl ProviderSessionRegistration {
         loop {
             let CentralWorkOutcome::Answered(page) = self
                 .calls
-                .call_on::<EndedSessionsSinceRpc>(
-                    link,
+                .catch_up::<EndedSessionsSinceRpc>(
+                    permit,
                     link.enrollment().organization_id.clone(),
                     request.clone(),
-                    deadline,
+                    deadline.saturating_duration_since(self.clock.monotonic_now()),
                 )
                 .await
             else {
@@ -198,7 +201,7 @@ impl ProviderSessionRegistration {
         }
         // Finish healthy siblings before reporting that Central still owes a sync.
         if let Some(pending) = pending {
-            self.confirm_session_controls(link, pending, close_local, close, reopen)
+            self.confirm_session_controls(permit, pending, close_local, close, reopen)
                 .await?;
         }
         if incomplete {

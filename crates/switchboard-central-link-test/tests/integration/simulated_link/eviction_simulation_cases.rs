@@ -14,7 +14,7 @@ use central_link_protocol::{
     CorrelationId, DataFrame, LinkFrame, ReceiptResult, RequestScope, RequestStatusAnswer,
     RequestStatusQuery,
 };
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use switchboard_message_custody::{
     custody_status::CustodyRequestStatus,
     flush_clock::{shared_time_at, wake_for_mark},

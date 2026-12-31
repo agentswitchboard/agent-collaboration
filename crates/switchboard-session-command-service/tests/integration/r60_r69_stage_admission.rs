@@ -8,7 +8,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use sqlx::Connection as _;
 use switchboard_session_calls::{
     AppendStagePieceRequest, BeginStageRequest, CancelStageRequest, CommandEnding, CommandResponse,

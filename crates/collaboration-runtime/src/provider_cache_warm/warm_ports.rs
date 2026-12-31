@@ -82,6 +82,14 @@ pub type WarmPolicyResolveFuture<'a> = Pin<Box<dyn Future<Output = WarmPolicyLoo
 /// Resolves the authoritative Central keep-warm policy for one session on this Mac.
 /// Returns `Unavailable` when Central is unavailable or the session has no active registration.
 pub trait WarmPolicyResolver: Send + Sync + 'static {
+    fn owed_retry_wake(&self) -> Option<futures_util::stream::BoxStream<'static, ()>> {
+        None
+    }
+
+    fn changes(&self) -> Option<futures_util::stream::BoxStream<'static, Option<WarmChangeScope>>> {
+        None
+    }
+
     /// `confirmed_model` is the model the session's owner confirmed when the
     /// runtime asked; the answer must be for that model, so a model-specific
     /// override applies. `None` asks for the harness-wide policy.

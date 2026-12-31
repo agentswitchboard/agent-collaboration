@@ -19,7 +19,7 @@ use provider_session_machines::{
     session_owner::{ConnectionEpoch, OwnerAddress, OwnerIncarnation},
     session_setting_machine::SettingValueId,
 };
-use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 use session_event_model::{InputId, SessionEvent, StopReason, TurnOutcome};
 use switchboard_coordination_ports::keep_warm_tools::{
     CentralSessionId, HarnessKind, KeepWarmPolicyWire, KeepWarmScopeWire,
@@ -32,12 +32,9 @@ use tokio_util::sync::CancellationToken;
 
 const LOOKUP_BUDGET: Duration = Duration::from_secs(10);
 
-/// How often an idle managed session re-asks Central for its policy.
-pub(super) const POLICY_POLL: Duration = Duration::from_secs(5 * 60);
-
 /// Waits until a sleep constructed after `checkpoint` for `deadline` has been
 /// polled and is still armed: the runtime has settled its last answer and
-/// armed its next policy poll. Returns that wait's registration id.
+/// armed its next warm deadline. Returns that wait's registration id.
 pub(super) async fn armed_timer_at(
     clock: &ManualClock,
     checkpoint: usize,
@@ -55,11 +52,6 @@ pub(super) async fn armed_timer_at(
         }
         tokio::task::yield_now().await;
     }
-}
-
-/// The deadline of the next policy poll armed now.
-pub(super) fn next_poll(clock: &ManualClock) -> ClockInstant {
-    deadline_after(clock, POLICY_POLL)
 }
 
 /// The deadline `wait` from now on the journey's clock.

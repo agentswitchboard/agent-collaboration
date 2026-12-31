@@ -26,7 +26,7 @@ use collaboration_protocol::{
     ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess, SessionRef,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_message_system::{
     CloseReport,
@@ -104,11 +104,15 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
     )
     .await;
     let mac = enrolled
-        .start(
+        .start_with_events(
             address,
             clock.clone(),
             Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-            None,
+            |events| {
+                events.with_session_admission_approved(Arc::new(
+                    switchboard_session_registration::SessionAdmissionPushWake::default(),
+                ))
+            },
         )
         .await;
     let host_root = tempfile::tempdir().unwrap();
@@ -330,11 +334,6 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             fleet_identity_protocol::EndFleetSessionReply::Settled { .. }
         )
     ));
-    let next_sweep = clock
-        .monotonic_now()
-        .after(std::time::Duration::from_secs(30));
-    clock.not_due_check_now(next_sweep).await;
-    clock.advance(std::time::Duration::from_secs(30)).unwrap();
     loop {
         let item = attachment.receiver.recv().await.unwrap();
         if matches!(

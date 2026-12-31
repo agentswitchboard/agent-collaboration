@@ -29,7 +29,8 @@ impl Clock for SystemRuntimeClock {
     }
 }
 
-impl RuntimeClock for SystemRuntimeClock {
+use crate::ClockNow;
+impl ClockNow for SystemRuntimeClock {
     fn utc_now(&self) -> DateTime<Utc> {
         Utc::now()
     }
@@ -37,7 +38,9 @@ impl RuntimeClock for SystemRuntimeClock {
     fn monotonic_now(&self) -> ClockInstant {
         ClockInstant(self.started.elapsed())
     }
+}
 
+impl RuntimeClock for SystemRuntimeClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             tokio::time::sleep(deadline.saturating_duration_since(self.monotonic_now())).await;

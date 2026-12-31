@@ -141,7 +141,10 @@ fn format_refusal(refusal: &KeepWarmToolRefusal) -> String {
         KeepWarmToolRefusal::AnswerLost {
             operation_may_have_committed: false,
         } => "Keep-warm read lost its reply before settling.".to_owned(),
-        KeepWarmToolRefusal::CentralBusy {} => {
+        KeepWarmToolRefusal::WaitLineDeadline {} => "The queue wait timed out. Nothing was sent. Try again.".to_owned(),
+            KeepWarmToolRefusal::LinkChanged {} => "The Central link changed. Nothing was sent. Retry on the current link.".to_owned(),
+            KeepWarmToolRefusal::RunRetired {} => "This Router run has retired. Nothing was sent.".to_owned(),
+            KeepWarmToolRefusal::CentralBusy {} => {
             "Central is busy. Nothing was sent. Try again.".to_owned()
         }
         KeepWarmToolRefusal::TransportUnavailable {} => {

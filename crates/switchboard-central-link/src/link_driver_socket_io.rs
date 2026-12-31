@@ -41,10 +41,6 @@ where
     ) -> Result<bool, Interrupted> {
         match admitted_lane.offer(request, self.clock.monotonic_now()) {
             FrameOffer::Declined => Ok(true),
-            FrameOffer::Reconnect => {
-                self.close(attempt, None);
-                Ok(false)
-            }
             FrameOffer::Queued {
                 wire,
                 send_before,

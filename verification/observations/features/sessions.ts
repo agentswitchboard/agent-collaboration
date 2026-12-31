@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { withApprovalNote, withRouterToolApprovals } from "./approval-watcher.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
@@ -12,6 +15,7 @@ import {
   sendMessage,
   startAndAsk,
   startOnOtherMac,
+  startWithoutMessage,
 } from "./session-work.ts";
 import type { AgentProgram, Target } from "./target.ts";
 
@@ -33,12 +37,47 @@ export function requestForHelper(program: AgentProgram, folder: string, task: st
   ].join(" ");
 }
 
+function verifyRegisteredWorkspace(target: Target, session: SessionRef): void {
+  const directory =
+    target.serviceDirectory ?? join(homedir(), ".codex-router", "agent-communication");
+  const log = new DatabaseSync(join(directory, "session-log.sqlite"), { readOnly: true });
+  try {
+    const rows = log
+      .prepare(
+        "SELECT CASE WHEN length(CAST(workspace_id AS BLOB)) = 36 THEN workspace_id END AS workspace " +
+          "FROM session_headers WHERE agent_session_id = ? LIMIT 2",
+      )
+      .all(session.sessionId);
+    if (rows.length !== 1 || rows[0]?.workspace !== target.workspaceId) {
+      throw new Error(
+        `Expected one header in the target workspace before the first message, found ${rows.length} row(s)`,
+      );
+    }
+  } finally {
+    log.close();
+  }
+}
+
 async function checkOnThisMac(
   cli: RouterCli,
   caller: Caller,
   program: AgentProgram,
 ): Promise<readonly CheckRow[]> {
   const list = new CheckList("sessions", `${program.name}, this Mac`);
+  await list.run("an empty session accepts its first message", async () => {
+    const session = await startWithoutMessage(cli, program, program.auto, "workspace-write");
+    try {
+      verifyRegisteredWorkspace(cli.target, session);
+      const mark = newMark("first");
+      const turn = await askAgain(cli, session, `Reply with only this word: ${mark}`);
+      if (turn.session.sessionId !== session.sessionId || !turn.answer.includes(mark)) {
+        throw new Error(`Expected the new session to answer with ${mark}, got: ${turn.answer}`);
+      }
+      return { value: true, observed: `workspace verified before first message, received ${mark}` };
+    } finally {
+      await closeSession(cli, session);
+    }
+  });
   const word = newMark("remember");
   const helperMark = newMark("helper");
   const first = await list.run("it starts and answers", async () => {

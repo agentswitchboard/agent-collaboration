@@ -5,7 +5,7 @@ use central_storage::{
     StatementBatch,
 };
 use collaboration_central_conformance::ConformanceResult as TestResult;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model as m;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Op, CentralMailRequest,

@@ -387,12 +387,13 @@ impl Fixture {
                 ignore_setting_reply(self.disposal_token()),
             ),
             E::SetterDone => Command::SetterDone(self.setter.clone()),
-            E::AcceptSettings | E::AcceptCreatedSettings => {
-                Command::AcceptSettings(AcceptedRunSettings {
+            E::AcceptSettings | E::AcceptCreatedSettings => Command::AcceptSettings(
+                AcceptedRunSettings {
                     catalogue: Arc::clone(&self.catalogue),
                     router_auto_requested: false,
-                })
-            }
+                },
+                Vec::new(),
+            ),
             E::Activate => Command::Activate {
                 run: self.run.clone(),
                 created: phase == P::ConfiguredCreate,

@@ -61,8 +61,8 @@ async fn direct_send_wake_and_schedule_refuse_an_unregistered_session() {
     let wake = Operation::SetWake {
         target: unregistered.clone(),
         due_at: fleet_mail::message_deadline::direct_still_waiting_mark(
-            router_clock::RuntimeClock::utc_now(fixture.clock.as_ref()),
-            router_clock::RuntimeClock::utc_now(fixture.clock.as_ref()),
+            router_clock::ClockNow::utc_now(fixture.clock.as_ref()),
+            router_clock::ClockNow::utc_now(fixture.clock.as_ref()),
         )
         .unwrap(),
         text: "still requires a session".to_owned().try_into().unwrap(),
@@ -450,7 +450,7 @@ async fn unknown_installation_fails_the_real_message_foreign_key_without_a_row()
     use central_storage::{
         AlarmUpdate, BatchOutcome, ConstraintKind, GuardedStatement, RowExpectation, StatementBatch,
     };
-    use router_clock::RuntimeClock;
+    use router_clock::ClockNow;
     let fixture = Fixture::new().await;
     let runtime = fixture
         .host

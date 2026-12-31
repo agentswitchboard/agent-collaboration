@@ -6,7 +6,7 @@ use codex_router_host::HostMessageSystemFixture;
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_central_conformance::signin_fixtures::OWNER;
 use collaboration_central_tokio::test_support::{MachineLinkFixture, socket_root};
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use switchboard_central_link::{
     DialAddress,
     driver_wait::observe_driver_waits,

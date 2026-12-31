@@ -4,6 +4,7 @@
     reason = "Fixture setup failures and mismatched Host observations must fail this test at their exact assertions."
 )]
 
+use router_clock::ClockNow as _;
 use std::{
     net::SocketAddr,
     os::unix::fs::PermissionsExt as _,

@@ -26,7 +26,7 @@ use central_link_client::{
     WriteBatchCommand, WriteBatchDisposition,
 };
 use central_link_protocol::DeliveryMessage;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use switchboard_machine_core_store::{
     InboxDecision, InboxStore, MachineLocalOutbox, MachineLocalStore,

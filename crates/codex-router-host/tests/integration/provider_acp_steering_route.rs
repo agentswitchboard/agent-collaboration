@@ -402,6 +402,11 @@ async fn idle_claude_steer_is_not_submitted_and_the_same_input_can_prompt() {
         collaboration_protocol::ConversationOperationFailureKind::NoActiveTurn
     );
 
+    assert_eq!(
+        String::from(settled_refusal.message),
+        "no running turn; send a prompt, or use auto"
+    );
+
     // The correlation supplies the InputId. Use a fresh operation for the new placement.
     sent.mode = MessageDelivery::Auto;
     sent.attempt = AttemptId::generate();

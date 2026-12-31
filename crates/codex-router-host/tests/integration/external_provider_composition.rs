@@ -49,10 +49,10 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
                 .expect("provider binding"),
-        )],
+        ))],
     )
     .await
     .expect("collaboration runtime");
@@ -228,13 +228,13 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(
+        vec![ExternalProviderStartup::Launch(Box::new(
             crate::provider_fixture_launch::scripted_acp(
                 provider,
                 vec![barrier_path.display().to_string()],
             )
             .expect("binding"),
-        )],
+        ))],
     );
     tokio::pin!(start);
     let (provider_barrier, _) = tokio::select! {

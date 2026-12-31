@@ -202,17 +202,20 @@ impl Clock for ManualClock {
     }
 }
 
-impl RuntimeClock for ManualClock {
-    fn has_not_due_check_now(&self, deadline: ClockInstant) -> bool {
-        ManualClock::has_not_due_check_now(self, deadline)
-    }
-
+use crate::ClockNow;
+impl ClockNow for ManualClock {
     fn utc_now(&self) -> DateTime<Utc> {
         self.reading.borrow().utc
     }
 
     fn monotonic_now(&self) -> ClockInstant {
         self.reading.borrow().elapsed
+    }
+}
+
+impl RuntimeClock for ManualClock {
+    fn has_not_due_check_now(&self, deadline: ClockInstant) -> bool {
+        ManualClock::has_not_due_check_now(self, deadline)
     }
 
     fn wall_deadline(&self, deadline: SyncTime) -> ClockInstant {

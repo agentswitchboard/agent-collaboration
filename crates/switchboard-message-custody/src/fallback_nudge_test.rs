@@ -1,6 +1,6 @@
 use super::{
     DirectHandoff, HandoverRunner, ManagedNoticePort, NoticeAuthority, RecipientSessionAnswer,
-    RecipientSessionDirectory, RuntimeClock, SessionRef, SharedOutcomeDigest, SyncTime,
+    RecipientSessionDirectory, SessionRef, SharedOutcomeDigest, SyncTime,
 };
 use crate::{
     custody_run_group::CustodyStop,
@@ -8,6 +8,7 @@ use crate::{
     handover_notice::{ManagedNoticeRun, NoticeDeferred, NoticeFuture},
     recipient_inbox::RecipientInbox,
 };
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use runtime_primitives::Clock;
 use std::sync::Arc;

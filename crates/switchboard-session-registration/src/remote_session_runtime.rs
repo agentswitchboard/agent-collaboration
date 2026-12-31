@@ -125,14 +125,21 @@ impl RemoteSessionRuntime {
 }
 
 impl RemoteSessionOpsPort for RemoteSessionRuntime {
-    fn execute(&self, call: MacCall) -> RuntimeFuture<'_, Result<MacCallReply, LinkCallRefusal>> {
+    fn execute(
+        &self,
+        call: MacCall,
+        permit: Option<switchboard_message_system::CatchUpPermit>,
+    ) -> RuntimeFuture<'_, Result<MacCallReply, LinkCallRefusal>> {
         Box::pin(async move {
             Ok(match call {
                 MacCall::ControlSession(Envelope { target, body }) => {
                     let (registration, link) = self.checked_link(&target)?;
+                    let permit = permit
+                        .filter(|p| p.link() == &link)
+                        .ok_or(LinkCallRefusal::WrongTarget)?;
                     let result = registration
                         .apply_remote_control(
-                            &link,
+                            &permit,
                             body.scope,
                             &|session| self.harness.retire(session),
                             &|session| self.harness.close_reversible(session),

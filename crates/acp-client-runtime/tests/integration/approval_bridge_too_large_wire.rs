@@ -145,7 +145,7 @@ async fn oversized_asks_end_with_their_size_and_never_enter_custody_or_clip() {
         fixture.client.shutdown().await;
     }
 
-    // Oversized Cursor question (~950 KB, > QUESTION_OFFER_MAX_BYTES).
+    // Oversized Extension question (~950 KB, > QUESTION_OFFER_MAX_BYTES).
     {
         let cursor = NoAnswerCarrierBehavior {
             permission: NoAnswerCarrier::Cancelled,
@@ -174,7 +174,7 @@ async fn oversized_asks_end_with_their_size_and_never_enter_custody_or_clip() {
         fixture
             .peer
             .send(json!({
-                "jsonrpc": "2.0", "id": 23, "method": "cursor/ask_question", "params": {
+                "jsonrpc": "2.0", "id": 23, "method": "test/ask_question", "params": {
                     "toolCallId": "tool-q-big",
                     "title": "q".repeat(950_000),
                     "questions": [{

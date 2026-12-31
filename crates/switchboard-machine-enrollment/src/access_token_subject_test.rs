@@ -59,23 +59,28 @@ fn generated_subjects_name_a_person_exactly_when_they_are_canonical_uuidv7() {
     let named = Cell::new(0_u32);
     let refused = Cell::new(0_u32);
     hegel::Hegel::new(|case: hegel::TestCase| {
-        let mut bytes: [u8; 16] = std::array::from_fn(|_| case.draw(gs::integers::<u8>()));
-        let version = case.draw(gs::integers::<u8>().min_value(1).max_value(8));
-        let rfc_variant = case.draw(gs::booleans());
-        bytes[6] = (bytes[6] & 0x0f) | (version << 4);
-        bytes[8] = if rfc_variant {
-            (bytes[8] & 0x3f) | 0x80
-        } else {
-            bytes[8] & 0x7f
-        };
-        let subject = uuid::Uuid::from_bytes(bytes).hyphenated().to_string();
-        let result = enrolling_person(&token_with_claims(&json!({ "sub": subject })));
-        if version == 7 && rfc_variant {
-            assert_eq!(result, Some(subject.parse().expect("canonical UUIDv7")));
-            named.set(named.get() + 1);
-        } else {
-            assert_eq!(result, None, "{subject}");
-            refused.set(refused.get() + 1);
+        let drawn: [u8; 16] = std::array::from_fn(|_| case.draw(gs::integers::<u8>()));
+        // Exercise both outcomes for every draw, including the single
+        // accepted combination, regardless of the generator's seed.
+        for version in 1_u8..=8 {
+            for rfc_variant in [false, true] {
+                let mut bytes = drawn;
+                bytes[6] = (bytes[6] & 0x0f) | (version << 4);
+                bytes[8] = if rfc_variant {
+                    (bytes[8] & 0x3f) | 0x80
+                } else {
+                    bytes[8] & 0x7f
+                };
+                let subject = uuid::Uuid::from_bytes(bytes).hyphenated().to_string();
+                let result = enrolling_person(&token_with_claims(&json!({ "sub": subject })));
+                if version == 7 && rfc_variant {
+                    assert_eq!(result, Some(subject.parse().expect("canonical UUIDv7")));
+                    named.set(named.get() + 1);
+                } else {
+                    assert_eq!(result, None, "{subject}");
+                    refused.set(refused.get() + 1);
+                }
+            }
         }
     })
     .settings(hegel::Settings::new().test_cases(200))

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use router_clock::ClockNow as _;
 use std::{
     future::{Future, ready},
     pin::{Pin, pin},
@@ -50,7 +51,7 @@ impl Clock for ClaimClock {
     }
 }
 
-impl RuntimeClock for ClaimClock {
+impl router_clock::ClockNow for ClaimClock {
     fn utc_now(&self) -> Timestamp {
         // The first sample mints the claim ID. The second timestamps its SQLite write.
         if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1
@@ -64,7 +65,9 @@ impl RuntimeClock for ClaimClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for ClaimClock {
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.clock.sleep_until(deadline)
     }

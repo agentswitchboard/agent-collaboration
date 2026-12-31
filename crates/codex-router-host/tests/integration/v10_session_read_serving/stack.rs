@@ -3,6 +3,7 @@
 //! and the Host's collaboration runtime on one injected clock (Lead decision G13), which can be
 //! restarted over the same roots.
 
+use router_clock::ClockNow as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -355,7 +356,7 @@ impl V10Stack {
             stack.clock.clone(),
             ticket_ready,
         );
-        let providers = vec![ExternalProviderStartup::Launch(binding)];
+        let providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
         stack
             .start_configured(fixture, providers, stack.clock.clone())
             .await;
@@ -551,7 +552,9 @@ impl V10Stack {
             ticket_ready,
         );
         let mut providers = stack.providers();
-        providers.push(codex_router_host::ExternalProviderStartup::Launch(provider));
+        providers.push(codex_router_host::ExternalProviderStartup::Launch(
+            Box::new(provider),
+        ));
         stack.start_configured(fixture, providers, clock).await;
         stack
     }
@@ -626,7 +629,9 @@ impl V10Stack {
                     ],
                 )
                 .expect("scripted Cursor");
-                return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
+                return vec![codex_router_host::ExternalProviderStartup::Launch(
+                    Box::new(binding),
+                )];
             }
             if self.real_recipients || receipt.ends_with("daily-commands") {
                 let scenario = if self.real_recipients {
@@ -635,7 +640,7 @@ impl V10Stack {
                     "daily"
                 };
                 providers.push(codex_router_host::ExternalProviderStartup::Launch(
-                    crate::provider_fixture_launch::host_sdk(receipt, scenario),
+                    Box::new(crate::provider_fixture_launch::host_sdk(receipt, scenario)),
                 ));
             } else {
                 let binding = codex_router_host::ExternalProviderLaunchBinding::cursor(
@@ -648,7 +653,9 @@ impl V10Stack {
                     ],
                 )
                 .expect("live ACP agent");
-                return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
+                return vec![codex_router_host::ExternalProviderStartup::Launch(
+                    Box::new(binding),
+                )];
             }
         }
         providers

@@ -299,6 +299,10 @@ pub(crate) fn front_refusal(reason: FrontRefusal) -> MessageFrontRefusal {
 
 fn submit_refusal(reason: SubmitRefusal) -> MessageSubmitRefusal {
     match reason {
+        SubmitRefusal::LinkBusy => MessageSubmitRefusal::LinkBusy,
+        SubmitRefusal::SendWindowElapsed => MessageSubmitRefusal::SendWindowElapsed,
+        SubmitRefusal::RunNotRegistered => MessageSubmitRefusal::RunNotRegistered,
+        SubmitRefusal::InvalidFrame => MessageSubmitRefusal::InvalidRequest,
         SubmitRefusal::CentralUnavailable => MessageSubmitRefusal::CentralUnavailable,
         SubmitRefusal::SessionNotAdmitted => MessageSubmitRefusal::SessionNotAdmitted,
         SubmitRefusal::OutboxUnavailable => MessageSubmitRefusal::OutboxUnavailable,

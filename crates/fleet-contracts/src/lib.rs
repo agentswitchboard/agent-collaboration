@@ -12,6 +12,15 @@ mod machine_connection;
 mod machine_connection_refusal;
 mod mail_delivery_ready;
 pub mod mail_link;
+
+/// The machines interested in a wake transition. A person creator has no single machine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WakeChange {
+    pub wake_id: workspace_ids::WakeId,
+    pub creator_machine: Option<workspace_ids::MachineId>,
+    pub target_machine: workspace_ids::MachineId,
+}
+
 mod revision_failure;
 #[cfg(test)]
 mod session_lifecycle_rpc_test;

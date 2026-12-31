@@ -6,7 +6,7 @@
     reason = "The fixture and its observed frames must be complete."
 )]
 
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use runtime_primitives::SyncTime;
 use std::time::Duration;
 use switchboard_machine_core_store::OutboxQueuedWrite;

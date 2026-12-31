@@ -8,7 +8,7 @@ use state_machine_core::{
 /// Maximum Central-to-Mac calls handed over and not yet taken for writing on one connection.
 pub const MAX_OPEN_MAC_CALLS: usize = 64;
 
-/// Maximum distinct Central-to-Mac call correlation IDs seen on one connection before reconnecting.
+/// Maximum live and recently settled Central-to-Mac correlations retained per connection.
 pub const MAX_SEEN_MAC_CALLS: usize = 4096;
 
 /// Maximum `ApprovalNotice` calls open at once on one connection (`approvals/R51`). A notice past

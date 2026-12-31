@@ -60,3 +60,19 @@ fn schedule_central_busy_is_a_structured_tool_error() {
             .contains("Central is busy. Nothing was sent. Try again.")
     );
 }
+#[test]
+fn schedule_queue_and_registration_errors_retain_their_codes() {
+    for (reason, code) in [
+        (ScheduleToolRefusal::WaitLineDeadline, "waitLineDeadline"),
+        (ScheduleToolRefusal::LinkChanged, "linkChanged"),
+        (ScheduleToolRefusal::RunRetired, "runRetired"),
+    ] {
+        let refusal = ScheduleToolResult::<ScheduleAnswer>::Refused(reason);
+        let result = schedule_result(&refusal, schedule_answer_text(&refusal));
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content,
+            Some(json!({"kind":"refused","value":{"kind":code}}))
+        );
+    }
+}

@@ -58,8 +58,10 @@ pub trait S4aWakeTransactions: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<FailureRecord>, CheckedDueFailure>>;
 
     /// Advances the delivery of an offer Central just expired, and commits.
-    fn settle_expired_mail(&self, work: ExpiredWakeMail)
-    -> BoxFuture<'_, Result<(), StoreFailure>>;
+    fn settle_expired_mail(
+        &self,
+        work: ExpiredWakeMail,
+    ) -> BoxFuture<'_, Result<Vec<fleet_contracts::WakeChange>, StoreFailure>>;
 
     /// Whether this host holds a live link to the Router `machine_id` now: a hand-off to a
     /// Router that is not connected is known not submitted, and retried at the next mark.
@@ -143,6 +145,7 @@ pub(crate) fn transaction_now(clock: &dyn Clock) -> Result<EngineTime, StoreFail
 
 /// One applied S4a due unit, and whether a wake fired an occurrence as a new delivery.
 pub struct S4aDueApplied {
+    pub(crate) changes: Vec<fleet_contracts::WakeChange>,
     pub unit: CheckedDueUnit<Box<RejectedS4aDue>>,
     pub fired: bool,
 }
@@ -165,6 +168,7 @@ impl S4aDueRollback {
     pub fn after_rollback(self) -> Result<S4aDueApplied, CheckedDueFailure> {
         match self {
             Self::Rejected(rejected) => Ok(S4aDueApplied {
+                changes: Vec::new(),
                 unit: CheckedDueUnit::Rejected(rejected),
                 fired: false,
             }),
@@ -186,7 +190,11 @@ fn corrupt_class(reason: CorruptReason) -> ItemFailureClass {
 }
 
 fn applied(unit: CheckedDueUnit<Box<RejectedS4aDue>>, fired: bool) -> S4aDueApplied {
-    S4aDueApplied { unit, fired }
+    S4aDueApplied {
+        unit,
+        fired,
+        changes: Vec::new(),
+    }
 }
 
 impl S4aDueWork {
@@ -281,13 +289,14 @@ impl S4aDueWork {
         };
         match result {
             Ok(S4aDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false)),
-            Ok(S4aDueResult::Applied { offered, fired }) => Ok(applied(
-                CheckedDueUnit::Applied {
+            Ok(S4aDueResult::Applied { offered, fired }) => Ok(S4aDueApplied {
+                changes: service.into_changes(),
+                unit: CheckedDueUnit::Applied {
                     ready: offered,
                     retired_recipient: None,
                 },
                 fired,
-            )),
+            }),
             // A damaged wake or delivery fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {
                 Err(self.rejected(previous, corrupt_class(reason)))
@@ -363,7 +372,10 @@ pub struct ExpiredWakeMail {
 
 impl ExpiredWakeMail {
     /// The delivery in flight under that message becomes uncertain; any other is unchanged.
-    pub async fn apply<T: CentralTransaction>(self, transaction: &mut T) -> Result<(), StoreFailure>
+    pub async fn apply<T: CentralTransaction>(
+        self,
+        transaction: &mut T,
+    ) -> Result<Vec<fleet_contracts::WakeChange>, StoreFailure>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
         String:
@@ -378,9 +390,10 @@ impl ExpiredWakeMail {
             now: transaction_now(self.clock.as_ref())?,
             ids: &mut ids,
         };
-        S4aWakeService::in_transaction(transaction)
+        let mut service = S4aWakeService::in_transaction(transaction);
+        service
             .settle_wake_mail(&self.message_id, WakeMailOutcome::Expired, &mut context)
-            .await
-            .map(|_| ())
+            .await?;
+        Ok(service.into_changes())
     }
 }

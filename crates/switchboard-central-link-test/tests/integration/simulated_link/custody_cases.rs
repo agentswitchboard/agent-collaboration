@@ -3,6 +3,7 @@
     reason = "The test reports the unexpected protocol or custody result."
 )]
 
+use router_clock::ClockNow as _;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 #[path = "cutoff_cases.rs"]

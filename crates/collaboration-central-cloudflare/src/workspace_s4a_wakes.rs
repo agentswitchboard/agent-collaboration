@@ -68,7 +68,7 @@ impl S4aWakeTransactions for CentralStatements {
     fn settle_expired_mail(
         &self,
         work: ExpiredWakeMail,
-    ) -> BoxFuture<'_, Result<(), StoreFailure>> {
+    ) -> BoxFuture<'_, Result<Vec<fleet_contracts::WakeChange>, StoreFailure>> {
         Box::pin(SendFuture::new(async move {
             match statement_store::write_checked_due(&self.connection, async move |transaction| {
                 work.apply(
@@ -79,7 +79,7 @@ impl S4aWakeTransactions for CentralStatements {
             .await
             .map_err(|_| StoreFailure::Unavailable)?
             {
-                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Continue(changes) => Ok(changes),
                 ControlFlow::Break(failure) => Err(failure),
             }
         }))

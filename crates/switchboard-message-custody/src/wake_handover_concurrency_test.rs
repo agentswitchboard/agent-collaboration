@@ -1,6 +1,7 @@
 //! Concurrent per-session wake handover, within-mark per-session lines, unsettled blocking,
 //! and startup recovery retry tests (T-0188 sections A and B).
 
+use router_clock::ClockNow as _;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

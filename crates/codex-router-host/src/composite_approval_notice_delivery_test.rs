@@ -6,6 +6,7 @@ use super::{
     WakeStartMode,
 };
 use crate::push_delivery_test_support::{MACHINE, OTHER_MACHINE, mail_target, manual_clock};
+use router_clock::ClockNow as _;
 use router_clock::{RuntimeClock, timeout};
 use std::{
     sync::{

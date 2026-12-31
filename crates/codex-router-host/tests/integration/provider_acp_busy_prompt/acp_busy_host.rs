@@ -229,7 +229,7 @@ impl AcpBusyHost {
                     peer_registry_directory: None,
                     remote_control_server_name: None,
                 },
-                vec![ExternalProviderStartup::Launch(binding)],
+                vec![ExternalProviderStartup::Launch(Box::new(binding))],
                 std::sync::Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
             ),
         )

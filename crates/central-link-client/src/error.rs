@@ -10,7 +10,7 @@ pub enum ClientError {
     CentralUnavailable,
     /// The request table was full before a frame could be produced.
     #[error("the pending request limit was reached before the request could be sent")]
-    NeverReached,
+    PendingLimitReached,
     #[error("event belongs to an obsolete connection attempt")]
     StaleConnection,
     #[error("request does not follow the write request-id policy")]

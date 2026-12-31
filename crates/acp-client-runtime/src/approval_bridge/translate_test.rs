@@ -17,9 +17,9 @@ use switchboard_approval_ports::{
 };
 
 use super::{
-    CursorAskQuestionWire, FormReplyOutcome, ReplyTranslationFault, encode_cursor_question_reply,
-    encode_form_reply, encode_permission_reply, translate_cursor_question_request,
-    translate_form_request, translate_permission_request,
+    FormReplyOutcome, ReplyTranslationFault, encode_extension_question_reply, encode_form_reply,
+    encode_permission_reply, translate_extension_question_request, translate_form_request,
+    translate_permission_request,
 };
 
 fn test_decider() -> DecidedBy {
@@ -150,8 +150,8 @@ fn permission_translation_preserves_order_and_marks_always_options_unverified() 
 }
 
 #[test]
-fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
-    let wire: CursorAskQuestionWire = serde_json::from_value(json!({
+fn extension_question_translation_and_reply_roundtrip_strictly_in_order() {
+    let wire = crate::test_behavior::decode_test_question(json!({
         "toolCallId": "tool-q1",
         "title": "Pick deployment",
         "questions": [
@@ -177,7 +177,7 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     }))
     .expect("wire");
 
-    let (offer, table) = translate_cursor_question_request(&wire).expect("translatable");
+    let (offer, table) = translate_extension_question_request(&wire).expect("translatable");
     let ProviderAskOffer::ProviderQuestion { offer } = offer else {
         panic!("expected ProviderQuestion");
     };
@@ -193,7 +193,7 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     ));
 
     // Answers supplied out of order are written back in exact question order!
-    let answered = encode_cursor_question_reply(
+    let answered = encode_extension_question_reply(
         &table,
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {
@@ -222,20 +222,12 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     .expect("answered");
     assert_eq!(
         answered,
-        json!({
-            "outcome": {
-                "outcome": "answered",
-                "answers": [
-                    {"questionId": "env", "selectedOptionIds": ["staging"]},
-                    {"questionId": "regions", "selectedOptionIds": ["eu", "us"]}
-                ]
-            }
-        })
+        json!([["env", ["staging"]], ["regions", ["eu", "us"]]])
     );
 
-    // Declined -> skipped; Cancelled -> cancelled.
+    // Declined -> declined; Cancelled -> cancelled.
     assert_eq!(
-        encode_cursor_question_reply(
+        encode_extension_question_reply(
             &table,
             ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
                 ending: HolderEnding::Decided {
@@ -245,10 +237,10 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
             }),
         )
         .expect("declined"),
-        json!({"outcome": {"outcome": "skipped"}})
+        json!("declined")
     );
     assert_eq!(
-        encode_cursor_question_reply(
+        encode_extension_question_reply(
             &table,
             ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved)
         )
@@ -257,7 +249,7 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     );
 
     // Missing required question is a hard fault, never a fallback.
-    let missing = encode_cursor_question_reply(
+    let missing = encode_extension_question_reply(
         &table,
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {

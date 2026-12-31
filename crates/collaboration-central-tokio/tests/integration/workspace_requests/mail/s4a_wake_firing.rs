@@ -5,7 +5,7 @@ use super::super::{Statement, support::*};
 use super::engine_probe_support::{Runtime, raw, runtime};
 use central_storage::SqlValue;
 use fleet_contracts::mail_link::MailReceiptSettlement;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use workspace_ids::{MessageId, SessionRef, WakeId};
 use workspace_model::Timestamp;

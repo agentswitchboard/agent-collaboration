@@ -7,6 +7,7 @@
 //! The arriving wake has a session of its own: one that arrives for a running session after a
 //! passed mark may be offered when that line ends, before a mark of its own.
 
+use router_clock::ClockNow as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::pending,

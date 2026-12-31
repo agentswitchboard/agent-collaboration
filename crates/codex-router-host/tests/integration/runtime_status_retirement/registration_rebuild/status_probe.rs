@@ -19,7 +19,7 @@ use codex_router_host::{
     HostCoordinationPaths, MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
 use futures_util::SinkExt;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_central_link::{
     DialAddress,
     link_driver::{DriverSettings, LinkDriver},

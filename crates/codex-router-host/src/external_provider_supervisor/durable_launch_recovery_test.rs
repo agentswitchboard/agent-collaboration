@@ -31,11 +31,11 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
     )
     .unwrap();
     let mac = enrolled
-        .start(
+        .start_with_events(
             address,
             clock.clone(),
             Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-            None,
+            |events| events.with_session_admission_approved(Arc::new(switchboard_session_registration::SessionAdmissionPushWake::default())),
         )
         .await;
     let calls = mac.system.central_calls();
@@ -176,6 +176,8 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         "recovery must not send session/new"
     );
 
+    let before_end = clock.monotonic_now();
+    let mut controls = calls.session_control_changes();
     let end = calls
         .call_on::<EndFleetSessionRpc>(
             &link,
@@ -195,11 +197,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
     let CentralWorkOutcome::Answered(EndFleetSessionReply::Settled { settlement, .. }) = end else {
         panic!("Central must settle the recovered session");
     };
-    let next_sweep = clock
-        .monotonic_now()
-        .after(std::time::Duration::from_secs(30));
-    clock.not_due_check_now(next_sweep).await;
-    clock.advance(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(controls.changed().await.unwrap().link(), &link);
     loop {
         if let Some(ProviderRegistrationState::Ended { ending, .. }) = host
             .store
@@ -221,6 +219,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         }
         changed.changed().await.unwrap();
     }
+    assert_eq!(clock.monotonic_now(),before_end);
     let archived = host
         .store
         .lock()

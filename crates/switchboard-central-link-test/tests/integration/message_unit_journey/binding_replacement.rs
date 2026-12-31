@@ -2,7 +2,7 @@ use std::{os::unix::fs::DirBuilderExt as _, sync::Arc, time::Duration};
 
 use central_storage::{SqlValue, Statement};
 use collaboration_central_tokio::test_support::{MachineLinkFixture, start_machine_link_fixture};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_central_link::{
     DialAddress,
     link_driver::{DriverSettings, LinkDriver},

@@ -123,7 +123,7 @@ impl Fixture {
                 executable: PathBuf::from("node"),
                 arguments,
                 environment: Vec::new(),
-                persistence_target: ProviderPersistenceTarget::CursorAllowlist,
+                persistence_target: ProviderPersistenceTarget::Disclosed("Cursor allowlist (Cursor decides whether global or per-project)"),
             },
             Arc::clone(&approvals),
             Arc::new(NoopEventSink),

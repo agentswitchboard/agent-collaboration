@@ -33,7 +33,7 @@ use collaboration_runtime::{
     CodexAppServerDeliveryRoute, EndpointDirectory, NativeControlBackend, NativeGenerationGate,
     UnmaterializedThreadHolder,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_credentials_store::{
     CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
 };

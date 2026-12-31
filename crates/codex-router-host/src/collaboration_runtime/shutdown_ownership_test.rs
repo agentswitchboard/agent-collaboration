@@ -227,7 +227,7 @@ async fn start_cursor_host() -> (
                     message_board::HumanId::try_from("fixture-owner".to_owned()).expect("owner"),
                 ),
             },
-            vec![ExternalProviderStartup::Launch(binding)],
+            vec![ExternalProviderStartup::Launch(Box::new(binding))],
             Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
                 RouterExecutableRelation::Match,
             )),

@@ -157,7 +157,7 @@ async fn assert_taken_reply(kind: TakenKind, scenario: Scenario) {
                 router_auto_requested: false,
             };
             binding
-                .accept_settings(OpenAttempt::Restore(run), &accepted)
+                .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
                 .expect("prepare the actual reader");
             binding
                 .activate(

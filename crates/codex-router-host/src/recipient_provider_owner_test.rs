@@ -7,7 +7,7 @@ use collaboration_protocol::{
     ProviderOperationKind, ProviderRuntimeIdentity, ProviderTransport,
 };
 use provider_session_machines::session_lifecycle_machine::{RestoreVia, SessionLifecycle};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{sync::Arc, time::Duration};
 use switchboard_message_custody::recipient_sessions::{

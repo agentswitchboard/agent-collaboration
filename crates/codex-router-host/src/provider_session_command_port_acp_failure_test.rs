@@ -8,7 +8,7 @@ use codex_acp_adapter::{
 use collaboration_mcp::test_support::ServedCollaborationApi;
 use collaboration_protocol::{MessageDelivery, ProviderOperationStage};
 use collaboration_runtime::ProviderAcpSessionRoute;
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;

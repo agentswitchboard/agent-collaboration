@@ -15,7 +15,7 @@ use collaboration_protocol::{RequestedSessionKind, SessionRef};
 use fleet_identity_protocol::{
     AttachmentGeneration, EndFleetSession, EndFleetSessionReply, EndSessionTarget, RouterEndCause,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use std::time::Duration;
 use switchboard_message_system::CentralWorkOutcome;

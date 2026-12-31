@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use switchboard_central_link::driver_wait::DriverWait;
 use tokio::sync::watch;
 
