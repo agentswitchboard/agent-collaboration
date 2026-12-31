@@ -375,36 +375,40 @@ const CONNECTION_DROPPED: &str = "a dropped connection left the login";
 const OTHER_ANSWER: &str = "another answer left the login";
 
 fn passing_failure_group(failure: &PersonLinkError) -> &'static str {
-    match failure {
-        PersonLinkError::Credential(FleetCredentialError::Exchange(error)) => match error {
-            TokenExchangeError::Transport => CONNECTION_DROPPED,
-            TokenExchangeError::Refused {
-                oauth_error: Some(OAuthTokenError::InvalidDpopProof),
-                ..
-            } => PROOF_REFUSED,
-            TokenExchangeError::Refused { status, .. } if status.as_u16() == 429 => RATE_LIMITED,
-            TokenExchangeError::Refused { status, .. } if status.is_server_error() => SERVER_ERROR,
-            _ => OTHER_ANSWER,
-        },
-        other => panic!("not a failed refresh: {other}"),
+    let PersonLinkError::Credential(FleetCredentialError::Exchange(error)) = failure else {
+        return OTHER_ANSWER;
+    };
+    match error {
+        TokenExchangeError::Transport => CONNECTION_DROPPED,
+        TokenExchangeError::Refused {
+            oauth_error: Some(OAuthTokenError::InvalidDpopProof),
+            ..
+        } => PROOF_REFUSED,
+        TokenExchangeError::Refused { status, .. } if status.as_u16() == 429 => RATE_LIMITED,
+        TokenExchangeError::Refused { status, .. } if status.is_server_error() => SERVER_ERROR,
+        _ => OTHER_ANSWER,
     }
+}
+
+fn saved_field(store: &FixtureCredential, name: &str) -> Value {
+    store.document().get(name).unwrap().clone()
 }
 
 /// The saved item is exactly the latest login, or exactly the marker of an ended one.
 fn assert_item_matches(model: &LoginModel, store: &FixtureCredential, signin: &TestSignIn) {
-    let item = store.document();
     if model.signed_in {
-        assert_eq!(item["state"], "ready");
+        assert_eq!(saved_field(store, "state"), "ready");
         assert!(
-            item["private_key"] == model.private_key,
+            saved_field(store, "private_key") == model.private_key,
             "the saved key is not the latest login's"
         );
         assert_eq!(signin.rotation_saved(), !model.owed_a_successor);
     } else {
-        let attempt: uuid::Uuid = item["refresh_attempt"].as_str().unwrap().parse().unwrap();
+        let attempt = saved_field(store, "refresh_attempt");
+        let attempt: uuid::Uuid = attempt.as_str().unwrap().parse().unwrap();
         assert_eq!(attempt.get_version_num(), 7);
         assert_eq!(
-            item,
+            store.document(),
             json!({"state":"loginRequired", "refresh_attempt":attempt.to_string()})
         );
     }
@@ -417,7 +421,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
     let failures = passing_failures();
     let mut model = LoginModel {
         signed_in: true,
-        private_key: store.document()["private_key"].clone(),
+        private_key: saved_field(&store, "private_key"),
         owed_a_successor: false,
         refreshes: 0,
         replays: 0,
@@ -431,7 +435,7 @@ async fn run_generated_history(case: &hegel::TestCase, reach: &mut ReachTracker)
         let unchanged = || store.load().unwrap().unwrap().as_slice() == before.as_slice();
         let reached = if step == 0 || (!model.signed_in && step < 5) {
             replace_item(&store, &signin.log_in_again(1));
-            let new_key = store.document()["private_key"].clone();
+            let new_key = saved_field(&store, "private_key");
             assert!(new_key != model.private_key, "the new login reused the key");
             model.private_key = new_key;
             let reached = if model.signed_in {
