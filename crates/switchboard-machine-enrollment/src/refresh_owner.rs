@@ -774,8 +774,7 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                     if observed
                         && self
                             .end_binding(key, generation, attempt.request, started)
-                            .await
-                            .inspect_err(|error| not_retired(store_failure_kind(*error)))?
+                            .await?
                             == ConditionalWrite::Applied
                     {
                         break RetirementOutcome::Durable;
@@ -804,6 +803,7 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
             .map_err(|_| CredentialStoreError::CleanupTimedOut)?
     }
 
+    /// Logs every store call that fails, also when a later one then ends the binding.
     async fn end_binding(
         &self,
         key: &EnrollmentKey,
@@ -813,8 +813,22 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
     ) -> Result<ConditionalWrite, CredentialStoreError> {
         let deadline = started.after(ENDING_CLEANUP_LIMIT);
         let write_deadline = started.after(ENDING_CLEANUP_LIMIT - ENDING_READ_RESERVE);
+        let not_ended = |error| {
+            log_custody_failure(
+                CustodyStep::RetireEnrollment,
+                store_failure_kind(error),
+                Some(key.enrollment_id),
+            );
+            error
+        };
+        let log_failed_write = |reply: Option<Result<ConditionalWrite, CredentialStoreError>>| {
+            if let Err(error) = reply.unwrap_or(Err(CredentialStoreError::CleanupTimedOut)) {
+                not_ended(error);
+            }
+            reply
+        };
         if self.clock.monotonic_now() >= write_deadline {
-            return Err(CredentialStoreError::CleanupTimedOut);
+            return Err(not_ended(CredentialStoreError::CleanupTimedOut));
         }
         let pending = RetirementState::pending(request);
         let removed = timeout_at(
@@ -824,7 +838,10 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         )
         .await
         .ok();
-        let mut effect = read_effect(pending, RetirementEvent::RemoveReturned(removed))?;
+        let mut effect = read_effect(
+            pending,
+            RetirementEvent::RemoveReturned(log_failed_write(removed)),
+        )?;
         loop {
             let RetirementEffect::EndingWrite(decision) = effect else {
                 return Err(CredentialStoreError::Read);
@@ -835,9 +852,8 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                     let observed =
                         timeout_at(self.clock.as_ref(), deadline, self.store.read_metadata())
                             .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .ok_or(CredentialStoreError::CleanupTimedOut)?;
+                            .unwrap_or(Err(CredentialStoreError::CleanupTimedOut))
+                            .map_err(not_ended)?;
                     read_effect(
                         pending,
                         RetirementEvent::SubmittedWriteReadback {
@@ -849,7 +865,7 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                 }
                 EndingWriteDecision::MarkUnusable => {
                     if self.clock.monotonic_now() >= write_deadline {
-                        return Err(CredentialStoreError::CleanupTimedOut);
+                        return Err(not_ended(CredentialStoreError::CleanupTimedOut));
                     }
                     let marked = timeout_at(
                         self.clock.as_ref(),
@@ -858,7 +874,10 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                     )
                     .await
                     .ok();
-                    read_effect(pending, RetirementEvent::MarkUnusableReturned(marked))?
+                    read_effect(
+                        pending,
+                        RetirementEvent::MarkUnusableReturned(log_failed_write(marked)),
+                    )?
                 }
             };
         }

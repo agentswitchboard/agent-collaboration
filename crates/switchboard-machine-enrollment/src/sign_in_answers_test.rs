@@ -338,16 +338,6 @@ fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
         .draw(gs::booleans())
         .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
     let expected = transient_statuses().any(|transient| transient == status);
-    match status {
-        429 => reach.rate_limited += 1,
-        500.. => reach.server_error += 1,
-        _ => reach.non_transient += 1,
-    }
-    if retry.is_some() {
-        reach.retry_named += 1;
-    } else {
-        reach.retry_absent += 1;
-    }
 
     // A transient status is unavailable with exactly the named delay; any other
     // status is never unavailable, whatever delay it would carry.
@@ -381,6 +371,18 @@ fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
             !matches!(start, SignInFailure::Unavailable { .. }),
             "start {status}: {start:?}"
         );
+    }
+
+    // Counted last, so that a case whose checks failed proves no reach.
+    match status {
+        429 => reach.rate_limited += 1,
+        500.. => reach.server_error += 1,
+        _ => reach.non_transient += 1,
+    }
+    if retry.is_some() {
+        reach.retry_named += 1;
+    } else {
+        reach.retry_absent += 1;
     }
 }
 

@@ -4,7 +4,7 @@ use std::{sync::atomic::Ordering::SeqCst, task::Poll};
 
 use log_capture_test_support::CapturedLog;
 
-use crate::{AccessRequest, CredentialStoreError, EnrollmentEnd};
+use crate::{AccessRequest, ConditionalWrite, CredentialStoreError, EnrollmentEnd};
 
 use super::{Fixture, access_secret, binding, expect_lease, poll_once, refresh_secret};
 
@@ -133,6 +133,8 @@ fn an_enrollment_that_cannot_be_retired_logs_which_part_failed() {
     let refused = poll_once(std::pin::pin!(fixture.owner.lease(AccessRequest::Usable)));
     assert!(matches!(refused, Poll::Ready(Err(_))));
     expected.push(line("machine_retire_enrollment", "grant_refused"));
+    // The removal, then the marker that should have stood in for it.
+    expected.push(line("machine_retire_enrollment", "storage_error"));
     expected.push(line("machine_retire_enrollment", "storage_error"));
 
     // Another task keeps the owner's lock.
@@ -147,6 +149,84 @@ fn an_enrollment_that_cannot_be_retired_logs_which_part_failed() {
     );
     expected.push(line("machine_retire_enrollment", "lock_error"));
 
+    assert_eq!(log.steps(), expected);
+    assert_no_secret_logged(&log);
+}
+
+#[test]
+fn a_removal_that_fails_is_logged_even_when_the_enrollment_is_then_marked_unusable() {
+    let log = CapturedLog::install_for_process();
+    let fixture = Fixture::new();
+    fixture.store.0.fail_remove.store(true, SeqCst);
+    let key = binding(1, 0).key();
+    let ending = poll_once(std::pin::pin!(
+        fixture.owner.end_enrollment(&key, EnrollmentEnd::Revoked)
+    ));
+
+    assert_eq!(ending, Poll::Ready(Ok(ConditionalWrite::Applied)));
+    assert_eq!(
+        log.steps(),
+        [line("machine_retire_enrollment", "storage_error")]
+    );
+
+    // The store marks it too but does not say so in time. Reading it back shows the mark.
+    let fixture = Fixture::new();
+    fixture.store.0.fail_remove.store(true, SeqCst);
+    fixture.store.0.hold_marker_ack.store(true, SeqCst);
+    let mut ending = std::pin::pin!(fixture.owner.end_enrollment(&key, EnrollmentEnd::Revoked));
+    assert!(poll_once(ending.as_mut()).is_pending());
+    fixture.advance(1);
+
+    assert_eq!(
+        poll_once(ending.as_mut()),
+        Poll::Ready(Ok(ConditionalWrite::Applied))
+    );
+    assert_eq!(
+        log.steps(),
+        vec![line("machine_retire_enrollment", "storage_error"); 3]
+    );
+    assert_no_secret_logged(&log);
+}
+
+/// The store does not say in time whether it removed the enrollment, so the owner reads the
+/// store to find out.
+#[test]
+fn a_removal_whose_result_is_unknown_logs_why_it_could_not_be_checked() {
+    let log = CapturedLog::install_for_process();
+    let mut expected = Vec::new();
+    let key = binding(1, 0).key();
+    for (unreadable, told, logged) in [
+        (Some(READ), Err(READ), "read_error"),
+        (Some(DECODE), Err(DECODE), "decode_error"),
+        (
+            None,
+            Err(CredentialStoreError::CleanupTimedOut),
+            "storage_error",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.store.0.hold_remove.store(true, SeqCst);
+        let mut ending = std::pin::pin!(fixture.owner.end_enrollment(&key, EnrollmentEnd::Revoked));
+        assert!(poll_once(ending.as_mut()).is_pending());
+        match unreadable {
+            Some(error) => {
+                fixture.store.0.fail_read.store(true, SeqCst);
+                *fixture.store.0.fails_with.lock().expect("fake store") = Some(error);
+            }
+            None => fixture.store.0.hold_read.store(true, SeqCst),
+        }
+        fixture.advance(1);
+        let mut answered = poll_once(ending.as_mut());
+        if unreadable.is_none() {
+            assert!(answered.is_pending());
+            fixture.advance(1);
+            answered = poll_once(ending.as_mut());
+        }
+
+        assert_eq!(answered, Poll::Ready(told));
+        expected.push(line("machine_retire_enrollment", "storage_error"));
+        expected.push(line("machine_retire_enrollment", logged));
+    }
     assert_eq!(log.steps(), expected);
     assert_no_secret_logged(&log);
 }

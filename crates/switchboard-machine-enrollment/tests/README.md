@@ -12,5 +12,5 @@ bodies and compares all three request forms received on the loopback server.
 `refresh_failure_log` answers a refresh in each way that gives no login, and checks the
 logged kind, status and retry time, and that no token or answer body is in the log. The
 colocated refresh owner log tests do the same for saving, reading back and retiring the
-saved login. Both capture every log event of the process, so each case needs its own
+saved login, and for a removal that fails before the enrollment is marked unusable instead. Both capture every log event of the process, so each case needs its own
 process: run them under nextest.
