@@ -578,146 +578,146 @@ enum ResumeAttempt {
     Restored,
 }
 
+type ProbeError = Box<dyn std::error::Error + Send + Sync>;
+
+async fn expect_rpc(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>,
+    method: &str,
+) -> Result<Value, ProbeError> {
+    let rpc = receive_native_frame(socket).await?;
+    if required_json_field(&rpc, "method")? != method {
+        return Err(format!("expected {method}, received {rpc}").into());
+    }
+    Ok(rpc)
+}
+
 async fn exercise_resume_attempt(
     fixture: &CodexRouteFixture,
     unsubscribe: Unsubscribe,
     attempt: ResumeAttempt,
-) {
+) -> Result<(), ProbeError> {
     use collaboration_contracts::UnsentCause;
     use collaboration_protocol::DeliveryRejectionReason;
+
     let server = async {
-        let (stream, _) = fixture.listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let init = receive_native_frame(&mut socket).await.unwrap();
-        send_native_result(&mut socket, &init["id"], json!({}))
-            .await
-            .unwrap();
-        let _ = receive_native_frame(&mut socket).await.unwrap();
-        let read = receive_native_frame(&mut socket).await.unwrap();
-        assert_eq!(read["method"], "thread/read");
+        let (stream, _) = fixture.listener.accept().await?;
+        let mut socket = tokio_tungstenite::accept_async(stream).await?;
+        let init = expect_rpc(&mut socket, "initialize").await?;
+        send_native_result(&mut socket, required_json_field(&init, "id")?, json!({})).await?;
+        expect_rpc(&mut socket, "initialized").await?;
+        let read = expect_rpc(&mut socket, "thread/read").await?;
         let status = match attempt {
             ResumeAttempt::Quarantined(status) => status,
             ResumeAttempt::Mismatch | ResumeAttempt::Restored => "notLoaded",
         };
         send_native_result(
             &mut socket,
-            &read["id"],
+            required_json_field(&read, "id")?,
             json!({"thread":{"id":"thread-one","status":{"type":status}}}),
         )
-        .await
-        .unwrap();
+        .await?;
         if status == "notLoaded" {
-            let resume = receive_native_frame(&mut socket).await.unwrap();
-            assert_eq!(resume["method"], "thread/resume");
-            assert_eq!(
-                resume["params"],
-                json!({"threadId":"thread-one","approvalPolicy":"untrusted","sandbox":"read-only","cwd":"/work"})
-            );
+            let resume = expect_rpc(&mut socket, "thread/resume").await?;
+            let expected = json!({"threadId":"thread-one","approvalPolicy":"untrusted","sandbox":"read-only","cwd":"/work"});
+            if required_json_field(&resume, "params")? != &expected {
+                return Err(format!("resume lost the saved settings: {resume}").into());
+            }
             let sandbox = if attempt == ResumeAttempt::Mismatch {
                 json!({"type":"dangerFullAccess"})
             } else {
                 json!({"type":"readOnly","networkAccess":false})
             };
-            send_native_result(&mut socket,&resume["id"],json!({"approvalPolicy":"untrusted","sandbox":sandbox,"cwd":"/work","thread":{"id":"thread-one","status":{"type":"idle"},"turns":[]}})).await.unwrap();
+            let reply = json!({"approvalPolicy":"untrusted","sandbox":sandbox,"cwd":"/work",
+                "thread":{"id":"thread-one","status":{"type":"idle"},"turns":[]}});
+            send_native_result(&mut socket, required_json_field(&resume, "id")?, reply).await?;
             if attempt == ResumeAttempt::Restored {
-                let start = receive_native_frame(&mut socket).await.unwrap();
-                assert_eq!(start["method"], "turn/start");
+                let start = expect_rpc(&mut socket, "turn/start").await?;
                 send_native_result(
                     &mut socket,
-                    &start["id"],
+                    required_json_field(&start, "id")?,
                     json!({"turn":{"id":"restored-turn"}}),
                 )
-                .await
-                .unwrap();
+                .await?;
             } else if unsubscribe != Unsubscribe::Unsupported {
-                let cleanup = receive_native_frame(&mut socket).await.unwrap();
-                assert_eq!(cleanup["method"], "thread/unsubscribe");
-                assert_eq!(cleanup["params"], json!({"threadId":"thread-one"}));
+                let cleanup = expect_rpc(&mut socket, "thread/unsubscribe").await?;
+                if required_json_field(&cleanup, "params")? != &json!({"threadId":"thread-one"}) {
+                    return Err(format!("wrong unsubscribe payload: {cleanup}").into());
+                }
+                let id = required_json_field(&cleanup, "id")?;
                 if unsubscribe == Unsubscribe::Rejected {
-                    let error = json!({"id":cleanup["id"],"error":{"code":-32600,"message":"cannot unsubscribe"}});
-                    socket
-                        .send(Message::Text(error.to_string().into()))
-                        .await
-                        .unwrap();
+                    let error =
+                        json!({"id":id,"error":{"code":-32600,"message":"cannot unsubscribe"}});
+                    socket.send(Message::Text(error.to_string().into())).await?;
                 } else {
-                    send_native_result(
-                        &mut socket,
-                        &cleanup["id"],
-                        json!({"status":"unsubscribed"}),
-                    )
-                    .await
-                    .unwrap();
+                    send_native_result(&mut socket, id, json!({"status":"unsubscribed"})).await?;
                 }
             }
         }
-        expect_native_connection_closed_without_followup(&mut socket)
-            .await
-            .unwrap();
+        expect_native_connection_closed_without_followup(&mut socket).await
     };
     let id = "019f0000-0000-7000-8000-000000000907";
     let deliver = fixture.route.deliver_host_text(
         fixture.target.clone(),
-        "retry".to_owned().try_into().unwrap(),
+        "retry".to_owned().try_into()?,
         MessageDelivery::Auto,
-        id.to_owned().try_into().unwrap(),
-        id.to_owned().try_into().unwrap(),
+        id.to_owned().try_into()?,
+        id.to_owned().try_into()?,
     );
-    let (result, ()) = tokio::join!(deliver, server);
-    let result = result.unwrap();
-    if attempt == ResumeAttempt::Restored {
-        assert!(matches!(
-            result.receipt().outcome,
-            DeliveryOutcome::StartedOrSteered
-        ));
+    let (result, served) = tokio::join!(deliver, server);
+    served?;
+    let result = result?;
+    let outcome = &result.receipt().outcome;
+    let expected = if attempt == ResumeAttempt::Restored {
+        matches!(outcome, DeliveryOutcome::StartedOrSteered)
     } else {
-        assert_eq!(
-            result.unsent_cause(),
-            Some(UnsentCause::for_rejection(
-                DeliveryRejectionReason::SettingsUnresolved
+        result.unsent_cause()
+            == Some(UnsentCause::for_rejection(
+                DeliveryRejectionReason::SettingsUnresolved,
             ))
-        );
-        assert!(
-            matches!(&result.receipt().outcome,DeliveryOutcome::NotSubmitted{reason,..} if reason=="Codex did not restore the saved permissions")
-        );
+            && matches!(outcome,DeliveryOutcome::NotSubmitted{reason,..} if reason=="Codex did not restore the saved permissions")
+    };
+    if !expected {
+        return Err(format!("wrong result for {unsubscribe:?} / {attempt:?}: {result:?}").into());
     }
+    Ok(())
 }
 
-async fn check_mismatched_retries(unsubscribe: Unsubscribe) {
+async fn check_mismatched_retries(unsubscribe: Unsubscribe) -> Result<(), ProbeError> {
     use ResumeAttempt::{Mismatch, Quarantined, Restored};
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-    let fixture =
-        route_with_capabilities(true, true, unsubscribe != Unsubscribe::Unsupported).unwrap();
+    let fixture = route_with_capabilities(true, true, unsubscribe != Unsubscribe::Unsupported)?;
     let mut writer = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(fixture._root.path().join("state_5.sqlite"))
             .create_if_missing(true),
     )
-    .await
-    .unwrap();
+    .await?;
     sqlx::raw_sql(r#"CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, approval_mode TEXT, sandbox_policy TEXT, cwd TEXT);
-        INSERT INTO threads VALUES('thread-one',0,'untrusted','{"type":"read-only"}','/work');"#).execute(&mut writer).await.unwrap();
-    writer.close().await.unwrap();
-    exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await;
+        INSERT INTO threads VALUES('thread-one',0,'untrusted','{"type":"read-only"}','/work');"#).execute(&mut writer).await?;
+    writer.close().await?;
+    exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await?;
     if unsubscribe == Unsubscribe::Unloaded {
-        exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await;
+        exercise_resume_attempt(&fixture, unsubscribe, Mismatch).await?;
     }
     for retry in [Quarantined("idle"), Quarantined("active"), Restored] {
-        exercise_resume_attempt(&fixture, unsubscribe, retry).await;
+        exercise_resume_attempt(&fixture, unsubscribe, retry).await?;
     }
+    Ok(())
 }
 
 #[tokio::test]
-async fn may_load_rechecks_after_unsubscribe_and_another_mismatch() {
-    check_mismatched_retries(Unsubscribe::Unloaded).await;
+async fn may_load_rechecks_after_unsubscribe_and_another_mismatch() -> Result<(), ProbeError> {
+    check_mismatched_retries(Unsubscribe::Unloaded).await
 }
 
 #[tokio::test]
-async fn may_load_quarantines_mismatches_until_observed_unloaded() {
+async fn may_load_quarantines_mismatches_until_observed_unloaded() -> Result<(), ProbeError> {
     for case in [
         Unsubscribe::Unsupported,
         Unsubscribe::Rejected,
         Unsubscribe::StillLoaded,
     ] {
-        check_mismatched_retries(case).await;
+        check_mismatched_retries(case).await?;
     }
+    Ok(())
 }
