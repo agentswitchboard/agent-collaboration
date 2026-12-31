@@ -188,7 +188,7 @@ Do not report these unless the change breaks their stated condition:
 
 - The change does not do what it is for, or breaks something that a person or agent uses.
 - Breaks an adopted design obligation, owner decision, core blocking invariant, confirmed `R001`–`R004` rule, or manual blocking rule (`SQLITE-COST-01`, `CENTRAL-SEC-01`, `CLI-AUTH-01`).
-- Weakens a test so it cannot fail for the wrong behavior, or omits a required proof check. If that check is a run of the real product, a real run in the [preview](verification/preview/REVIEWER.md) or on staging that shows the same behavior satisfies it, even if it is not the exact command named. Only if neither can be run, the Lead decides whether to merge without it and writes the reason in the proof report; without that reason the check counts as omitted. The staging run that [RELEASE.md](RELEASE.md) requires before a release stays required.
+- Weakens a test so it cannot fail for the wrong behavior, or omits a required proof check. A real run on the [preview](verification/preview/REVIEWER.md) or on staging that shows the same behavior counts. If neither is possible, the Lead decides and writes down why. The full staging run before a release stays.
 - Leaks any secret, credential URI, private machine name, account/database ID, or local path in diff, commit messages, or PR body.
 
 **Non-blocking.** Record it; does not block merge:
