@@ -181,6 +181,7 @@ fn acp_routes_each_profile_relative_to_the_host_gemini_directory() {
             launch.arguments,
             [
                 "acp",
+                "--process-per-session",
                 "--gemini-dir",
                 "/Users/alice/.gemini",
                 "--app-data-dir",

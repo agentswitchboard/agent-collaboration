@@ -419,6 +419,9 @@ impl NativeAntigravityCli {
             env_policy: LaunchEnvPolicy::ClearAndAllowlist,
             arguments: vec![
                 "acp".into(),
+                // `agy` keeps its workspace list and rules per process, not per session. Sharing one
+                // process puts every session's folders into every prompt and discards the prompt cache.
+                "--process-per-session".into(),
                 "--gemini-dir".into(),
                 host_gemini_dir.to_str().ok_or(ProbeUnavailable)?.into(),
                 "--app-data-dir".into(),

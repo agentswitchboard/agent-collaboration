@@ -92,6 +92,7 @@ pub(super) async fn antigravity_binding(
         .expect("below the folder of this run");
     let arguments = [
         "acp",
+        "--process-per-session",
         "--gemini-dir",
         &text(&persons),
         "--app-data-dir",
