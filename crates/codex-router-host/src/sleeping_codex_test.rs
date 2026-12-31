@@ -236,6 +236,7 @@ trust_level="trusted"
 }
 
 #[tokio::test]
+#[ignore = "requires an installed codex 0.179.0 binary on PATH (local proof; run with --run-ignored only)"]
 async fn sleeping_codex_real_wake_inbox_approval_writer_and_busy_queue() {
     let root = tempfile::tempdir().unwrap();
     let root_path = root.path().canonicalize().unwrap();
@@ -708,6 +709,7 @@ fn assert_workspace_settings(response: &Value, cwd: &Path) {
 }
 
 #[tokio::test]
+#[ignore = "requires an installed codex 0.179.0 binary on PATH (local proof; run with --run-ignored only)"]
 async fn sleeping_codex_custom_workspace_survives_delivery_and_archive_stops_both_composites() {
     let mut fixture = ReopenedThread::custom_workspace().await;
     let message = "inspect custom workspace once";
@@ -753,6 +755,7 @@ async fn sleeping_codex_custom_workspace_survives_delivery_and_archive_stops_bot
 }
 
 #[tokio::test]
+#[ignore = "requires an installed codex 0.179.0 binary on PATH (local proof; run with --run-ignored only)"]
 async fn sleeping_codex_unknown_saved_policy_never_resumes_or_starts() {
     use collaboration_protocol::{DeliveryOutcome, DeliveryRejectionReason};
     use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
