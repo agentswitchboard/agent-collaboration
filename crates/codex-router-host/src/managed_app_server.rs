@@ -261,18 +261,6 @@ impl AppServerChild {
         socket_path: &Path,
         startup_wait: Duration,
         remote_wait: Duration,
-    ) -> Result<AppServerReadiness, AppServerReadinessError> {
-        let clock = router_clock::SystemRuntimeClock::new();
-        self.await_readiness_on_clock(socket_path, startup_wait, remote_wait, &clock)
-            .await
-    }
-
-    /// Measures startup, connection retries and Remote Control on the same clock.
-    pub async fn await_readiness_on_clock(
-        &mut self,
-        socket_path: &Path,
-        startup_wait: Duration,
-        remote_wait: Duration,
         clock: &dyn router_clock::RuntimeClock,
     ) -> Result<AppServerReadiness, AppServerReadinessError> {
         let started_at = clock.monotonic_now();

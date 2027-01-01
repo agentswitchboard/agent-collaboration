@@ -113,6 +113,7 @@ pub(super) struct ActiveStatusObservation {
 }
 
 pub(super) struct OperatorRuntimeContext<'a> {
+    pub(super) host_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) state: &'a mut RuntimeState,
     pub(super) app_server: &'a mut Option<AppServerChild>,
@@ -610,6 +611,7 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     current_child,
                     stop_intent.clone(),
                     work.response.clone(),
+                    context.host_clock,
                 ),
                 stop_intent,
                 response: work.response,

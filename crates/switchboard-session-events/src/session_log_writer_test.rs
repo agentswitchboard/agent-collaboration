@@ -130,6 +130,7 @@ async fn readers_are_refused_and_saves_wait_until_startup_repair_closes_the_earl
             .expect("open turn saved");
         stop.cancel();
         running.await.expect("writer stopped");
+        writer.close_when_last().await.expect("close first writer");
     }
     let (writer, task) = open(folder.path(), manual_clock()).await;
     let stop = CancellationToken::new();

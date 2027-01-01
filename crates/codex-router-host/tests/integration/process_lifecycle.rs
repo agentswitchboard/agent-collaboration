@@ -374,12 +374,27 @@ async fn app_server_owner_rejects_foreign_endpoint_and_observes_native_readiness
     let socket_path = directory.path().join("app-server.sock");
     require_unowned_app_server_endpoint(&socket_path, Duration::from_millis(200)).await?;
     let identity = executable_identity(&std::env::current_exe()?).await?;
+    let started = socket_path.with_extension("pid");
+    std::fs::write(&started, "")?;
     let mut command = native_app_server_fixture_command(&socket_path, "1.2.3")?;
     let mut app_server = AppServerChild::spawn(&mut command, identity, "1.2.3".to_owned())?;
 
-    let readiness = app_server
-        .await_readiness(&socket_path, Duration::from_secs(2), Duration::from_secs(1))
-        .await?;
+    let clock = router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH);
+    let readiness = process_watchdog("native fixture readiness", async {
+        // The child writes its PID only after the listener is bound.
+        while !std::fs::metadata(&started).is_ok_and(|file| file.len() > 0) {
+            tokio::task::yield_now().await;
+        }
+        app_server
+            .await_readiness(
+                &socket_path,
+                Duration::from_secs(2),
+                Duration::from_secs(1),
+                &clock,
+            )
+            .await
+    })
+    .await??;
     check_equal(
         readiness,
         AppServerReadiness::Ready {
@@ -443,14 +458,20 @@ async fn app_server_readiness_gives_remote_control_its_own_deadline_after_native
             async {
                 fixture_clock
                     .advance(remote_control_delay)
-                    .expect("remote delay")
+                    .expect("remote delay");
+                // Withhold connected until the client checks its own deadline at 1600 ms.
+                fixture_clock
+                    .not_due_check_now(started.after(native_delay + stage_deadline))
+                    .await;
             },
         )
         .await
     });
-    let readiness = app_server
-        .await_readiness_on_clock(&socket_path, stage_deadline, stage_deadline, clock.as_ref())
-        .await?;
+    let readiness = process_watchdog(
+        "remote control readiness",
+        app_server.await_readiness(&socket_path, stage_deadline, stage_deadline, clock.as_ref()),
+    )
+    .await??;
     let elapsed = clock.monotonic_now().saturating_duration_since(started);
 
     check(
@@ -692,7 +713,8 @@ async fn native_app_server_child_entrypoint() -> Result<(), Box<dyn std::error::
         return Ok(());
     };
     let version = std::env::var("CODEX_ROUTER_HOST_NATIVE_VERSION")?;
-    run_native_app_server_fixture(Path::new(&socket_path), &version, None).await
+    let socket = Path::new(&socket_path);
+    run_native_app_server_fixture(socket, &version, Some(&socket.with_extension("pid"))).await
 }
 
 fn signal_fixture_command(
