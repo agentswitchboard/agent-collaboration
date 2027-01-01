@@ -564,3 +564,7 @@ impl<P: HarnessRequestPayloads> ClosingApprovalScope<P> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "approval_turn_cancellation_test.rs"]
+mod tests;

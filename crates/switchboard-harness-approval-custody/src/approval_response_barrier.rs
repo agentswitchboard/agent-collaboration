@@ -165,3 +165,7 @@ impl Drop for PermissionResponseGuard {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "approval_response_barrier_test.rs"]
+mod tests;
