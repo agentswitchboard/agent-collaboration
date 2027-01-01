@@ -3,7 +3,8 @@ use crate::session_lifecycle_machine::SessionLifecycle;
 use crate::session_owner::FastReadback;
 use crate::session_owner::{
     EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
-    SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionStoreResult,
+    SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionPublication,
+    SessionStoreResult,
     tests::{
         apply, authorization, command, end_turn, enqueue_prompt, fresh, input, mark_prompt,
         restore_live, send_prompt,
@@ -16,6 +17,7 @@ use crate::{
     ProviderModeObservation, ProviderSettingChoice, ProviderSettingKind,
     ProviderSettingsCatalogRecord,
 };
+use session_event_model::{TurnLostReason, TurnOutcome};
 
 fn advertised_record(
     current_mode: &str,
@@ -398,13 +400,41 @@ fn a_session_that_the_agent_has_lost_is_unloaded_and_can_be_loaded_again() {
 
 #[test]
 fn a_prompt_refused_for_anything_else_leaves_the_session_loaded() {
-    for kind in [
-        ProviderWireFailureKind::ResourceNotFound,
-        ProviderWireFailureKind::InvalidParams,
-        ProviderWireFailureKind::Rejected,
+    for (kind, remote) in [
+        (
+            ProviderWireFailureKind::ResourceNotFound,
+            RemoteEffect::None,
+        ),
+        (ProviderWireFailureKind::InvalidParams, RemoteEffect::None),
+        (ProviderWireFailureKind::Rejected, RemoteEffect::Unknown),
     ] {
-        let (mut owner, generation, _) = after_a_refused_prompt(kind);
+        let (mut owner, generation, effects) = after_a_refused_prompt(kind);
 
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                OwnerEffect::Reply(SessionOwnerReply::PromptFailed {
+                    remote: told,
+                    failure,
+                    ..
+                }) if failure.kind == kind && *told == remote
+            )),
+            "the sender hears what became of the prompt ({kind:?}): {effects:?}"
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                OwnerEffect::Publish(SessionPublication::TurnEnded {
+                    generation: ended_run,
+                    outcome: TurnOutcome::Lost {
+                        reason: TurnLostReason::ProviderTurnFailed
+                    },
+                    idle: true,
+                    ..
+                }) if *ended_run == generation
+            )),
+            "the turn ends as ProviderTurnFailed while staying idle ({kind:?}): {effects:?}"
+        );
         assert_eq!(
             owner.snapshot().lifecycle,
             SessionLifecycle::Live { generation },

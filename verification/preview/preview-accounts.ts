@@ -13,7 +13,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stringify } from "smol-toml";
 import { z } from "zod";
-import type { Target } from "../observations/features/target.ts";
+import type { CallerHarness, Target } from "../observations/features/target.ts";
 import {
   accountsSentinelName,
   type Addresses,
@@ -443,6 +443,9 @@ const programs: Target["programs"] = [
   },
 ];
 
+/** Harness admitted for Preview's synthetic caller session. */
+export const previewCallerHarness = "claude" as const satisfies CallerHarness;
+
 /** The target that `verification/observations/features/run.ts` reads. */
 export function featureTarget(addresses: Addresses, cli: string): Target {
   const [macA, macB] = addresses.macs;
@@ -451,7 +454,7 @@ export function featureTarget(addresses: Addresses, cli: string): Target {
     cli,
     serviceDirectory: macA.serviceDirectory,
     callerSessionId: addresses.callerSessionId,
-    callerHarness: "claude",
+    callerHarness: previewCallerHarness,
     workspaceId: addresses.workspaceId,
     areaId: addresses.areaId,
     folder: macA.folder,
