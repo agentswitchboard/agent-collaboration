@@ -56,12 +56,8 @@ impl ProviderConfigurationEntry {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfigurationEntries {
-    #[serde(
-        default,
-        rename = "harnessAccountsV2",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    harness_accounts_v2: bool,
+    #[serde(default, rename = "harnessAccountsV2", skip_serializing)]
+    retired_harness_accounts_v2: bool,
     version: u8,
     providers: ProviderEntries,
     /// Where a session the Router starts in auto works without asking, on
@@ -101,8 +97,8 @@ struct ProviderEntries {
 
 impl ProviderConfigurationEntries {
     #[must_use]
-    pub const fn harness_accounts_v2(&self) -> bool {
-        self.harness_accounts_v2
+    pub const fn has_retired_harness_accounts_v2(&self) -> bool {
+        self.retired_harness_accounts_v2
     }
     #[must_use]
     pub fn claude(&self) -> &ProviderConfigurationEntry {
@@ -195,7 +191,7 @@ impl ProviderConfigurationEntries {
 impl Default for ProviderConfigurationEntries {
     fn default() -> Self {
         Self {
-            harness_accounts_v2: false,
+            retired_harness_accounts_v2: false,
             version: 1,
             providers: ProviderEntries {
                 claude: ProviderConfigurationEntry {

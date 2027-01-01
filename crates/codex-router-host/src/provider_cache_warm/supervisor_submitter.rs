@@ -17,33 +17,16 @@ use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreEr
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) type WarmGateSlot = Arc<std::sync::OnceLock<Weak<dyn WarmAccountPinGate>>>;
-pub trait WarmAccountPinGate: Send + Sync {
-    fn acquire_warm_pin<'a>(
-        &'a self,
-        target: &'a SessionRef,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<Option<switchboard_account_controller::ReservationGuard>, WarmPromptRefusalReason>,
-    >;
-}
-
 /// Holds the supervisor and the operation store weakly: the supervisor owns the
 /// runtime whose event sink holds this module, so strong references would be a
 /// cycle and would keep the store owned after Host shutdown.
 pub(crate) struct SupervisorWarmPromptSubmitter {
-    gate: Option<WarmGateSlot>,
     helper_turn_notifier: Option<HelperTurnNotifier>,
     supervisor: Weak<ExternalProviderSupervisor>,
     store: Weak<Mutex<ProviderOperationStore>>,
 }
 
 impl SupervisorWarmPromptSubmitter {
-    pub(crate) fn with_account_pin_gate(mut self, gate: Option<WarmGateSlot>) -> Self {
-        self.gate = gate;
-        self
-    }
-
     pub(crate) fn with_helper_turn_notifier(
         mut self,
         notifier: Option<HelperTurnNotifier>,
@@ -57,7 +40,6 @@ impl SupervisorWarmPromptSubmitter {
         store: Arc<Mutex<ProviderOperationStore>>,
     ) -> Self {
         Self {
-            gate: None,
             helper_turn_notifier: None,
             supervisor: Arc::downgrade(&supervisor),
             store: Arc::downgrade(&store),
@@ -99,19 +81,6 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
             if fence.is_cancelled() {
                 return Err(WarmPromptRefusalReason::FenceCancelled);
             }
-            let _warm_guard = if let Some(gate) = &self.gate {
-                let gate = gate
-                    .get()
-                    .and_then(Weak::upgrade)
-                    .ok_or(WarmPromptRefusalReason::PinGateRefused)?;
-                tokio::select! {
-                    biased;
-                    () = fence.cancelled() => return Err(WarmPromptRefusalReason::FenceCancelled),
-                    guard = gate.acquire_warm_pin(&target) => guard?,
-                }
-            } else {
-                None
-            };
             let content = session_event_model::PromptContent::text(WARM_PROMPT_TEXT.to_owned())
                 .map_err(|_| WarmPromptRefusalReason::Unknown)?;
             let quiet_input_id = input_id.clone();

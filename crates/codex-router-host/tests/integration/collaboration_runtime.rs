@@ -517,3 +517,143 @@ async fn occupied_mcp_port_is_a_visible_startup_failure_without_fallback() {
     assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     drop(occupied);
 }
+
+async fn seed_retired_accounts(path: &std::path::Path, profile: &str) -> Result<(), sqlx::Error> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    )
+    .await?;
+    sqlx::migrate!("../../architecture/preserved-migrations/harness-accounts")
+        .run(&mut db)
+        .await?;
+    sqlx::query("INSERT INTO account_profiles
+        (id, harness, label, home_kind, credential_class, owner_person_id, admin_status, created_at, updated_at)
+        VALUES (?, 'claude', 'fixture', 'managed_isolated', 'personal', '019abcde-f001-7a23-8b45-6789abcdef22', 'enabled', 1, 1)")
+        .bind(profile).execute(&mut db).await?;
+    sqlx::query("INSERT INTO quota_run_rate_observations
+        (id, profile_id, window_minutes, reset_at_ms, remaining_bps, observed_at_ms, created_at, updated_at)
+        VALUES ('019abcde-f001-7a23-8b45-6789abcdef23', ?, 300, 18000000, 7500, 1, 1, 1)")
+        .bind(profile).execute(&mut db).await?;
+    db.close().await
+}
+
+#[tokio::test]
+async fn host_upgrades_filled_provider_store_without_changing_retired_accounts() {
+    use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use switchboard_session_store::ProviderOperationStore;
+    use switchboard_session_store_contracts::ProviderSessionRecord;
+
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let accounts = root.path().join("harness-accounts.sqlite");
+    let profile = "019abcde-f001-7a23-8b45-6789abcdef30";
+    seed_retired_accounts(&accounts, profile).await.unwrap();
+    let original = std::fs::read(&accounts).unwrap();
+    let path = root.path().join("provider-operations.sqlite");
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    // Last migration shipped in v0.1.281. The Host must apply the later columns itself.
+    sqlx::migrate!("../switchboard-session-store/migrations")
+        .run_to(20261228000002, &mut db)
+        .await
+        .unwrap();
+    let owner: ProviderIdentity =
+        serde_json::from_value(serde_json::json!({"humanId":"fixture-owner"})).unwrap();
+    let service = "019abcde-f001-7a23-8b45-6789abcdef20";
+    let mut expected = Vec::new();
+    for (endpoint, session, account, saved_profile) in [
+        (
+            "antigravity-local",
+            "019abcde-f001-7a23-8b45-6789abcdef24",
+            Some("019abcde-f001-7a23-8b45-6789abcdef31"),
+            None,
+        ),
+        (
+            "claude-local",
+            "019abcde-f001-7a23-8b45-6789abcdef25",
+            None,
+            Some(profile),
+        ),
+        (
+            "cursor-local",
+            "019abcde-f001-7a23-8b45-6789abcdef26",
+            None,
+            None,
+        ),
+    ] {
+        let record = ProviderSessionRecord {
+            target: serde_json::from_value(serde_json::json!({
+                "endpoint":{"serviceId":service,"endpointId":endpoint},"sessionId":session
+            }))
+            .unwrap(),
+            desired_state: Default::default(),
+            antigravity_account_id: account.map(|id| id.parse().unwrap()),
+            working_directory: "/fixture/project".to_owned().try_into().unwrap(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: owner.clone(),
+            approver: owner.clone(),
+            updated_at_ms: 10,
+            resume: Default::default(),
+        };
+        sqlx::query("INSERT INTO provider_session_records
+            (target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,
+             created_by_json,approver_json,updated_at_ms,antigravity_account_id,account_profile_id)
+             VALUES (?,?,?,'/fixture/project',?,?,?,10,?,?)")
+            .bind(service).bind(endpoint).bind(session)
+            .bind(serde_json::to_string(&record.requested_policy).unwrap())
+            .bind(serde_json::to_string(&owner).unwrap()).bind(serde_json::to_string(&owner).unwrap())
+            .bind(account).bind(saved_profile).execute(&mut db).await.unwrap();
+        expected.push((record, saved_profile));
+    }
+    db.close().await.unwrap();
+
+    let runtime = CollaborationRuntime::start_with_test_clock(
+        CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
+            directory: root.path().to_owned(),
+            codex_home: root.path().to_owned(),
+            backend_socket: root.path().join("backend.sock"),
+            mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            native_schema: None,
+            peer_registry_directory: None,
+            remote_control_server_name: None,
+            owner_human_id: None,
+        },
+        crate::provider_test_clock(),
+    )
+    .await
+    .unwrap();
+    runtime.shutdown().await.unwrap();
+
+    assert!(std::fs::read(&accounts).unwrap() == original);
+    // Reopening through the migrating reader first could mask a disabled provider store.
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    sqlx::query("SELECT provider_resume_session_id, requested_model, requested_effort FROM provider_session_records LIMIT 1")
+        .fetch_one(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    for (record, saved_profile) in expected {
+        let loaded = store.session_record(&record.target).await.unwrap();
+        assert_eq!(
+            store.account_profile_pin(&record.target).await.unwrap(),
+            saved_profile.map(|id| id.parse().unwrap())
+        );
+        assert_eq!(loaded, Some(record));
+    }
+    store.close().await.unwrap();
+}

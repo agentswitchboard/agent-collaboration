@@ -5,8 +5,6 @@ use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationFailureStage, ConversationOperationSubmission,
     ProviderOperationEffect, WorkspaceId,
 };
-#[cfg(test)]
-use std::sync::Arc;
 use switchboard_harness_controller::external_provider_supervisor::controller_ports::{
     BuildRecord, PreparedStart,
 };
@@ -148,6 +146,3 @@ impl ExternalProviderSupervisor {
             .map_err(|e| CommandFailure::ProviderOperation(Box::new(e)))
     }
 }
-#[cfg(test)]
-#[path = "provider_conversation_create_test.rs"]
-mod tests;

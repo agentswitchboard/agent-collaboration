@@ -52,7 +52,6 @@ pub(super) struct ForegroundHostInputs {
     pub ports: ResolvedHostPorts,
     pub port_overrides: HostPortOverrides,
     pub remote_access: Option<codex_router_host::RemoteAccess>,
-    pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
     pub coordination_paths: HostCoordinationPaths,
     pub external_provider_launches: Vec<codex_router_host::ExternalProviderLaunchBinding>,
@@ -71,7 +70,6 @@ pub(super) async fn run_foreground_host(
         ports,
         port_overrides,
         remote_access,
-        harness_accounts_v2,
         provider_operation_retention_days,
         coordination_paths,
         external_provider_launches,
@@ -153,18 +151,15 @@ pub(super) async fn run_foreground_host(
         otlp_endpoint,
         context,
     });
-    let (startups, settings_enabled) =
-        super::provider_launch_configuration::configured_provider_inputs(
-            &router_root,
-            &external_provider_launches,
-        )?;
-    let harness_accounts_v2 = harness_accounts_v2 || settings_enabled;
+    let startups = super::provider_launch_configuration::configured_provider_startups(
+        &router_root,
+        &external_provider_launches,
+    )?;
     let replacement_command = host_replacement_command(HostReplacementCommandInputs {
         executable: current_executable.clone(),
         router_root: router_root.clone(),
         port_overrides,
         remote_access,
-        harness_accounts_v2,
         provider_operation_retention_days,
         owner_human_id: owner_human_id.as_ref(),
         external_provider_launches: &external_provider_launches,
@@ -187,7 +182,6 @@ pub(super) async fn run_foreground_host(
         executable: current_executable,
         arguments: vec!["mcp-stdio-bridge".to_owned()],
     })
-    .with_harness_accounts_v2(harness_accounts_v2)
     .with_port_selection(ports.selection())
     .with_debug_port_isolation(isolated_debug)
     .with_collaboration_directory(collaboration_directory, codex_home);
@@ -288,7 +282,6 @@ pub(super) struct HostReplacementCommandInputs<'a> {
     pub(super) router_root: PathBuf,
     pub(super) port_overrides: HostPortOverrides,
     pub(super) remote_access: Option<codex_router_host::RemoteAccess>,
-    pub(super) harness_accounts_v2: bool,
     pub(super) provider_operation_retention_days: Option<std::num::NonZeroU32>,
     pub(super) owner_human_id: Option<&'a message_board::HumanId>,
     pub(super) external_provider_launches: &'a [codex_router_host::ExternalProviderLaunchBinding],
@@ -303,7 +296,6 @@ pub(super) fn host_replacement_command(
         router_root,
         port_overrides,
         remote_access,
-        harness_accounts_v2,
         provider_operation_retention_days,
         owner_human_id,
         external_provider_launches,
@@ -314,9 +306,6 @@ pub(super) fn host_replacement_command(
         OsString::from("--router-root"),
         router_root.into_os_string(),
     ];
-    if harness_accounts_v2 {
-        arguments.push("--harness-accounts-v2".into());
-    }
     if let Some(port) = port_overrides.router {
         arguments.extend([OsString::from("--port"), OsString::from(port.to_string())]);
     }
@@ -536,7 +525,6 @@ mod tests {
                     tailscale_https: None
                 },
                 remote_access: None,
-                harness_accounts_v2: false,
                 provider_operation_retention_days: Some(
                     std::num::NonZeroU32::new(60).expect("positive"),
                 ),
@@ -577,7 +565,6 @@ mod tests {
                 tailscale_https: None,
             },
             remote_access: None,
-            harness_accounts_v2: false,
             provider_operation_retention_days: Some(
                 std::num::NonZeroU32::new(60).expect("positive"),
             ),
@@ -630,7 +617,6 @@ mod tests {
                 tailscale_https: None,
             },
             remote_access: None,
-            harness_accounts_v2: false,
             provider_operation_retention_days: Some(
                 std::num::NonZeroU32::new(60).expect("positive"),
             ),
@@ -667,7 +653,6 @@ mod tests {
                 tailscale_https: None,
             },
             remote_access: None,
-            harness_accounts_v2: true,
             provider_operation_retention_days: Some(
                 std::num::NonZeroU32::new(60).expect("positive"),
             ),
@@ -681,7 +666,6 @@ mod tests {
                 OsString::from("host"),
                 OsString::from("--router-root"),
                 OsString::from("/tmp/private-router"),
-                OsString::from("--harness-accounts-v2"),
                 OsString::from("--port"),
                 OsString::from("18787"),
                 OsString::from("--mcp-bind"),

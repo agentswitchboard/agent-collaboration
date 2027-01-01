@@ -502,3 +502,55 @@ fn retired_claude_settings_disable_only_claude_until_sdk_path_is_selected() {
         );
     }
 }
+
+#[test]
+fn retired_account_setting_preserves_configured_launches_and_work_roots() {
+    for retired in [None, Some(false), Some(true)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut section = serde_json::json!({
+            "version":1, "workRoots":["/srv/source"],"extraWorkRoots":["/srv/extra"],
+            "providers":{
+                "claude":{"enabled":true,"arguments":[],"sdkPath":"/opt/fixture/sdk"},
+                "cursor":{"enabled":true,"arguments":["acp"]},
+                "antigravity":{"enabled":true,"arguments":["acp"]}
+            }
+        });
+        if let Some(value) = retired {
+            section["harnessAccountsV2"] = serde_json::json!(value);
+        }
+        std::fs::write(
+            root.path().join("settings.jsonc"),
+            serde_json::json!({"providers":section}).to_string(),
+        )
+        .unwrap();
+        let startups = configured_provider_startups(root.path(), &[]).unwrap();
+        assert_eq!(startups.len(), 3);
+        for (startup, provider) in startups.iter().zip([
+            ProviderKind::ClaudeCode,
+            ProviderKind::Cursor,
+            ProviderKind::Antigravity,
+        ]) {
+            let ExternalProviderStartup::Launch(binding) = startup else {
+                panic!("expected {provider:?} launch")
+            };
+            assert_eq!(binding.provider(), provider);
+            assert_eq!(
+                binding.work_roots,
+                [
+                    std::path::PathBuf::from("/srv/source"),
+                    std::path::PathBuf::from("/srv/extra")
+                ]
+            );
+            if provider == ProviderKind::ClaudeCode {
+                assert!(
+                    binding
+                        .launch
+                        .environment
+                        .iter()
+                        .any(|(name, value)| name == "SWITCHBOARD_CLAUDE_SDK_PATH"
+                            && value == "/opt/fixture/sdk")
+                );
+            }
+        }
+    }
+}

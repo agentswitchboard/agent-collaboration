@@ -29,10 +29,6 @@ workspace = true
 [dependencies]
 switchboard-agent-skill.workspace = true
 switchboard-harness-setup.workspace = true
-codex-account-adapter.workspace = true
-switchboard-account-contracts.workspace = true
-switchboard-account-controller.workspace = true
-switchboard-account-store.workspace = true
 getrandom.workspace = true
 codex-router-antigravity-pool.workspace = true
 collaboration-client = { path = "../collaboration-client", version = "0.1.14" }

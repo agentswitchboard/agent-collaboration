@@ -1,8 +1,5 @@
 //! Host composition and provider-specific adapters for the neutral controller.
 mod account_doors;
-mod claude_create_settlement;
-mod claude_managed_doors;
-pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
 pub(crate) use core::ManagedDoorSaves;
 pub(crate) mod harness_connection;
 pub use core::{
@@ -65,9 +62,8 @@ mod supervisor_builder;
 pub(crate) mod supervisor_named_points;
 #[cfg(test)]
 use crate::provider_operation_custody::CustodyEnd;
-use crate::provider_operation_settlement::ProviderOperationCompletion;
 #[cfg(test)]
-use crate::provider_operation_settlement::provider_session_record;
+use crate::provider_operation_settlement::{ProviderOperationCompletion, provider_session_record};
 #[cfg(test)]
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_contracts::ProviderConversationFuture;
@@ -148,7 +144,7 @@ impl HostSupervisor {
         &self,
         endpoint: &EndpointRef,
     ) -> Option<Arc<codex_router_antigravity_pool::AntigravityAccountPool>> {
-        self.pool_for_test(endpoint)?.pool().cloned()
+        Some(self.pool_for_test(endpoint)?.pool().clone())
     }
 }
 #[cfg(test)]
