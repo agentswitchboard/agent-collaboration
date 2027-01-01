@@ -6,15 +6,18 @@ use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 const CADENCE_MINUTES: u64 = 25;
+const MISSED_FIRE_GRACE_MINUTES: u64 = 2;
 const WINDOW_MINUTES: u64 = 4 * 60;
 
 struct Session {
     account: Uuid,
     live: bool,
+    busy: bool,
     disabled: bool,
     confirmed_model: Option<&'static str>,
     last_real_end: Option<u64>,
     last_activity_at: Option<u64>,
+    armed_deadline: Option<u64>,
 }
 
 #[derive(Default)]
@@ -24,15 +27,35 @@ pub(super) struct WarmOracle {
 }
 
 impl WarmOracle {
+    fn reschedule(session: &mut Session, now: u64) {
+        session.armed_deadline = if session.live
+            && !session.busy
+            && !session.disabled
+            && session.confirmed_model != Some(OPUS)
+            && session
+                .last_real_end
+                .is_some_and(|end| now - end < WINDOW_MINUTES)
+            && let Some(ended_at) = session.last_activity_at
+            // Whole-minute advances mean within SCHEDULE_MISSED_WARM_GRACE (30s) is <= 0m late.
+            && now <= ended_at + CADENCE_MINUTES
+        {
+            Some(ended_at + CADENCE_MINUTES)
+        } else {
+            None
+        };
+    }
+
     pub(super) fn load(&mut self, target: &SessionRef, account: Uuid) {
         // The peer remembers a session's model on reload. A new owner starts cold.
         let session = self.sessions.entry(sid(target)).or_insert(Session {
             account,
             live: false,
+            busy: false,
             disabled: false,
             confirmed_model: Some(GEMINI),
             last_real_end: None,
             last_activity_at: None,
+            armed_deadline: None,
         });
         assert_eq!(session.account, account);
         session.live = true;
@@ -41,8 +64,10 @@ impl WarmOracle {
     pub(super) fn unload_account(&mut self, account: Uuid) {
         for session in self.sessions.values_mut().filter(|s| s.account == account) {
             session.live = false;
+            session.busy = false;
             session.last_real_end = None;
             session.last_activity_at = None;
+            session.armed_deadline = None;
         }
     }
 
@@ -59,19 +84,36 @@ impl WarmOracle {
     }
 
     pub(super) fn set_disabled(&mut self, target: &SessionRef, disabled: bool) {
+        let now = self.minutes;
         self.session(target).disabled = disabled;
+        // `disable_session` sends a machine-scoped policy notice affecting every live idle session.
+        for session in self.sessions.values_mut() {
+            Self::reschedule(session, now);
+        }
     }
 
     pub(super) fn set_model(&mut self, target: &SessionRef, model: &'static str) {
-        self.session(target).confirmed_model = Some(model);
+        let now = self.minutes;
+        let session = self.session(target);
+        session.confirmed_model = Some(model);
+        Self::reschedule(session, now);
+    }
+
+    pub(super) fn start_busy(&mut self, target: &SessionRef) {
+        let session = self.session(target);
+        assert!(session.live);
+        session.busy = true;
+        session.armed_deadline = None;
     }
 
     pub(super) fn finish_turn(&mut self, target: &SessionRef) {
         let now = self.minutes;
         let session = self.session(target);
         assert!(session.live);
+        session.busy = false;
         session.last_activity_at = Some(now);
         session.last_real_end = Some(now);
+        Self::reschedule(session, now);
     }
 
     pub(super) fn advance(&mut self, minutes: u8) {
@@ -79,21 +121,24 @@ impl WarmOracle {
     }
 
     // A warm reply restarts the cadence, but only a real turn extends the window.
+    // An armed timer that wakes past `missed_fire_grace` (2m) drops to cold instead of firing.
     pub(super) fn due(&self, busy: Option<&SessionRef>) -> BTreeSet<String> {
         let busy = busy.map(sid);
         self.sessions
             .iter()
             .filter(|(id, session)| {
                 session.live
+                    && !session.busy
                     && !session.disabled
                     && session.confirmed_model != Some(OPUS)
                     && busy.as_ref() != Some(*id)
                     && session
                         .last_real_end
                         .is_some_and(|end| self.minutes - end < WINDOW_MINUTES)
-                    && session
-                        .last_activity_at
-                        .is_some_and(|last| self.minutes - last >= CADENCE_MINUTES)
+                    && session.armed_deadline.is_some_and(|deadline| {
+                        self.minutes >= deadline
+                            && self.minutes - deadline <= MISSED_FIRE_GRACE_MINUTES
+                    })
             })
             .map(|(id, _)| id.clone())
             .collect()
@@ -113,10 +158,21 @@ impl WarmOracle {
             "I7: exact warm prompt recipients at minute {}",
             self.minutes
         );
+        // Any armed timer whose deadline was reached without firing was suppressed to Cold.
+        for (id, session) in &mut self.sessions {
+            if !expected.contains(id)
+                && session
+                    .armed_deadline
+                    .is_some_and(|deadline| self.minutes >= deadline)
+            {
+                session.armed_deadline = None;
+            }
+        }
         for id in frames {
             let session = self.sessions.get_mut(&id).expect("warm recipient");
             assert!(session.live && !session.disabled && session.confirmed_model != Some(OPUS));
             session.last_activity_at = Some(self.minutes);
+            Self::reschedule(session, self.minutes);
             if advanced {
                 reach.mark("due_session_warmed");
             }

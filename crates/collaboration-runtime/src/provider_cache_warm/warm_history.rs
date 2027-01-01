@@ -4,7 +4,8 @@ use super::{
     WarmInner, WarmRun, lock, machine_instant,
 };
 use provider_session_machines::{
-    cache_warm_machine::CacheWarm, cache_warm_policy::ManagedWarmPhase,
+    cache_warm_machine::CacheWarm,
+    cache_warm_policy::{ManagedWarmPhase, SCHEDULE_MISSED_WARM_GRACE},
 };
 
 // Reserve the interval before process start so an end two hours ago is representable
@@ -132,6 +133,14 @@ impl WarmInner {
                 self.spawn_policy_resolve(id.to_owned(), run, epoch, cancel);
             }
         } else if let Some(cadence) = self.standalone_cadence {
+            if age >= cadence.keep_warm_for
+                || age > cadence.every.saturating_add(SCHEDULE_MISSED_WARM_GRACE)
+            {
+                cell.standalone = CacheWarm::Cold {
+                    last_real_end: Some(at),
+                };
+                return;
+            }
             let _ =
                 self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnStarted { input: None });
             let _ = self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnEnded { at, cadence });

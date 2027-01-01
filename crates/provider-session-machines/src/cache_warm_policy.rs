@@ -10,6 +10,19 @@ use crate::MonotonicInstant;
 use session_event_model::InputId;
 use std::time::Duration;
 
+/// Maximum lateness past a scheduled warm deadline tolerated when scheduling
+/// (on session load, policy refresh, or terminal scan) before dropping the missed
+/// ping as cold.
+pub const SCHEDULE_MISSED_WARM_GRACE: Duration = Duration::from_secs(30);
+
+/// Maximum lateness past an already-armed warm deadline tolerated at fire time
+/// (e.g. after host sleep or staggered clock advance) before dropping the missed
+/// ping as cold.
+#[must_use]
+pub fn missed_fire_grace(every: Duration) -> Duration {
+    Duration::from_secs(120).min(every / 4)
+}
+
 /// One enabled prompt-cache keep-warm cadence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PolicyWarmCadence {
@@ -420,6 +433,12 @@ impl CacheWarmPolicyCell {
                 epoch: self.epoch,
             };
         }
+        if now.saturating_duration_since(next_allowed) > missed_fire_grace(cadence.every) {
+            self.phase = ManagedWarmPhase::Cold {
+                last_real_end: Some(last_real_end),
+            };
+            return WarmFireDecision::Suppressed;
+        }
         self.pending_warm_inputs.push(input.clone());
         self.phase = ManagedWarmPhase::Warming {
             input: input.clone(),
@@ -457,22 +476,24 @@ impl CacheWarmPolicyCell {
             && now.saturating_duration_since(last_real_end) < cadence.keep_warm_for
         {
             let target_fire = ended_at.after(cadence.every);
-            let due_at = if target_fire.elapsed() < now.elapsed() {
-                now
-            } else {
-                target_fire
-            };
-            let (deadline, kind) = (due_at, WarmTimerKind::FireWarm);
-            self.phase = ManagedWarmPhase::Armed {
-                last_real_end,
-                deadline,
-                kind,
-            };
-            return WarmScheduleDecision::Arm {
-                at: deadline,
-                kind,
-                epoch: self.epoch,
-            };
+            if now.saturating_duration_since(target_fire) <= SCHEDULE_MISSED_WARM_GRACE {
+                let due_at = if target_fire.elapsed() < now.elapsed() {
+                    now
+                } else {
+                    target_fire
+                };
+                let (deadline, kind) = (due_at, WarmTimerKind::FireWarm);
+                self.phase = ManagedWarmPhase::Armed {
+                    last_real_end,
+                    deadline,
+                    kind,
+                };
+                return WarmScheduleDecision::Arm {
+                    at: deadline,
+                    kind,
+                    epoch: self.epoch,
+                };
+            }
         }
         self.phase = ManagedWarmPhase::Cold {
             last_real_end: Some(last_real_end),

@@ -59,6 +59,11 @@ fn every_state_event_pair_reaches_exactly_the_declared_edges() {
             cadence: CADENCE,
         },
         CacheWarmEvent::TimerFired {
+            input: input(5),
+            at: at(301),
+            cadence: CADENCE,
+        },
+        CacheWarmEvent::TimerFired {
             input: input(3),
             at: at(9000),
             cadence: CADENCE,
@@ -210,12 +215,21 @@ fn any_event_order_keeps_the_warm_window(case: hegel::TestCase) {
         for effect in &effects {
             match effect {
                 CacheWarmEffect::SubmitWarm { .. } => {
-                    let CacheWarm::Armed { last_real_end, .. } = &before else {
+                    let CacheWarm::Armed {
+                        last_real_end,
+                        fires_at,
+                    } = &before
+                    else {
                         panic!("submitted from {before:?}");
                     };
                     assert!(
                         at(clock).saturating_duration_since(*last_real_end) < CADENCE.keep_warm_for,
                         "submitted after the window"
+                    );
+                    assert!(
+                        at(clock).saturating_duration_since(*fires_at)
+                            <= missed_fire_grace(CADENCE.every),
+                        "submitted past missed_fire_grace"
                     );
                 }
                 CacheWarmEffect::ArmTimer { .. } => {
@@ -307,6 +321,64 @@ fn an_input_joining_a_warm_turn_makes_it_real() {
         CacheWarm::Armed {
             last_real_end: at(400),
             fires_at: at(640)
+        }
+    );
+}
+
+#[test]
+fn timer_fired_past_missed_fire_grace_drops_to_cold_while_within_grace_submits() {
+    use crate::cache_warm_policy::missed_fire_grace;
+
+    let cadence = WarmCadence {
+        every: Duration::from_secs(25 * 60),
+        keep_warm_for: Duration::from_secs(3 * 3600),
+    };
+    let grace = missed_fire_grace(cadence.every).as_secs();
+    assert_eq!(grace, 120);
+
+    let armed = CacheWarm::Armed {
+        last_real_end: at(0),
+        fires_at: at(25 * 60),
+    };
+
+    // Exactly at missed_fire_grace: still submits one warm prompt.
+    let (warming, submit) = step(
+        armed.clone(),
+        CacheWarmEvent::TimerFired {
+            input: input(10),
+            at: at(25 * 60 + grace),
+            cadence,
+        },
+    );
+    assert_eq!(
+        submit,
+        vec![CacheWarmEffect::SubmitWarm { input: input(10) }]
+    );
+    assert_eq!(
+        warming,
+        CacheWarm::Warming {
+            input: input(10),
+            last_real_end: at(0),
+        }
+    );
+
+    // 1s past missed_fire_grace (inside keep_warm_for window, e.g. Mac sleep): drops to Cold.
+    let (cold, effects) = step(
+        armed,
+        CacheWarmEvent::TimerFired {
+            input: input(11),
+            at: at(25 * 60 + grace + 1),
+            cadence,
+        },
+    );
+    assert!(
+        effects.is_empty(),
+        "missed fire past grace sends nothing: {effects:?}"
+    );
+    assert_eq!(
+        cold,
+        CacheWarm::Cold {
+            last_real_end: Some(at(0))
         }
     );
 }

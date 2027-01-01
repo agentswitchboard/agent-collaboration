@@ -346,6 +346,7 @@ async fn generated_history(
             Action::RealPrompt { hold } if held.is_none() && is_live => {
                 let operation = history.prompt(&target, hold).await;
                 if hold {
+                    oracle.start_busy(&target);
                     held = Some((target.clone(), operation));
                 } else {
                     oracle.finish_turn(&target);

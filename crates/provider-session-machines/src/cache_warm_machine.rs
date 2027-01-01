@@ -5,6 +5,7 @@
 //! refusal means "not now" and waits for the next turn end.
 
 use crate::MonotonicInstant;
+use crate::cache_warm_policy::missed_fire_grace;
 use session_event_model::InputId;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
@@ -225,8 +226,14 @@ impl StateMachine for CacheWarmMachine {
             (S::Cold { .. } | S::Armed { .. } | S::Warming { .. }, V::TurnEnded { .. }) => {
                 Err(TransitionError::Stale)
             }
-            (S::Armed { last_real_end, .. }, V::TimerFired { input, at, cadence })
-                if at.saturating_duration_since(*last_real_end) < cadence.keep_warm_for =>
+            (
+                S::Armed {
+                    last_real_end,
+                    fires_at,
+                },
+                V::TimerFired { input, at, cadence },
+            ) if at.saturating_duration_since(*last_real_end) < cadence.keep_warm_for
+                && at.saturating_duration_since(*fires_at) <= missed_fire_grace(cadence.every) =>
             {
                 Ok((
                     S::Warming {
@@ -236,7 +243,7 @@ impl StateMachine for CacheWarmMachine {
                     vec![E::SubmitWarm { input }],
                 ))
             }
-            // The window passed while the timer waited: nothing to warm.
+            // The window passed or the warm deadline was missed while the timer waited: nothing to warm.
             (S::Armed { last_real_end, .. }, V::TimerFired { .. }) => Ok((
                 S::Cold {
                     last_real_end: Some(*last_real_end),
