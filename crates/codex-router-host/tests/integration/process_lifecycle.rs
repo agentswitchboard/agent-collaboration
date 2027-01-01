@@ -21,8 +21,8 @@ use codex_router_host::ShutdownAction;
 use codex_router_host::ShutdownOutcome;
 use codex_router_host::probe_router;
 use codex_router_host::require_unowned_app_server_endpoint;
-use codex_router_test_support::native_app_server::run_delayed_native_app_server_observation_fixture;
 use codex_router_test_support::native_app_server::run_native_app_server_fixture;
+use codex_router_test_support::native_app_server::serve_delayed_native_app_server_observation;
 use codex_router_test_support::router_health::RouterHealthFixture;
 use codex_router_test_support::router_health::RouterHealthFixtureResponse;
 use codex_router_test_support::signal_recording::SignalFixtureMode;
@@ -410,28 +410,55 @@ async fn app_server_readiness_gives_remote_control_its_own_deadline_after_native
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TestDirectory::new("composed-readiness")?;
     let socket_path = directory.path().join("app-server.sock");
-    let fixture_socket = socket_path.clone();
+    let listener = tokio::net::UnixListener::bind(&socket_path)?;
+    let event_file = directory.path().join("events.log");
+    let ready_socket = directory.path().join("ready.sock");
+    let ready = tokio::net::UnixListener::bind(&ready_socket)?;
+    let identity = executable_identity(&std::env::current_exe()?).await?;
+    let mut command = signal_fixture_command(SignalFixtureMode::ExitOnTerminate, &event_file)?;
+    command
+        .env("CODEX_ROUTER_HOST_SIGNAL_READY_SOCKET", &ready_socket)
+        .kill_on_drop(true);
+    let mut app_server = AppServerChild::spawn(&mut command, identity, "1.2.3".to_owned())?;
+    process_watchdog("signal fixture readiness", async {
+        let (stream, _) = ready.accept().await?;
+        drop(stream);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await??;
+
+    // Drive both stage delays and deadlines strictly on Tokio's paused virtual clock so CPU
+    // scheduling jitter can never erode the deadline; total virtual time (1600ms) exceeds the
+    // single 1200ms startup deadline while staying under CONTROL_RESPONSE_TIMEOUT (2s).
+    let native_delay = Duration::from_millis(800);
+    let remote_control_delay = Duration::from_millis(800);
+    let stage_deadline = Duration::from_millis(1200);
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
     let server = tokio::spawn(async move {
-        run_delayed_native_app_server_observation_fixture(
-            &fixture_socket,
+        serve_delayed_native_app_server_observation(
+            listener,
             "1.2.3",
-            Duration::from_millis(80),
-            Duration::from_millis(80),
+            native_delay,
+            remote_control_delay,
         )
         .await
     });
-
-    let event_file = directory.path().join("events.log");
-    let identity = executable_identity(&std::env::current_exe()?).await?;
-    let mut command = signal_fixture_command(SignalFixtureMode::ExitOnTerminate, &event_file)?;
-    let mut app_server = AppServerChild::spawn(&mut command, identity, "1.2.3".to_owned())?;
     let readiness = app_server
-        .await_readiness(
-            &socket_path,
-            Duration::from_millis(120),
-            Duration::from_millis(120),
-        )
+        .await_readiness(&socket_path, stage_deadline, stage_deadline)
         .await?;
+    let elapsed = started.elapsed();
+    tokio::time::resume();
+
+    check(
+        elapsed >= native_delay + remote_control_delay && elapsed > stage_deadline,
+        &format!(
+            "expected virtual readiness duration >= {:?} (> {:?}), observed {:?}",
+            native_delay + remote_control_delay,
+            stage_deadline,
+            elapsed
+        ),
+    )?;
     check_equal(
         readiness,
         AppServerReadiness::Ready {
@@ -446,7 +473,7 @@ async fn app_server_readiness_gives_remote_control_its_own_deadline_after_native
         "native and Remote Control convergence must receive separate deadlines",
     )?;
     check_equal(
-        app_server.shutdown().await?,
+        process_watchdog("readiness fixture child shutdown", app_server.shutdown()).await??,
         ShutdownOutcome::Graceful,
         "readiness fixture child must stop gracefully",
     )?;
