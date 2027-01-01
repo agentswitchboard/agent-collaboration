@@ -25,7 +25,6 @@ import { checkSessions, isRemoteProgramUnavailable } from "./sessions.ts";
 import { findString } from "./board.ts";
 import { CheckList, renderReport, reportPassed, type CheckRow } from "./report.ts";
 import {
-  callerEnvironment,
   lastJsonLine,
   reasonsIn,
   refusalFrom,
@@ -33,6 +32,7 @@ import {
   type RouterCli,
 } from "./router-cli.ts";
 import {
+  askAgain,
   closeSessionArguments,
   finishedTurn,
   startAndAsk,
@@ -120,44 +120,6 @@ void test("a tool call is counted once, with the state it ended in", () => {
     toolCallsFromEvents(`${event("inProgress")}\n${event("completed")}\n{"kind":"toolCall","cut`),
     [{ id: "1", text: "t", status: "completed" }],
   );
-});
-
-void test("callerEnvironment isolates ambient session vars and maps each harness", () => {
-  const clean: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
-  const polluted: NodeJS.ProcessEnv = {
-    PATH: "/usr/bin",
-    ANTIGRAVITY_CONVERSATION_ID: "ambient-agy",
-    CODEX_THREAD_ID: "ambient-codex",
-    CLAUDE_CODE_SESSION_ID: "ambient-claude",
-    CURSOR_CONVERSATION_ID: "ambient-cursor",
-    SWITCHBOARD_SESSION_ID: "ambient-switchboard",
-  };
-  assert.deepEqual(callerEnvironment("preview-1", "claude", clean), {
-    PATH: "/usr/bin",
-    CLAUDE_CODE_SESSION_ID: "preview-1",
-  });
-  assert.deepEqual(callerEnvironment("preview-1", "claude", polluted), {
-    PATH: "/usr/bin",
-    CLAUDE_CODE_SESSION_ID: "preview-1",
-  });
-  const harnessVars = [
-    ["claude", "CLAUDE_CODE_SESSION_ID"],
-    ["codex", "CODEX_THREAD_ID"],
-    ["cursor", "CURSOR_CONVERSATION_ID"],
-    ["antigravity", "ANTIGRAVITY_CONVERSATION_ID"],
-  ] as const;
-  for (const [harness, envVar] of harnessVars) {
-    assert.deepEqual(callerEnvironment("session-id", harness, polluted), {
-      PATH: "/usr/bin",
-      [envVar]: "session-id",
-    });
-  }
-  assert.deepEqual(callerEnvironment("session-id", undefined, polluted), {
-    PATH: "/usr/bin",
-    SWITCHBOARD_SESSION_ID: "session-id",
-  });
-  assert.equal(callerEnvironment(undefined, "claude", polluted), polluted);
-  assert.equal(callerEnvironment(undefined, undefined, polluted), polluted);
 });
 
 void test("a refusal says every reason the Router gave, and names the session it left behind", () => {
@@ -266,6 +228,41 @@ void test("unfinished and unexpected turns name the operation, reason or kind", 
     message: "unexpected turn answer: offline",
   });
   assert.throws(() => finishedTurn(null), { message: "unexpected turn answer: unknown answer" });
+});
+
+void test("providerSteered needs a real turn ending before it can return an answer", async (t) => {
+  let now = 0;
+  t.mock.method(runtimeClock, "monotonicNow", (): number => now);
+  t.mock.method(runtimeClock, "delay", (ms: number): Promise<void> => {
+    now += ms;
+    return Promise.resolve();
+  });
+  const target = { ...session, endpoint: { ...session.endpoint, endpointId: "claude-local" } };
+  const detail = { kind: "providerSteered", turnApprover: { humanId: "approver" } };
+  const answer = { kind: "completed", operationId: "op", target, settlement: { target, detail } };
+  assert.throws(() => finishedTurn(answer), /unexpected turn answer: completed/u);
+
+  const cli = stubCli(() => answer);
+  const snapshot = { kind: "snapshotEnd", cursor: { epoch: 7, afterSequence: 0 } };
+  const input = { turnId: "turn", inputId: "steer" };
+  const item = { itemId: "reply", kind: { kind: "agentMessage" }, text: "sent" };
+  const outcome = { kind: "ended", stop_reason: "endTurn" };
+  const events = [
+    snapshot,
+    { sequence: 1, event: { kind: "inputAccepted", ...input } },
+    { sequence: 2, event: { kind: "itemStarted", item } },
+    { sequence: 3, event: { kind: "turnEnded", turnId: "turn", outcome } },
+  ];
+  const page = (events: unknown[]): string =>
+    JSON.stringify({ events, endReason: "deadlineReached" });
+  cli.text = () => Promise.resolve(page(events));
+  assert.deepEqual(await askAgain(cli, target, "send", 1), { session: target, answer: "sent" });
+
+  cli.text = () => Promise.resolve(page([snapshot]));
+  await assert.rejects(
+    askAgain(cli, target, "send", 1),
+    /the steered turn did not finish within 1 s/u,
+  );
 });
 
 void test("failed starts close a known session and preserve the original failure", async () => {

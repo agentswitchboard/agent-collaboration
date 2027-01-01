@@ -36,6 +36,30 @@ test("conversation reset waits for init, precedes its delivery and deduplicates 
   assert.ok((await rpc("session/close", { sessionId })).ok);
 });
 
+for (const { name, environment, lifetime } of [
+  {
+    name: "asks for the one-hour prompt cache and no idle compaction",
+    environment: {},
+    lifetime: "1h",
+  },
+  {
+    name: "keeps a cache lifetime that is already set",
+    environment: { CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" },
+    lifetime: "5m",
+  },
+])
+  test(`every opened session ${name}`, async (t) => {
+    const { rpc, uid } = connect(t, environment);
+    for (const kind of ["create", "resume", "load"]) {
+      const opened = await rpc("session/open", { kind, sessionId: uid(), cwd: "/cache-lifetime" });
+      assert.match(
+        opened.error?.message ?? "",
+        new RegExp(`cache lifetime ${lifetime}, idle compaction false$`),
+        kind,
+      );
+    }
+  });
+
 test("an unspecified reset and a later unannounced transcript change use distinct triggers", async (t) => {
   const { rpc, uid, events, until } = connect(t);
   const sessionId = uid();

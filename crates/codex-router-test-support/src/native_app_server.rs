@@ -91,6 +91,23 @@ pub async fn run_delayed_native_app_server_observation_fixture(
     remote_control_delay: Duration,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = UnixListener::bind(socket_path)?;
+    serve_delayed_native_app_server_observation(
+        listener,
+        running_version,
+        native_delay,
+        remote_control_delay,
+    )
+    .await
+}
+
+/// Serves one observation over an already-bound listener with independently delayed native
+/// and Remote Control stages.
+pub async fn serve_delayed_native_app_server_observation(
+    listener: UnixListener,
+    running_version: &str,
+    native_delay: Duration,
+    remote_control_delay: Duration,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (stream, _peer) = listener.accept().await?;
     let mut websocket = tokio_tungstenite::accept_async(stream).await?;
     let initialize = read_fixture_json_send(&mut websocket).await?;

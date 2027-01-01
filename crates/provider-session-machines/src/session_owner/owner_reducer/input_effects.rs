@@ -8,8 +8,9 @@ use crate::session_owner::{
 };
 use crate::session_owner::{
     EffectOutcome, InputWait, LastLiveTurn, OwnerInput, PromptAdmission, PromptCompletion,
-    RemoteEffect, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal, SessionOwnerReply,
-    SessionPublication, SessionStoreRequest, TurnDispatchMark, UndoProgress, WireOutcome,
+    RemoteEffect, RouteRetirement, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
+    SessionOwnerReply, SessionPublication, SessionStoreRequest, TurnDispatchMark, UndoProgress,
+    WireOutcome,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::{InputId, TurnLostReason, TurnOutcome};
@@ -313,10 +314,18 @@ impl OwnerTransition {
             return self.finish_previous_prompt(input, previous, outcome);
         }
         self.prompt_sequence(input, InputWait::Wire)?;
-        if self.cancel_unconfirmed_for(input) {
+        // A turn cannot go on in a session that the agent has lost: nothing is left to confirm.
+        if self.cancel_unconfirmed_for(input) && !self.agent_lost_the_session() {
             return self.reconcile_cancelled_prompt(input, outcome);
         }
         self.finish_observed_prompt(input, outcome)
+    }
+
+    fn agent_lost_the_session(&self) -> bool {
+        matches!(
+            &self.completing_prompt,
+            Some((_, Err(failure))) if failure.lost_the_open_session()
+        )
     }
 
     pub(super) fn finish_observed_prompt(
@@ -324,6 +333,7 @@ impl OwnerTransition {
         input: &OwnerInput,
         outcome: WireOutcome<PromptCompletion>,
     ) -> OwnerResult {
+        let agent_lost_the_session = self.agent_lost_the_session();
         let (outcome, observed) = match outcome {
             WireOutcome::Confirmed(completion) => {
                 let observed = TurnOutcome::Ended {
@@ -357,6 +367,11 @@ impl OwnerTransition {
             self.is_live(input.generation),
         )?;
         self.continue_close()?;
+        if agent_lost_the_session && self.is_live(input.generation) {
+            // The connection goes on, so nothing else ends this run. The next message loads
+            // the session again.
+            return self.run_lost(input.generation, RouteRetirement::RunLost);
+        }
         if outcome == SentOutcome::Unknown {
             self.retire_waiting_inputs(RevokeReason::EarlierOutcomeUnknown {
                 operation: input.operation,

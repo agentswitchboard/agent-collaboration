@@ -3,6 +3,10 @@ use super::{
     ConversationOperationFailureStage, OperationFailureCause, OperationId, ProviderOperationEffect,
     SessionOwnerReply, SessionRef, failure, runtime_failure,
 };
+use provider_session_machines::session_owner::ProviderWireFailureKind;
+
+const SESSION_NOT_OPEN_ANY_MORE: &str = "nothing was sent: the agent no longer has this session open. Load the session, then send it again";
+
 pub fn permission_rejected_failure(
     refusal: &session_event_model::ExternalProviderApprovalRefusalReason,
     operation: OperationId,
@@ -21,7 +25,15 @@ pub fn permission_rejected_failure(
 pub fn reported_prompt_failure(reply: &SessionOwnerReply) -> Option<OperationFailureCause> {
     match reply {
         SessionOwnerReply::PromptFailed { failure, .. } => {
-            Some(OperationFailureCause::HarnessCoded(*failure))
+            let mut failure = *failure;
+            // The program has lost the open session, not what it saved of it: the Router
+            // loads it again with the next message. A new session would lose the history.
+            if failure.kind == ProviderWireFailureKind::SessionNotFound {
+                failure.kind = ProviderWireFailureKind::Recognized {
+                    explanation: SESSION_NOT_OPEN_ANY_MORE,
+                };
+            }
+            Some(OperationFailureCause::HarnessCoded(failure))
         }
         SessionOwnerReply::PromptCompleted { completion, .. } => {
             match completion.local_cause.as_ref() {

@@ -124,6 +124,17 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
         code: -32602,
         correlation_id: uuid::uuid!("01981f2b-d79c-7abc-8000-000000000002"),
     };
+    let lost_session = ProviderWireFailure {
+        kind: ProviderWireFailureKind::SessionNotFound,
+        code: -32002,
+        ..coded
+    };
+    let recognized = ProviderWireFailure {
+        kind: ProviderWireFailureKind::Recognized {
+            explanation: "nothing was sent: the agent no longer has this session open. Load the session, then send it again",
+        },
+        ..lost_session
+    };
     let completed = |local_cause| SessionOwnerReply::PromptCompleted {
         input: test_owner_input(),
         completion: PromptCompletion {
@@ -145,6 +156,19 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
             ProviderOperationEffect::None,
             Some(-32602),
             "provider ACP parameters are invalid (provider code -32602; reference 01981f2b-d79c-7abc-8000-000000000002)",
+        ),
+        (
+            SessionOwnerReply::PromptFailed {
+                input: test_owner_input(),
+                remote: RemoteEffect::None,
+                failure: lost_session,
+            },
+            OperationFailureCause::HarnessCoded(recognized),
+            ConversationOperationFailureKind::ProviderRejected,
+            ConversationOperationFailureStage::Binding,
+            ProviderOperationEffect::None,
+            Some(-32002),
+            "nothing was sent: the agent no longer has this session open. Load the session, then send it again (provider code -32002; reference 01981f2b-d79c-7abc-8000-000000000002)",
         ),
         (
             completed(Some(LocalCause::Other("compactionUnconfirmed".to_owned()))),

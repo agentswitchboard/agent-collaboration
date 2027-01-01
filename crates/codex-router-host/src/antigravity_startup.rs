@@ -4,8 +4,7 @@ use super::{
     ProviderOperationStore, ProviderSessionEventHub, built_in_provider_profile,
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
-    NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings,
-    prune_stale_router_mcp_cache_dirs,
+    NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings, prune_earlier_runs,
 };
 use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
@@ -45,12 +44,7 @@ impl NativeAccountStarter {
         let router_root = self.root.clone();
         let settings = tokio::task::spawn_blocking(move || -> Result<(), ProbeUnavailable> {
             ensure_profile_acp_settings(&profile_home)?;
-            match prune_stale_router_mcp_cache_dirs(&router_root, &profile_home) {
-                Ok(pruned) => tracing::debug!(pruned, "pruned stale Antigravity MCP caches"),
-                Err(error) => {
-                    tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP caches");
-                }
-            }
+            prune_earlier_runs(&router_root, &profile_home);
             Ok(())
         })
         .await;
