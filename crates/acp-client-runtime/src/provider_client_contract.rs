@@ -1,6 +1,5 @@
 //! Provider admission, prompt result, and safe ACP error contracts.
 use crate::AcpProtocolVersion;
-use agent_client_protocol::AcpAgentConfig;
 #[cfg(any(test, feature = "test-observation"))]
 use agent_client_protocol::schema::v1::ToolKind;
 use session_event_model::StopReason as ProviderPromptStopReason;
@@ -63,14 +62,6 @@ impl std::fmt::Debug for ExternalProviderLaunch {
             .field("environment", &"[redacted]")
             .field("persistence_target", &self.persistence_target)
             .finish()
-    }
-}
-
-impl ExternalProviderLaunch {
-    pub(crate) fn sdk_config(&self) -> AcpAgentConfig {
-        AcpAgentConfig::new(&self.executable)
-            .args(self.arguments.clone())
-            .envs(self.environment.clone())
     }
 }
 
