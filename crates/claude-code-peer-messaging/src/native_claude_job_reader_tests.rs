@@ -286,17 +286,15 @@ async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child(
         let configuration =
             json!({"kind":"socket","socketPath":socket_path,"diagnosticPath":diagnostic});
         let (_root, mut reader) = executable_fixture(configuration);
-        // Process startup is inside the read budget; concurrent cold Node startup exceeded 500ms.
-        reader.timeout = Duration::from_secs(2);
-        let task = tokio::spawn(async move { reader.read_background_jobs().await });
-        let accepted = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await;
-        let (stream, _) = match accepted {
-            Ok(accepted) => accepted.unwrap(),
-            Err(error) => panic!(
-                "fixture did not reach owned socket: {error}; read={:?}; diagnostic={:?}",
-                task.await,
-                std::fs::read_to_string(diagnostic)
-            ),
+        let clock =
+            std::sync::Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let budget = Duration::from_secs(2);
+        reader.timeout = budget;
+        let read_clock = clock.clone();
+        let mut task = tokio::spawn(async move { reader.read_on_clock(read_clock.as_ref()).await });
+        let (stream, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            read = &mut task => panic!("child exited before readiness: {read:?}; diagnostic={:?}", std::fs::read_to_string(diagnostic)),
         };
         let mut stream = BufReader::new(stream);
         let mut process_id = String::new();
@@ -310,6 +308,7 @@ async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child(
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         } else {
+            clock.advance(budget).unwrap();
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(3), task)
                     .await

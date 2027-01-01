@@ -1236,8 +1236,10 @@ name = "claude-code-peer-messaging"
 version = "0.1.291"
 dependencies = [
  "agent-automation",
+ "chrono",
  "collaboration-protocol",
  "node-test-fixture",
+ "router-clock",
  "rustix",
  "serde",
  "serde_json",
@@ -1364,6 +1366,7 @@ dependencies = [
  "futures-util",
  "jsonschema",
  "message-board",
+ "router-clock",
  "rustls",
  "serde",
  "serde_json",
@@ -1909,6 +1912,7 @@ dependencies = [
  "node-test-fixture",
  "owned-process-test-support",
  "rmcp",
+ "router-clock",
  "rustls",
  "schemars 1.2.2",
  "serde",

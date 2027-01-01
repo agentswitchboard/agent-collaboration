@@ -216,16 +216,12 @@ async fn a_body_read_failure_retries_on_the_live_listener() {
         "ALTER TABLE session_body_blobs RENAME COLUMN hidden_size TO full_bytes",
     )
     .await;
-    for _ in 0..2000 {
+    while rig.agent.running().is_none() {
         rig.clock
             .advance(BUSY_RECOVERY_PROBE_INTERVAL)
             .expect("advance");
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-        }
-        if rig.agent.running().is_some() {
-            break;
-        }
+        // Give the SQLite worker a round trip between recovery probes.
+        let _progress = rig.newest(&session).await;
     }
     assert_eq!(rig.agent.prompt_for(&id).expect("delivered").text, body);
     assert_eq!(rig.agent.prompt_calls_for(&id), 1);

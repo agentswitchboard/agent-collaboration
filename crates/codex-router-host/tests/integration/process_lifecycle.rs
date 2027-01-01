@@ -427,28 +427,31 @@ async fn app_server_readiness_gives_remote_control_its_own_deadline_after_native
     })
     .await??;
 
-    // Drive both stage delays and deadlines strictly on Tokio's paused virtual clock so CPU
-    // scheduling jitter can never erode the deadline; total virtual time (1600ms) exceeds the
-    // single 1200ms startup deadline while staying under CONTROL_RESPONSE_TIMEOUT (2s).
+    use router_clock::{ClockNow as _, ManualClock};
+    // Advance only when the fixture has received the corresponding request.
+    let clock = std::sync::Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let native_delay = Duration::from_millis(800);
     let remote_control_delay = Duration::from_millis(800);
     let stage_deadline = Duration::from_millis(1200);
-    tokio::time::pause();
-    let started = tokio::time::Instant::now();
+    let started = clock.monotonic_now();
+    let fixture_clock = clock.clone();
     let server = tokio::spawn(async move {
         serve_delayed_native_app_server_observation(
             listener,
             "1.2.3",
-            native_delay,
-            remote_control_delay,
+            async { fixture_clock.advance(native_delay).expect("native delay") },
+            async {
+                fixture_clock
+                    .advance(remote_control_delay)
+                    .expect("remote delay")
+            },
         )
         .await
     });
     let readiness = app_server
-        .await_readiness(&socket_path, stage_deadline, stage_deadline)
+        .await_readiness_on_clock(&socket_path, stage_deadline, stage_deadline, clock.as_ref())
         .await?;
-    let elapsed = started.elapsed();
-    tokio::time::resume();
+    let elapsed = clock.monotonic_now().saturating_duration_since(started);
 
     check(
         elapsed >= native_delay + remote_control_delay && elapsed > stage_deadline,
