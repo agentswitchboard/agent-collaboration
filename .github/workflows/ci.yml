@@ -54,11 +54,11 @@ jobs:
       test_packages_args: ${{ steps.plan.outputs.test_packages_args }}
       max_test_shards: ${{ steps.plan.outputs.max_test_shards }}
     steps:
-      - if: github.event_name == 'pull_request'
+      - if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
@@ -85,7 +85,7 @@ jobs:
         env:
           CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --precheck
       - name: Install minimal Rust toolchain for Cargo graph planning
@@ -100,7 +100,7 @@ jobs:
           TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
           CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --plan
 
@@ -1867,6 +1867,7 @@ jobs:
       - name: Verify required CI jobs for selected plan
         env:
           TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           PLAN_RESULT: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
@@ -1914,8 +1915,16 @@ jobs:
           expected_run_ts=true
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
-          if [[ "$GITHUB_EVENT_NAME" == "merge_group" && "$MODE" != "full" ]]; then
-            fail "A merge group requires a full plan"
+          if [[ "$GITHUB_EVENT_NAME" == "merge_group" ]]; then
+            case "$MODE" in
+              full) ;;
+              docs|ts_only)
+                [[ "${BASE_SHA:-}" =~ ^[0-9a-fA-F]{40,64}$ && ! "${BASE_SHA:-}" =~ ^0+$ ]] || fail "A merge group $MODE plan requires a valid BASE_SHA"
+                ;;
+              *)
+                fail "A merge group requires a full, ts_only, or docs plan (got '$MODE')"
+                ;;
+            esac
           fi
           if [[ "$MODE" == "cache_warm" ]]; then
             [[ "$GITHUB_EVENT_NAME" == "push" ]] || fail "Only a push can warm caches"

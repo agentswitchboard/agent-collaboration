@@ -602,6 +602,52 @@ function runPlanSubcommand(input: {
   writePlanOutputs(input.outputPath, plan, input.nowMs);
 }
 
+function collectMergeGroupChangedPaths(
+  repositoryRoot: string,
+  base: string | undefined,
+  head: string | undefined,
+): { readonly baseRevision: string; readonly changedPaths: string[] } | undefined {
+  if (
+    base === undefined ||
+    head === undefined ||
+    base.length === 0 ||
+    head.length === 0 ||
+    base.startsWith("-") ||
+    head.startsWith("-") ||
+    /^0+$/u.test(base) ||
+    /^0+$/u.test(head)
+  ) {
+    return undefined;
+  }
+  for (const revision of [base, head]) {
+    const verified = spawnSync(
+      "git",
+      ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`],
+      {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+      },
+    );
+    if (verified.error !== undefined || verified.status !== 0) return undefined;
+  }
+  const ancestor = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", `${base}^{commit}`, `${head}^{commit}`],
+    { cwd: repositoryRoot, encoding: "utf8" },
+  );
+  if (ancestor.error !== undefined || ancestor.status !== 0) return undefined;
+  const diff = spawnSync(
+    "git",
+    ["diff", "--name-only", "--no-renames", "-z", `${base}..${head}`, "--"],
+    { cwd: repositoryRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (diff.error !== undefined || diff.status !== 0) return undefined;
+  return {
+    baseRevision: base,
+    changedPaths: diff.stdout.split("\0").filter(Boolean),
+  };
+}
+
 export function main(nowMs: number, arguments_: readonly string[] = process.argv.slice(2)): number {
   const subcommand = arguments_[0];
   if (arguments_.length !== 1 || (subcommand !== "--precheck" && subcommand !== "--plan")) {
@@ -638,6 +684,16 @@ export function main(nowMs: number, arguments_: readonly string[] = process.argv
       )
         .split("\0")
         .filter(Boolean);
+    } else if (environment.CI_EVENT_NAME === "merge_group") {
+      const mergeGroupDiff = collectMergeGroupChangedPaths(
+        repositoryRoot,
+        environment.CI_DIFF_BASE,
+        environment.CI_DIFF_HEAD,
+      );
+      if (mergeGroupDiff !== undefined) {
+        baseRevision = mergeGroupDiff.baseRevision;
+        changedPaths = mergeGroupDiff.changedPaths;
+      }
     }
     const verificationInputs = buildVerificationInputIndex(
       loadRepositorySnapshot(

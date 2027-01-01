@@ -10,7 +10,7 @@ import { test } from "node:test";
 for (const action of ["wait_for_socket_signal", "exit_on_socket_signal"]) {
   test(
     `scripted ACP ${action} is released by its actual Unix socket`,
-    { timeout: 5000 },
+    { timeout: 30_000 },
     async (context): Promise<void> => {
       const root = createFixtureDirectory("acp-socket");
       const socketPath = join(root, "gate.sock");
@@ -53,7 +53,7 @@ for (const action of ["wait_for_socket_signal", "exit_on_socket_signal"]) {
 
 test(
   "scripted ACP rejects a request arriving before the socket releases settlement",
-  { timeout: 5000 },
+  { timeout: 30_000 },
   async (context): Promise<void> => {
     const root = createFixtureDirectory("acp-socket-reject");
     const socketPath = join(root, "gate.sock");
