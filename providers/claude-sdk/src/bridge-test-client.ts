@@ -10,7 +10,10 @@ const frame = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 });
-export function connect(t: import("node:test").TestContext): {
+export function connect(
+  t: import("node:test").TestContext,
+  environment: NodeJS.ProcessEnv = {},
+): {
   child: ReturnType<typeof start>;
   read: () => Promise<z.infer<typeof frame>>;
   events: z.infer<typeof frame>[];
@@ -30,7 +33,12 @@ export function connect(t: import("node:test").TestContext): {
           .href,
       ],
       {
-        env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
+        env: {
+          ...process.env,
+          CLAUDE_CODE_PROMPT_CACHE_TTL: undefined,
+          CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
+          ...environment,
+        },
         cwd: fileURLToPath(new URL("..", import.meta.url)),
         stdio: ["pipe", "pipe", "inherit"],
       },
