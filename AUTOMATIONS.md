@@ -8,7 +8,11 @@ and repair. Procedures live in the skills, not here.
 Merge groups select `docs` or `ts_only` when the diff from `merge_group.base_sha`
 touches only pure documentation or isolated TypeScript/guidance inputs; any
 Rust, Cargo, CI, SQL, quota, Worker or unknown input (or a missing/invalid
-`base_sha`) runs in full. Pushes run in full until queue activation.
+`base_sha`) runs in full. That scoping rests on the GitHub Merge Queue `ALLGREEN`
+merge strategy (every earlier queued entry must pass its own required checks
+before anything behind it merges); switching the queue away from `ALLGREEN`
+requires reverting `merge_group` to always run in full. Pushes run in full until
+queue activation.
 **CI Gate** checks the plan. Require it separately in the branch ruleset.
 Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
 live providers or hosted Cloudflare behavior.
@@ -56,7 +60,10 @@ release targets or architecture checks. Full plans always run both Variants jobs
 **Merge Queue activation checklist**
 
 1. Keep `CI_MERGE_QUEUE_ACTIVE=false` until the `main` ruleset requires
-   `CI Gate` and enables a squash-only Merge Queue.
+   `CI Gate` and enables a squash-only Merge Queue using the `ALLGREEN` merge
+   strategy (`merge_group` `docs`/`ts_only` scoping depends on `ALLGREEN`
+   requiring every earlier queue entry to pass before anything behind it merges;
+   revert `merge_group` to `full`-only if ever leaving `ALLGREEN`).
 2. Set `CI_MERGE_QUEUE_ACTIVE=true` after the ruleset is active.
 3. Verify the first Rust `merge_group` runs the full plan and passes `CI Gate`
    (zero-Rust doc/TS merge groups select `docs` or `ts_only` with a valid `base_sha`).
