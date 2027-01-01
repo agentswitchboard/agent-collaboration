@@ -25,7 +25,9 @@ impl NativeSchemaExport {
             .mode(0o700)
             .create(output_directory)
             .map_err(NativeSchemaError::Filesystem)?;
-        let mut child = tokio::process::Command::new(executable.canonical_path())
+        let mut command = tokio::process::Command::new(executable.canonical_path());
+        crate::strip_rex_env_tokio(&mut command);
+        let mut child = command
             .args([
                 "app-server",
                 "generate-json-schema",

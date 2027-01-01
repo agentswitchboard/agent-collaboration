@@ -40,6 +40,7 @@ pub use native_executable_identity::managed_executable_version;
 pub use native_executable_identity::parse_executable_version;
 pub use native_executable_identity::start_executable_identity;
 pub use native_executable_identity::{RecordedExecutableIdentity, RecordedExecutableIdentityError};
+pub use native_executable_identity::{is_rex_env_key, strip_rex_env_std, strip_rex_env_tokio};
 pub use native_protocol_observation::AppServerObservation;
 pub use native_protocol_observation::CodexProtocolError;
 pub use native_protocol_observation::observe_app_server;

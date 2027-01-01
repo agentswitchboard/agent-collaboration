@@ -60,6 +60,56 @@ fn resolve(frame: Frame, pending: &mut Responses) -> Result<Option<Notification>
         }
     }
 }
+pub(crate) fn is_rex_env_key(key: &std::ffi::OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        key.as_bytes().starts_with(b"REX_")
+    }
+    #[cfg(not(unix))]
+    {
+        key.to_string_lossy().starts_with("REX_")
+    }
+}
+
+pub(crate) fn build_command(launch: &Launch, url: &Url) -> Command {
+    let mut command = Command::new(&launch.node);
+    if launch.clear_environment {
+        command.env_clear();
+    } else {
+        for (key, _) in std::env::vars_os() {
+            if is_rex_env_key(&key) {
+                command.env_remove(key);
+            }
+        }
+    }
+    if launch.environment.contains_key("ANTHROPIC_BASE_URL")
+        && launch.environment.contains_key("ANTHROPIC_AUTH_TOKEN")
+    {
+        command.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+    }
+    command
+        .args([
+            "--input-type=module",
+            "-e",
+            LOAD,
+            url.as_str(),
+            &SOURCE.len().to_string(),
+        ])
+        .envs(
+            launch
+                .environment
+                .iter()
+                .filter(|(k, _)| !k.starts_with("REX_")),
+        )
+        .env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
 pub(crate) async fn start(
     launch: &Launch,
     clock: Arc<dyn RuntimeClock>,
@@ -69,29 +119,7 @@ pub(crate) async fn start(
     events: mpsc::Sender<Notification>,
 ) -> Result<(), Error> {
     let url = Url::from_file_path(&launch.sdk).map_err(|()| Error::Installation)?;
-    let mut command = Command::new(&launch.node);
-    if launch.clear_environment {
-        command.env_clear();
-    }
-    if launch.environment.contains_key("ANTHROPIC_BASE_URL")
-        && launch.environment.contains_key("ANTHROPIC_AUTH_TOKEN")
-    {
-        command.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
-    }
-    let mut child = command
-        .args([
-            "--input-type=module",
-            "-e",
-            LOAD,
-            url.as_str(),
-            &SOURCE.len().to_string(),
-        ])
-        .envs(&launch.environment)
-        .env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
+    let mut child = build_command(launch, &url)
         .spawn()
         .map_err(|_| Error::Unavailable)?;
     let stderr = child.stderr.take().ok_or(Error::Unavailable)?;

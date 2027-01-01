@@ -139,3 +139,157 @@ async fn switched_off_rex_is_asked_nothing_and_the_chat_is_remembered() {
         () = std::future::ready(()) => panic!("a switched-off worker keeps running")
     }
 }
+
+#[tokio::test]
+async fn router_foreground_and_router_spawned_helpers_never_bind_or_nudge_the_pane() {
+    use switchboard_rex_delivery::domain::{
+        RexInteractiveHarness as Harness, RexNudgeKind, RexUnavailableReason as Failure,
+    };
+
+    let enabled = || RexFallbackConfig {
+        enabled: true,
+        skip_when_focused: false,
+        ..Default::default()
+    };
+
+    // (i) codex-router is foreground in the Rex tab -> OtherProgramInPane, nothing saved or nudged.
+    for harness in [
+        Harness::Antigravity,
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Cursor,
+    ] {
+        let mut rig = Rig::start(
+            Arc::new(FakeRex::default()),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            enabled(),
+        );
+        {
+            let mut s = rig.fake.state();
+            s.focused = false;
+            s.name = "codex-router".into();
+            s.pid = 40;
+            s.router_pid = Some(40);
+            s.ancestors = Some(vec![41, 40]);
+        }
+        assert_eq!(
+            rig.bind_in(1, 1, harness).await,
+            Err(Failure::OtherProgramInPane),
+            "{harness:?}"
+        );
+        assert!(rig.registrar.services.registry.get(&session(1)).is_none());
+        assert!(rig.fake.state().saved.is_empty());
+        rig.enqueue(1, direct(1));
+        rig.drive(0).await;
+        assert!(rig.sent().is_empty());
+        rig.stop.cancel();
+        rig.worker.await;
+    }
+
+    // (ii) Interactive harness is foreground, but a Router-spawned helper calls bind with
+    // ancestors = [peer, helper, router_pid, fg_pid] -> ChatNotInPane even when admitted == true.
+    for (harness, fg_name) in [
+        (Harness::Antigravity, "agy"),
+        (Harness::Claude, "claude"),
+        (Harness::Codex, "codex"),
+        (Harness::Cursor, "cursor"),
+    ] {
+        let mut rig = Rig::start(
+            Arc::new(FakeRex::default()),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            enabled(),
+        );
+        {
+            let mut s = rig.fake.state();
+            s.focused = false;
+            s.admitted = true;
+            s.name = fg_name.into();
+            s.pid = 40;
+            s.router_pid = Some(50);
+            s.ancestors = Some(vec![70, 60, 50, 40]);
+        }
+        assert_eq!(
+            rig.bind_in(1, 1, harness).await,
+            Err(Failure::ChatNotInPane),
+            "{harness:?}"
+        );
+        assert!(rig.registrar.services.registry.get(&session(1)).is_none());
+        assert!(rig.fake.state().saved.is_empty());
+        rig.enqueue(1, direct(1));
+        rig.drive(0).await;
+        assert!(rig.sent().is_empty());
+        rig.stop.cancel();
+        rig.worker.await;
+    }
+
+    // (iii) Legitimate interactive chat where router_pid sits ABOVE fg_pid
+    // (ancestors = [peer, fg_pid, rex_server, router_pid]) -> binds and nudges cleanly,
+    // and still_holds refuses a later Router-spawned helper re-bind.
+    {
+        let mut rig = Rig::start(
+            Arc::new(FakeRex::default()),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            enabled(),
+        );
+        {
+            let mut s = rig.fake.state();
+            s.focused = false;
+            s.admitted = true;
+            s.name = "codex".into();
+            s.pid = 40;
+            s.router_pid = Some(20);
+            s.ancestors = Some(vec![41, 40, 30, 20]);
+        }
+        rig.bind_in(1, 1, Harness::Codex).await.unwrap();
+        assert!(rig.registrar.services.registry.get(&session(1)).is_some());
+        assert_eq!(rig.fake.state().saved.len(), 1);
+        // Re-bind from the same legitimate ancestry takes the still_holds fast path.
+        rig.fake.state().calls.clear();
+        rig.bind_in(1, 1, Harness::Codex).await.unwrap();
+        assert_eq!(rig.fake.state().calls, ["ps"]);
+        // A Router-spawned helper below router_pid must NOT satisfy still_holds.
+        rig.fake.state().router_pid = Some(50);
+        rig.fake.state().ancestors = Some(vec![70, 60, 50, 40]);
+        assert_eq!(
+            rig.bind_in(1, 1, Harness::Codex).await,
+            Err(Failure::ChatNotInPane)
+        );
+        // Restore legitimate ancestry and verify the bound chat still receives its nudge.
+        rig.fake.state().router_pid = Some(20);
+        rig.fake.state().ancestors = Some(vec![41, 40, 30, 20]);
+        rig.enqueue(1, direct(1));
+        rig.drive(0).await;
+        assert_eq!(rig.sent(), [RexNudgeKind::Inbox]);
+        rig.stop.cancel();
+        rig.worker.await;
+    }
+
+    // (iv) Non-admitted / managed Router helper session -> NotAdmitted, nothing saved or nudged.
+    {
+        let mut rig = Rig::start(
+            Arc::new(FakeRex::default()),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            enabled(),
+        );
+        {
+            let mut s = rig.fake.state();
+            s.focused = false;
+            s.admitted = false;
+            s.name = "codex".into();
+            s.pid = 40;
+            s.router_pid = Some(20);
+            s.ancestors = Some(vec![41, 40, 30, 20]);
+        }
+        assert_eq!(
+            rig.bind_in(1, 1, Harness::Codex).await,
+            Err(Failure::NotAdmitted)
+        );
+        assert!(rig.registrar.services.registry.get(&session(1)).is_none());
+        assert!(rig.fake.state().saved.is_empty());
+        rig.enqueue(1, direct(1));
+        rig.drive(0).await;
+        assert!(rig.sent().is_empty());
+        rig.stop.cancel();
+        rig.worker.await;
+    }
+}

@@ -47,6 +47,12 @@ impl LaunchEnvironment {
         let mut command = Command::new(program);
         if self.clear {
             command.env_clear();
+        } else {
+            for (key, _) in std::env::vars_os() {
+                if crate::process::is_rex_env_key(&key) {
+                    command.env_remove(key);
+                }
+            }
         }
         // Forward only search paths from the launch overrides to package managers.
         for key in [
