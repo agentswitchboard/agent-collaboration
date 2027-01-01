@@ -25,6 +25,7 @@ import { checkSessions, isRemoteProgramUnavailable } from "./sessions.ts";
 import { findString } from "./board.ts";
 import { CheckList, renderReport, reportPassed, type CheckRow } from "./report.ts";
 import {
+  callerEnvironment,
   lastJsonLine,
   reasonsIn,
   refusalFrom,
@@ -119,6 +120,44 @@ void test("a tool call is counted once, with the state it ended in", () => {
     toolCallsFromEvents(`${event("inProgress")}\n${event("completed")}\n{"kind":"toolCall","cut`),
     [{ id: "1", text: "t", status: "completed" }],
   );
+});
+
+void test("callerEnvironment isolates ambient session vars and maps each harness", () => {
+  const clean: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+  const polluted: NodeJS.ProcessEnv = {
+    PATH: "/usr/bin",
+    ANTIGRAVITY_CONVERSATION_ID: "ambient-agy",
+    CODEX_THREAD_ID: "ambient-codex",
+    CLAUDE_CODE_SESSION_ID: "ambient-claude",
+    CURSOR_CONVERSATION_ID: "ambient-cursor",
+    SWITCHBOARD_SESSION_ID: "ambient-switchboard",
+  };
+  assert.deepEqual(callerEnvironment("preview-1", "claude", clean), {
+    PATH: "/usr/bin",
+    CLAUDE_CODE_SESSION_ID: "preview-1",
+  });
+  assert.deepEqual(callerEnvironment("preview-1", "claude", polluted), {
+    PATH: "/usr/bin",
+    CLAUDE_CODE_SESSION_ID: "preview-1",
+  });
+  const harnessVars = [
+    ["claude", "CLAUDE_CODE_SESSION_ID"],
+    ["codex", "CODEX_THREAD_ID"],
+    ["cursor", "CURSOR_CONVERSATION_ID"],
+    ["antigravity", "ANTIGRAVITY_CONVERSATION_ID"],
+  ] as const;
+  for (const [harness, envVar] of harnessVars) {
+    assert.deepEqual(callerEnvironment("session-id", harness, polluted), {
+      PATH: "/usr/bin",
+      [envVar]: "session-id",
+    });
+  }
+  assert.deepEqual(callerEnvironment("session-id", undefined, polluted), {
+    PATH: "/usr/bin",
+    SWITCHBOARD_SESSION_ID: "session-id",
+  });
+  assert.equal(callerEnvironment(undefined, "claude", polluted), polluted);
+  assert.equal(callerEnvironment(undefined, undefined, polluted), polluted);
 });
 
 void test("a refusal says every reason the Router gave, and names the session it left behind", () => {
