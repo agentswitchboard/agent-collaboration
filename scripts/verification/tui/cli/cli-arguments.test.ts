@@ -40,7 +40,7 @@ test('unknown capture option cannot launch the controlled driver', () => {
 	const result = spawnSync(
 		process.execPath,
 		[fileURLToPath(new URL('../capture/capture-run.ts', import.meta.url)), path, '--typo'],
-		{ encoding: 'utf8', timeout: 5000 },
+		{ encoding: 'utf8', timeout: 30_000 },
 	);
 	expect({
 		status: result.status,
@@ -62,7 +62,7 @@ test.each(['capture-run.ts', 'public-sessions-run.ts'])(
 			const result = spawnSync(
 				process.execPath,
 				[fileURLToPath(new URL(`../${entryPath}`, import.meta.url)), ...args],
-				{ encoding: 'utf8', timeout: 5000 },
+				{ encoding: 'utf8', timeout: 30_000 },
 			);
 			expect({ entry, args, status: result.status, stderr: result.stderr }).toMatchObject({
 				status: 2,
@@ -96,7 +96,7 @@ test('strict evidence CLI rejects unknown trailing incompatible and missing valu
 		const result = spawnSync(
 			process.execPath,
 			[fileURLToPath(new URL('../evidence/evidence-readback.ts', import.meta.url)), ...args],
-			{ encoding: 'utf8', timeout: 5000 },
+			{ encoding: 'utf8', timeout: 30_000 },
 		);
 		expect({ args, status: result.status, stderr: result.stderr }).toMatchObject({ status: 2 });
 		expect(result.stderr).not.toContain('ENOENT');

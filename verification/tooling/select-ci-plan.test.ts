@@ -709,12 +709,19 @@ test("only an opted-in main push warms the full workspace and Worker caches", ()
   for (const mergeQueueActive of [false, true]) {
     const options = { mergeQueueActive };
     assert.deepEqual(evaluatePrecheck("merge_group", paths, verificationInputs, mergeQueueActive), {
-      needsCargo: true,
-      docsOnly: false,
+      needsCargo: false,
+      docsOnly: true,
       tsOnly: false,
       cacheWarm: false,
     });
-    assert.equal(plan(paths, { ...options, eventName: "merge_group" }).mode, "full");
+    assert.equal(plan(paths, { ...options, eventName: "merge_group" }).mode, "docs");
+    assert.equal(
+      plan(["crates/agent-collaboration-tui/src/lib.rs"], {
+        ...options,
+        eventName: "merge_group",
+      }).mode,
+      "full",
+    );
     assert.equal(plan(paths, options).mode, "docs");
     assert.equal(
       plan(paths, { ...options, eventName: "push" }).mode,
@@ -744,6 +751,82 @@ test("only an opted-in main push warms the full workspace and Worker caches", ()
     testPackages: [],
     maxTestShards: 1,
   });
+});
+
+test("merge_group allows docs and ts_only with zero Rust obligations and forces full otherwise", () => {
+  for (const mergeQueueActive of [false, true]) {
+    const options = { eventName: "merge_group", mergeQueueActive } as const;
+
+    const docsPaths = ["docs/specs/foo.md", "README.md"];
+    assert.deepEqual(
+      evaluatePrecheck("merge_group", docsPaths, verificationInputs, mergeQueueActive),
+      { cacheWarm: false, needsCargo: false, docsOnly: true, tsOnly: false },
+    );
+    const docsPlan = plan(docsPaths, options);
+    assert.equal(docsPlan.mode, "docs");
+    assert.equal(docsPlan.runTs, false);
+    assert.equal(docsPlan.runRust, false);
+    assert.equal(docsPlan.runTests, false);
+    assert.equal(docsPlan.runWorker, false);
+
+    const tsPaths = [
+      "verification/tooling/proof.test.ts",
+      "verification/fixtures/orphan-agent.test.ts",
+      "scripts/verification/other-helper.ts",
+      "review/src/index.ts",
+      "docs/agent-guidance/agent-collaboration.md",
+      ".agents/skills/verify-codex-router/references/example.md",
+      "docs/specs/foo.md",
+    ];
+    assert.deepEqual(
+      evaluatePrecheck("merge_group", tsPaths, verificationInputs, mergeQueueActive),
+      { cacheWarm: false, needsCargo: false, docsOnly: false, tsOnly: true },
+    );
+    const tsPlan = plan(tsPaths, options);
+    assert.equal(tsPlan.mode, "ts_only");
+    assert.equal(tsPlan.runTs, true);
+    assert.equal(tsPlan.runRust, false);
+    assert.equal(tsPlan.runTests, false);
+    assert.equal(tsPlan.runWorker, false);
+    assert.equal(tsPlan.runQuota, false);
+    assert.equal(tsPlan.runVariants, false);
+
+    for (const fullPaths of [
+      [],
+      ["crates/agent-collaboration-tui/src/lib.rs"],
+      ["verification/tooling/proof.test.ts", "crates/agent-collaboration-tui/src/lib.rs"],
+      ["Cargo.toml", "Cargo.lock"],
+      [".github/workflows/ci.yml"],
+      [".sqlx/query-0123.json"],
+      ["verification/receipt.ts"],
+      ["scripts/verification/tui/src/app.ts"],
+      ["verification/fixtures/permission-mode-agent.ts"],
+      ["verification/tooling/prepare-sqlx.ts"],
+      ["agent-skills/agent-collaboration/references/new.md"],
+      ["scripts/tooling/new-release-helper.sh"],
+    ]) {
+      const label = fullPaths.join(",") || "<empty>";
+      assert.deepEqual(
+        evaluatePrecheck("merge_group", fullPaths, verificationInputs, mergeQueueActive),
+        { cacheWarm: false, needsCargo: false, docsOnly: false, tsOnly: false },
+        label,
+      );
+      const fullPlan = plan(fullPaths, {
+        ...options,
+        workspaceManifest: { kind: "version_only", baseVersion: "0.1.1", headVersion: "0.1.2" },
+        lockfile: {
+          kind: "local_versions_only",
+          changedMemberVersions: new Map([["codex-router-cli", "0.1.2"]]),
+        },
+      });
+      assert.equal(fullPlan.mode, "full", label);
+      assert.equal(fullPlan.runRust, true, label);
+      assert.equal(fullPlan.runTests, true, label);
+      assert.equal(fullPlan.runWorker, true, label);
+      assert.equal(fullPlan.runVariants, true, label);
+      assert.equal(fullPlan.maxTestShards, 6, label);
+    }
+  }
 });
 test("queue scopes variants only on narrow PRs and retains full coverage of CI controls", () => {
   const leaf = ["crates/agent-collaboration-tui/src/lib.rs"];

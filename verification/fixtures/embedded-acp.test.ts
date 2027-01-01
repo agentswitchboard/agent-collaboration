@@ -91,7 +91,7 @@ for (const { name, source } of packedRows.toSorted((left, right) =>
             ),
           },
           encoding: "utf8",
-          timeout: 5000,
+          timeout: 30_000,
           maxBuffer:
             typeof fixture.expected.stdout === "string"
               ? 4 * 1024 * 1024

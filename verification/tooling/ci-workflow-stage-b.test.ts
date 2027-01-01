@@ -65,7 +65,7 @@ test("merge groups cancel obsolete runs on the same queue ref and both planner p
 });
 
 const { empty, ts, scoped, variants, warm, full } = gatePlans;
-test("real gate accepts all selected job sets and requires full validation on merge groups", () => {
+test("real gate accepts all selected job sets and restricts merge groups to full, ts_only, or docs", () => {
   for (const env of [empty, ts, scoped, variants, warm, full]) gate(env, 0);
   gate({ ...full, GITHUB_EVENT_NAME: "merge_group" }, 0);
   for (const env of [empty, ts, scoped, variants, warm])
