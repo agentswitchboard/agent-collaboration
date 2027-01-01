@@ -55,7 +55,8 @@ impl CodedRestoreFailure {
             ProviderWireFailureKind::ResourceNotFound => {
                 "provider resource was not found, so check the provider before retrying"
             }
-            ProviderWireFailureKind::RestoreFailed => {
+            ProviderWireFailureKind::RestoreFailed
+            | ProviderWireFailureKind::SessionLostDuringTurn => {
                 "the provider failed while restoring this session, so retry it"
             }
             ProviderWireFailureKind::UnsupportedMethod => {

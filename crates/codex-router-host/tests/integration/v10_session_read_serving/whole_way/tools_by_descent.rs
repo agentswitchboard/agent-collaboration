@@ -16,8 +16,9 @@ use collaboration_client::{
     CollaborationClient, ConversationClient, ConversationLoadInput, ConversationOperationResult,
 };
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, ConversationReopenRequest,
-    OperationId, RouterAccess, SessionRef,
+    ConversationCloseRequest, ConversationOperationReconcileRequest, ConversationOperationSnapshot,
+    ConversationOperationWaitRequest, ConversationReopenRequest, OperationId,
+    ProviderReconciliationState, RouterAccess, SessionRef,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use interactive_session_token_file::InteractiveSessionTokenFiles;
@@ -92,6 +93,7 @@ pub(super) async fn antigravity_binding(
         .expect("below the folder of this run");
     let arguments = [
         "acp",
+        "--process-per-session",
         "--gemini-dir",
         &text(&persons),
         "--app-data-dir",
@@ -202,6 +204,17 @@ fn without_signs(server: &str) -> &str {
 }
 
 impl WholeWay {
+    async fn reconcile(&self, operation_id: OperationId) -> ConversationOperationSnapshot {
+        CollaborationClient::connect(&self.service, "tools-by-descent", "1")
+            .await
+            .expect("the Host")
+            .reconcile_provider_conversation_operation(ConversationOperationReconcileRequest {
+                operation_id,
+            })
+            .await
+            .expect("reconcile")
+    }
+
     /// Closes the session, opens it again and lets the program load it from its own files.
     async fn load_again(&self, target: &SessionRef) {
         let root = self.service.parent().expect("the Router's folder");
@@ -343,6 +356,77 @@ async fn an_antigravity_session_of_a_router_has_the_session_set_alone() {
     assert!(turn.results[0].contains("antigravity-local"));
     way.stop().await;
     finished();
+}
+
+/// Each session has its own process below the one that the Host started. When that process ends, the
+/// others go on, and the Host has to notice it by the answer to the next prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires installed Antigravity, Claude and Codex, signed CODEX_ROUTER_BINARY and WHOLE_WAY_OUTPUT"]
+async fn an_antigravity_session_whose_process_has_ended_can_be_loaded_again() {
+    let bridge = declared("CODEX_ROUTER_BINARY");
+    let started = Started::ClaudeAndAntigravity;
+    let way = WholeWay::start_with(PlainSet::LeftOut, bridge, started).await;
+    let lost = way.create("antigravity").await;
+    let of_lost = session_processes().await;
+    let other = way.create("antigravity").await;
+    let [process] = of_lost[..] else {
+        panic!("one process for one session: {of_lost:?}");
+    };
+    assert_eq!(session_processes().await.len(), 2, "one for each session");
+
+    let killed = Command::new("/bin/kill")
+        .args(["-9", &process.to_string()])
+        .status()
+        .await
+        .expect("kill");
+    assert!(killed.success());
+    // agy refuses the prompt, or it says that the process ended while it worked on it. In the
+    // second case nobody knows what was done, and the Host asks to settle that first.
+    let met = OperationId::generate();
+    let refused = way.prompt("antigravity", &lost, met.clone()).await;
+    assert!(
+        !matches!(refused, Ok(ConversationOperationResult::Completed { .. })),
+        "{refused:?}"
+    );
+    let settled = way.reconcile(met).await;
+    assert_ne!(
+        settled.reconciliation,
+        ProviderReconciliationState::Unresolved,
+        "{refused:?}; {settled:?}"
+    );
+    way.turn("antigravity", &other, Vec::new()).await;
+
+    way.load(&lost).await;
+    way.turn("antigravity", &lost, Vec::new()).await;
+    way.stop().await;
+}
+
+/// The processes of `agy` below this one that serve one session each.
+async fn session_processes() -> Vec<u32> {
+    let listed = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .await
+        .expect("ps");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let rows: Vec<(u32, u32, &str)> = listed
+        .lines()
+        .filter_map(|line| {
+            let (process, rest) = line.trim_start().split_once(' ')?;
+            let (parent, command) = rest.trim_start().split_once(' ')?;
+            Some((process.parse().ok()?, parent.parse().ok()?, command))
+        })
+        .collect();
+    let host = std::process::id();
+    rows.iter()
+        .filter(|(_, front, command)| {
+            command.contains("acp --worker")
+                && rows
+                    .iter()
+                    .any(|(process, parent, _)| process == front && *parent == host)
+        })
+        .map(|(process, ..)| *process)
+        .collect()
 }
 
 /// The person's chat runs in the Codex server that a Router starts and all chats share.

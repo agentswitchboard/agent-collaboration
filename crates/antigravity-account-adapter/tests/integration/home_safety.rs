@@ -61,7 +61,12 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
                 .iter()
                 .all(|r| r.starts_with(&spec.profile_home))
         );
-        assert_eq!(spec.arguments[2], fixture.default_gemini.to_str().unwrap());
+        assert!(
+            spec.arguments
+                .windows(2)
+                .any(|pair| pair[0] == "--gemini-dir"
+                    && Path::new(&pair[1]) == fixture.default_gemini)
+        );
         specs.push(spec);
     }
     assert_ne!(specs[0].profile_home, specs[1].profile_home);
