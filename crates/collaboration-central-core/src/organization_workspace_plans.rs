@@ -54,9 +54,9 @@ pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
             statements,
             alarm: AlarmUpdate::Unchanged,
         })
-        .await?
+        .await
     {
-        BatchOutcome::Applied { .. } => {
+        Ok(BatchOutcome::Applied { .. }) => {
             if created.changed {
                 runtime
                     .live_changes
@@ -70,10 +70,19 @@ pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
             let _operation = created.operation;
             Ok(created.result)
         }
-        BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
-        BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
+        Err(StoreFailure::AnswerLost) => {
+            if created.changed {
+                runtime
+                    .live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Workspaces);
+            }
+            Err(StoreFailure::AnswerLost)
+        }
+        Ok(BatchOutcome::StatementRejected { .. }) => Err(StoreFailure::Unavailable),
+        Ok(BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. }) => {
             Ok(refused(AdminRefusal::Conflict))
         }
+        Err(error) => Err(error),
     }
 }
 

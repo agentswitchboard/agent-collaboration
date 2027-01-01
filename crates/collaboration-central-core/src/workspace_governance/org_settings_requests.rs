@@ -86,8 +86,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Retained::Absent => {}
         }
         let (answer, planned) = self.plan_settings(caller, &request, now).await?;
-        let topic = (!matches!(answer, Reply::Refused { .. }))
-            .then_some(central_link_protocol::LiveTopic::Workspaces);
+        let topics = (!matches!(answer, Reply::Refused { .. }))
+            .then_some(central_link_protocol::LiveTopic::Workspaces)
+            .into_iter()
+            .collect();
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         statements.extend(planned);
@@ -98,7 +100,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            topic,
+            topics,
         )
         .await?;
         Ok(answer)

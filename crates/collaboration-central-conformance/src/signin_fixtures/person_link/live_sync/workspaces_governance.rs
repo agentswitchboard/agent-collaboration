@@ -49,6 +49,16 @@ async fn expect_workspaces(a: &mut WebSocket, b: &mut WebSocket) -> Result<()> {
     expect_topics(b, &["workspaces"]).await
 }
 
+/// Active membership start/end changes Boards and Inbox visibility (`B1`), while a
+/// `DiscoverWorkspaces`-only observer still receives only `["workspaces"]` (`R2`).
+async fn expect_membership_boundary(
+    observer: &mut WebSocket,
+    discover_only: &mut WebSocket,
+) -> Result<()> {
+    expect_topics(observer, &["boards", "inbox", "workspaces"]).await?;
+    expect_topics(discover_only, &["workspaces"]).await
+}
+
 /// Drains one or more `["machines"]` notices produced by machine enrollment/connect
 /// until a `changesSubscribed` barrier arrives, failing on any unexpected topic.
 async fn drain_machines(socket: &mut WebSocket) -> Result<()> {
@@ -170,7 +180,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         .await?,
         MemberReply::Member { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
     let allowed = call_reply(
         &mut writer,
         9,
@@ -232,7 +242,8 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
     ));
     assert_silent(&mut observer, &ALL_TOPICS).await?;
 
-    // 4. WorkspaceMembership: Add, replay (0), UpdateRole, idempotent UpdateRole (0), Leave, Re-add, Remove.
+    // 4. WorkspaceMembership: Add/Leave/Re-add/Remove -> ["boards","inbox","workspaces"] (B1);
+    //    UpdateRole -> ["workspaces"] only; replay & idempotent UpdateRole -> 0 notices.
     let add_req = MemberReq::AddMember {
         operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
         workspace_id: ws_id.clone(),
@@ -243,7 +254,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         rpc_call::<_, MemberReply>(&mut writer, org, "workspaceMembership", &add_req, 12).await?,
         MemberReply::Member { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
     assert!(matches!(
         rpc_call::<_, MemberReply>(&mut writer, org, "workspaceMembership", &add_req, 13).await?,
         MemberReply::Member { .. }
@@ -286,7 +297,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         .await?,
         MemberReply::Left { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
 
     assert!(matches!(
         rpc_call::<_, MemberReply>(
@@ -304,7 +315,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         .await?,
         MemberReply::Member { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
 
     assert!(matches!(
         rpc_call::<_, MemberReply>(
@@ -321,7 +332,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         .await?,
         MemberReply::Removed { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
 
     // 5. WorkspaceJoinRequest: RequestJoin, refused duplicate (0), Withdraw, RequestJoin, Decide.
     let request_join = |ws: &WorkspaceId| -> Result<JoinOp> {
@@ -409,7 +420,8 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
     ));
     expect_workspaces(&mut observer, &mut discover_only).await?;
 
-    // T2: DecideJoinRequest(Approve) enrolls requester and notifies; then leave before expiry check.
+    // T2 + B1: DecideJoinRequest(Approve) enrolls requester and notifies ["boards","inbox","workspaces"];
+    // then leave before expiry check.
     let JoinReply::Requested {
         request: approved_join,
     } = rpc_call(
@@ -443,7 +455,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
             ..
         }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
     assert!(matches!(
         rpc_call::<_, MemberReply>(
             &mut member,
@@ -458,7 +470,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         .await?,
         MemberReply::Left { .. }
     ));
-    expect_workspaces(&mut observer, &mut discover_only).await?;
+    expect_membership_boundary(&mut observer, &mut discover_only).await?;
     assert_silent(&mut restricted, &["approvals"]).await?;
 
     // 6. Lazy join-request expiry on ListWorkspaceJoinRequests & ListMyJoinRequests -> 0 notices (R7).

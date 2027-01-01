@@ -1,5 +1,6 @@
 //! Real person and machine links, shared by the native and Worker integration suites.
 pub mod boards_inbox_workspaces;
+pub mod membership_inbox_visibility;
 pub mod session_expiry;
 mod workspaces_governance;
 

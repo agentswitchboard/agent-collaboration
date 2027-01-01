@@ -263,16 +263,6 @@ fn committed_workspace_live_topics_maps_board_inbox_and_non_board_ops_strictly()
             vec![Boards],
         ),
         (
-            Op::CreateProject {
-                area_id: area_id.clone(),
-                title: name(),
-                description: desc(),
-                lead: Some(actor_ref()),
-            },
-            &created,
-            vec![Inbox],
-        ),
-        (
             Op::GrantProjectRole {
                 project_id: project_id.clone(),
                 role: ProjectRole::Lead,
@@ -304,14 +294,6 @@ fn committed_workspace_live_topics_maps_board_inbox_and_non_board_ops_strictly()
                 role: DeliverableRole::Implementer,
             },
             &removed,
-            vec![Inbox],
-        ),
-        (
-            Op::MarkRead {
-                scope: ReadScope::Inbox,
-                through: pos,
-            },
-            &marked,
             vec![Inbox],
         ),
     ];
@@ -346,10 +328,20 @@ fn committed_workspace_live_topics_maps_board_inbox_and_non_board_ops_strictly()
             description: desc(),
         },
         Op::CreateProject {
+            area_id: area_id.clone(),
+            title: name(),
+            description: desc(),
+            lead: Some(actor_ref()),
+        },
+        Op::CreateProject {
             area_id,
             title: name(),
             description: desc(),
             lead: None,
+        },
+        Op::MarkRead {
+            scope: ReadScope::Inbox,
+            through: pos,
         },
         Op::CreateIssue {
             deliverable_id,

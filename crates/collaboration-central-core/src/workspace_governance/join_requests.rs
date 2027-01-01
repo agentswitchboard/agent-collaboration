@@ -176,8 +176,27 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         let (answer, statements) = plan(statements).await?;
-        let topic = (!matches!(answer, Reply::Refused { .. }))
-            .then_some(central_link_protocol::LiveTopic::Workspaces);
+        let mut topics = central_link_protocol::LiveTopicSet::default();
+        match &answer {
+            Reply::Decided {
+                membership: Some(_),
+                ..
+            } => {
+                topics.insert(central_link_protocol::LiveTopic::Boards);
+                topics.insert(central_link_protocol::LiveTopic::Inbox);
+                topics.insert(central_link_protocol::LiveTopic::Workspaces);
+            }
+            Reply::Requested { .. }
+            | Reply::Withdrawn { .. }
+            | Reply::Decided {
+                membership: None, ..
+            } => {
+                topics.insert(central_link_protocol::LiveTopic::Workspaces);
+            }
+            Reply::Refused { .. }
+            | Reply::MyRequestsPage { .. }
+            | Reply::WorkspaceRequestsPage { .. } => {}
+        }
         self.commit_governance(
             operation,
             &actor.actor,
@@ -185,7 +204,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            topic,
+            topics,
         )
         .await?;
         Ok(answer)

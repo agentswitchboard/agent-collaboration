@@ -5,7 +5,7 @@ use crate::workspace_request_reply::{reply, store_result};
 use crate::workspace_thread_post_join::ThreadPostJoin;
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
 use central_link_protocol::ReplyPayload;
-use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
+use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
@@ -326,14 +326,19 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         } else if matches!(answer, m::WorkspaceResult::Done(_)) {
             runtime.confirm_request_session(confirmation).await?;
         }
-        if let Some(result) =
-            store_result(runtime.execution.batch_workspace(workspace, batch).await)?
-        {
-            return Ok(reply(result));
+        let outcome = runtime.execution.batch_workspace(workspace, batch).await;
+        if matches!(
+            outcome,
+            Ok(BatchOutcome::Applied { .. }) | Err(StoreFailure::AnswerLost)
+        ) {
+            for topic in
+                committed_workspace_live_topics(&request.operation, &answer, mutated).topics()
+            {
+                runtime.live_changes.mark_committed(topic);
+            }
         }
-        for topic in committed_workspace_live_topics(&request.operation, &answer, mutated).topics()
-        {
-            runtime.live_changes.mark_committed(topic);
+        if let Some(result) = store_result(outcome)? {
+            return Ok(reply(result));
         }
     }
     #[cfg(feature = "test-support")]
@@ -385,72 +390,66 @@ fn committed_workspace_live_topics(
     use m::{WorkspaceAnswer as Answer, WorkspaceOperation as Op, WorkspaceResult as Result};
 
     let mut topics = LiveTopicSet::default();
-    if !mutated {
+    if !mutated
+        || !matches!(
+            answer,
+            Result::Done(Answer::Created { .. } | Answer::Updated { .. } | Answer::Removed { .. })
+        )
+    {
         return topics;
     }
-    match answer {
-        Result::Done(Answer::Created { .. } | Answer::Updated { .. } | Answer::Removed { .. }) => {
-            match operation {
-                Op::CreateThread { addressees, .. } | Op::ThreadPost { addressees, .. } => {
-                    topics.insert(LiveTopic::Boards);
-                    if !addressees.is_empty() {
-                        topics.insert(LiveTopic::Inbox);
-                    }
-                }
-                Op::ResolveThread { .. }
-                | Op::JoinThread { .. }
-                | Op::AddThreadMember { .. }
-                | Op::LeaveThread { .. } => {
-                    topics.insert(LiveTopic::Boards);
-                }
-                Op::CreateProject { lead: Some(_), .. }
-                | Op::GrantProjectRole { .. }
-                | Op::ReleaseProjectRole { .. }
-                | Op::GrantDeliverableRole { .. }
-                | Op::ReleaseDeliverableRole { .. } => {
-                    topics.insert(LiveTopic::Inbox);
-                }
-                Op::CreateWorkspace { .. }
-                | Op::UpdateWorkspace { .. }
-                | Op::ArchiveWorkspace
-                | Op::CreateArea { .. }
-                | Op::ArchiveArea { .. }
-                | Op::UpdateArea { .. }
-                | Op::CreateProject { lead: None, .. }
-                | Op::UpdateProject { .. }
-                | Op::CreateInitiative { .. }
-                | Op::UpdateInitiative { .. }
-                | Op::CreateDeliverable { .. }
-                | Op::CreateIssue { .. }
-                | Op::UpdateIssue { .. }
-                | Op::SetNotifications { .. }
-                | Op::AddDependency { .. }
-                | Op::RemoveDependency { .. }
-                | Op::SetIssueStatus { .. }
-                | Op::SetProjectStatus { .. }
-                | Op::SetInitiativeStatus { .. }
-                | Op::AddBacklogItem { .. }
-                | Op::UpdateBacklogItem { .. }
-                | Op::RemoveBacklogItem { .. }
-                | Op::CloseBacklogItem { .. }
-                | Op::AddReference { .. }
-                | Op::RemoveReference { .. }
-                | Op::AddLink { .. }
-                | Op::RemoveLink { .. }
-                | Op::WorkLogAdd { .. }
-                | Op::ProposeOwnerDecision { .. }
-                | Op::Show { .. }
-                | Op::List { .. }
-                | Op::Inbox { .. }
-                | Op::MarkRead { .. } => {}
-            }
-        }
-        Result::Done(Answer::Marked { .. }) => {
-            if matches!(operation, Op::MarkRead { .. }) {
+    match operation {
+        Op::CreateThread { addressees, .. } | Op::ThreadPost { addressees, .. } => {
+            topics.insert(LiveTopic::Boards);
+            if !addressees.is_empty() {
                 topics.insert(LiveTopic::Inbox);
             }
         }
-        _ => {}
+        Op::ResolveThread { .. }
+        | Op::JoinThread { .. }
+        | Op::AddThreadMember { .. }
+        | Op::LeaveThread { .. } => {
+            topics.insert(LiveTopic::Boards);
+        }
+        Op::GrantProjectRole { .. }
+        | Op::ReleaseProjectRole { .. }
+        | Op::GrantDeliverableRole { .. }
+        | Op::ReleaseDeliverableRole { .. } => {
+            topics.insert(LiveTopic::Inbox);
+        }
+        Op::CreateWorkspace { .. }
+        | Op::UpdateWorkspace { .. }
+        | Op::ArchiveWorkspace
+        | Op::CreateArea { .. }
+        | Op::ArchiveArea { .. }
+        | Op::UpdateArea { .. }
+        | Op::CreateProject { .. }
+        | Op::UpdateProject { .. }
+        | Op::CreateInitiative { .. }
+        | Op::UpdateInitiative { .. }
+        | Op::CreateDeliverable { .. }
+        | Op::CreateIssue { .. }
+        | Op::UpdateIssue { .. }
+        | Op::SetNotifications { .. }
+        | Op::AddDependency { .. }
+        | Op::RemoveDependency { .. }
+        | Op::SetIssueStatus { .. }
+        | Op::SetProjectStatus { .. }
+        | Op::SetInitiativeStatus { .. }
+        | Op::AddBacklogItem { .. }
+        | Op::UpdateBacklogItem { .. }
+        | Op::RemoveBacklogItem { .. }
+        | Op::CloseBacklogItem { .. }
+        | Op::AddReference { .. }
+        | Op::RemoveReference { .. }
+        | Op::AddLink { .. }
+        | Op::RemoveLink { .. }
+        | Op::WorkLogAdd { .. }
+        | Op::ProposeOwnerDecision { .. }
+        | Op::Show { .. }
+        | Op::List { .. }
+        | Op::Inbox { .. }
+        | Op::MarkRead { .. } => {}
     }
     topics
 }

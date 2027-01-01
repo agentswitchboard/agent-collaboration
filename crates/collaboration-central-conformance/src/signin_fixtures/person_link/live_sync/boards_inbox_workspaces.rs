@@ -382,28 +382,20 @@ pub async fn boards_and_inbox(host: &impl PersonLinkEdgeHost) -> Result<()> {
     ));
     assert_silent(&mut observer, &ALL_TOPICS).await?;
 
-    // Agent MarkRead advancing -> ["inbox"]; same or smaller through (fresh request_ids) -> 0 notices (F1).
-    assert!(matches!(
-        machine
-            .workspace_op(
-                Some(&ws_id),
-                Op::MarkRead {
-                    scope: ReadScope::Inbox,
-                    through: ChangePosition::try_from(position.get())?,
-                },
-            )
-            .await?,
-        WorkspaceResult::Done(WorkspaceAnswer::Marked { .. })
-    ));
-    expect_topics(&mut observer, &["inbox"]).await?;
-    for stale_through in [position.get(), position.get().saturating_sub(1)] {
+    // B2 + F1: Agent MarkRead (advancing, same, or smaller through) never changes any person's
+    // inbox read marks -> 0 notices for every call.
+    for through in [
+        position.get(),
+        position.get(),
+        position.get().saturating_sub(1),
+    ] {
         assert!(matches!(
             machine
                 .workspace_op(
                     Some(&ws_id),
                     Op::MarkRead {
                         scope: ReadScope::Inbox,
-                        through: ChangePosition::try_from(stale_through)?,
+                        through: ChangePosition::try_from(through)?,
                     },
                 )
                 .await?,
