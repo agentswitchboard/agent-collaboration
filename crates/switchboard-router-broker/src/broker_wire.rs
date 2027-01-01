@@ -232,6 +232,20 @@ pub enum MintRefusalReason {
     TargetMismatch,
     ProviderUnavailable,
 }
+
+impl MintRefusalReason {
+    pub(crate) const fn log_name(self) -> &'static str {
+        match self {
+            Self::LoginRequired => "login_required",
+            Self::RateLimited => "rate_limited",
+            Self::WaitingForFreshCredential => "waiting_for_fresh_credential",
+            Self::AlreadySpent => "already_spent",
+            Self::TargetMismatch => "target_mismatch",
+            Self::ProviderUnavailable => "provider_unavailable",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum FeedRefusal {
