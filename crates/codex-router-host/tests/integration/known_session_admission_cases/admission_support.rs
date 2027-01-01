@@ -41,7 +41,12 @@ use switchboard_message_custody::{
     flush_clock::{FlushJitter as _, MachineFlushJitter, wake_for_mark},
     flush_marks::next_mark_after,
 };
+use switchboard_message_system::{
+    CentralWorkPort, MessageSystemObservation, MessageSystemStatus,
+    test_support::{DriverWait, LeaseAcquisitions, RenewableFixtureRefresh, RunningFixtureMac},
+};
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use tokio::sync::watch;
 use workspace_ids::{ApprovalRequestId, CentralSessionId, MachineId};
 
 const HOLDER_RUN: &str = "019f0000-0000-7000-8000-0000000d2951";
@@ -356,6 +361,137 @@ fn move_clock(clock: &ManualClock, target: ClockInstant) -> Result<(), String> {
     clock.advance(step).map_err(|err| format!("{err:?}"))
 }
 
+/// Retains the fixture Mac's link driver, lease, status, and refresh handles so every
+/// `ManualClock` jump waits until the link is at rest and any unexpected link drop fails fast.
+pub(super) struct MacLinkObserver {
+    driver_waits: watch::Receiver<DriverWait>,
+    status: watch::Receiver<MessageSystemObservation>,
+    calls: CentralWorkPort,
+    lease_acquisitions: watch::Receiver<LeaseAcquisitions>,
+    _refresh: RenewableFixtureRefresh,
+}
+
+impl MacLinkObserver {
+    pub(super) fn capture(running: &RunningFixtureMac) -> Self {
+        Self {
+            driver_waits: running.driver_waits.clone(),
+            status: running.system.status(),
+            calls: running.system.central_calls(),
+            lease_acquisitions: running.lease_acquisitions.clone(),
+            _refresh: running.refresh.clone(),
+        }
+    }
+
+    /// Waits, with `clock` standing still, until the Mac's link is connected, registered, and
+    /// idle (no heartbeat, handshake, renewal, lease acquisition, or call in flight). Fails
+    /// immediately with diagnostics if the link drops into a retry state or its task ends.
+    pub(super) async fn wait_link_at_rest(&self, clock: &ManualClock) -> Result<(), String> {
+        let mut waits = self.driver_waits.clone();
+        let mut status = self.status.clone();
+        let mut registration = self.calls.subscribe_registered_link();
+        let mut leases = self.lease_acquisitions.clone();
+        let mut printed = None;
+        loop {
+            let now = clock.monotonic_now();
+            let driver = *waits.borrow_and_update();
+            let obs = *status.borrow_and_update();
+            let lease_counts = *leases.borrow_and_update();
+            let registered = self.calls.registered_link().is_ok();
+            let registered_idle = driver == DriverWait::Idle
+                && obs.status == MessageSystemStatus::Connected
+                && registered
+                && lease_counts.begun == lease_counts.finished;
+            if registered_idle {
+                return Ok(());
+            }
+            if matches!(
+                driver,
+                DriverWait::SocketlessRetry { .. } | DriverWait::RegistrationRetry { .. }
+            ) {
+                return Err(format!(
+                    "Mac link dropped into retry while waiting to rest at {now:?}: \
+                     driver={driver:?}, status={obs:?}, registered={registered}, leases={lease_counts:?}"
+                ));
+            }
+            let seen = (driver, obs, registered, lease_counts);
+            if printed != Some(seen) {
+                eprintln!("waiting for the Mac's link to rest at {now:?}: {seen:?}");
+                printed = Some(seen);
+            }
+            let changed = tokio::select! {
+                changed = waits.changed() => changed,
+                changed = status.changed() => changed,
+                changed = registration.changed() => changed,
+                changed = leases.changed() => changed,
+            };
+            if changed.is_err() {
+                return Err(format!(
+                    "Mac link task ended before the link came to rest at {now:?}: {seen:?}"
+                ));
+            }
+        }
+    }
+
+    pub(super) fn check_connected(&self, context: &str) -> Result<(), String> {
+        let driver = *self.driver_waits.borrow();
+        let obs = *self.status.borrow();
+        let registered = self.calls.registered_link().is_ok();
+        if obs.status != MessageSystemStatus::Connected
+            || !registered
+            || matches!(
+                driver,
+                DriverWait::SocketlessRetry { .. } | DriverWait::RegistrationRetry { .. }
+            )
+        {
+            return Err(format!(
+                "Mac link not connected while {context}: driver={driver:?}, status={obs:?}, registered={registered}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolves with diagnostics only if the Mac link leaves `Connected` or enters retry/stops.
+    pub(super) async fn link_dropped(&self) -> String {
+        let mut waits = self.driver_waits.clone();
+        let mut status = self.status.clone();
+        let mut registration = self.calls.subscribe_registered_link();
+        loop {
+            if let Err(err) = self.check_connected("waiting for link activity") {
+                return err;
+            }
+            let changed = tokio::select! {
+                changed = waits.changed() => changed,
+                changed = status.changed() => changed,
+                changed = registration.changed() => changed,
+            };
+            if changed.is_err() {
+                return "Mac link task ended unexpectedly".to_owned();
+            }
+        }
+    }
+}
+
+async fn wait_not_due_or_link_drop(
+    clock: &ManualClock,
+    deadline: ClockInstant,
+    link: Option<&MacLinkObserver>,
+    context: &str,
+) -> Result<(), String> {
+    if clock.monotonic_now() >= deadline {
+        return Ok(());
+    }
+    match link {
+        Some(link) => tokio::select! {
+            () = clock.not_due_check_now(deadline) => Ok(()),
+            dropped = link.link_dropped() => Err(format!("{context}: {dropped}")),
+        },
+        None => {
+            clock.not_due_check_now(deadline).await;
+            Ok(())
+        }
+    }
+}
+
 pub(super) struct MessageDeliveryTarget<'a> {
     pub(super) client: &'a Client,
     pub(super) mcp_addr: SocketAddr,
@@ -363,6 +499,7 @@ pub(super) struct MessageDeliveryTarget<'a> {
     pub(super) clock: &'a ManualClock,
     pub(super) anchor: WelcomeClockAnchor,
     pub(super) machine: &'a MachineId,
+    pub(super) link: &'a MacLinkObserver,
 }
 
 pub(super) async fn send_and_wait_for_answer(
@@ -401,11 +538,19 @@ pub(super) async fn send_and_wait_for_answer(
     let mark = SyncTime::from_unix_millis(flush_at.timestamp_millis());
     let jitter = MachineFlushJitter::new(target.machine);
     let wake = wake_for_mark(target.anchor, mark, jitter.jitter_millis(mark));
-    if target.clock.monotonic_now() < wake {
-        target.clock.not_due_check_now(wake).await;
-    }
+    wait_not_due_or_link_drop(
+        target.clock,
+        wake,
+        Some(target.link),
+        "waiting for flush wake to arm",
+    )
+    .await?;
+    target.link.wait_link_at_rest(target.clock).await?;
     move_clock(target.clock, wake)?;
     loop {
+        target
+            .link
+            .check_connected("polling message_status after flush mark")?;
         let status = call_coordination(
             target.client,
             target.mcp_addr,
@@ -429,7 +574,9 @@ pub(super) async fn send_and_wait_for_answer(
                 }
                 break;
             }
-            Some("inOutbox" | "inFlight") => {}
+            Some("inOutbox" | "inFlight") => {
+                tokio::task::yield_now().await;
+            }
             other => {
                 return Err(format!(
                     "unexpected message_status after flush mark for {request_id}: {other:?} ({status_content})"
@@ -442,6 +589,7 @@ pub(super) async fn send_and_wait_for_answer(
         target.anchor,
         target.machine,
         mark,
+        Some(target.link),
         || async {
             let status = call_coordination(
                 target.client,
@@ -466,6 +614,7 @@ pub(super) async fn wait_for_receipt_across_marks<Ask, Asking>(
     anchor: WelcomeClockAnchor,
     machine: &MachineId,
     flush_mark: SyncTime,
+    link: Option<&MacLinkObserver>,
     mut ask_status: Ask,
 ) -> Result<Value, String>
 where
@@ -476,15 +625,24 @@ where
     let mut receipt_mark = next_mark_after(flush_mark);
     loop {
         let receipt_wake = wake_for_mark(anchor, receipt_mark, jitter.jitter_millis(receipt_mark));
-        if clock.monotonic_now() < receipt_wake {
-            clock.not_due_check_now(receipt_wake).await;
+        wait_not_due_or_link_drop(clock, receipt_wake, link, "waiting for receipt wake to arm")
+            .await?;
+        if let Some(link) = link {
+            link.wait_link_at_rest(clock).await?;
         }
         move_clock(clock, receipt_wake)?;
         let following_mark = next_mark_after(receipt_mark);
         let following_wake =
             wake_for_mark(anchor, following_mark, jitter.jitter_millis(following_mark));
-        if clock.monotonic_now() < following_wake {
-            clock.not_due_check_now(following_wake).await;
+        wait_not_due_or_link_drop(
+            clock,
+            following_wake,
+            link,
+            "waiting for following receipt wake to arm",
+        )
+        .await?;
+        if let Some(link) = link {
+            link.wait_link_at_rest(clock).await?;
         }
         let status_content = ask_status().await?;
         if status_content
