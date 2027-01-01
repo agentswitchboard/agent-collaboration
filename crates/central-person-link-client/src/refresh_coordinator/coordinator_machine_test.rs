@@ -52,9 +52,7 @@ impl Facts {
 
     fn start_call(&mut self, call: u64, writes: bool) -> Answer {
         let one_call_at_a_time = self.running_call.is_none() && self.late_call.is_none();
-        // While admission is open, a flight that has written only writes again.
-        let load_after_write = !writes && self.flight_has_written && self.admission_open;
-        if self.flight.is_none() || !one_call_at_a_time || load_after_write {
+        if self.flight.is_none() || !one_call_at_a_time {
             return Answer::Forbidden;
         }
         self.running_call = Some(call);
@@ -324,6 +322,7 @@ fn generated_histories_match_the_contract() {
         "flight ended with its call running",
         "timeout after the call finished",
         "second save of one flight",
+        "load after a save of one flight",
         "second call refused while one is late",
         "joined the active flight",
         "admission refused by a drain",
@@ -381,6 +380,9 @@ fn generated_histories_match_the_contract() {
                 }
                 (Event::EnterSaving { .. }, Answer::Took(_)) if before.flight_has_written => {
                     reach.mark("second save of one flight");
+                }
+                (Event::EnterBlockingLoad { .. }, Answer::Took(_)) if before.flight_has_written => {
+                    reach.mark("load after a save of one flight");
                 }
                 (Event::EnterSaving { .. }, Answer::Forbidden)
                     if before.flight.is_some() && before.late_call.is_some() =>

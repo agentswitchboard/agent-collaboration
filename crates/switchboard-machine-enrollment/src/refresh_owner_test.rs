@@ -34,6 +34,8 @@ struct StoreState {
     hold_write_ack_generation: std::sync::atomic::AtomicU64,
     hold_read: AtomicBool,
     fail_read: AtomicBool,
+    /// What a failing call returns instead of its usual error.
+    fails_with: Mutex<Option<CredentialStoreError>>,
     hold_remove: AtomicBool,
     hold_remove_ack: AtomicBool,
     unknown_remove: AtomicBool,
@@ -50,6 +52,14 @@ struct FakeStore(Arc<StoreState>);
 impl FakeStore {
     fn snapshot(&self) -> StoredEnrollment {
         self.0.saved.lock().expect("fake store").clone()
+    }
+
+    fn failure(&self, usual: CredentialStoreError) -> CredentialStoreError {
+        self.0
+            .fails_with
+            .lock()
+            .expect("fake store")
+            .unwrap_or(usual)
     }
 
     fn token(&self) -> Option<SecretValue> {
@@ -114,7 +124,7 @@ impl CredentialStore for FakeStore {
         self.0.read_calls.fetch_add(1, Ordering::SeqCst);
         wait_while_held(&self.0.hold_read).await;
         if self.0.fail_read.load(Ordering::SeqCst) {
-            return Err(CredentialStoreError::Read);
+            return Err(self.failure(CredentialStoreError::Read));
         }
         Ok(self.snapshot())
     }
@@ -154,7 +164,7 @@ impl CredentialStore for FakeStore {
         })
         .await;
         if self.0.fail_write.load(Ordering::SeqCst) {
-            return Err(CredentialStoreError::Replace);
+            return Err(self.failure(CredentialStoreError::Replace));
         }
         let committed = self.write(expected, StoredEnrollment::Active(binding.clone()));
         poll_fn(|_| {
@@ -362,6 +372,7 @@ impl Fixture {
             hold_write_ack_generation: std::sync::atomic::AtomicU64::new(0),
             hold_read: AtomicBool::new(false),
             fail_read: AtomicBool::new(false),
+            fails_with: Mutex::new(None),
             hold_remove: AtomicBool::new(false),
             hold_remove_ack: AtomicBool::new(false),
             unknown_remove: AtomicBool::new(false),
@@ -813,3 +824,6 @@ mod review;
 
 #[path = "refresh_owner_reconciliation_test.rs"]
 mod reconciliation;
+
+#[path = "refresh_owner_log_test.rs"]
+mod log;

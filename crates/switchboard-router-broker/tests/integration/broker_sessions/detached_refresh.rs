@@ -1,5 +1,7 @@
 //! The mint socket in front of the real person client, whose Sign-in answers a login
 //! refresh late, after its caller left, or while the broker shuts down.
+mod refused_mints;
+
 use super::{
     LOCAL, MACHINE, MACHINE_LOCAL_DATABASE, ORG, PERSON, UPSTREAM, local_enrollment::enrolled_mac,
     private_root, read_secret_frame, write_control,
@@ -14,7 +16,7 @@ use central_person_link_client::{
         hung_successor_save::HungSuccessorSave,
     },
 };
-use router_clock::{ClockNow, ManualClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use std::{io, sync::Arc, time::Duration};
 use switchboard_machine_core_store::DaemonPeerGenerationStore;
 use switchboard_router_broker::{
@@ -25,7 +27,7 @@ use switchboard_router_broker::{
         BrokerUpgradeAttemptOutcome, MintBearerRequest, MintBearerResponse, MintRefusalReason,
     },
     daemon_peer_registry::DaemonPeerRegistry,
-    person_mint::PersonMintService,
+    person_mint::{PersonMintPort, PersonMintService},
     session_binding::SessionBindingHub,
 };
 use tempfile::TempDir;
@@ -64,6 +66,18 @@ impl GatewayBroker {
         store: Arc<dyn FleetCredentialStore>,
         login: Arc<FixtureCredential>,
     ) -> Self {
+        Self::start_with(Some(store), login).await
+    }
+
+    /// Setting up the person client failed when this broker started.
+    async fn start_without_a_provider() -> Self {
+        Self::start_with(None, FixtureCredential::new()).await
+    }
+
+    async fn start_with(
+        store: Option<Arc<dyn FleetCredentialStore>>,
+        login: Arc<FixtureCredential>,
+    ) -> Self {
         let root = private_root();
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(INITIAL_SECONDS, 0).unwrap(),
@@ -100,8 +114,12 @@ impl GatewayBroker {
             .unwrap(),
         )
         .unwrap();
-        let person_link =
-            PersonLinkClient::with_trusted_root(target, store, clock.clone(), certificate).unwrap();
+        let provider = store.map(|store| -> Arc<dyn PersonMintPort> {
+            Arc::new(
+                PersonLinkClient::with_trusted_root(target, store, clock.clone(), certificate)
+                    .unwrap(),
+            )
+        });
         let peer_generations =
             DaemonPeerGenerationStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
                 .await
@@ -124,7 +142,7 @@ impl GatewayBroker {
             )),
             registry.clone(),
             Arc::new(PersonMintService::new(
-                Some(Arc::new(person_link)),
+                provider,
                 ORG.parse().unwrap(),
                 PERSON.parse().unwrap(),
                 clock.clone(),
@@ -169,8 +187,23 @@ impl GatewayBroker {
         let gate = self.signin.hold_next_refresh();
         let socket = self.ask().await;
         gate.committed.notified().await;
-        assert_eq!(self.login.document()["state"], "loginRequired");
+        assert_eq!(self.login.document()["state"], "ready");
         (socket, gate)
+    }
+
+    /// Returns once the mint that must end at `deadline` waits for the active refresh.
+    async fn joins_the_refresh(&self, deadline: ClockInstant) {
+        // Its first bounded step is its own load of the login. It meets the refresh in the same
+        // poll that drops that step's wait.
+        let loaded = || {
+            self.clock
+                .wait_registrations_since(0)
+                .iter()
+                .any(|wait| wait.deadline == deadline && wait.dropped)
+        };
+        while !loaded() {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn assert_successor_saved_after_one_refresh(&self) {
@@ -200,6 +233,17 @@ async fn assert_minted(mut socket: UnixStream) {
     assert_eq!(person_id.to_string(), PERSON);
 }
 
+/// The gateway may retry this mint; it is not told that the login is gone.
+async fn assert_may_retry(mut socket: UnixStream) {
+    assert!(matches!(
+        read_secret_frame(&mut socket).await.unwrap(),
+        MintBearerResponse::Refused {
+            reason: MintRefusalReason::ProviderUnavailable,
+            ..
+        }
+    ));
+}
+
 #[tokio::test]
 async fn a_mint_whose_refresh_takes_five_seconds_succeeds() {
     let gateway = GatewayBroker::start().await;
@@ -216,20 +260,59 @@ async fn a_mint_whose_refresh_takes_five_seconds_succeeds() {
 #[tokio::test]
 async fn a_refresh_that_outlasts_the_mint_deadline_still_saves_and_serves_the_next_mint() {
     let gateway = GatewayBroker::start().await;
-    let (mut socket, gate) = gateway.ask_and_hold_the_refresh().await;
+    let (socket, gate) = gateway.ask_and_hold_the_refresh().await;
 
     gateway.clock.advance(seconds(15)).unwrap();
-    // The gateway may retry this; it is not told that the login is gone.
-    assert!(matches!(
-        read_secret_frame(&mut socket).await.unwrap(),
-        MintBearerResponse::Refused {
-            reason: MintRefusalReason::ProviderUnavailable,
-            ..
-        }
-    ));
+    assert_may_retry(socket).await;
     gateway.clock.advance(seconds(3)).unwrap();
     gate.release.notify_one();
 
+    assert_minted(gateway.ask().await).await;
+    gateway.assert_successor_saved_after_one_refresh();
+    gateway.stop().await;
+}
+
+/// Sign-in answers at the instant the first mint's time ends. The mint that joined the refresh
+/// five seconds in still has time.
+#[tokio::test]
+async fn a_refresh_answered_at_its_mints_deadline_serves_the_waiting_and_the_next_mint() {
+    let gateway = GatewayBroker::start().await;
+    let (first, gate) = gateway.ask_and_hold_the_refresh().await;
+    gateway.clock.advance(seconds(5)).unwrap();
+    let waiting_ends = gateway.clock.monotonic_now().after(seconds(15));
+    let waiting = gateway.ask().await;
+    gateway.joins_the_refresh(waiting_ends).await;
+
+    gateway.clock.advance(seconds(10)).unwrap();
+    assert_may_retry(first).await;
+    assert!(!gateway.signin.rotation_saved());
+    gate.release.notify_one();
+
+    assert_minted(waiting).await;
+    assert_minted(gateway.ask().await).await;
+    gateway.assert_successor_saved_after_one_refresh();
+    gateway.stop().await;
+}
+
+/// Sign-in answers in time, but the Keychain is still saving when the first mint's time ends.
+#[tokio::test]
+async fn a_save_that_outlasts_its_mint_serves_the_mint_that_joined_it_and_the_next() {
+    let login = FixtureCredential::new();
+    let (store, release) = HungSuccessorSave::around(login.clone());
+    let gateway = GatewayBroker::start_saving_through(store.clone(), login).await;
+    let first = gateway.ask().await;
+    store.started.notified().await;
+
+    gateway.clock.advance(seconds(15)).unwrap();
+    assert_may_retry(first).await;
+    gateway.clock.advance(seconds(1)).unwrap();
+    let joining_ends = gateway.clock.monotonic_now().after(seconds(15));
+    let joining = gateway.ask().await;
+    gateway.joins_the_refresh(joining_ends).await;
+    assert!(!gateway.signin.rotation_saved());
+    release.send(()).unwrap();
+
+    assert_minted(joining).await;
     assert_minted(gateway.ask().await).await;
     gateway.assert_successor_saved_after_one_refresh();
     gateway.stop().await;
@@ -295,7 +378,7 @@ async fn shutdown_waits_for_a_save_that_already_outlived_its_refresh() {
         stopped = &mut gateway.broker => panic!("stopped with a save running: {stopped:?}"),
         () = gateway.clock.not_due_check_now(drain_deadline) => {}
     }
-    assert_eq!(gateway.login.document()["state"], "loginRequired");
+    assert_eq!(gateway.login.document()["state"], "ready");
     release.send(()).unwrap();
     (&mut gateway.broker).await.unwrap().unwrap();
 

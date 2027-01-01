@@ -125,6 +125,7 @@ chrono.workspace = true
 collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.158", features = ["signin-test-support", "session-link-test-support"] }
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.156", features = ["test-support"] }
 fleet-runtime = { workspace = true, features = ["test-support"] }
+log-capture-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158", features = ["test-support"] }
 
