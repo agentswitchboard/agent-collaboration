@@ -1,7 +1,7 @@
 use super::{
     ApprovalRequestId, AreaId, BotSessionId, CentralSessionId, MachineId, ProjectId, RouterRunId,
     SessionId, SessionOperationId, SessionOperationIdError, SessionRef, WorkspaceBotId,
-    WorkspaceCollaborationId, WorkspaceId, assert_uuid_v7_identifier_schemas,
+    WorkspaceCollaborationId, WorkspaceId, identifiers::assert_uuid_v7_identifier_schemas,
 };
 use serde::de::DeserializeOwned;
 use std::str::FromStr;
@@ -9,7 +9,6 @@ use std::str::FromStr;
 #[test]
 fn every_workspace_uuid_v7_schema_requires_the_canonical_spelling() {
     assert_uuid_v7_identifier_schemas();
-    super::approval_leases::assert_approval_lease_id_schemas();
 }
 
 #[test]

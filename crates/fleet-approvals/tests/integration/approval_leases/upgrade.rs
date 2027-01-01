@@ -576,3 +576,218 @@ async fn corrupt_overdue_pass_does_not_block_expiry_or_a_new_grant() {
     assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE ended_reason='hard_expiry'").await,[healthy.as_str()]);
     assert_eq!(fixture.inspect_rows("SELECT approval_grant_lease_id FROM approval_grant_leases WHERE state='pending_activation'").await,[replacement.as_str()]);
 }
+
+async fn armed_workspace_lease_with_damaged_activations(
+    grant_op: u16,
+) -> (
+    NativeApprovalStoreFixture,
+    LiveRun,
+    fleet_approvals::ApprovalSession,
+    PersonSocketAttachment,
+    approval_request_protocol::ApprovalLeaseView,
+) {
+    let (fixture, scope, requester) = super::approval_store_cases::fixture_with_owner().await;
+    let run = LiveRun(scope);
+    let holder = ApprovalHolderAdmission::for_fixture_scope(&run.0);
+    let web = person_attachment(&fixture, &run.0).await;
+    allow_run(&fixture).await;
+    let grant = Op::Grant(GrantApprovalLeaseRequest {
+        target: ApprovalLeaseTarget::WorkspaceRoot {
+            workspace_id: FIXTURE_WORKSPACE.parse().unwrap(),
+        },
+        duration_preset: Preset::OneHour,
+        operation_id: operation_id(grant_op),
+    });
+    let LeaseAnswer::Grant(GrantApprovalLeaseReply::Granted { lease }) =
+        person_command(&fixture, &run, &web, grant).await
+    else {
+        panic!("expected workspace grant")
+    };
+    let (ack, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store
+                .acknowledge_lease(&holder, lease.approval_grant_lease_id.clone())
+                .await
+        })
+        .await;
+    let (proof, reply) = ack.unwrap();
+    assert_eq!(
+        reply.take_fixture_reply(&proof).unwrap(),
+        ActivateApprovalLeaseAckReply::Armed {}
+    );
+    let id = lease.approval_grant_lease_id.as_str();
+    let org = run.0.organization_id.as_str();
+    let machine = run.0.run.enrollment.machine_id.as_str();
+    let enrollment = run.0.run.enrollment.enrollment_id.as_str();
+    // Insert one malformed-UUID activation row and one foreign-organization activation row.
+    let pool = fixture.reopen_pool().await;
+    sqlx::query(
+        "INSERT INTO approval_grant_lease_activations(
+            activation_id,approval_grant_lease_id,organization_id,machine_id,enrollment_id,
+            router_run_id,activation_state,armed_at_ms,ended_at_ms,created_at,updated_at
+        ) VALUES (
+            '019ac19f-aa00-7000-8000-00000000d001',?,?,?,?,
+            'not-a-uuid','armed',0,NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z'
+        ),(
+            '019ac19f-aa00-7000-8000-00000000d002',?,'019ac19f-aa00-7000-8000-00000000ffff',
+            ?,?,'019ac19f-aa00-7000-8000-00000000d099','pending_arm',
+            NULL,NULL,'1970-01-01T00:00:00.000Z','1970-01-01T00:00:00.000Z'
+        )",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(machine)
+    .bind(enrollment)
+    .bind(id)
+    .bind(machine)
+    .bind(enrollment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    (fixture, run, requester, web, lease)
+}
+
+#[tokio::test]
+async fn damaged_activation_rows_do_not_block_person_revoke() {
+    let (fixture, run, requester, web, lease) =
+        armed_workspace_lease_with_damaged_activations(931).await;
+    let holder = ApprovalHolderAdmission::for_fixture_scope(&run.0);
+    let lease_id = lease.approval_grant_lease_id;
+
+    let command = ApprovalPersonOperation::Lease(ApprovalLeaseCommand {
+        organization: run.0.organization_id.clone(),
+        operation: Op::Revoke(RevokeApprovalLeaseRequest {
+            approval_grant_lease_id: lease_id.clone(),
+            operation_id: operation_id(932),
+        }),
+    });
+    let (outcome, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let admission = admit_person_link_approval(&web, command, loan)
+                .await?
+                .unwrap();
+            let result = apply_person_with_capabilities(admission, &commit, ids, Some(&run))
+                .await?
+                .unwrap();
+            Ok((result.reply, result.effects))
+        })
+        .await;
+    let (proof, (PersonApprovalStoreReply::Lease(reply), effects)) = outcome.unwrap() else {
+        panic!("expected lease revoke reply")
+    };
+    let answer = reply.take_fixture_reply(&proof).unwrap();
+    assert!(matches!(
+        answer,
+        LeaseAnswer::Revoke(RevokeApprovalLeaseReply::Revoked { lease })
+            if lease.approval_grant_lease_id == lease_id
+                && lease.state == approval_request_protocol::ApprovalLeaseState::Revoked
+    ));
+    let released = effects.release(&proof).unwrap();
+    assert_eq!(released.leases.len(), 1);
+    assert!(matches!(
+        released.leases.as_slice(),
+        [fleet_approvals::ApprovalLeaseDelivery::Clear(scope, req)]
+            if scope == &run.0
+                && req.approval_grant_lease_id == lease_id
+                && req.router_run == run.0.run.router_run
+    ));
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT state FROM approval_grant_leases")
+            .await,
+        ["revoked"]
+    );
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT ended_reason FROM approval_grant_leases")
+            .await,
+        ["revoked_by_person"]
+    );
+    assert_eq!(
+        fixture
+            .inspect_rows(
+                "SELECT activation_state FROM approval_grant_lease_activations ORDER BY activation_id"
+            )
+            .await,
+        ["cleared", "cleared", "cleared"]
+    );
+
+    // Subsequent provider ask must remain waiting rather than auto-approving.
+    let (raise_out, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            let ask = provider(&key(&run.0.run, 933), &requester, "Post-revoke ask");
+            store.raise_from_holder(&holder, Box::new(ask)).await?;
+            Ok(store.finish_effects())
+        })
+        .await;
+    let (proof, pending) = raise_out.unwrap();
+    assert!(pending.release(&proof).unwrap().endings.is_empty());
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT record_state FROM approval_lifecycle_requests")
+            .await,
+        ["waiting"]
+    );
+}
+
+#[tokio::test]
+async fn damaged_activation_row_does_not_block_hard_expiry() {
+    use super::fixtures::time;
+    let (fixture, run, _, _, lease) = armed_workspace_lease_with_damaged_activations(934).await;
+    let lease_id = lease.approval_grant_lease_id;
+    let expiry = lease.hard_expires_at.timestamp_millis();
+    fixture.clock.set_millis(expiry);
+    let rows = fixture.due_rows(time(expiry), 2).await;
+    let [due] = rows.as_slice() else {
+        panic!("expected one lease deadline")
+    };
+    assert_eq!(due.key.0, format!("approval-lease:{lease_id}"));
+    let (outcome, _) = fixture
+        .apply_on_loan(None, async |loan, commit, ids| {
+            let mut store =
+                ApprovalApplyingStore::new(&commit, loan, &StoredSessionFacts, &fixture.clock, ids)
+                    .with_lease_capabilities(&run);
+            store
+                .apply_approval_due_work(&due.key, time(expiry))
+                .await?;
+            Ok(store.finish_effects())
+        })
+        .await;
+    let (proof, effects) = outcome.unwrap();
+    let released = effects.release(&proof).unwrap();
+    assert_eq!(released.leases.len(), 1);
+    assert!(matches!(
+        released.leases.as_slice(),
+        [fleet_approvals::ApprovalLeaseDelivery::Clear(scope, req)]
+            if scope == &run.0
+                && req.approval_grant_lease_id == lease_id
+                && req.router_run == run.0.run.router_run
+    ));
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT state FROM approval_grant_leases")
+            .await,
+        ["expired"]
+    );
+    assert_eq!(
+        fixture
+            .inspect_rows("SELECT ended_reason FROM approval_grant_leases")
+            .await,
+        ["hard_expiry"]
+    );
+    assert_eq!(
+        fixture
+            .inspect_rows(
+                "SELECT activation_state FROM approval_grant_lease_activations ORDER BY activation_id"
+            )
+            .await,
+        ["expired", "expired", "expired"]
+    );
+}

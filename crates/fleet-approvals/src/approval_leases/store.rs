@@ -130,9 +130,23 @@ impl<T: ApprovalStoreTransaction, S> ApprovalApplyingStore<'_, T, S> {
             .lease_read(super::lease_queries::LIVE_ACTIVATIONS, vec![text(id)])
             .await?;
         for cells in &rows.rows {
-            let scope = decode_run(&LeaseRow(&rows, cells))?;
+            let scope = match decode_run(&LeaseRow(&rows, cells)) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    tracing::error!(
+                        approval_grant_lease_id = %id,
+                        ?error,
+                        "skipped damaged activation row while ending approval lease"
+                    );
+                    continue;
+                }
+            };
             if &scope.organization_id != self.transaction.organization_id() {
-                return Err(corrupt("organization_id").into());
+                tracing::error!(
+                    approval_grant_lease_id = %id,
+                    "skipped activation row with mismatched organization while ending approval lease"
+                );
+                continue;
             }
             self.lease_deliveries.push(ApprovalLeaseDelivery::Clear(
                 scope.clone(),
