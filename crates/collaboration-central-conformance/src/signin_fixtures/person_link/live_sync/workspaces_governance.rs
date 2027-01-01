@@ -1,7 +1,7 @@
 //! Live-sync notices for `workspaces` directory, settings, membership, join requests,
 //! and lazy join-request expiry silence (`DEL-LS-2`, `R1`/`R2`/`R7`).
 use super::super::super::{MEMBER, NOW_SECONDS, Person, fresh_request_id};
-use super::super::membership_fixture::install_member_floor;
+use super::super::{membership_fixture::install_member_floor, organization_reads::call_reply};
 use super::boards_inbox_workspaces::{
     ALL_TOPICS, DISCOVER_TOPICS, RegisteredMachine, WORKSPACE_ONE, assert_silent, expect_topics,
     owner_socket, rpc_call, web_with,
@@ -126,7 +126,7 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
     assert_silent(&mut observer, &ALL_TOPICS).await?;
     assert_silent(&mut discover_only, &DISCOVER_TOPICS).await?;
 
-    // 2. Agent UpdateWorkspace -> ["workspaces"].
+    // 2. Agent UpdateWorkspace, CreateWorkspace, ArchiveWorkspace -> ["workspaces"] each (T1).
     let ws_id: WorkspaceId = ws_str.parse()?;
     let mut machine = RegisteredMachine::open(host, &ws_str, FIRST_MACHINE).await?;
     drain_machines(&mut observer).await?;
@@ -139,6 +139,51 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
                     description: "Updated by agent".to_owned().try_into()?,
                 },
             )
+            .await?,
+        WorkspaceResult::Done(WorkspaceAnswer::WorkspaceUpdated { .. })
+    ));
+    expect_workspaces(&mut observer, &mut discover_only).await?;
+
+    let WorkspaceResult::Done(WorkspaceAnswer::WorkspaceCreated { workspace: scratch }) = machine
+        .workspace_op(
+            None,
+            Op::CreateWorkspace {
+                name: "Agent scratch workspace".to_owned().try_into()?,
+            },
+        )
+        .await?
+    else {
+        return Err("expected agent WorkspaceCreated".into());
+    };
+    expect_workspaces(&mut observer, &mut discover_only).await?;
+    assert!(matches!(
+        rpc_call::<_, MemberReply>(
+            &mut writer,
+            org,
+            "workspaceMembership",
+            &MemberReq::JoinWorkspaceAsOwner {
+                operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
+                workspace_id: scratch.workspace_id.clone(),
+            },
+            8,
+        )
+        .await?,
+        MemberReply::Member { .. }
+    ));
+    expect_workspaces(&mut observer, &mut discover_only).await?;
+    let allowed = call_reply(
+        &mut writer,
+        9,
+        org,
+        "setMachineWorkspaceAllowance",
+        json!({"operationId":fresh_request_id(NOW_SECONDS)?,"machineId":FIRST_MACHINE,"workspaceId":scratch.workspace_id,"state":"active"}),
+    )
+    .await?;
+    assert_eq!(allowed.get("result"), Some(&json!("applied")), "{allowed}");
+    expect_topics(&mut observer, &["machines"]).await?;
+    assert!(matches!(
+        machine
+            .workspace_op(Some(&scratch.workspace_id), Op::ArchiveWorkspace)
             .await?,
         WorkspaceResult::Done(WorkspaceAnswer::WorkspaceUpdated { .. })
     ));
@@ -363,6 +408,57 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
         JoinReply::Decided { .. }
     ));
     expect_workspaces(&mut observer, &mut discover_only).await?;
+
+    // T2: DecideJoinRequest(Approve) enrolls requester and notifies; then leave before expiry check.
+    let JoinReply::Requested {
+        request: approved_join,
+    } = rpc_call(
+        &mut member,
+        org,
+        "workspaceJoinRequest",
+        &request_join(&ws_id)?,
+        30,
+    )
+    .await?
+    else {
+        return Err("expected join request for Approve".into());
+    };
+    expect_workspaces(&mut observer, &mut discover_only).await?;
+    assert!(matches!(
+        rpc_call::<_, JoinReply>(
+            &mut writer,
+            org,
+            "workspaceJoinRequest",
+            &JoinOp::DecideJoinRequest {
+                operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
+                workspace_id: ws_id.clone(),
+                join_request_id: approved_join.join_request_id,
+                decision: JoinRequestDecision::Approve,
+            },
+            31,
+        )
+        .await?,
+        JoinReply::Decided {
+            membership: Some(_),
+            ..
+        }
+    ));
+    expect_workspaces(&mut observer, &mut discover_only).await?;
+    assert!(matches!(
+        rpc_call::<_, MemberReply>(
+            &mut member,
+            org,
+            "workspaceMembership",
+            &MemberReq::LeaveWorkspace {
+                operation_id: fresh_request_id(NOW_SECONDS)?.parse()?,
+                workspace_id: ws_id.clone(),
+            },
+            32,
+        )
+        .await?,
+        MemberReply::Left { .. }
+    ));
+    expect_workspaces(&mut observer, &mut discover_only).await?;
     assert_silent(&mut restricted, &["approvals"]).await?;
 
     // 6. Lazy join-request expiry on ListWorkspaceJoinRequests & ListMyJoinRequests -> 0 notices (R7).
@@ -453,5 +549,26 @@ pub async fn workspaces_and_governance(host: &impl PersonLinkEdgeHost) -> Result
                 && row.state == JoinRequestState::Expired),
         "expected lazy expiry on ListMyJoinRequests: {requests:?}"
     );
-    assert_silent(&mut late_observer, &ALL_TOPICS).await
+    assert_silent(&mut late_observer, &ALL_TOPICS).await?;
+
+    // T2: Org settings archive (target_state: Archived) -> ["workspaces"].
+    let archived: UpdateOrgWorkspaceSettingsReply = rpc_call(
+        &mut late_writer,
+        org,
+        "updateOrgWorkspaceSettings",
+        &UpdateOrgWorkspaceSettings {
+            operation_id: fresh_request_id(later)?.parse()?,
+            workspace_id: ws2_id,
+            name: None,
+            description: FieldPatch::Unchanged {},
+            target_state: Some(OrgWorkspaceTargetState::Archived),
+        },
+        29,
+    )
+    .await?;
+    assert!(matches!(
+        archived,
+        UpdateOrgWorkspaceSettingsReply::Updated { .. }
+    ));
+    expect_topics(&mut late_observer, &["workspaces"]).await
 }

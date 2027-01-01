@@ -318,14 +318,19 @@ fn committed_workspace_live_topics_maps_board_inbox_and_non_board_ops_strictly()
 
     for (op, answer, expected) in &positive_cases {
         assert_eq!(
-            committed_workspace_live_topics(op, answer).topics(),
+            committed_workspace_live_topics(op, answer, true).topics(),
             *expected,
             "op={op:?}"
+        );
+        // No-op rule plans (empty statements before request-log retention) never emit notices.
+        assert!(
+            committed_workspace_live_topics(op, answer, false).is_empty(),
+            "no-op plan marked topic: op={op:?} answer={answer:?}"
         );
         // Unchanged, Refused, and NotFound answers never emit live notices.
         for non_mutating in [&unchanged, &refused, &not_found] {
             assert!(
-                committed_workspace_live_topics(op, non_mutating).is_empty(),
+                committed_workspace_live_topics(op, non_mutating, true).is_empty(),
                 "op={op:?} answer={non_mutating:?}"
             );
         }
@@ -391,7 +396,7 @@ fn committed_workspace_live_topics_maps_board_inbox_and_non_board_ops_strictly()
     for op in &silent_ops {
         for answer in [&created, &updated, &removed, &marked, &unchanged] {
             assert!(
-                committed_workspace_live_topics(op, answer).is_empty(),
+                committed_workspace_live_topics(op, answer, true).is_empty(),
                 "silent op marked topic: op={op:?} answer={answer:?}"
             );
         }

@@ -52,7 +52,7 @@ pub(super) async fn owner_socket(host: &impl PersonLinkEdgeHost, now: i64) -> Re
     person.second_factor_at = Some(now - 60);
     person
         .permissions
-        .push("workspace:manageOrgSettings".into());
+        .extend(["workspace:manageOrgSettings", "workspace:joinAny"].map(str::to_owned));
     let token = person_link_bearer(&person, now, 3600, 7200)?;
     dial(
         host.public_client(),
@@ -149,13 +149,24 @@ impl RegisteredMachine {
         workspace: Option<&WorkspaceId>,
         operation: Op,
     ) -> Result<WorkspaceResult> {
+        let request_id = fresh_request_id(NOW_SECONDS)?.parse()?;
+        self.workspace_op_with_id(workspace, request_id, operation)
+            .await
+    }
+
+    pub(super) async fn workspace_op_with_id(
+        &mut self,
+        workspace: Option<&WorkspaceId>,
+        request_id: workspace_ids::RequestId,
+        operation: Op,
+    ) -> Result<WorkspaceResult> {
         self.serial += 1;
         let correlation_id = correlation(self.serial)?;
         let request = LinkRequest::new(
             correlation_id.clone(),
             Caller::Session(self.address.clone()),
             RequestPayload::Workspace(WorkspaceRequest {
-                request_id: Some(fresh_request_id(NOW_SECONDS)?.parse()?),
+                request_id: Some(request_id),
                 workspace_id: workspace.cloned(),
                 operation,
             }),
@@ -332,24 +343,46 @@ pub async fn boards_and_inbox(host: &impl PersonLinkEdgeHost) -> Result<()> {
     ));
     expect_topics(&mut observer, &["boards"]).await?;
 
+    let post_op_id: workspace_ids::RequestId = fresh_request_id(NOW_SECONDS)?.parse()?;
+    let addressed_post = Op::ThreadPost {
+        thread_id: thread_id.clone(),
+        body: "Addressed agent reply".to_owned().try_into()?,
+        addressees: vec![Addressee::Actor {
+            actor_identity_id: agent_actor.clone(),
+        }],
+    };
     let WorkspaceResult::Done(WorkspaceAnswer::Created { position, .. }) = machine
-        .workspace_op(
-            Some(&ws_id),
-            Op::ThreadPost {
-                thread_id: thread_id.clone(),
-                body: "Addressed agent reply".to_owned().try_into()?,
-                addressees: vec![Addressee::Actor {
-                    actor_identity_id: agent_actor.clone(),
-                }],
-            },
-        )
+        .workspace_op_with_id(Some(&ws_id), post_op_id.clone(), addressed_post.clone())
         .await?
     else {
         return Err("expected Created post".into());
     };
     expect_topics(&mut observer, &["boards", "inbox"]).await?;
 
-    // Agent MarkRead -> ["inbox"], GrantProjectRole -> ["inbox"], ResolveThread -> ["boards"].
+    // T3: Agent ThreadPost 24h replay (same request_id) and NotFound thread -> 0 notices.
+    assert!(matches!(
+        machine
+            .workspace_op_with_id(Some(&ws_id), post_op_id, addressed_post)
+            .await?,
+        WorkspaceResult::Done(WorkspaceAnswer::Created { .. })
+    ));
+    assert_silent(&mut observer, &ALL_TOPICS).await?;
+    assert!(matches!(
+        machine
+            .workspace_op(
+                Some(&ws_id),
+                Op::ThreadPost {
+                    thread_id: "019f0000-0000-7000-8000-00000000dead".parse()?,
+                    body: "Missing thread".to_owned().try_into()?,
+                    addressees: vec![],
+                },
+            )
+            .await?,
+        WorkspaceResult::NotFound { .. }
+    ));
+    assert_silent(&mut observer, &ALL_TOPICS).await?;
+
+    // Agent MarkRead advancing -> ["inbox"]; same or smaller through (fresh request_ids) -> 0 notices (F1).
     assert!(matches!(
         machine
             .workspace_op(
@@ -363,6 +396,21 @@ pub async fn boards_and_inbox(host: &impl PersonLinkEdgeHost) -> Result<()> {
         WorkspaceResult::Done(WorkspaceAnswer::Marked { .. })
     ));
     expect_topics(&mut observer, &["inbox"]).await?;
+    for stale_through in [position.get(), position.get().saturating_sub(1)] {
+        assert!(matches!(
+            machine
+                .workspace_op(
+                    Some(&ws_id),
+                    Op::MarkRead {
+                        scope: ReadScope::Inbox,
+                        through: ChangePosition::try_from(stale_through)?,
+                    },
+                )
+                .await?,
+            WorkspaceResult::Done(WorkspaceAnswer::Marked { .. })
+        ));
+        assert_silent(&mut observer, &ALL_TOPICS).await?;
+    }
 
     // Idempotent GrantProjectRole (creator is already Lead) -> Unchanged, 0 notices.
     assert!(matches!(
@@ -415,7 +463,7 @@ pub async fn boards_and_inbox(host: &impl PersonLinkEdgeHost) -> Result<()> {
             .workspace_op(
                 Some(&ws_id),
                 Op::ResolveThread {
-                    thread_id,
+                    thread_id: thread_id.clone(),
                     closing_post: None,
                 },
             )
@@ -423,6 +471,22 @@ pub async fn boards_and_inbox(host: &impl PersonLinkEdgeHost) -> Result<()> {
         WorkspaceResult::Done(WorkspaceAnswer::Updated { .. })
     ));
     expect_topics(&mut observer, &["boards"]).await?;
+
+    // T4: Person postToThread targeting resolved thread -> ThreadArchived refusal, 0 notices.
+    let archived = call_reply(
+        &mut writer,
+        25,
+        org,
+        "postToThread",
+        json!({"operationId":fresh_request_id(NOW_SECONDS)?,"workspaceId":ws_str,"threadId":thread_id,"body":"Late post","addressees":[]}),
+    )
+    .await?;
+    assert_eq!(
+        archived.pointer("/reason/kind"),
+        Some(&json!("threadArchived")),
+        "{archived}"
+    );
+    assert_silent(&mut observer, &ALL_TOPICS).await?;
 
     // Second open thread for person PostToThread & SendPersonDirectNudge.
     let WorkspaceResult::Done(WorkspaceAnswer::Created {

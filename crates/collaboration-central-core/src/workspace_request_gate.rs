@@ -273,6 +273,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             m::WorkspaceResult::Refused(refusal),
         ),
     };
+    let mutated = !batch.statements.is_empty();
     let request_id = request
         .request_id
         .as_ref()
@@ -330,7 +331,8 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         {
             return Ok(reply(result));
         }
-        for topic in committed_workspace_live_topics(&request.operation, &answer).topics() {
+        for topic in committed_workspace_live_topics(&request.operation, &answer, mutated).topics()
+        {
             runtime.live_changes.mark_committed(topic);
         }
     }
@@ -377,11 +379,15 @@ async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
 fn committed_workspace_live_topics(
     operation: &m::WorkspaceOperation,
     answer: &m::WorkspaceResult,
+    mutated: bool,
 ) -> central_link_protocol::LiveTopicSet {
     use central_link_protocol::{LiveTopic, LiveTopicSet};
     use m::{WorkspaceAnswer as Answer, WorkspaceOperation as Op, WorkspaceResult as Result};
 
     let mut topics = LiveTopicSet::default();
+    if !mutated {
+        return topics;
+    }
     match answer {
         Result::Done(Answer::Created { .. } | Answer::Updated { .. } | Answer::Removed { .. }) => {
             match operation {
