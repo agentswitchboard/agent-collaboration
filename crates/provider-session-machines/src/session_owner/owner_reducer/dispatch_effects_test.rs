@@ -2,9 +2,9 @@ use super::*;
 use crate::session_lifecycle_machine::SessionLifecycle;
 use crate::session_owner::FastReadback;
 use crate::session_owner::{
-    EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
-    SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionPublication,
-    SessionStoreResult,
+    EffectOutcome, OwnerEvent, OwnerMailboxEvent, PublicationBatch, PublicationFact, RemoteEffect,
+    SessionOwnerCommand, SessionOwnerMachine, SessionOwnerReply, SessionOwnerState,
+    SessionPublication, SessionStoreResult,
     tests::{
         apply, authorization, command, end_turn, enqueue_prompt, fresh, input, mark_prompt,
         restore_live, send_prompt,
@@ -424,14 +424,18 @@ fn a_prompt_refused_for_anything_else_leaves_the_session_loaded() {
         assert!(
             effects.iter().any(|effect| matches!(
                 effect,
-                OwnerEffect::Publish(SessionPublication::TurnEnded {
-                    generation: ended_run,
-                    outcome: TurnOutcome::Lost {
-                        reason: TurnLostReason::ProviderTurnFailed
-                    },
-                    idle: true,
-                    ..
-                }) if *ended_run == generation
+                OwnerEffect::Publish(PublicationBatch::Commit { facts, .. })
+                    if facts.iter().any(|fact| matches!(
+                        fact,
+                        PublicationFact::Live(SessionPublication::TurnEnded {
+                            generation: ended_run,
+                            outcome: TurnOutcome::Lost {
+                                reason: TurnLostReason::ProviderTurnFailed
+                            },
+                            idle: true,
+                            ..
+                        }) if *ended_run == generation
+                    ))
             )),
             "the turn ends as ProviderTurnFailed while staying idle ({kind:?}): {effects:?}"
         );
