@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::num::NonZeroUsize;
 
 use message_board::SessionRef;

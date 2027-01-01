@@ -1,29 +1,16 @@
 //! Concrete provider interpretation, kept outside the shared ACP runtime.
 
-// The owning-check registry names this crate by its external name, so the one source file also
-// compiles inside this package's integration tests (`#[path]`), where that name is the dependency.
-#[cfg(feature = "test-support")]
-extern crate self as acp_provider_adapters;
-
 mod antigravity_behavior;
 pub mod antigravity_profile_adapter;
 pub mod antigravity_steps;
-mod claude_behavior;
-mod claude_launch;
-mod cursor_behavior;
+mod cursor;
 mod model_reasoning_metadata;
 mod offered_commands;
 mod selected_skill_content;
 mod standard_behavior;
 
 pub use antigravity_behavior::AntigravityAcpBehavior;
-pub use claude_behavior::{ClaudeAcpBehavior, ClaudeSkillSource};
-pub use claude_launch::{
-    CLAUDE_ACP_PACKAGE_NAME, ClaudeLaunchIdentity, ClaudeLaunchUnavailable, PreparedClaudeLaunch,
-    QUALIFIED_CLAUDE_ACP_VERSION, QUALIFIED_CLAUDE_SDK_VERSION, inspect_claude_acp_package_version,
-    prepare_claude_launch,
-};
-pub use cursor_behavior::CursorAcpBehavior;
+pub use cursor::CursorAcpBehavior;
 pub use standard_behavior::StandardAcpBehavior;
 
 /// The owning checks of Router-owned contracts, shared by every part test and the live recording

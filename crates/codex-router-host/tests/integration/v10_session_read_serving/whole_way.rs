@@ -138,9 +138,8 @@ pub(crate) fn surroundings(home: &Path) -> Vec<(String, String)> {
 }
 
 fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProviderLaunchBinding {
-    let mut binding =
-        ExternalProviderLaunchBinding::claude(installed("claude-agent-acp"), Vec::new())
-            .expect("Claude binding");
+    let mut binding = ExternalProviderLaunchBinding::claude(installed("node"), Vec::new())
+        .expect("Claude binding");
     binding.launch.env_policy = acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist;
     binding.launch.environment = surroundings(home);
     // As the Host does for its proxy; Claude lists every tool where nothing is searched for.
@@ -361,6 +360,7 @@ impl WholeWay {
                 },
                 providers
                     .into_iter()
+                    .map(Box::new)
                     .map(ExternalProviderStartup::Launch)
                     .collect(),
                 MessageSystemTestStart {

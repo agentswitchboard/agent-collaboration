@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::{sync::mpsc as blocking, task::Poll};
 
 use router_clock::ManualClock;

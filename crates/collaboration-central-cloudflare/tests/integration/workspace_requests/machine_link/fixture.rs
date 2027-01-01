@@ -22,7 +22,7 @@ use fleet_contracts::{ProvisionOrganization, ProvisionOrganizationResult};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
 use futures_util::SinkExt;
 use reqwest_websocket::{CloseCode, Message, RequestBuilderExt, WebSocket};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;

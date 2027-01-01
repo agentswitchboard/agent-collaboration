@@ -30,6 +30,7 @@ impl MacCall {
             | Self::DeliverEnding(_)
             | Self::ApprovalNotice(_)
             | Self::StartScheduleRun(_)
+            | Self::MachineChangeNotice(_)
             | Self::SessionAdmissionApproved(_) => false,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => false,

@@ -1,6 +1,7 @@
 use super::*;
 use crate::CallFailure;
 use central_link_protocol::{FrameDirection, MachineLinkCloseCode, decode_text, encode_text};
+use router_clock::ClockNow as _;
 use router_clock::ManualClock;
 use workspace_model::{WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult};
 
@@ -23,6 +24,7 @@ fn connect(client: &mut LinkClient) -> ConnectionAttempt {
     };
     client.dial_started(&attempt).unwrap();
     let welcome = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: client.machine.clone(),
         central_time: client.clock.utc_now(),
         effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -263,6 +265,7 @@ fn reconnect_backoff_caps_at_thirty_and_welcome_resets_it() {
         .receive(
             &attempt,
             LinkFrame::Data(DataFrame::Welcome {
+                central_vocabulary: None,
                 machine_id: client.machine.clone(),
                 central_time,
                 effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -298,6 +301,7 @@ fn duplicate_wrong_welcome_reply_family_and_direction_never_consume_a_pending_ca
     let (mut client, _) = fixture();
     let attempt = connect(&mut client);
     let wrong_welcome = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: client.machine.clone(),
         central_time: client.clock.utc_now(),
         effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -339,6 +343,7 @@ fn wrong_machine_welcome_is_refused_and_read_disconnect_has_no_durable_retry_id(
     };
     client.dial_started(&attempt).unwrap();
     let wrong = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: "01890f2e-7b4c-7cc0-98c4-000000000099".parse().unwrap(),
         central_time: client.clock.utc_now(),
         effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -356,6 +361,7 @@ fn wrong_machine_welcome_is_refused_and_read_disconnect_has_no_durable_retry_id(
     );
     assert_eq!(client.status(), LinkStatus::Connecting);
     let welcome = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: client.machine.clone(),
         central_time: client.clock.utc_now(),
         effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -455,6 +461,7 @@ fn a_reconnect_whose_welcome_names_another_installation_is_invalid() {
     };
     client.dial_started(&attempt).unwrap();
     let other = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: "01890f2e-7b4c-7cc0-98c4-0000000000bb".parse().unwrap(),
         central_time: clock.utc_now(),
         effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -486,6 +493,7 @@ fn a_late_welcome_retries_for_this_machine_but_is_final_for_another() {
     clock.advance(Duration::from_secs(10)).unwrap();
     let welcome_naming = |machine_id: MachineId| {
         LinkFrame::Data(DataFrame::Welcome {
+            central_vocabulary: None,
             machine_id,
             central_time: clock.utc_now(),
             effective_expires_at: workspace_model::Timestamp::from_timestamp(
@@ -600,7 +608,7 @@ fn a_full_request_table_refuses_before_producing_a_frame_and_reuses_a_freed_slot
 
     assert_eq!(
         client.begin_request(caller(), payload()),
-        Err(ClientError::NeverReached)
+        Err(ClientError::PendingLimitReached)
     );
     assert!(matches!(
         client.receive(&attempt, reply(pending[0].clone())),
@@ -648,6 +656,7 @@ fn welcomed_link_serves_transport_frames_and_holds_ordinary_requests_until_ready
     let effective_expires_at =
         workspace_model::Timestamp::from_timestamp(central_time.timestamp() + 300, 0).unwrap();
     let welcome = LinkFrame::Data(DataFrame::Welcome {
+        central_vocabulary: None,
         machine_id: client.machine.clone(),
         central_time,
         effective_expires_at,

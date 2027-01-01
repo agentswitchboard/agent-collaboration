@@ -14,7 +14,7 @@ use collaboration_central_core::TYPED_LINK_CALL_TIMEOUT;
 use fleet_rpc::{CallFailure, Envelope};
 use futures_util::SinkExt;
 use reqwest_websocket::{CloseCode, Message, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use std::time::Duration;
 use tokio::task::JoinHandle;

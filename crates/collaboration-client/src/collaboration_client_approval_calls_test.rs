@@ -6,7 +6,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 use switchboard_coordination_ports::approval_tools::{
     ApprovalDecideArguments, ApprovalListArguments, ApprovalLostAnswer, ApprovalOperationId,

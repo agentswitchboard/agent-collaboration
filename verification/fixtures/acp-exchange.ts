@@ -45,6 +45,13 @@ export class AcpExchange extends AcpStdio {
       ...result,
     });
   }
+  async initializeCursor(name: string): Promise<void> {
+    await this.initialize(name, { authMethods: [{ id: "cursor_login", name: "Cursor login" }] });
+    const auth = await this.read("authenticate");
+    assert.equal(field(auth.params, "methodId"), "cursor_login");
+    this.respond(auth, {});
+    this.respond(await this.read("cursor/list_available_models"), { models: [] });
+  }
   async newSession(
     sessionId: string = "fixture-session",
     extra: Readonly<Record<string, unknown>> = {},

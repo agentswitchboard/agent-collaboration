@@ -7,7 +7,7 @@
 )]
 
 use central_link_protocol::ReplyPayload;
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow};
 use std::time::Duration;
 use switchboard_machine_core_store::{
     OutboxAccepted, OutboxCancellation, OutboxInsert, OutboxQueuedWrite, OutboxRequestStatus,

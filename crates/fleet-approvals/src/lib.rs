@@ -5,7 +5,9 @@ mod approval_collection;
 mod approval_collection_values;
 mod approval_commit;
 mod approval_decision_log;
+#[path = "approval_leases/lifecycle.rs"]
 mod approval_lease_lifecycle;
+#[path = "approval_leases/rows.rs"]
 mod approval_lease_rows;
 pub use approval_lease_lifecycle::{
     ApprovalGrantorStanding, ApprovalRunCapabilities, LeaseStanding,

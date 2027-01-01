@@ -14,7 +14,7 @@ use central_link_protocol::{
 };
 use central_storage::{SqlValue, Statement};
 use collaboration_central_tokio::test_support::{CallFailure, FixtureApprovalDecision};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use switchboard_central_link::central_call_lane::{CallSettlement, CentralCallSubmission};
 use workspace_ids::{ApprovalRequestId, MachineId, RouterRunId, SessionRef};

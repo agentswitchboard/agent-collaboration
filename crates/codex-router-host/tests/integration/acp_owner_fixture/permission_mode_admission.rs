@@ -12,7 +12,7 @@ use acp_client_runtime::{
     PermissionModeReport, ProviderBehavior, ProviderPersistenceTarget, RefusedApprovalOffer,
     RequestedProviderSettings, SessionEventSink,
 };
-use acp_provider_adapters::{ClaudeAcpBehavior, ClaudeSkillSource, CursorAcpBehavior};
+use acp_provider_adapters::CursorAcpBehavior;
 use provider_session_machines::ProviderSettingKind;
 use serde_json::{Value, json};
 use session_event_model::{ApprovalRequest, SessionEvent};

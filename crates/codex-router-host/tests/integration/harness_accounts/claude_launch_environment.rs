@@ -36,7 +36,9 @@ fn legacy_launch(executable: PathBuf) -> ExternalProviderLaunch {
                 "/opt/claude/bin/claude".to_owned(),
             ),
         ],
-        persistence_target: ProviderPersistenceTarget::ClaudeSettingsRule,
+        persistence_target: ProviderPersistenceTarget::Disclosed(
+            "May add a Claude Code permission rule to its local settings, or apply only to this Session; Claude chooses and does not report which.",
+        ),
     }
 }
 
@@ -62,12 +64,12 @@ async fn applying_a_spec_clears_the_proxy_pair_and_pins_the_isolated_directory()
     let mut f = Fixture::new().await;
     f.scope.harness = AccountHarnessKind::Claude;
     let spec = personal_spec(&f).await;
-    let mut launch = legacy_launch(PathBuf::from("claude-agent-acp"));
+    let mut launch = legacy_launch(PathBuf::from("node"));
     apply_claude_launch_spec(&mut launch, &spec).unwrap();
     assert_eq!(launch.env_policy, LaunchEnvPolicy::ClearAndAllowlist);
     assert!(
         launch.arguments.is_empty(),
-        "prepare_claude_launch requires empty arguments"
+        "SDK startup must not pass command-line arguments"
     );
     let value = |name: &str| {
         launch
@@ -90,7 +92,7 @@ async fn applying_a_spec_clears_the_proxy_pair_and_pins_the_isolated_directory()
             .iter()
             .all(|(name, value)| !name.starts_with("ANTHROPIC_") && !value.contains("canary"))
     );
-    let mut bare = legacy_launch(PathBuf::from("claude-agent-acp"));
+    let mut bare = legacy_launch(PathBuf::from("node"));
     bare.arguments = vec!["--bare".to_owned()];
     let before = bare.clone();
     assert!(matches!(
@@ -100,7 +102,7 @@ async fn applying_a_spec_clears_the_proxy_pair_and_pins_the_isolated_directory()
     assert_eq!(bare, before, "a refused launch is left untouched");
 }
 
-/// Spawn exactly as the ACP transport does for each policy.
+/// Spawn exactly as the SDK transport does for each policy.
 fn spawn_like_transport(launch: &ExternalProviderLaunch) {
     let mut command = Command::new(&launch.executable);
     match launch.env_policy {

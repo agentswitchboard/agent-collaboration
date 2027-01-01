@@ -20,50 +20,30 @@ fn confirmed_disable_survives_subsequent_central_outage() {
     let epoch1 = cell.turn_ended(instant(0)).expect("resolve epoch");
 
     // Central confirms Disabled.
-    let (decision, follow_up) = cell.apply_resolved_policy(epoch1, instant(0), Some(None), true);
+    let (decision, follow_up) = cell.apply_resolved_policy(epoch1, instant(0), Some(None));
     assert_eq!(follow_up, None);
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Disabled);
-    assert!(matches!(
-        decision,
-        WarmScheduleDecision::Arm {
-            kind: WarmTimerKind::PollPolicy,
-            ..
-        }
-    ));
+    assert!(matches!(decision, WarmScheduleDecision::Disarm));
 
     // Next real turn ends while Central is unreachable (None) -> MUST remain Disabled!
     cell.turn_started(Some(InputId::new("real-2").expect("id")));
     let epoch2 = cell.turn_ended(instant(600)).expect("resolve epoch");
-    let (decision2, _) = cell.apply_resolved_policy(epoch2, instant(600), None, true);
+    let (decision2, _) = cell.apply_resolved_policy(epoch2, instant(600), None);
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Disabled);
-    assert!(matches!(
-        decision2,
-        WarmScheduleDecision::Arm {
-            kind: WarmTimerKind::PollPolicy,
-            ..
-        }
-    ));
+    assert!(matches!(decision2, WarmScheduleDecision::Disarm));
 }
 
 #[test]
-fn disabled_session_detects_remote_enable_via_bounded_poll_timer() {
+fn disabled_session_detects_remote_enable_via_invalidation() {
     let mut cell = CacheWarmPolicyCell::new(None);
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch = cell.turn_ended(instant(0)).expect("epoch");
 
-    // Cursor starts disabled -> schedules a 5m remote policy poll.
-    let (decision, _) = cell.apply_resolved_policy(epoch, instant(0), Some(None), true);
-    assert_eq!(
-        decision,
-        WarmScheduleDecision::Arm {
-            at: instant(5 * 60),
-            kind: WarmTimerKind::PollPolicy,
-            epoch,
-        }
-    );
+    let (decision, _) = cell.apply_resolved_policy(epoch, instant(0), Some(None));
+    assert_eq!(decision, WarmScheduleDecision::Disarm);
 
-    // At +5m another Mac has enabled Cursor at 10m/2h -> poll picks it up and arms FireWarm at 10m!
-    let next = cell.evaluate_poll_timer(epoch, instant(5 * 60), Some(Some(cadence(10, 2))), true);
+    let epoch = cell.request_policy_refresh().spawn_resolve_epoch.unwrap();
+    let (next, _) = cell.apply_resolved_policy(epoch, instant(0), Some(Some(cadence(10, 2))));
     assert_eq!(
         next,
         WarmScheduleDecision::Arm {
@@ -79,8 +59,7 @@ fn refresh_while_warming_cancels_submit_fence_and_coalesces_rapid_mutations() {
     let mut cell = CacheWarmPolicyCell::new(Some(cadence(4, 2)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch = cell.turn_ended(instant(0)).expect("epoch");
-    let (decision, _) =
-        cell.apply_resolved_policy(epoch, instant(0), Some(Some(cadence(4, 2))), true);
+    let (decision, _) = cell.apply_resolved_policy(epoch, instant(0), Some(Some(cadence(4, 2))));
     assert_eq!(
         decision,
         WarmScheduleDecision::Arm {
@@ -90,13 +69,8 @@ fn refresh_while_warming_cancels_submit_fence_and_coalesces_rapid_mutations() {
         }
     );
 
-    let fire = cell.evaluate_fire_timer(
-        epoch,
-        instant(4 * 60),
-        Some(Some(cadence(4, 2))),
-        InputId::new("warm-1").expect("id"),
-        true,
-    );
+    let fire =
+        cell.evaluate_fire_timer(epoch, instant(4 * 60), InputId::new("warm-1").expect("id"));
     assert!(matches!(fire, WarmFireDecision::SubmitWarm { .. }));
 
     // Local disable arrives while Warming (before provider accepted prompt) -> fences submit!
@@ -110,22 +84,15 @@ fn refresh_while_warming_cancels_submit_fence_and_coalesces_rapid_mutations() {
     assert_eq!(second.spawn_resolve_epoch, None);
 
     // When first resolve finishes, cell requests ONE coalesced follow-up resolve!
-    let (decision, follow_up) =
-        cell.apply_resolved_policy(epoch_a, instant(4 * 60), Some(None), true);
+    let (decision, follow_up) = cell.apply_resolved_policy(epoch_a, instant(4 * 60), Some(None));
     assert_eq!(decision, WarmScheduleDecision::Disarm);
     let epoch_b = follow_up.expect("coalesced follow-up resolve");
 
     let (final_decision, none_left) =
-        cell.apply_resolved_policy(epoch_b, instant(4 * 60), Some(None), true);
+        cell.apply_resolved_policy(epoch_b, instant(4 * 60), Some(None));
     assert_eq!(none_left, None);
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Disabled);
-    assert!(matches!(
-        final_decision,
-        WarmScheduleDecision::Arm {
-            kind: WarmTimerKind::PollPolicy,
-            ..
-        }
-    ));
+    assert!(matches!(final_decision, WarmScheduleDecision::Disarm));
 }
 
 #[test]
@@ -133,21 +100,17 @@ fn mid_idle_cadence_increase_rearms_instead_of_firing_early() {
     let mut cell = CacheWarmPolicyCell::new(None);
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch = cell.turn_ended(instant(0)).expect("epoch");
-    let _ = cell.apply_resolved_policy(epoch, instant(0), Some(Some(cadence(4, 2))), true);
+    let _ = cell.apply_resolved_policy(epoch, instant(0), Some(Some(cadence(4, 2))));
 
-    let fire = cell.evaluate_fire_timer(
-        epoch,
-        instant(4 * 60),
-        Some(Some(cadence(15, 2))),
-        InputId::new("warm-1").expect("id"),
-        true,
-    );
+    let epoch = cell.request_policy_refresh().spawn_resolve_epoch.unwrap();
+    let (decision, _) =
+        cell.apply_resolved_policy(epoch, instant(4 * 60), Some(Some(cadence(15, 2))));
     assert_eq!(
-        fire,
-        WarmFireDecision::Rearm {
-            at: instant(9 * 60),
-            kind: WarmTimerKind::PollPolicy,
-            epoch,
+        decision,
+        WarmScheduleDecision::Arm {
+            at: instant(15 * 60),
+            kind: WarmTimerKind::FireWarm,
+            epoch
         }
     );
 }
@@ -157,8 +120,7 @@ fn acknowledged_mutation_invalidates_cached_enabled_policy_even_if_central_drops
     let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
-    let (armed, _) =
-        cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))), true);
+    let (armed, _) = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))));
     assert_eq!(
         armed,
         WarmScheduleDecision::Arm {
@@ -174,28 +136,15 @@ fn acknowledged_mutation_invalidates_cached_enabled_policy_even_if_central_drops
     let epoch2 = refresh.spawn_resolve_epoch.expect("refresh epoch");
 
     // Central disconnects before the follow-up lookup returns (`None`).
-    // Cell MUST stay Stale and MUST NOT fall back to 4m or 55m fallback; arms PollPolicy only.
-    let (after_outage, _) = cell.apply_resolved_policy(epoch2, instant(30), None, true);
+    // Cell MUST stay Stale and MUST NOT fall back to 4m or 55m fallback and must remain disarmed.
+    let (after_outage, _) = cell.apply_resolved_policy(epoch2, instant(30), None);
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
-    assert_eq!(
-        after_outage,
-        WarmScheduleDecision::Arm {
-            at: instant(30 + 5 * 60),
-            kind: WarmTimerKind::PollPolicy,
-            epoch: epoch2,
-        }
-    );
+    assert_eq!(after_outage, WarmScheduleDecision::Disarm);
 
-    // Once Central reconnects and confirms Disabled, poll locks in Disabled.
-    let after_reconnect = cell.evaluate_poll_timer(epoch2, instant(30 + 5 * 60), Some(None), true);
+    let epoch = cell.request_policy_refresh().spawn_resolve_epoch.unwrap();
+    let (after_reconnect, _) = cell.apply_resolved_policy(epoch, instant(30), Some(None));
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Disabled);
-    assert!(matches!(
-        after_reconnect,
-        WarmScheduleDecision::Arm {
-            kind: WarmTimerKind::PollPolicy,
-            ..
-        }
-    ));
+    assert!(matches!(after_reconnect, WarmScheduleDecision::Disarm));
 }
 
 #[test]
@@ -203,7 +152,7 @@ fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends(
     let mut cell = CacheWarmPolicyCell::new(Some(cadence(55, 8)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
-    let _ = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))), true);
+    let _ = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 2))));
 
     // Second real turn starts; while Busy, an org disable commits.
     cell.turn_started(Some(InputId::new("real-2").expect("id")));
@@ -213,15 +162,9 @@ fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends(
 
     // Turn ends while Central is unreachable -> must NOT warm on stale 4m or 55m fallback.
     let epoch2 = cell.turn_ended(instant(100)).expect("epoch");
-    let (decision, _) = cell.apply_resolved_policy(epoch2, instant(100), None, true);
+    let (decision, _) = cell.apply_resolved_policy(epoch2, instant(100), None);
     assert_eq!(cell.policy(), ResolvedWarmPolicy::Stale);
-    assert!(matches!(
-        decision,
-        WarmScheduleDecision::Arm {
-            kind: WarmTimerKind::PollPolicy,
-            ..
-        }
-    ));
+    assert!(matches!(decision, WarmScheduleDecision::Disarm));
 }
 
 #[test]
@@ -229,8 +172,7 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
     let mut cell = CacheWarmPolicyCell::new(Some(cadence(4, 1)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
-    let (armed, _) =
-        cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 1))), true);
+    let (armed, _) = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 1))));
     assert!(matches!(
         armed,
         WarmScheduleDecision::Arm {
@@ -241,13 +183,7 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
 
     // At 58m (inside the 1h window), a warm prompt is submitted and admitted by the session owner.
     let warm_input = InputId::new("warm-admitted").expect("id");
-    let fire = cell.evaluate_fire_timer(
-        epoch1,
-        instant(58 * 60),
-        Some(Some(cadence(4, 1))),
-        warm_input.clone(),
-        true,
-    );
+    let fire = cell.evaluate_fire_timer(epoch1, instant(58 * 60), warm_input.clone());
     assert!(matches!(fire, WarmFireDecision::SubmitWarm { .. }));
 
     // Before TurnStarted is published, a policy refresh moves Warming -> Cold.
@@ -260,7 +196,7 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
     cell.turn_started(Some(warm_input));
     let epoch2 = cell.turn_ended(instant(61 * 60)).expect("epoch");
     let (decision, _) =
-        cell.apply_resolved_policy(epoch2, instant(61 * 60), Some(Some(cadence(4, 1))), true);
+        cell.apply_resolved_policy(epoch2, instant(61 * 60), Some(Some(cadence(4, 1))));
     assert!(
         !matches!(
             decision,
@@ -273,10 +209,8 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
     );
     assert_eq!(
         cell.phase(),
-        &ManagedWarmPhase::Armed {
-            last_real_end: instant(0),
-            deadline: instant(61 * 60 + 5 * 60),
-            kind: WarmTimerKind::PollPolicy,
+        &ManagedWarmPhase::Cold {
+            last_real_end: Some(instant(0))
         }
     );
 }

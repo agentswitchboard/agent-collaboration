@@ -207,3 +207,97 @@ async fn read_approval(
         other => Err(format!("expected approval status, got {other:?}").into()),
     }
 }
+
+/// Both generations remain live after the decision and a replay.
+pub async fn check_change_approval(
+    socket: &mut WebSocket,
+    target: &central_link_protocol::MachineChangeNoticeTarget,
+    version: u16,
+    person: impl AsyncFn(PersonSessionApprovalOp) -> Result<PersonSessionApprovalReply>,
+) -> Result<()> {
+    use central_link_protocol::{MacVocabulary, MachineChangeNoticeReply, MachineChangeTopic};
+    let LinkFrame::Data(DataFrame::Welcome {
+        machine_id,
+        central_vocabulary,
+        ..
+    }) = receive_frame(socket).await?
+    else {
+        return Err("missing machine welcome".into());
+    };
+    if target.machine_id != machine_id
+        || central_vocabulary != (version >= 6).then_some(MacVocabulary::CURRENT)
+    {
+        return Err("unexpected versioned Welcome".into());
+    }
+    let mut kinds = vec![MacCallKind::SessionAdmissionApproved];
+    if version >= 6 {
+        kinds.push(MacCallKind::MachineChangeNotice);
+    }
+    announce_mac_calls(socket, kinds).await?;
+    let key = 0xd500 + u64::from(version) * 2;
+    let org = &target.organization_id;
+    let raised = pending(
+        machine(
+            socket,
+            org,
+            admission(&format!("approval-generation-{version}"), key)?,
+        )
+        .await?,
+    )?;
+    let decision = decide(&raised.approval_id, key + 1)?;
+    let decided = person(decision.clone()).await?;
+    let approved = require_decided(
+        decided.clone(),
+        &raised.approval_id,
+        JoinRequestState::Approved,
+    )?;
+    let LinkFrame::Data(DataFrame::CallMac {
+        correlation_id,
+        request,
+    }) = receive_frame(socket).await?
+    else {
+        return Err("missing post-commit approval push".into());
+    };
+    let reply = match *request {
+        MacCall::MachineChangeNotice(call) if version == 6 => {
+            if &call.target != target
+                || call.body.topic
+                    != (MachineChangeTopic::SessionApprovalChanged {
+                        approval_id: raised.approval_id.clone(),
+                    })
+            {
+                return Err("wrong V6 approval or target".into());
+            }
+            MacCallReply::machine_change_notice(call.target, MachineChangeNoticeReply::Received {})
+        }
+        MacCall::SessionAdmissionApproved(call) if version == 5 => {
+            if call.target.organization_id != target.organization_id
+                || call.target.machine_id != target.machine_id
+                || call.target.enrollment_id != target.enrollment_id
+                || call.body.approval_id != raised.approval_id
+            {
+                return Err("wrong legacy approval or target".into());
+            }
+            MacCallReply::session_admission_approved(
+                call.target,
+                SessionAdmissionApprovedReply::Received {},
+            )
+        }
+        _ => return Err("unexpected approval push for negotiated version".into()),
+    };
+    send_frame(
+        socket,
+        LinkFrame::Data(DataFrame::MacCallReply {
+            correlation_id,
+            result: Box::new(TypedCallResult::Answered { reply }),
+        }),
+    )
+    .await?;
+    if person(decision).await? != decided
+        || read_approval(socket, org, &raised.approval_id).await? != approved
+    {
+        return Err("replayed approval changed or extra notice preceded readback".into());
+    }
+    heartbeat(socket).await?;
+    Ok(())
+}

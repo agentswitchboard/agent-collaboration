@@ -39,6 +39,7 @@ fn arguments_name_the_host_gemini_directory_and_the_relative_profile_data() {
         spec.arguments,
         [
             "acp",
+            "--process-per-session",
             "--gemini-dir",
             "/home/user/.gemini",
             "--app-data-dir",

@@ -5,7 +5,7 @@ use super::super::{
 use super::engine_event_support::{at, count, driver_fires_at, ms, stamp};
 use super::engine_probe_support::{alarm_ms, runtime};
 use central_storage::SqlValue;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
 };

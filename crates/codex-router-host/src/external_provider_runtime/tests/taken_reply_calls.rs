@@ -324,6 +324,7 @@ fn assert_setting_reply(
                 }
             }
         }
+        SettingFact::Setting { .. } => panic!("unexpected model or effort reply"),
         SettingFact::NotSent { .. } => panic!("the peer already received the exact setter"),
     }
 }
@@ -443,6 +444,8 @@ fn take_open(
                         RestoreVia::Resume
                     },
                     requested_mode: None,
+                    requested_model: None,
+                    requested_effort: None,
                 },
             )
         }

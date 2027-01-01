@@ -1,7 +1,6 @@
 //! Real Host composition of provider-facing ACP and app-server sockets.
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup,
+    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderStartup,
 };
 use collaboration_protocol::{EndpointId, EndpointRef, SessionId, SessionRef};
 use std::os::unix::fs::PermissionsExt as _;
@@ -18,8 +17,8 @@ async fn assert_provider_ready(directory: &std::path::Path) {
     let provider = inventory
         .endpoints
         .iter()
-        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
-        .expect("Claude endpoint");
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "cursor-local")
+        .expect("Cursor endpoint");
     assert!(
         matches!(
             provider.availability,
@@ -65,16 +64,10 @@ async fn composed_acp_connection_admits_provider_without_codex_generation() {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(provider, Vec::new())
-                .expect("provider binding");
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                root.path(),
-                &mut binding.launch.environment,
-            )
-            .expect("declare test-owned global Claude executable");
-            binding
-        })],
+        vec![ExternalProviderStartup::Launch(Box::new(
+            crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
+                .expect("provider binding"),
+        ))],
     )
     .await
     .expect("Host starts provider face");
@@ -109,7 +102,7 @@ async fn composed_acp_connection_admits_provider_without_codex_generation() {
                 "{}\n",
                 json!({"jsonrpc":"2.0","id":2,
                     "method":"session/new","params":{"cwd":root.path(),"mcpServers":[],
-                    "_meta":{"router":{"endpoint":"claude-local"}}}
+                    "_meta":{"router":{"endpoint":"cursor-local"}}}
                 })
             )
             .as_bytes(),
@@ -196,21 +189,15 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch({
-            let mut binding = ExternalProviderLaunchBinding::claude(provider, Vec::new())
-                .expect("provider binding");
-            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
-                root.path(),
-                &mut binding.launch.environment,
-            )
-            .expect("declare test-owned global Claude executable");
-            binding
-        })],
+        vec![ExternalProviderStartup::Launch(Box::new(
+            crate::provider_fixture_launch::scripted_acp(provider, Vec::new())
+                .expect("provider binding"),
+        ))],
     )
     .await
     .expect("Host starts provider face");
     assert_provider_ready(root.path()).await;
-    let socket = root.path().join("router-sessions/claude-local.sock");
+    let socket = root.path().join("router-sessions/cursor-local.sock");
     let stream = UnixStream::connect(socket)
         .await
         .expect("provider app-server socket");
@@ -340,7 +327,7 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
     let target = SessionRef {
         endpoint: EndpointRef {
             service_id: runtime.service_id().clone(),
-            endpoint_id: EndpointId::try_from("claude-local".to_owned()).expect("endpoint"),
+            endpoint_id: EndpointId::try_from("cursor-local".to_owned()).expect("endpoint"),
         },
         session_id: SessionId::try_from("tui-provider-session".to_owned()).expect("session"),
     };

@@ -587,7 +587,7 @@ impl ApprovalLinkBridge {
     }
 }
 
-#[path = "approval_lease_link.rs"]
+#[path = "approval_leases/link.rs"]
 mod lease_link;
 
 #[path = "approval_link_submission.rs"]

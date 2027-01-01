@@ -33,7 +33,7 @@ use crate::{
 };
 
 use super::approval_socket::{DECIDE, PersonApprovalSocket};
-#[path = "approval_lease_case.rs"]
+#[path = "approval_leases/mod.rs"]
 mod approval_lease_case;
 pub use approval_lease_case::check_approval_lease;
 const REVISIONS: &str = "/internal/organization-authorization-revisions";

@@ -8,7 +8,7 @@ use central_link_client::{
     InvalidDeliveryOffer, LinkLaneDisposition, LinkLaneEvent, ValidatedDeliveryOffer,
 };
 use central_link_protocol::{DeliveryMessage, Receipt, ReceiptKind, ReceiptResult};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use runtime_primitives::SyncTime;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use switchboard_machine_core_store::{

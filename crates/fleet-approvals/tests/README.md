@@ -13,4 +13,4 @@ The store review cases exercise commit and recipient binding, hidden corruption,
 The `guard_witness_sql_*` modules are the guard map's single-term SQL read witnesses. Each seeds rows straight into a migrated database through `guard_witness_sql_seed` and runs one shipped query file alone, beside a row that differs only in what one WHERE term checks, so removing that term changes what the query reads.
 The `guard_witness_sql_request_writes` and `guard_witness_sql_run_writes` modules do the same for the approval writes: the row a write names differs from its plan in one compared column, or belongs to another organization, and the write must change no row.
 
-`integration/approval_lease_upgrade.rs` fills Central through migration 0044 and exercises lease grants, replay, activation, decisions and revocation after upgrade. The native loan supplies fixture membership and link capabilities.
+`integration/approval_leases/upgrade.rs` fills Central through migration 0044 and exercises lease grants, replay, activation, decisions and revocation after upgrade. The native loan supplies fixture membership and link capabilities.

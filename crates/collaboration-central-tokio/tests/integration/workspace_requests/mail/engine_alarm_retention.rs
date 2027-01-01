@@ -5,7 +5,7 @@ use super::engine_probe_support::*;
 use central_storage::{
     AlarmPublication, AlarmUpdate, BatchOutcome, EngineAlarmPlan, StatementBatch,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
 };

@@ -14,7 +14,7 @@ use std::{
 
 use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_credentials_store::{
     CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
 };

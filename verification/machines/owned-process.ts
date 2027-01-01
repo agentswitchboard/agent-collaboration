@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { createWriteStream, openSync, closeSync } from "node:fs";
+import { createWriteStream, openSync, closeSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
@@ -104,6 +104,30 @@ export async function command(
   });
   return { stdout, stderr, exit };
 }
+export function parseLinuxProcStatStartTime(stat: string): string {
+  // The parenthesized comm can itself contain spaces and closing parentheses.
+  const close = stat.lastIndexOf(")");
+  if (close === -1) throw new Error("missing closing parenthesis for Linux proc stat comm");
+  // The suffix starts at field 3 (state), so field 22 (starttime) is at index 19.
+  const startTime = stat
+    .slice(close + 1)
+    .trim()
+    .split(/\s+/u)[19];
+  if (startTime === undefined || !/^\d+$/u.test(startTime))
+    throw new Error("missing or invalid Linux proc stat starttime");
+  return startTime;
+}
+
+export function readProcessIdentity(pid: number): string {
+  if (process.platform === "linux") {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return `linux:${pid}:${parseLinuxProcStatStartTime(stat)}`;
+  }
+  return execFileSync("/bin/ps", ["-p", String(pid), "-o", "pid=,lstart=,comm="], {
+    encoding: "utf8",
+  });
+}
+
 export class OwnedProcess {
   readonly child: ChildProcess;
   readonly identity: string;
@@ -166,11 +190,7 @@ export class OwnedProcess {
         else this.outputOverflow = true;
       });
     if (this.child.pid === undefined) throw new Error("child PID unavailable");
-    this.identity = execFileSync(
-      "/bin/ps",
-      ["-p", String(this.child.pid), "-o", "pid=,lstart=,comm="],
-      { encoding: "utf8" },
-    );
+    this.identity = readProcessIdentity(this.child.pid);
     this.done = new Promise<number | null>((resolve, reject): void => {
       let ended = false;
       this.child.once("error", (error): void => {
@@ -247,11 +267,7 @@ export class OwnedProcess {
   async stop(): Promise<void> {
     this.capture();
     if (this.child.exitCode === null && this.child.signalCode === null) {
-      const observed = execFileSync(
-        "/bin/ps",
-        ["-p", String(this.pid), "-o", "pid=,lstart=,comm="],
-        { encoding: "utf8" },
-      );
+      const observed = readProcessIdentity(this.pid);
       if (observed !== this.identity)
         throw new Error("owned PID identity changed; refusing signal");
       this.child.kill("SIGTERM");

@@ -2,6 +2,8 @@
 
 mod account_removal_cli;
 mod claude_clients_debug_acceptance;
+#[cfg(unix)]
+mod claude_sdk_doctor;
 mod cli_log_policy;
 mod compiled_cli_host_acceptance;
 mod compiled_cli_host_stop;

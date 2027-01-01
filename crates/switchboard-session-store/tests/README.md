@@ -24,6 +24,9 @@ check that an invalid stored registration fails closed.
 `upgrade_0_1_256` fills all ten released migrations before opening the store
 with the archive-generation migration. It checks the registration states and
 visibility of each row, including a damaged registration.
+It also fills the conversation-reset schema from `20261229000001`, upgrades
+through `20261230000002`, and verifies registration visibility and transcript
+IDs before and after saving a model and effort.
 
 `antigravity_legacy_pin` checks that inventory skips an otherwise valid
 Antigravity session without an account pin. Direct reads and writes reject it,
@@ -35,3 +38,16 @@ same neutral account pin, then verify durability and refusal of invalid UUIDs.
 The saved-state cases upgrade populated provider and credential databases
 together, check visibility for all seven registration shapes, and reopen
 both stores after closing managed, legacy and interactive sessions.
+
+`historical_reopen` verifies that the selection migration (20261230000001)
+and the cost index (20261230000002) both apply to the existing file.
+`damaged_rows` checks that wrong SQLite storage classes and invalid domain
+values leave readable sessions visible. The uncertainty cost test checks
+that completed history does not increase the work of finding unsettled operations.
+
+The filled-store selection case upgrades two saved sessions from migration
+`20261228000002`, checks their original values and verifies model and effort
+persistence through both the shared guard and a fresh store. The provider
+state cost test checks the actual SQLite plans and counts VM steps for
+selection reads, updates, launches and settlements with 100 and 5,000
+unrelated records.

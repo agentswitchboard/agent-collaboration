@@ -85,6 +85,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
             catalogue: Default::default(),
             router_auto_requested: false,
         },
+        &[],
     ) else {
         panic!("accepting settings is premature while the exact create is held");
     };
@@ -151,6 +152,8 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
                 via: RestoreVia::Load,
                 setup: setup.clone(),
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             },
             Box::new(Reply(competing_reply)),
             Arc::new(AcceptEvents),

@@ -1,5 +1,5 @@
 //! The Router's work roots reach a session it starts in auto (D1 R18, V33):
-//! Claude's session/new carries them as the Router's per-session settings
+//! Claude's SDK query carries them as the Router's per-session settings
 //! layer without injected hooks. Cursor receives ACP additional directories. A
 //! session started in a named mode gets no work roots.
 
@@ -34,18 +34,8 @@ async fn claude_auto_receives_native_directories_without_router_hooks() {
     let receipt = staging.path().join("wire.json");
     let work_root = staging.path().join("work-root");
     std::fs::create_dir_all(&work_root).expect("work root");
-    let binding = ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().expect("Node"),
-        vec![
-            node_test_fixture::fixture_program("provider-steering-agent.ts")
-                .to_string_lossy()
-                .into_owned(),
-            "send-race".to_owned(),
-            receipt.display().to_string(),
-        ],
-    )
-    .expect("Claude binding")
-    .with_work_roots(vec![work_root.clone()]);
+    let binding = crate::provider_fixture_launch::recording_sdk(&receipt)
+        .with_work_roots(vec![work_root.clone()]);
     let host = ComposedHost::start(binding, "claude-local").await;
     let owner = ComposedHost::human("work-roots-owner");
 
@@ -58,10 +48,10 @@ async fn claude_auto_receives_native_directories_without_router_hooks() {
     // Assert
     let session_new = frames(&receipt)
         .into_iter()
-        .find(|frame| frame["method"] == "session/new")
-        .expect("session/new reached the agent");
-    let settings = &session_new["params"]["_meta"]["codexRouter"]["workRootSettings"];
-    let directories = settings["permissions"]["additionalDirectories"]
+        .find(|frame| frame["method"] == "query")
+        .expect("query reached the SDK");
+    let settings = &session_new["params"]["settings"];
+    let directories = session_new["params"]["additionalDirectories"]
         .as_array()
         .expect("additional directories")
         .iter()
@@ -201,18 +191,8 @@ async fn a_root_the_creator_names_joins_the_sessions_roots() {
     assert!(directories.contains(&named), "{directories:?}");
 }
 
-fn claude_send_race(receipt: &Path) -> ExternalProviderLaunchBinding {
-    ExternalProviderLaunchBinding::claude(
-        node_test_fixture::node_executable().expect("Node"),
-        vec![
-            node_test_fixture::fixture_program("provider-steering-agent.ts")
-                .to_string_lossy()
-                .into_owned(),
-            "send-race".to_owned(),
-            receipt.display().to_string(),
-        ],
-    )
-    .expect("Claude binding")
+fn claude_sdk(receipt: &Path) -> ExternalProviderLaunchBinding {
+    crate::provider_fixture_launch::recording_sdk(receipt)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -227,7 +207,7 @@ async fn claude_auto_starts_with_a_blocked_hooks_path() {
     std::fs::write(root.path().join("hooks"), b"not a folder").expect("block the hooks folder");
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
-    let host = ComposedHost::start_in(root, claude_send_race(&receipt), "claude-local").await;
+    let host = ComposedHost::start_in(root, claude_sdk(&receipt), "claude-local").await;
     let owner = ComposedHost::human("work-roots-owner");
 
     // Act
@@ -260,7 +240,7 @@ async fn claude_auto_starts_with_a_blocked_hooks_path() {
     .await;
     let session_news = frames(&receipt)
         .iter()
-        .filter(|frame| frame["method"] == "session/new")
+        .filter(|frame| frame["method"] == "query")
         .count();
     host.runtime.shutdown().await.expect("Host shutdown");
 
@@ -274,7 +254,7 @@ async fn claude_auto_keeps_native_settings_with_empty_configured_roots() {
     // Arrange
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.json");
-    let host = ComposedHost::start(claude_send_race(&receipt), "claude-local").await;
+    let host = ComposedHost::start(claude_sdk(&receipt), "claude-local").await;
     let owner = ComposedHost::human("work-roots-owner");
 
     // Act
@@ -284,13 +264,13 @@ async fn claude_auto_keeps_native_settings_with_empty_configured_roots() {
     // Assert
     let session_new = frames(&receipt)
         .into_iter()
-        .find(|frame| frame["method"] == "session/new")
-        .expect("session/new reached the agent");
-    let layer = &session_new["params"]["_meta"]["codexRouter"];
-    assert_eq!(layer["startMode"], "auto");
-    let settings = &layer["workRootSettings"];
+        .find(|frame| frame["method"] == "query")
+        .expect("query reached the SDK");
+    let layer = &session_new["params"];
+    assert_eq!(layer["permissionMode"], "auto");
+    let settings = &layer["settings"];
     assert!(settings.get("hooks").is_none());
-    assert!(settings["permissions"]["additionalDirectories"].is_array());
+    assert!(layer["additionalDirectories"].is_array());
 }
 
 /// A Host's configuration over `root` with this Claude and the person's settings in `home`,
@@ -311,13 +291,15 @@ fn launch_beside_the_settings_in(
     .with_personal_settings(switchboard_harness_setup::PersonalSettings::in_home(
         home.to_owned(),
     ))
-    .with_external_provider_startup(codex_router_host::ExternalProviderStartup::Launch(claude));
+    .with_external_provider_startup(codex_router_host::ExternalProviderStartup::Launch(
+        Box::new(claude),
+    ));
     let Some(codex_router_host::ExternalProviderStartup::Launch(launch)) =
         config.provider_launches().pop()
     else {
         panic!("the configured Claude is launched");
     };
-    launch
+    *launch
 }
 
 /// The person's own Claude settings have the Router's tools too, without a token. A session
@@ -334,13 +316,8 @@ async fn claude_leaves_out_the_plain_servers_of_the_persons_settings_at_every_st
     }});
     std::fs::write(home.path().join(".claude.json"), settings.to_string()).expect("settings");
     let receipt = |start: &str| home.path().join(format!("{start}.json"));
-    let claude = |start: &str| {
-        let mut claude = claude_send_race(&receipt(start));
-        for behaviour in ["replay-on-load", "resumes"] {
-            claude.launch.arguments.push(behaviour.to_owned());
-        }
-        launch_beside_the_settings_in(home.path(), claude)
-    };
+    let claude =
+        |start: &str| launch_beside_the_settings_in(home.path(), claude_sdk(&receipt(start)));
     let owner = ComposedHost::human("work-roots-owner");
     let requested_policy = ProviderRequestedPolicy {
         access: RouterAccess::WriteRestricted,
@@ -385,20 +362,32 @@ async fn claude_leaves_out_the_plain_servers_of_the_persons_settings_at_every_st
         })
         .await
         .expect("resume submitted");
-    until_recorded(&receipt("resume"), "session/resume", 1).await;
+    until_recorded(&receipt("resume"), "query", 1).await;
     host.runtime.shutdown().await.expect("Host shutdown");
 
     // Assert
     for start in ["new", "load", "resume"] {
-        let method = format!("session/{start}");
-        let frame = frames(&receipt(start))
-            .into_iter()
-            .find(|frame| frame["method"] == method.as_str())
-            .unwrap_or_else(|| panic!("{method} reached the agent"));
+        let calls = frames(&receipt(start));
+        let frame = calls
+            .iter()
+            .find(|frame| frame["method"] == "query")
+            .unwrap_or_else(|| panic!("{start} reached the SDK"));
         assert_eq!(
-            frame["params"]["_meta"]["codexRouter"]["deniedServers"],
-            serde_json::json!(["agent-router-session"]),
-            "{method}"
+            frame["params"]["resume"].is_string(),
+            start != "new",
+            "{start}"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .any(|call| call["method"] == "getSessionMessages"),
+            start == "load",
+            "{start}"
+        );
+        assert_eq!(
+            frame["params"]["settings"]["deniedMcpServers"],
+            serde_json::json!([{"serverName": "agent-router-session"}]),
+            "{start}"
         );
     }
 }

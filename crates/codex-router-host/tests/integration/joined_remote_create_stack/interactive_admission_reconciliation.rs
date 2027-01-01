@@ -1,16 +1,14 @@
 //! Real approval, durable pending work, a restarted admission service and Hop 1.
 use std::{os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 
-use central_link_protocol::{
-    MacCallKind, MacCallReply, SessionAdmissionApprovedReply, TypedCallResult,
-};
+use central_link_protocol::{MacCallKind, MacCallReply, MachineChangeNoticeReply, TypedCallResult};
 use collaboration_contracts::{McpTokenAuthOutcome, SessionMcpTokenAuthenticator as _};
 use collaboration_service::SessionMcpTokenRegistry;
 use interactive_session_token_file::InteractiveSessionTokenFiles;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::json;
 use switchboard_message_system::{
-    MACHINE_LOCAL_DATABASE, MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
+    MACHINE_LOCAL_DATABASE, SessionAdmissionApprovedPort,
     pending_session_admission_store::PendingSessionAdmissionStore,
     session_proof::{RequestSessionProofProvider as _, RequestSessionProofRefusal},
 };
@@ -29,13 +27,6 @@ fn input(stack: &TwoMacRemoteCreateStack, id: &str) -> InteractiveAdmissionInput
         workspace_id: stack.workspace_a.as_str().to_owned(),
         harness: Some("claude".to_owned()),
         approval_id: None,
-    }
-}
-
-fn observation(status: MessageSystemStatus) -> MessageSystemObservation {
-    MessageSystemObservation {
-        status,
-        reason: MessageSystemReason::NoReason,
     }
 }
 
@@ -118,16 +109,19 @@ async fn owner_approval_push_claims_and_issues_the_bearer_without_clock_advance(
     assert_eq!(queue.list().await.unwrap().len(), 1);
     let stop = CancellationToken::new();
     let task = tokio::spawn(run_interactive_admission_reconciler(
-        mac.mac.system.status(),
         service,
         Some(wake),
         stack.clock.clone(),
         stop.clone(),
     ));
     let before = stack.clock.monotonic_now();
-    stack
-        .clock
-        .not_due_check_now(before.after(Duration::from_secs(3)))
+    mac.wire
+        .until(|log| {
+            log.approval_reads(
+                &approval,
+                central_link_protocol::person_link_rpc::JoinRequestState::Pending,
+            ) > 0
+        })
         .await;
     assert!(
         InteractiveSessionTokenFiles::new(&mac.router_root)
@@ -141,7 +135,7 @@ async fn owner_approval_push_claims_and_issues_the_bearer_without_clock_advance(
         .await
         .unwrap();
 
-    let kind = MacCallKind::SessionAdmissionApproved;
+    let kind = MacCallKind::MachineChangeNotice;
     let wire = mac
         .wire
         .until(|log| {
@@ -154,8 +148,8 @@ async fn owner_approval_push_claims_and_issues_the_bearer_without_clock_advance(
     assert_eq!(calls.len(), 1);
     assert!(matches!(
         wire.mac_reply(calls.first().unwrap()),
-        Some(TypedCallResult::Answered { reply: MacCallReply::SessionAdmissionApproved(envelope) })
-            if matches!(envelope.body, SessionAdmissionApprovedReply::Received {})
+        Some(TypedCallResult::Answered { reply: MacCallReply::MachineChangeNotice(envelope) })
+            if matches!(envelope.body, MachineChangeNoticeReply::Received {})
     ));
     assert!(stack.mac_b.wire.log().mac_calls(kind).is_empty());
     wait_for_empty_pending_store(&mut queue).await;
@@ -192,17 +186,20 @@ async fn wait_confirmation_and_reconciler_converge_in_both_claim_orders() {
             .unwrap()
             .unwrap();
         let stop = CancellationToken::new();
+        let push = Arc::new(SessionAdmissionPushWake::default());
         let task = tokio::spawn(run_interactive_admission_reconciler(
-            mac.mac.system.status(),
             service.clone(),
-            None,
+            Some(push.clone()),
             stack.clock.clone(),
             stop.clone(),
         ));
-        let delay = Duration::from_secs(3);
-        stack
-            .clock
-            .not_due_check_now(stack.clock.monotonic_now().after(delay))
+        mac.wire
+            .until(|log| {
+                log.approval_reads(
+                    &approval,
+                    central_link_protocol::person_link_rpc::JoinRequestState::Pending,
+                ) > 0
+            })
             .await;
         stack
             .central
@@ -232,7 +229,7 @@ async fn wait_confirmation_and_reconciler_converge_in_both_claim_orders() {
                 .session_requires_bearer_token(&session.session_id)
         };
         if !foreground_first {
-            stack.clock.advance(delay).unwrap();
+            push.notify_approved(approval.parse().unwrap());
             wait_for_protection(marked).await;
         }
         let request = InteractiveAdmissionInput {
@@ -245,7 +242,7 @@ async fn wait_confirmation_and_reconciler_converge_in_both_claim_orders() {
         });
         if foreground_first {
             wait_for_protection(marked).await;
-            stack.clock.advance(delay).unwrap();
+            push.notify_approved(approval.parse().unwrap());
         }
         mac.wire
             .until(|log| log.approved_reads(&approval) >= 2)
@@ -339,7 +336,6 @@ async fn automatic_claim_after_restart_saves_the_credential_and_protects_the_fil
         .unwrap();
     let stop = CancellationToken::new();
     let task = tokio::spawn(run_interactive_admission_reconciler(
-        mac.mac.system.status(),
         queued_service(mac),
         None,
         stack.clock.clone(),
@@ -393,10 +389,7 @@ async fn closed_proof_wakes_reload_without_waiting_for_its_own_bearerless_call()
     let proof = WakeSessionProof::default().with_interactive_sessions(Arc::downgrade(&credentials));
     let stop = CancellationToken::new();
     // No connect event or clock advance can cause this reload.
-    let (_status, observed) =
-        tokio::sync::watch::channel(observation(MessageSystemStatus::Connecting));
     let task = tokio::spawn(run_interactive_admission_reconciler(
-        observed,
         service,
         None,
         stack.clock.clone(),
@@ -440,10 +433,7 @@ async fn unreadable_store_reloads_on_capped_backoff_without_a_reconnect() {
     ));
     assert!(service.reload_bearers().await.is_err());
     let stop = CancellationToken::new();
-    let (_status, observed) =
-        tokio::sync::watch::channel(observation(MessageSystemStatus::Connecting));
     let task = tokio::spawn(run_interactive_admission_reconciler(
-        observed,
         service,
         None,
         stack.clock.clone(),

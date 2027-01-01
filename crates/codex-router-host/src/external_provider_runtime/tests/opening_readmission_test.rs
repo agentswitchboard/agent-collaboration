@@ -68,7 +68,7 @@ async fn exercise_readmission(scenario: AfterRefusal) {
         router_auto_requested: false,
     };
     binding
-        .accept_settings(OpenAttempt::Restore(run), &accepted)
+        .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
         .expect("prepare real ACP");
     let retired = CancellationToken::new();
     binding

@@ -6,10 +6,9 @@ use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
     CancellationToken, Client, Duration, ExternalProviderRuntimeError, HashMap, Lines,
     MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
-    ProviderAuthStatusHandler, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
-    ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
-    ProviderRequestFallback, ProviderRequestSessionGuard, SessionEventSink,
-    handle_incoming_permission_request, initialize_provider_connection,
+    ProviderAuthStatusHandler, ProviderExtensionQuestionHandler, ProviderFormElicitationHandler,
+    ProviderFrameObservation, ProviderRequestFallback, ProviderRequestSessionGuard,
+    SessionEventSink, handle_incoming_permission_request, initialize_provider_connection,
     provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
@@ -37,8 +36,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             mut lifetime,
         } = transport;
         let shutdown = CancellationToken::new();
-        let sink_closed = CancellationToken::new();
-        let client_sink_closed = sink_closed.clone();
         let retirement = CancellationToken::new();
         let frame_observation = Arc::new(ProviderFrameObservation::default());
         let task_frame_observation = Arc::clone(&frame_observation);
@@ -79,7 +76,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let callback_auth_status = Arc::clone(&auth_status);
         let open_auth_status = Arc::clone(&auth_status);
         let callback_event_sink = Arc::clone(&event_sink);
-        let todo_state = owner_wire.cursor_plan_items();
         let connection_behavior = Arc::clone(&behavior);
         let permission_behavior = Arc::clone(&behavior);
         let no_answer_carriers = crate::approval_bridge::NoAnswerCarriers::of(behavior.as_ref());
@@ -89,7 +85,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             Vec<crate::mcp_http_server::RouterMcpTool>,
         >::new());
         let callback_injected_mcp_names = Arc::clone(&injected_mcp_names);
-        let task_event_sink = Arc::clone(&event_sink);
         #[cfg(any(test, feature = "test-observation"))]
         let permission_request_count = Arc::new(AtomicU64::new(0));
         #[cfg(any(test, feature = "test-observation"))]
@@ -116,8 +111,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let callback_approval_bindings = approval_bindings.clone();
         let callback_question_bindings = approval_bindings.clone();
         let callback_question_port = Arc::clone(&request_policy);
-        let callback_plan_bindings = approval_bindings.clone();
-        let callback_plan_port = Arc::clone(&request_policy);
         let callback_elicitation_bindings = approval_bindings.clone();
         let callback_elicitation_port = Arc::clone(&request_policy);
         let permission_refusal_reasons = Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -250,7 +243,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let guard_claims = Arc::clone(&callback_claims);
             let permission_claims = Arc::clone(&callback_claims);
             let question_claims = Arc::clone(&callback_claims);
-            let plan_claims = Arc::clone(&callback_claims);
             let elicitation_claims = Arc::clone(&callback_claims);
             let fallback_claims = Arc::clone(&callback_claims);
             let ephemeral =
@@ -316,38 +308,24 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     agent_client_protocol::on_receive_request!(),
                 )
                 .with_handler(ProviderAuthStatusHandler::new(
+                    Arc::clone(&connection_behavior),
                     callback_auth_status,
                     auth_routes,
                     callback_event_sink,
                 ))
-                .with_handler(ProviderCursorQuestionHandler::new(
+                .with_handler(ProviderExtensionQuestionHandler::new(
                     Arc::clone(&callbacks),
+                    Arc::clone(&connection_behavior),
                     callback_question_bindings,
                     callback_question_port,
                     question_claims,
                     no_answer_carriers,
-                ))
-                .with_handler(ProviderCursorCreatePlanHandler::new(
-                    Arc::clone(&callbacks),
-                    Arc::clone(&todo_state),
-                    Arc::clone(&task_event_sink),
-                    callback_plan_bindings,
-                    callback_plan_port,
-                    plan_claims,
-                    (task_shutdown.clone(), sink_closed.clone()),
                 ))
                 .with_handler(ProviderFormElicitationHandler::new(
                     callback_elicitation_bindings,
                     callback_elicitation_port,
                     elicitation_claims,
                     no_answer_carriers,
-                ))
-                .with_handler(ProviderCursorTodoHandler::new(
-                    callbacks,
-                    todo_state,
-                    Arc::clone(&task_event_sink),
-                    task_shutdown.clone(),
-                    sink_closed.clone(),
                 ))
                 .with_handler(ProviderRequestFallback::new(fallback_claims));
             #[cfg(feature = "test-observation")]
@@ -549,7 +527,6 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             auth_status,
             clock: client_clock,
             shutdown,
-            sink_closed: client_sink_closed,
             retirement,
             task: tokio::sync::Mutex::new(Some(task)),
             #[cfg(feature = "test-observation")]

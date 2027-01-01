@@ -3,10 +3,10 @@ use crate::ExternalProviderLaunchBinding;
 use tempfile::tempdir;
 
 fn claude_startup() -> ExternalProviderStartup {
-    let mut binding = ExternalProviderLaunchBinding::claude("claude-agent-acp".into(), Vec::new())
-        .expect("Claude ACP launch binding");
+    let mut binding = ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+        .expect("Claude SDK launch binding");
     binding.launch.environment = vec![("PATH".to_owned(), "/fixture/bin".to_owned())];
-    ExternalProviderStartup::Launch(binding)
+    ExternalProviderStartup::Launch(Box::new(binding))
 }
 
 #[tokio::test]

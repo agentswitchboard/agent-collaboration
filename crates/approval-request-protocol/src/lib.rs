@@ -5,6 +5,7 @@ mod approval_answers;
 mod approval_digests;
 mod approval_endings;
 mod approval_holder_endings;
+#[path = "approval_leases/target_kind.rs"]
 mod approval_lease_target_kind;
 mod approval_leases;
 pub use approval_lease_target_kind::ApprovalLeaseTargetKind;

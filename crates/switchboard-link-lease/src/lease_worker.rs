@@ -132,6 +132,9 @@ async fn reap_worker(
     publication: &WorkerExitPublication,
 ) -> Result<(), LeaseWorkerFailure> {
     let outcome = worker.await.map_err(LeaseWorkerFailure::from);
+    if let Err(reason) = outcome {
+        tracing::error!(?reason, "Enrollment lease worker exited");
+    }
     publication.publish(outcome);
     // Child ownership survives a failed worker and only the supplied cutoff
     // can cancel unfinished tasks while the adapter is still retained.

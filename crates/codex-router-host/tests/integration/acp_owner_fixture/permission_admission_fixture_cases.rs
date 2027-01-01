@@ -123,7 +123,7 @@ impl Fixture {
                 executable: PathBuf::from("node"),
                 arguments,
                 environment: Vec::new(),
-                persistence_target: ProviderPersistenceTarget::CursorAllowlist,
+                persistence_target: ProviderPersistenceTarget::Disclosed("Cursor allowlist (Cursor decides whether global or per-project)"),
             },
             Arc::clone(&approvals),
             Arc::new(NoopEventSink),
@@ -196,7 +196,7 @@ impl Fixture {
 }
 
 fn claude() -> Arc<dyn ProviderBehavior> {
-    Arc::new(ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated))
+    Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior)
 }
 
 fn report(

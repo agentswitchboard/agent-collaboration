@@ -102,6 +102,9 @@ fn unknown_fast_hold_overlaps_restore_fast_off_until_explicit_change() {
             run,
             replay: Some(switchboard_harness_contracts::ReplayCompleteness::Complete),
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                model: None,
+                effort: None,
+                fast_fallback_application: None,
                 catalogue: Arc::default(),
                 router_auto_requested: false,
                 mode: RestoredMode::Observed,
@@ -200,7 +203,7 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
     let generation = restore_live(&mut state, 1).generation;
     assert_refusal(&state, keep, SessionOwnerRefusal::GenerationChanged);
     let value = SettingValueId("second".into());
-    let (_, change) = v2_test_support::send_setting(&mut state, input(generation, 2), &value);
+    let (model, change) = v2_test_support::send_setting(&mut state, input(generation, 2), &value);
     let fast = SettingApplication(uuid(3));
     let effects = apply(
         &mut state,
@@ -215,6 +218,16 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
                     input: input(generation, 3).input,
                 },
             })),
+        }),
+    );
+    assert!(effects.iter().any(|effect| matches!(effect,
+        OwnerEffect::Store(SessionStoreRequest::RecordConfirmedSetting {setting, ..}) if *setting == model
+    )));
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting: model,
+            outcome: EffectOutcome::Applied,
         }),
     );
     assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Authorize {work:AuthorizedWork::Setting{setting,..},..} if setting.kind == ProviderSettingKind::Fast && setting.change.attempt == fast)));

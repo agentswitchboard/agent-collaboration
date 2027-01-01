@@ -35,7 +35,7 @@ impl SendFence {
     }
 
     fn untouched_at(&self, now: ClockInstant) -> UntouchedCommand {
-        if now >= self.send_before {
+        if now >= self.send_before || now >= self.write_until {
             UntouchedCommand::SendWindowElapsed
         } else {
             UntouchedCommand::ConnectionUnavailable

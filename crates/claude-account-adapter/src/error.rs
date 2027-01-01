@@ -29,6 +29,8 @@ pub enum ClaudeAdapterError {
     CliUnavailable,
     #[error("Claude CLI probe timed out")]
     CliTimedOut,
+    #[error("Claude Keychain read timed out after 5 seconds")]
+    KeychainTimedOut,
     #[error("credential custody failed: {0}")]
     Custody(#[from] CustodyError),
     #[error("commercial vault seam unavailable")]
@@ -88,6 +90,7 @@ impl From<ClaudeAdapterError> for AdapterPortError {
             | E::ConfigDirectoryMismatch
             | E::CliUnavailable
             | E::CliTimedOut
+            | E::KeychainTimedOut
             | E::Custody(_)
             | E::VaultSeamUnavailable
             | E::CommercialLeasePending

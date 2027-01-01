@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -23,7 +24,7 @@ import { manifestCheckout } from "./preview-tui.ts";
 import { choosePorts } from "./preview-stack.ts";
 import { serverSettings } from "./preview-central-signin.ts";
 import {
-  adapterScript,
+  claudeProxyNodeScript,
   configureProviders,
   liveProviders,
   restoreSettings,
@@ -133,12 +134,19 @@ test("private debug profile and quoted token path stay in place", () => {
   const providers = liveProviders(options, home);
   assert.equal(providers.profile, profile);
   assert.ok(providers.claude);
-  const script = adapterScript(providers.claude, "/isolated", "/claude", "/adapter");
+  const script = claudeProxyNodeScript(providers.claude, "/isolated", "/claude");
   assert.ok(!script.includes("must never appear"));
   assert.ok(script.includes("token'\\''s file"));
   assert.ok(script.includes("http://127.0.0.1:18992/anthropic"));
   assert.ok(script.includes("CLAUDE_CONFIG_DIR='/isolated/.claude'"));
+  assert.equal(
+    execFileSync("/bin/sh", ["-c", script, "proxy-node", "--version"], { encoding: "utf8" }).trim(),
+    process.version,
+  );
   const settings = routerSettings(false, "/work", "/wrapper", true);
+  assert.match(settings, /"sdkPath": ".*@anthropic-ai\/claude-agent-sdk\/sdk\.mjs"/u);
+  assert.ok(settings.includes('"executable": "/wrapper"'));
+  assert.ok(settings.includes('"arguments": []'));
   assert.equal(settings.match(/"enabled": true/gu)?.length, 2);
   assert.ok(settings.includes('"/work"'));
   chmodSync(profile, 0o755);

@@ -2,6 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Mac-side approval custody service executing the pure run-gate and wait state machines.
 
+#[path = "approval_leases/countdown.rs"]
 pub mod approval_lease_countdown;
 mod approval_retry;
 mod executor;

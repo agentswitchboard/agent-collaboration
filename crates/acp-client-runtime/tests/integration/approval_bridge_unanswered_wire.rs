@@ -452,7 +452,7 @@ async fn cursors_question_without_an_answer_is_cancelled_and_reported_once() {
     fixture
         .peer
         .send(json!({
-            "jsonrpc": "2.0", "id": 11, "method": "cursor/ask_question", "params": {
+            "jsonrpc": "2.0", "id": 11, "method": "test/ask_question", "params": {
                 "toolCallId": "tool-1", "title": "Which branch?",
                 "questions": [{
                     "id": "q1", "prompt": "Pick one",

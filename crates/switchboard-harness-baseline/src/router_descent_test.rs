@@ -31,6 +31,8 @@ fn judged(chain: &str, reaches_the_top: bool) -> RouterDescent {
 fn the_ways_in_which_a_router_starts_a_session_are_below_a_router() {
     for chain in [
         "agy < codex-router < zsh < zmx",
+        // A worker of `agy acp --process-per-session` below its front process.
+        "agy < agy < codex-router < zsh < zmx",
         "claude < node < codex-router < zsh < zmx",
         // An isolated Router that an agent of another Router runs.
         "agy < codex-router < zsh < claude < node < codex-router",
@@ -72,7 +74,10 @@ fn any_other_program_below_a_router_is_unknown() {
         "agy < zsh < agy < codex-router",
         "claude < zsh < claude < node < codex-router",
         // The same, where the shell has replaced itself with the program.
-        "agy < agy < codex-router",
+        "agy < agy < agy < codex-router",
+        "agy < zsh < agy < agy < codex-router",
+        "claude < agy < agy < codex-router",
+        "curl < agy < agy < codex-router",
         "agy < claude < node < codex-router",
         "claude < claude < node < codex-router",
         "claude < agy < codex-router",
@@ -80,6 +85,7 @@ fn any_other_program_below_a_router_is_unknown() {
         "agy < node < codex-router",
         "claude < codex-router",
         "claude < bun < codex-router",
+        "agy < codex < codex-router",
         "curl < codex-router",
         "codex-router < agy < codex-router",
     ] {
@@ -165,6 +171,23 @@ fn a_router_of_another_user_started_nothing_here() {
         });
 
     let judged = router_descent(&[agy, router], true);
+
+    assert_eq!(judged, RouterDescent::NotBelowARouter);
+}
+
+#[test]
+fn a_worker_below_the_front_process_of_another_users_router_started_nothing_here() {
+    let [worker, front, router] =
+        [("agy", true), ("agy", true), ("codex-router", false)].map(|(name, is_of_this_user)| {
+            RunningProgram {
+                process: 1,
+                name,
+                file: None,
+                is_of_this_user,
+            }
+        });
+
+    let judged = router_descent(&[worker, front, router], true);
 
     assert_eq!(judged, RouterDescent::NotBelowARouter);
 }

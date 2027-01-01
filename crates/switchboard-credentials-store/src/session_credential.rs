@@ -257,6 +257,7 @@ pub struct StoredSessionCredential {
     pub updated_at: i64,
 }
 
+#[derive(sqlx::FromRow)]
 pub(crate) struct CredentialRow {
     pub(crate) central_session_id: String,
     pub(crate) machine_id: String,

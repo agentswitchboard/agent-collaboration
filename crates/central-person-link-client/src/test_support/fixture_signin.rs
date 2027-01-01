@@ -40,6 +40,7 @@ use super::fixture_authority::{
     ADMIN_AUDIENCE, CLIENT_ID, FixtureCredential, FixturePerson, IssuerKey, authority_claims,
     fleet_claims, fresh_request_id, verify_dpop,
 };
+use crate::FleetCredentialStore;
 
 /// Audience of the bearer this fixture mints for central's `/ws/cli` route.
 pub const CLI_LINK_AUDIENCE: &str = "https://central.example.invalid/ws-cli";
@@ -176,6 +177,7 @@ pub struct TestSignIn {
     next_upgrade_refusal: Mutex<Option<StatusCode>>,
     next_refresh_refusal: Mutex<Option<StatusCode>>,
     access_rejections_left: Mutex<usize>,
+    access_rejection_gate: Mutex<Option<Arc<RefreshGate>>>,
 }
 
 pub struct FixtureCentral {
@@ -244,6 +246,20 @@ impl ApprovalSignIn {
 
     pub fn client(&self) -> crate::PersonLinkClient {
         self.relay.client(self.certificate.clone())
+    }
+
+    /// The login item that `client` uses.
+    pub fn login_item(&self) -> Arc<FixtureCredential> {
+        self.relay.credential.clone()
+    }
+
+    /// A client that reaches the login item through `store`.
+    pub fn client_storing_through(
+        &self,
+        store: Arc<dyn FleetCredentialStore>,
+    ) -> crate::PersonLinkClient {
+        self.relay
+            .client_storing_through(store, self.certificate.clone())
     }
 
     pub async fn close(self) {
@@ -336,6 +352,7 @@ impl TestSignIn {
             next_upgrade_refusal: Mutex::new(None),
             next_refresh_refusal: Mutex::new(None),
             access_rejections_left: Mutex::new(0),
+            access_rejection_gate: Mutex::new(None),
         })
     }
 
@@ -383,6 +400,14 @@ impl TestSignIn {
         *self.access_rejections_left.lock().unwrap() = count;
     }
 
+    /// The next CLI-token request answers `401` once the gate is released.
+    pub fn hold_next_access_rejection(&self) -> Arc<RefreshGate> {
+        self.reject_next_access_tokens(1);
+        let gate = Arc::new(RefreshGate::default());
+        *self.access_rejection_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     pub fn rotation_saved(&self) -> bool {
         let evidence = self.evidence.lock().unwrap();
         self.credential.refresh_matches(&evidence.refresh_expected)
@@ -399,6 +424,14 @@ impl TestSignIn {
     }
 
     pub fn client(&self, root: reqwest::Certificate) -> crate::PersonLinkClient {
+        self.client_storing_through(self.credential.clone(), root)
+    }
+
+    fn client_storing_through(
+        &self,
+        store: Arc<dyn FleetCredentialStore>,
+        root: reqwest::Certificate,
+    ) -> crate::PersonLinkClient {
         let central = self.central.as_ref().unwrap();
         let target = crate::FleetTarget::from_json(
             &serde_json::to_vec(&json!({
@@ -409,13 +442,7 @@ impl TestSignIn {
             .unwrap(),
         )
         .unwrap();
-        crate::PersonLinkClient::with_trusted_root(
-            target,
-            self.credential.clone(),
-            self.clock.clone(),
-            root,
-        )
-        .unwrap()
+        crate::PersonLinkClient::with_trusted_root(target, store, self.clock.clone(), root).unwrap()
     }
 }
 
@@ -489,13 +516,20 @@ async fn mint_cli_token(
 ) -> Result<Json<Value>, StatusCode> {
     let now = signin.clock.utc_now().timestamp();
     let invalid = StatusCode::UNAUTHORIZED;
-    {
+    let rejected = {
         let mut rejections_left = signin.access_rejections_left.lock().unwrap();
-        if *rejections_left > 0 {
-            *rejections_left -= 1;
-            signin.evidence.lock().unwrap().rejected_mints += 1;
-            return Err(invalid);
+        let rejected = *rejections_left > 0;
+        *rejections_left = rejections_left.saturating_sub(1);
+        rejected
+    };
+    if rejected {
+        signin.evidence.lock().unwrap().rejected_mints += 1;
+        let gate = signin.access_rejection_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.committed.notify_one();
+            gate.release.notified().await;
         }
+        return Err(invalid);
     }
     let gateway = uri.path().ends_with("/tui-gateway-token");
     let pin = if gateway {

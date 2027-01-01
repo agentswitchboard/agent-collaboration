@@ -1,6 +1,6 @@
 use central_link_client::{LinkLaneEvent, ValidatedDeliveryOffer};
 use central_link_protocol::{DeliveryMessage, ReplyPayload, RequestScope, RequestStatusQuery};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use std::{
     future::{Future, ready},
     pin::Pin,

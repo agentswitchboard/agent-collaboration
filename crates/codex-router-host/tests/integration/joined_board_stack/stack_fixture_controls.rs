@@ -1,5 +1,6 @@
 //! Central lifecycle controls and raw HTTP workspace call helper for `JoinedBoardStack`.
 
+use router_clock::ClockNow as _;
 use std::sync::Arc;
 
 use collaboration_client::central_tool_port::{WorkspaceAnswer, WorkspaceOperation};

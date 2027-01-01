@@ -11,7 +11,6 @@
 )]
 
 use crate::provider_send_behaviour::{ComposedHost, SHORT_WAIT};
-use codex_router_host::ExternalProviderLaunchBinding;
 use collaboration_client::{
     CollaborationAccess, CollaborationClient, ConversationActor, ConversationClient,
     ConversationPromptInput,
@@ -202,7 +201,7 @@ async fn steer_that_starts_a_turn_is_told_and_observable(caller: Caller) {
     // Arrange: the first turn has shown its text and is held.
     let staging = tempfile::tempdir().expect("receipt folder");
     let receipt = staging.path().join("wire.jsonl");
-    let binding = ExternalProviderLaunchBinding::claude(
+    let binding = crate::provider_fixture_launch::scripted_acp(
         node_test_fixture::node_executable().expect("Node"),
         vec![
             node_test_fixture::fixture_program("provider-steering-agent.ts")
@@ -212,8 +211,8 @@ async fn steer_that_starts_a_turn_is_told_and_observable(caller: Caller) {
             receipt.display().to_string(),
         ],
     )
-    .expect("Claude binding");
-    let host = ComposedHost::start(binding, "claude-local").await;
+    .expect("Cursor binding");
+    let host = ComposedHost::start(binding, "cursor-local").await;
     let owner = ComposedHost::human("started-turn-owner");
     let target = host.create(&owner).await;
     let mut observed = ObservedEvents::follow(&host.client, &target);

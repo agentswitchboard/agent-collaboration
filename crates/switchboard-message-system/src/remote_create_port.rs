@@ -34,6 +34,7 @@ pub trait RemoteCreateExecutionPort: Send + Sync {
 pub(crate) async fn run_remote_create_calls(
     mac_calls: MacCallHandle,
     this_mac: ScheduleRunTarget,
+    central: switchboard_central_link::central_call_lane::CentralCallHandle,
     executor: Arc<dyn RemoteCreateExecutionPort>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -53,7 +54,7 @@ pub(crate) async fn run_remote_create_calls(
                     return;
                 };
                 while tasks.try_join_next().is_some() {}
-                dispatch_one_create_call(&mut tasks, call, &this_mac, Arc::clone(&executor));
+                dispatch_one_create_call(&mut tasks, call, &this_mac, &central, Arc::clone(&executor));
             }
         }
     }
@@ -63,6 +64,7 @@ fn dispatch_one_create_call(
     tasks: &mut tokio::task::JoinSet<()>,
     call: IncomingMacCall,
     this_mac: &ScheduleRunTarget,
+    central: &switchboard_central_link::central_call_lane::CentralCallHandle,
     executor: Arc<dyn RemoteCreateExecutionPort>,
 ) {
     let MacCall::CreateSession(envelope) = *call.request else {
@@ -70,9 +72,14 @@ fn dispatch_one_create_call(
             let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
             return;
         };
+        let permit = crate::CatchUpPermit::for_control(central, &call);
+        if matches!(*call.request, MacCall::ControlSession(_)) && permit.is_none() {
+            let _ = call.answer.refuse(LinkCallRefusal::WrongTarget);
+            return;
+        }
         let answer = call.answer;
         tasks.spawn(async move {
-            match operations.execute(*call.request).await {
+            match operations.execute(*call.request, permit).await {
                 Ok(reply) => {
                     let _ = answer.answer(reply);
                 }

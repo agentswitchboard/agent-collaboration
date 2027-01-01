@@ -92,7 +92,7 @@ impl Harness {
 
     async fn command(&self, session: &Session, operation: Value) -> WakeResult {
         let applied = self.apply(command(session, operation), CALLED_MS).await;
-        let WakeApplied::Answered(reply) = applied else {
+        let WakeApplied::Answered(reply, _) = applied else {
             panic!("expected a wake command reply, got {applied:?}");
         };
         let CentralCallReply::WakeCommand(envelope) = *reply else {
@@ -113,7 +113,7 @@ impl Harness {
     async fn wait(&self, session: &Session, wake_id: &str, after: Option<&str>) -> FirstFireReply {
         let input = json!({"waitId": operation(90), "wakeId": wake_id, "afterCursor": after});
         let applied = self.apply(wait(session, input), CALLED_MS).await;
-        let WakeApplied::Answered(reply) = applied else {
+        let WakeApplied::Answered(reply, _) = applied else {
             panic!("expected a first-fire reply, got {applied:?}");
         };
         let CentralCallReply::WaitWakeFirstFire(envelope) = *reply else {
@@ -171,7 +171,7 @@ fn wait(session: &Session, input: Value) -> WakeLinkCall {
 fn refused_with(applied: &WakeApplied) -> Option<LinkCallRefusal> {
     match applied {
         WakeApplied::Refused(reason) => Some(*reason),
-        WakeApplied::Answered(_) => None,
+        WakeApplied::Answered(_, _) => None,
     }
 }
 
@@ -271,7 +271,7 @@ async fn only_an_admitted_wake_write_asks_its_commit_to_publish_the_alarm() {
     let repeated = harness
         .apply_marked(command(&session, send(&target, 1)), CALLED_MS)
         .await;
-    let WakeApplied::Answered(reply) = &sent.0 else {
+    let WakeApplied::Answered(reply, _) = &sent.0 else {
         panic!("expected the send's reply, got {:?}", sent.0);
     };
     let CentralCallReply::WakeCommand(envelope) = reply.as_ref() else {
@@ -318,7 +318,7 @@ async fn only_an_admitted_wake_write_asks_its_commit_to_publish_the_alarm() {
         )
     ));
     assert!(sent.1 && repeated.1);
-    assert!(matches!(repeated.0, WakeApplied::Answered(_)));
+    assert!(matches!(repeated.0, WakeApplied::Answered(_, _)));
     assert_eq!(reads, [false, false, false]);
 }
 
@@ -520,5 +520,38 @@ async fn a_first_fire_wait_answers_where_the_wake_stands_without_waiting() {
         };
         assert_eq!(error.code, code);
         assert_eq!(error.wake_id.as_ref(), Some(&reply.wake_id));
+    }
+}
+
+#[tokio::test]
+async fn wake_lifecycle_wakes_the_same_machine_once_and_never_on_replay() {
+    let harness = Harness::new().await;
+    let session = harness.session("agent-a", 1).await;
+    let wake = harness.send(&session, 1).await;
+    for (kind, key) in [("pause", 2), ("cancel", 3)] {
+        let input = json!({"kind":kind,"operationId":operation(key),"wakeId":wake});
+        let first = harness
+            .apply(command(&session, input.clone()), CALLED_MS)
+            .await;
+        let replay = harness.apply(command(&session, input), CALLED_MS).await;
+        let WakeApplied::Answered(reply, changes) = first else {
+            panic!("wake call refused")
+        };
+        assert_eq!(
+            changes,
+            vec![collaboration_central_core::CommittedMachineChangeNotice {
+                target: collaboration_central_core::MachineChangeTarget::Machine {
+                    organization_id: harness.machine.organization_id().clone(),
+                    machine_id: harness.machine.machine_id().clone(),
+                    enrollment_id: None
+                },
+                topic: central_link_protocol::MachineChangeTopic::WakeChanged {
+                    wake_id: wake.parse().unwrap()
+                },
+            }]
+        );
+        assert!(
+            matches!(replay,WakeApplied::Answered(again,changes) if again==reply && changes.is_empty())
+        );
     }
 }

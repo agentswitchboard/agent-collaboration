@@ -71,7 +71,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
             .filter_map(|socket| {
                 let attachment = SocketAttachment::read(&socket).ok()??;
                 let machine = attachment.authority.machine_id();
-                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V6
+                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V7
                     || !attachment
                         .mac_calls
                         .handles(MacCallKind::ActivateApprovalLease)
@@ -147,7 +147,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                     worker::console_warn!("approval lease socket or authority unavailable");
                     return;
                 };
-                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V6
+                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V7
                     || attachment.mac_calls.check_request(&call).is_err()
                     || restore_before_write(&runtime, &pending, &state, &socket, &attachment)
                         .await

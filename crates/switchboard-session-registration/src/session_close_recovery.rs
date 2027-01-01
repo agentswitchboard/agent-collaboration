@@ -97,9 +97,10 @@ impl ProviderSessionRegistration {
 
     pub(super) async fn catch_up_closed_sessions<Close: Future<Output = ()>>(
         &self,
-        link: &RegisteredWorkLink,
+        permit: &switchboard_message_system::CatchUpPermit,
         close_local: &impl Fn(SessionRef) -> Close,
     ) -> Result<PendingReopens, Failure> {
+        let link = permit.link();
         let mut pending = self.pending_reopens(link).await?;
         let mut request = ClosedMachineSessions {
             after_closed_at: None,
@@ -110,11 +111,11 @@ impl ProviderSessionRegistration {
         loop {
             let CentralWorkOutcome::Answered(page) = self
                 .calls
-                .call_on::<ListClosedMachineSessionsRpc>(
-                    link,
+                .catch_up::<ListClosedMachineSessionsRpc>(
+                    permit,
                     link.enrollment().organization_id.clone(),
                     request.clone(),
-                    deadline,
+                    deadline.saturating_duration_since(self.clock.monotonic_now()),
                 )
                 .await
             else {

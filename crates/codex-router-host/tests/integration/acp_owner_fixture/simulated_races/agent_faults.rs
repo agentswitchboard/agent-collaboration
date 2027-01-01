@@ -10,7 +10,7 @@ use acp_client_runtime::{
 };
 use futures_util::FutureExt as _;
 use provider_session_machines::{ProviderSettingKind, session_owner::CloseOutcome};
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use serde_json::json;
 use session_event_model::{SettingApplicationIntent, StopReason};
 use std::{sync::Arc, time::Duration};

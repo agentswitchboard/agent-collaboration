@@ -60,10 +60,16 @@ async fn d136_workspace_preferences_are_durable_scoped_and_validated() {
         .execute(&mut observer)
         .await
         .unwrap();
-    assert!(matches!(
-        reopened.read().await,
-        Err(WorkspaceDefaultError::Corrupt("workspace_id"))
-    ));
+    reopened.set(&folder, &first, created).await.unwrap();
+    let rows = reopened.read().await.unwrap();
+    assert_eq!(rows.mac, None);
+    assert_eq!(rows.folders.len(), 1);
+    assert_eq!(rows.folders[0].1, first);
+    sqlx::query("UPDATE workspace_defaults SET folder_path=CAST(folder_path AS BLOB) WHERE folder_path IS NOT NULL").execute(&mut observer).await.unwrap();
+    reopened.set(&mac, &first, created).await.unwrap();
+    let rows = reopened.read().await.unwrap();
+    assert_eq!(rows.mac, Some(first));
+    assert!(rows.folders.is_empty());
     reopened.close().await.unwrap();
     observer.close().await.unwrap();
 }

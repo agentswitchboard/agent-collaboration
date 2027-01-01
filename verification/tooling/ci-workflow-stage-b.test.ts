@@ -14,13 +14,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-
-const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-function job(name: string) {
-  const body = workflow.split("\n  " + name + ":\n")[1]?.split(/\n  [\w-]+:\n/u)[0];
-  assert.ok(body, name);
-  return body;
-}
+import verificationPackage from "../package.json" with { type: "json" };
+import {
+  gate,
+  gatePlans,
+  job,
+  runSchemaControls,
+  step,
+  workflow,
+} from "./ci-workflow-stage-b.fixtures.ts";
 
 test("merge groups cancel obsolete runs on the same queue ref and both planner phases read the opt-in", () => {
   assert.ok(workflow.includes("  merge_group:\n    types: [checks_requested]"));
@@ -62,93 +64,10 @@ test("merge groups cancel obsolete runs on the same queue ref and both planner p
   );
 });
 
-const empty = {
-  PLAN_RESULT: "success",
-  GITHUB_EVENT_NAME: "pull_request",
-  MODE: "docs",
-  RUN_TS: "false",
-  RUN_RUST: "false",
-  RUN_VARIANTS: "false",
-  RUN_WIRE: "false",
-  TEST_BUILDER_RUNNER: "",
-  RUN_TESTS: "false",
-  RUN_WORKER: "false",
-  RUN_QUOTA: "false",
-  RUN_E2E: "false",
-  HAS_RUNNABLE_TESTS: "",
-  CLIPPY_RESULT: "skipped",
-  SQLX_RESULT: "skipped",
-  E2E_RESULT: "skipped",
-  CYCLES_RESULT: "skipped",
-  BINS_RESULT: "skipped",
-  DEPLOY_RESULT: "skipped",
-  TEST_BUILDER_RESULT: "skipped",
-  WIRE_CONTRACTS_RESULT: "skipped",
-  TEST_SHARDS_RESULT: "skipped",
-  WASM_BUILDER_RESULT: "skipped",
-  WORKER_SHARDS_RESULT: "skipped",
-  WORKER_TS_RESULT: "skipped",
-};
-const ts = { ...empty, MODE: "ts_only", RUN_TS: "true", CLIPPY_RESULT: "success" };
-const scoped = {
-  ...ts,
-  MODE: "scoped",
-  RUN_RUST: "true",
-  RUN_TESTS: "true",
-  HAS_RUNNABLE_TESTS: "true",
-  SQLX_RESULT: "success",
-  TEST_BUILDER_RESULT: "success",
-  TEST_SHARDS_RESULT: "success",
-};
-const variants = {
-  ...scoped,
-  RUN_VARIANTS: "true",
-  CYCLES_RESULT: "success",
-  BINS_RESULT: "success",
-};
-const warm = {
-  ...scoped,
-  MODE: "cache_warm",
-  GITHUB_EVENT_NAME: "push",
-  HAS_RUNNABLE_TESTS: "",
-  TEST_SHARDS_RESULT: "skipped",
-  RUN_WORKER: "true",
-  DEPLOY_RESULT: "success",
-  WASM_BUILDER_RESULT: "success",
-};
-const full = {
-  ...variants,
-  MODE: "full",
-  RUN_WIRE: "true",
-  RUN_WORKER: "true",
-  RUN_QUOTA: "true",
-  RUN_E2E: "true",
-  E2E_RESULT: "success",
-  DEPLOY_RESULT: "success",
-  WIRE_CONTRACTS_RESULT: "success",
-  WASM_BUILDER_RESULT: "success",
-  WORKER_SHARDS_RESULT: "success",
-  WORKER_TS_RESULT: "success",
-};
-
-function gate(env: typeof empty, expected: 0 | 1) {
-  const script = job("ci-gate").split("        run: |\n")[1];
-  assert.ok(script);
-  const result = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
-  assert.equal(result.status, expected, JSON.stringify(env) + " " + result.stderr);
-  if (expected === 0) assert.match(result.stdout, /CI Gate passed/u);
-}
+const { empty, ts, scoped, variants, warm, full } = gatePlans;
 test("real gate accepts all selected job sets and requires full validation on merge groups", () => {
-  for (const env of [
-    empty,
-    ts,
-    scoped,
-    variants,
-    warm,
-    full,
-    { ...full, GITHUB_EVENT_NAME: "merge_group" },
-  ])
-    gate(env, 0);
+  for (const env of [empty, ts, scoped, variants, warm, full]) gate(env, 0);
+  gate({ ...full, GITHUB_EVENT_NAME: "merge_group" }, 0);
   for (const env of [empty, ts, scoped, variants, warm])
     gate({ ...env, GITHUB_EVENT_NAME: "merge_group" }, 1);
   gate({ ...warm, GITHUB_EVENT_NAME: "pull_request" }, 1);
@@ -157,6 +76,10 @@ test("real gate accepts all selected job sets and requires full validation on me
   gate({ ...variants, BINS_RESULT: "skipped" }, 1);
   gate({ ...variants, CYCLES_RESULT: "skipped" }, 1);
   gate({ ...scoped, RUN_VARIANTS: "" }, 1);
+  const noTests = { ...ts, MODE: "scoped", RUN_RUST: "true", SQLX_RESULT: "success" };
+  gate(noTests, 0);
+  for (const env of [noTests, scoped, variants, warm, full])
+    gate({ ...env, SQLX_RESULT: "failure" }, 1);
 });
 test("cache warming requires the five common jobs, exact flags and no consumers", () => {
   for (const key of ["RUN_TS", "RUN_RUST", "RUN_WORKER", "RUN_TESTS"])
@@ -203,13 +126,185 @@ test("cache warming requires the exact wire flag and job result for the selected
   }
 });
 
-function step(body: string, marker: string): string {
-  const matches = body.split("\n      - ").filter((part) => part.startsWith(marker));
-  assert.equal(matches.length, 1, marker);
-  const [selected] = matches;
-  assert.ok(selected);
-  return `${selected.trimEnd()}\n`;
+const clippyJob = job("checks-clippy-ts");
+const guidanceCheck = "Check agent skills and CLI guidance drift";
+const bridgeCheck = "Check embedded Claude SDK bridge";
+const reviewCheck = "Check review checks package";
+const tuiCheck = "Check Quota and Sessions verification TypeScript";
+const harnessCheck = "Check and test TypeScript verification harness";
+const earlyScripts = [
+  tuiCheck,
+  "Test cargo debug signing runner",
+  bridgeCheck,
+  reviewCheck,
+  "Test release cache pruning",
+  "Test main cache pruning",
+  guidanceCheck,
+];
+const rustOnly = "if: needs.plan.outputs.run_rust == 'true'";
+
+function clippyStep(name: string): string {
+  return step(clippyJob, `name: ${name}\n`);
 }
+
+test("Clippy starts all eight script checks in the background before linting", (): void => {
+  const lint = clippyJob.indexOf(clippyStep("Lint Rust workspace"));
+  for (const name of [...earlyScripts, harnessCheck]) {
+    const script = clippyStep(name);
+    assert.match(script, /^        background: true$/mu, name);
+    assert.ok(clippyJob.indexOf(script) < lint, name);
+  }
+});
+
+test("Clippy installs shared verification dependencies before starting consumers", (): void => {
+  const install = clippyStep("Install TypeScript verification dependencies");
+  const position = clippyJob.indexOf(install);
+  assert.doesNotMatch(install, /^        (?:background|if):/mu);
+  assert.match(install, /^          pnpm --dir verification install --frozen-lockfile$/mu);
+  assert.match(install, /^          sudo install -d -m 1777 \/private\/tmp$/mu);
+  assert.ok(clippyJob.indexOf(clippyStep("Restore pnpm store")) < position);
+  assert.ok(position < clippyJob.indexOf(clippyStep("Wait for runner disk cleanup")));
+  assert.ok(position < clippyJob.indexOf("uses: actions/setup-node@v5"));
+  for (const name of [...earlyScripts, harnessCheck])
+    assert.ok(position < clippyJob.indexOf(clippyStep(name)), name);
+  assert.doesNotMatch(clippyStep(harnessCheck), /pnpm --dir verification install|sudo install/u);
+});
+
+test("Clippy never ignores background step failures", (): void => {
+  for (const body of clippyJob.split(/^      - /mu).slice(1)) {
+    if (/^(?: {8})?background: +true/mu.test(body))
+      assert.doesNotMatch(body, /^(?: {8})?continue-on-error: +true/mu);
+  }
+});
+
+test("Clippy keeps shared scripts enabled on TypeScript-only plans", (): void => {
+  for (const name of [...earlyScripts, harnessCheck]) {
+    if (name === tuiCheck || name === bridgeCheck || name === guidanceCheck) continue;
+    assert.doesNotMatch(clippyStep(name), /^        if:/mu, name);
+  }
+  const tsOrRust =
+    "if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true'";
+  assert.ok(clippyStep(guidanceCheck).includes(`\n        ${tsOrRust}\n`));
+});
+
+test("CI wait and wait-all steps are unconditional in every job", (): void => {
+  const steps = workflow.split(/^      - /mu).slice(1);
+  const waits = steps.filter((body) => /^(?: {8})?wait(?:-all)?:/mu.test(body));
+  assert.ok(waits.length > 0);
+  for (const body of waits) assert.doesNotMatch(body, /^(?: {8})?if:/mu);
+});
+
+test("Clippy waits for disk cleanup after pnpm restore and before launching scripts", (): void => {
+  const cleanup = clippyStep("Wait for runner disk cleanup");
+  assert.doesNotMatch(cleanup, /^        if:/mu);
+  assert.match(cleanup, /^        wait-all:$/mu);
+  assert.ok(clippyJob.indexOf(clippyStep("Restore pnpm store")) < clippyJob.indexOf(cleanup));
+  for (const name of earlyScripts)
+    assert.ok(clippyJob.indexOf(cleanup) < clippyJob.indexOf(clippyStep(name)), name);
+  assert.equal(clippyJob.match(/^ +(?:- )?wait-all:/gmu)?.length, 2);
+});
+
+test("Clippy launches the longest early scripts first", (): void => {
+  const start = clippyJob.indexOf("uses: actions/setup-node@v5");
+  const end = clippyJob.indexOf("uses: dtolnay/rust-toolchain@stable");
+  const scripts = clippyJob.slice(start, end).matchAll(/^      - name: (.+)$/gmu);
+  assert.deepEqual(
+    Array.from(scripts, (match) => match[1]),
+    earlyScripts,
+  );
+});
+
+test("Clippy launches the longest Rust static checks first", (): void => {
+  const start = clippyJob.indexOf(clippyStep("Verify and install pinned Rust tools"));
+  const end = clippyJob.indexOf("      - name: Lint Rust workspace");
+  const checks = clippyJob.slice(start, end).split("\n      - ").slice(1);
+  for (const check of checks) assert.match(check, /^        background: true$/mu);
+  assert.deepEqual(
+    checks.map((check) => check.match(/^        id: (\w+)$/mu)?.[1]),
+    [
+      "format",
+      "dependency_audit",
+      "dependency_policy",
+      "rust_file_size",
+      "shipping_support_early_warning",
+    ],
+  );
+});
+
+test("Clippy preserves verification Node before switching to TUI Node", (): void => {
+  const setup = step(clippyJob, "uses: actions/setup-node@v4");
+  const store = clippyStep("Locate pnpm store");
+  const tuiNode = step(clippyJob, `${rustOnly}\n        uses: actions/setup-node@v5`);
+  assert.match(setup, /^          node-version-file: verification\/package\.json$/mu);
+  assert.ok(clippyJob.indexOf(setup) < clippyJob.indexOf(store));
+  assert.ok(store.includes('node_26_11_bin="$(dirname "$(command -v node)")"'));
+  assert.ok(store.includes('echo "NODE_26_11_BIN=$node_26_11_bin" >> "$GITHUB_ENV"'));
+  assert.ok(clippyJob.indexOf(store) < clippyJob.indexOf(tuiNode));
+  assert.match(tuiNode, /^          node-version: '26\.13\.0'$/mu);
+  assert.ok(clippyJob.indexOf(tuiNode) < clippyJob.indexOf(clippyStep(tuiCheck)));
+  const pinnedPath = 'run: |\n          export PATH="$NODE_26_11_BIN:$PATH"\n';
+  for (const name of [guidanceCheck, bridgeCheck, reviewCheck, harnessCheck])
+    assert.ok(clippyStep(name).includes(pinnedPath), name);
+  assert.doesNotMatch(clippyStep(tuiCheck), /NODE_26_11_BIN|\bnice\b/u);
+});
+
+test("Clippy starts TUI before Rust setup and the unconditional harness before mbx", (): void => {
+  const rust = step(clippyJob, `${rustOnly}\n        uses: dtolnay/rust-toolchain@stable`);
+  const mbx = step(clippyJob, `${rustOnly}\n        uses: jdx/mr-boxington-action@`);
+  assert.match(clippyStep(tuiCheck), /^        id: tui_verification$/mu);
+  for (const name of earlyScripts)
+    assert.ok(clippyJob.indexOf(clippyStep(name)) < clippyJob.indexOf(rust), name);
+  const harness = clippyStep(harnessCheck);
+  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(harness));
+  assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
+  assert.match(harness, /^        id: verification_tests$/mu);
+  assert.doesNotMatch(harness, /^        if:/mu);
+  assert.ok(harness.includes("env:\n          RUN_RUST: ${{ needs.plan.outputs.run_rust }}\n"));
+});
+
+test("Clippy limits harness workers and lowers CPU and I/O priority only on Rust plans", (): void => {
+  const testPrefix =
+    'node --test ${NODE_TEST_CONCURRENCY:+--test-concurrency=$NODE_TEST_CONCURRENCY} "*.test.ts"';
+  assert.ok(verificationPackage.scripts.test.startsWith(testPrefix));
+  const harness = clippyStep(harnessCheck);
+  assert.doesNotMatch(harness, /\bchrt\b/u);
+  const run = harness.split("\n        run: |\n")[1];
+  assert.ok(run);
+  // Read the cap in a child shell so a missing export fails the test.
+  const script = `
+    PATH=""
+    node() { :; }
+    record_command() { /bin/sh -c 'echo "\${NODE_TEST_CONCURRENCY-unset} $*"' _ "$@"; }
+    ionice() { if [[ $3 == true ]]; then [[ $IO == yes ]]; else echo "ionice $*"; fi; }
+    nice() { record_command nice "$@"; }
+    pnpm() { record_command pnpm "$@"; }
+    ${run}
+  `;
+  const commands = ["run check", "run lint", "run format:check", "test"];
+  for (const [RUN_RUST, IO, prefix, limit] of [
+    ["true", "yes", "nice -n 10 ionice -c 3 ", "2"],
+    ["true", "no", "nice -n 10 ", "2"],
+    ["false", "yes", "", "unset"],
+  ] as const) {
+    const result = spawnSync("bash", ["-ec", script], { env: { RUN_RUST, IO }, encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const expected = commands.map((args) => `${limit} ${prefix}pnpm --dir verification ${args}`);
+    assert.deepEqual(result.stdout.trimEnd().split("\n").slice(1), expected);
+  }
+});
+
+test("Clippy always joins background checks after linting and before cache writes", (): void => {
+  const wait = clippyStep("Wait for background static checks");
+  assert.match(wait, /^        wait-all:$/mu);
+  assert.doesNotMatch(wait, /^        if:/mu);
+  const lastLint = clippyJob.lastIndexOf("mbx clippy ");
+  assert.ok(lastLint >= 0 && lastLint < clippyJob.indexOf(wait));
+  const afterWait = clippyJob.slice(clippyJob.indexOf(wait));
+  assert.ok(afterWait.includes(clippyStep("Measure pinned tool cache footprint")));
+  assert.ok(afterWait.includes(clippyStep("Save pinned Rust tools")));
+  assert.ok(afterWait.includes(clippyStep("Save pnpm store")));
+});
 
 test("worker-shards hash partitions the workerd storage cases three ways", (): void => {
   const shards = job("worker-shards");
@@ -448,6 +543,20 @@ for (const tool of [
   });
 }
 
+const schemaStep = "name: Check SQLx schema compile-fail controls";
+const schemaFilter = "test(/^schema_controls::/)";
+const schemaPackages = ["fleet-signin", "fleet-workspace-service"];
+
+test("workspace shards leave only the SQLx integration controls to checks-sqlx", (): void => {
+  const exclusions = [
+    "package(=agent-collaboration) & binary(=e2e)",
+    "package(=workspace-architecture-check)",
+    ...schemaPackages.map((pkg) => `package(=${pkg}) & binary(=integration) & ${schemaFilter}`),
+  ];
+  const filter = workflow.match(/^  WORKSPACE_TEST_FILTER: '(.+)'$/mu)?.[1];
+  assert.equal(filter, exclusions.map((expression) => `not(${expression})`).join(" & "));
+});
+
 test("SQLx checks metadata without saving tools or preparing the shard shell", (): void => {
   const sqlx = job("checks-sqlx");
   assert.doesNotMatch(
@@ -459,6 +568,72 @@ test("SQLx checks metadata without saving tools or preparing the shard shell", (
     metadata,
     /^          scripts\/tooling\/bootstrap-tools\.sh sqlx\n          node verification\/tooling\/prepare-sqlx\.ts --check$/mu,
   );
+});
+
+test("SQLx installs test tools before cleanup and runs controls after metadata", (): void => {
+  const sqlx = job("checks-sqlx");
+  assert.match(sqlx, /^    timeout-minutes: 30$/mu);
+  const guard =
+    "        if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'\n";
+  for (const name of ["Restore pinned Rust tools", "Verify and install pinned Rust tools"]) {
+    const marker = `name: ${name}`;
+    const tool = step(sqlx, marker);
+    assert.ok(tool.includes(guard));
+    assert.equal(tool.replace(guard, ""), step(job("checks-local-e2e"), marker));
+    assert.ok(sqlx.indexOf(tool) < sqlx.indexOf("name: Wait for runner disk cleanup"));
+  }
+  const controls = step(sqlx, schemaStep);
+  assert.ok(controls.includes(guard));
+  assert.match(controls, /^        id: sqlite_schema_controls$/mu);
+  assert.match(controls, /^        shell: bash$/mu);
+  for (const key of ["CI_MODE", "TEST_PACKAGES_ARGS", "QUARANTINE_EXCLUDE_FILTER"]) {
+    const output = key === "CI_MODE" ? "mode" : key.toLowerCase();
+    assert.ok(controls.includes(key + ": ${{ needs.plan.outputs." + output + " }}"));
+  }
+  const metadata = step(sqlx, "name: Check SQLx query metadata");
+  assert.ok(sqlx.includes(`${metadata}      - ${schemaStep}`));
+  assert.doesNotMatch(metadata + controls, /^        (background|continue-on-error):/mu);
+  const comment = metadata.split("\n      #").slice(1).join(" ");
+  assert.match(comment, /after prepare-sqlx.*replaceQueryMetadata/u);
+  assert.match(comment, /\.sqlx\/.*target\/\.cargo-lock/u);
+  assert.match(comment, /critical path.*target\/tests\/trybuild/u);
+});
+
+test("SQLx selects exact packages and refuses missing controls before quarantine", (): void => {
+  const body = step(job("checks-sqlx"), schemaStep).split("run: |\n")[1];
+  assert.ok(body);
+  assert.match(body, /has_package "\$pkg"/u);
+  const skip = runSchemaControls(body, {
+    mode: "scoped",
+    packages: "-p fleet-signin-extra -p vendor-protocol",
+  });
+  assert.equal(skip.status, 0);
+  assert.equal(skip.stderr, "");
+  assert.match(skip.stdout, /skip/iu);
+  const fullRun = runSchemaControls(body, { mode: "full" });
+  assert.equal(fullRun.status, 0);
+  const command = "nextest run --locked --profile ci --no-tests=";
+  const target = (pkg: string): string => `-p ${pkg} --test integration -E`;
+  const levels = "--status-level all --final-status-level all";
+  assert.deepEqual(
+    fullRun.stderr.trim().split("\n"),
+    schemaPackages.map((pkg) => `${command}fail ${levels} ${target(pkg)} ${schemaFilter}`),
+  );
+  for (const pkg of schemaPackages) {
+    const exclude = "not(package(=other))";
+    const list = `nextest list --locked --profile ci ${target(pkg)} ${schemaFilter}`;
+    const plan = { mode: "scoped", packages: `-p ${pkg}`, quarantine: exclude } as const;
+    const selected = runSchemaControls(body, plan);
+    assert.equal(selected.status, 0);
+    assert.deepEqual(selected.stderr.trim().split("\n"), [
+      list,
+      `${command}pass ${levels} ${target(pkg)} (${schemaFilter}) & (${exclude})`,
+    ]);
+    const missing = runSchemaControls(body, { ...plan, listing: "other::case" });
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.startsWith(list));
+    assert.doesNotMatch(missing.stderr, /nextest run/u);
+  }
 });
 
 test("shards build the SQLite shell on misses without saving it", (): void => {
@@ -675,7 +850,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
   );
   for (const [name, generation, access, commands] of [
     ["checks-clippy-ts", "v2-static", "writer", { clippy: 5 }],
-    ["checks-sqlx", "v2-static", "read", {}],
+    ["checks-sqlx", "v2-static", "read", { "nextest run": 2 }],
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
     ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],

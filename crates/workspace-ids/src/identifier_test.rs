@@ -9,6 +9,15 @@ use std::str::FromStr;
 #[test]
 fn every_workspace_uuid_v7_schema_requires_the_canonical_spelling() {
     assert_uuid_v7_identifier_schemas();
+    super::approval_leases::assert_approval_lease_id_schemas();
+}
+
+#[test]
+fn approval_grant_lease_ids_require_canonical_uuid_v7() {
+    assert_canonical_approval_id::<super::ApprovalGrantLeaseId>("ApprovalGrantLeaseId");
+    assert_canonical_approval_id::<super::ApprovalGrantLeaseActivationId>(
+        "ApprovalGrantLeaseActivationId",
+    );
 }
 
 #[test]

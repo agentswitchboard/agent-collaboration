@@ -227,9 +227,7 @@ impl MacNode {
                     "router-session",
                     mcp_session_url.clone(),
                 )],
-                Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                    acp_provider_adapters::ClaudeSkillSource::Annotated,
-                )),
+                Arc::new(acp_client_runtime::test_behavior::ClaudeLikeAutoBehavior),
                 clock.clone(),
             )
             .await

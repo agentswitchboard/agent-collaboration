@@ -8,7 +8,7 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 const template = ".github/PULL_REQUEST_TEMPLATE.md";
 const notices = "THIRD_PARTY_NOTICES.md";
 const manifests = [
-  "providers/claude-acp/package.json",
+  "providers/claude-sdk/package.json",
   "review/package.json",
   "scripts/one-off/package.json",
   "scripts/verification/tui/package.json",

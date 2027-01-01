@@ -170,3 +170,6 @@ mod clock_injection_tests;
 #[cfg(test)]
 #[path = "external_provider_supervisor/mcp_token_lifecycle_test.rs"]
 mod mcp_token_lifecycle_tests;
+
+#[cfg(test)]
+mod claude_sdk_test;

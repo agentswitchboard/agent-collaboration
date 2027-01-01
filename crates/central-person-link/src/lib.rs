@@ -1,6 +1,8 @@
 //! The authority and two-state lifetime of one admitted person connection.
 #![forbid(unsafe_code)]
 
+mod approval_leases;
+use approval_leases::approval;
 mod board_dispatch;
 use board_dispatch::board;
 mod connection_registry;
@@ -18,36 +20,16 @@ mod connection_lifetime;
 pub use connection_lifetime::{PersonConnectionState, PersonRevision};
 
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, LiveTopic,
-    LiveTopicSet, ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal,
-    TokenRenewalResult, decode_text,
+    CentralCall, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, LiveTopic, LiveTopicSet,
+    ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
+    decode_text,
     mcp_control_plane_rpc::McpPersonOp,
     ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
-    ApprovalDecideRequest, ApprovalLeaseCommand, ApprovalLeaseOperation, ApprovalListRequest,
-    ApprovalPersonOperation, ApprovalReadRequest,
+    ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
 };
-
-fn approval_lease(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    organization: fleet_identity_protocol::OrganizationId,
-    operation: ApprovalLeaseOperation,
-) -> PersonFrame {
-    if connection.client_type() != PersonClientType::Web {
-        return refusal(correlation, LinkCallRefusal::NotPermitted);
-    }
-    approval(
-        connection,
-        correlation,
-        ApprovalPersonOperation::Lease(ApprovalLeaseCommand {
-            organization,
-            operation,
-        }),
-    )
-}
 
 pub fn granted_live_topics(
     connection: &PersonSocketAttachment,
@@ -63,24 +45,6 @@ pub fn granted_live_topics(
                 }
         })
         .collect()
-}
-
-fn approval(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    operation: ApprovalPersonOperation,
-) -> PersonFrame {
-    // The client-type policy for approvals, consulted on every approval frame.
-    if !connection.client_type().allows_approval() {
-        return refusal(correlation, LinkCallRefusal::NotPermitted);
-    }
-    if operation.organization() != connection.organization() {
-        return refusal(correlation, LinkCallRefusal::WrongTarget);
-    }
-    PersonFrame::Approval {
-        correlation,
-        operation,
-    }
 }
 
 /// The close reason for a frame central will not serve.
@@ -315,24 +279,15 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 correlation_id,
                 PersonBoardCall::SendPersonDirectNudge(request),
             ),
-            CentralCall::GrantApprovalLease(request) => approval_lease(
-                connection,
-                correlation_id,
-                request.target,
-                ApprovalLeaseOperation::Grant(request.body),
-            ),
-            CentralCall::RevokeApprovalLease(request) => approval_lease(
-                connection,
-                correlation_id,
-                request.target,
-                ApprovalLeaseOperation::Revoke(request.body),
-            ),
-            CentralCall::ListApprovalLeases(request) => approval_lease(
-                connection,
-                correlation_id,
-                request.target,
-                ApprovalLeaseOperation::List(request.body),
-            ),
+            CentralCall::GrantApprovalLease(r) => {
+                approval_leases::grant(connection, correlation_id, r)
+            }
+            CentralCall::RevokeApprovalLease(r) => {
+                approval_leases::revoke(connection, correlation_id, r)
+            }
+            CentralCall::ListApprovalLeases(r) => {
+                approval_leases::list(connection, correlation_id, r)
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,

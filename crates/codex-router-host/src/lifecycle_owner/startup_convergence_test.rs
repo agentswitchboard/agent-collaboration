@@ -11,7 +11,7 @@ const TEST_ROUTER_TOKEN_OBSERVATION_ENV: &str = "CODEX_ROUTER_HOST_TEST_TOKEN_OB
 const TEST_ROUTER_READY_CONTROL_ENV: &str = "CODEX_ROUTER_HOST_TEST_READY_CONTROL";
 
 #[tokio::test]
-async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launches() {
+async fn owned_router_startup_provisions_once_before_router_and_claude_sdk_launches() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let fixture_clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
     let router_root = tempfile::Builder::new()
@@ -105,7 +105,7 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
     router_shutdown.expect("stop the isolated Router fixture");
     assert!(
         retry_armed,
-        "the owned Router readiness retry must arm the same manual clock as ACP"
+        "the owned Router readiness retry must arm the same manual clock as the SDK"
     );
 
     let router_token = load_current_local_router_token(&secret_root);
@@ -116,10 +116,10 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
     let router_observed_token = std::fs::read_to_string(&router_token_observation_path)
         .expect("Router process reads the provisioned token before serving");
     let configured = crate::claude_provider_launch_environment::configure_claude_provider_launches(
-        vec![ExternalProviderStartup::Launch(
-            ExternalProviderLaunchBinding::claude("claude-agent-acp".into(), Vec::new())
-                .expect("Claude ACP launch binding"),
-        )],
+        vec![ExternalProviderStartup::Launch(Box::new(
+            ExternalProviderLaunchBinding::claude("node".into(), Vec::new())
+                .expect("Claude SDK launch binding"),
+        ))],
         router_endpoint,
         Some(&secret_root),
     )
@@ -128,9 +128,9 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
     let ExternalProviderStartup::Launch(mut claude_binding) = configured
         .into_iter()
         .next()
-        .expect("configured Claude ACP launch")
+        .expect("configured Claude SDK launch")
     else {
-        panic!("Claude ACP remains available after Host token provisioning")
+        panic!("Claude SDK remains available after Host token provisioning")
     };
     let environment_token = claude_binding
         .launch
@@ -139,45 +139,44 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
         .find(|(name, _)| name == "ANTHROPIC_AUTH_TOKEN")
         .map(|(_, value)| value.clone());
     let claude_provider = claude_binding.provider();
-    let fake_acp_launch = crate::provider_test_support::AcpFixtureScript::new()
-        .expect_request(
-            "initialize",
-            "initialize",
-            serde_json::json!({"protocolVersion": 1}),
-        )
-        .respond(
-            "initialize",
-            serde_json::json!({
-                "protocolVersion": 1,
-                "agentCapabilities": {},
-                "agentInfo": {"name": "claude-token-startup-fixture", "version": "1"}
-            }),
-        )
-        .launch();
-    let fixture_executable = node_test_fixture::node_executable()
-        .expect("absolute Node fixture executable")
-        .to_string_lossy()
-        .into_owned();
-    let fixture_arguments = fake_acp_launch.arguments;
-    claude_binding.launch.executable = fake_acp_launch.executable;
-    claude_binding.launch.arguments = vec![
-        node_test_fixture::fixture_program("token-observed-exec.ts")
-            .to_string_lossy()
-            .into_owned(),
-        claude_token_observation_path.to_string_lossy().into_owned(),
-        fixture_executable,
-    ];
-    claude_binding.launch.arguments.extend(fixture_arguments);
-
-    let runtime = crate::ExternalProviderRuntime::initialize(
+    let sdk = router_root.path().join("sdk.mjs");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../providers/claude-sdk/fake-sdk.ts")
+        .canonicalize()
+        .expect("SDK fixture");
+    std::fs::write(
+        router_root.path().join("package.json"),
+        serde_json::json!({"name":"@anthropic-ai/claude-agent-sdk","version":"0.3.341"})
+            .to_string(),
+    )
+    .expect("SDK package metadata");
+    std::fs::write(
+        &sdk,
+        format!(
+            r#"export * from {};
+               import {{ writeFileSync }} from "node:fs";
+               writeFileSync({}, process.env.ANTHROPIC_AUTH_TOKEN, {{ mode: 0o600 }});"#,
+            serde_json::json!(fixture),
+            serde_json::json!(claude_token_observation_path),
+        ),
+    )
+    .expect("SDK token observer");
+    claude_binding.launch.executable =
+        node_test_fixture::node_executable().expect("absolute Node fixture executable");
+    claude_binding.launch.environment.push((
+        "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+        sdk.to_string_lossy().into_owned(),
+    ));
+    let runtime = crate::claude_sdk_runtime::ClaudeSdkRuntime::start(
         claude_binding.launch,
-        std::sync::Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        Vec::new(),
+        Vec::new(),
         fixture_clock.clone(),
     )
     .await
-    .expect("isolated Claude ACP fixture initializes through the Host runtime");
+    .expect("the Host probes the native SDK under the configured launch environment");
     let claude_observed_token_result = std::fs::read_to_string(&claude_token_observation_path);
-    runtime.shutdown().await;
+    let _ = crate::HarnessConnection::shutdown(&runtime).await;
 
     assert_eq!(router_condition, RouterCondition::OwnedReachable);
     assert_eq!(router_token.generation().as_u64(), 1);
@@ -190,13 +189,13 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
         environment_token
             .as_deref()
             .is_some_and(|token| token == router_token.token().expose_secret()),
-        "Claude ACP launch environment uses the Host-provisioned token"
+        "Claude SDK launch environment uses the Host-provisioned token"
     );
     let claude_observed_token = claude_observed_token_result
-        .expect("Claude ACP subprocess receives its configured token environment");
+        .expect("Claude SDK subprocess receives its configured token environment");
     assert!(
         claude_observed_token == router_token.token().expose_secret(),
-        "Claude ACP subprocess receives the same local token observed by Router"
+        "Claude SDK subprocess receives the same local token observed by Router"
     );
 }
 

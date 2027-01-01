@@ -6,6 +6,41 @@ use switchboard_session_payloads::{
     BoundedText, FileChange, FileChangeKind, FirstSeenAtMs, GroupPlace,
 };
 
+#[test]
+fn claude_capture_requires_sdk_path_without_acp_launch_arguments() {
+    let parse = |args: &[&str]| {
+        parse_options(
+            [
+                "--provider",
+                "claude",
+                "--runtime-dir",
+                "/tmp/proof",
+                "--out",
+                "/tmp/output",
+            ]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect(),
+        )
+    };
+    let options = parse(&["--claude-sdk-path", "/sdk/sdk.mjs"]).unwrap();
+    let CaptureProvider::Claude(command) = options.provider else {
+        panic!("expected Claude SDK")
+    };
+    let binding = command.claude_binding().unwrap();
+    assert!(binding.launch.arguments.is_empty());
+    assert_eq!(
+        binding.launch.environment,
+        [(
+            "SWITCHBOARD_CLAUDE_SDK_PATH".to_owned(),
+            "/sdk/sdk.mjs".to_owned()
+        )]
+    );
+    assert!(parse(&["--executable", "/bin/sh"]).is_err());
+    assert!(parse(&["--claude-sdk-path", "/sdk/sdk.mjs", "--argument", "acp"]).is_err());
+}
+
 fn item(id: &str, order: u64, call: ToolCall) -> Item {
     Item {
         id: id.parse().expect("item id"),

@@ -16,7 +16,7 @@ use collaboration_protocol::{
     ConversationOperationQueueState, ConversationOperationWaitOutput, OperationId,
     ProviderIdentity, ProviderOperationEffect, ProviderPromptStopReason, QueueWait, SessionRef,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 

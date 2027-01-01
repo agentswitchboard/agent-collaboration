@@ -307,6 +307,20 @@ fn coded_runtime_failure(
                 },
             })
         }
+        ProviderWireFailureKind::SessionLostDuringTurn => {
+            correlated_provider_failure(CorrelatedProviderFailureProps {
+                kind: ConversationOperationFailureKind::OutcomeUnknown,
+                stage: ConversationOperationFailureStage::Settlement,
+                effect: ProviderOperationEffect::Unknown,
+                explanation: "the agent's process for this session ended while it worked, so what was done is not known. Reconcile this operation, then load the session",
+                operation_id,
+                target,
+                provider_error: ProviderErrorReference {
+                    provider_code: code,
+                    correlation_id,
+                },
+            })
+        }
         ProviderWireFailureKind::ResourceNotFound => {
             correlated_provider_failure(CorrelatedProviderFailureProps {
                 kind: ConversationOperationFailureKind::NotFound,
@@ -396,7 +410,7 @@ fn coded_runtime_failure(
             let (effect, explanation) = if failure.kind == ProviderWireFailureKind::QuotaExhausted {
                 (
                     ProviderOperationEffect::None,
-                    "Antigravity quota exhausted (RESOURCE_EXHAUSTED)",
+                    "provider quota exhausted (RESOURCE_EXHAUSTED)",
                 )
             } else {
                 (

@@ -13,11 +13,13 @@
 //! only when the witness call is still seen, as an execute call whose action is "not
 //! reported" and whose output is the witness output, and no shell command is published.
 
+mod provider_command;
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
     ExternalProviderStartup,
 };
 use codex_router_secret_store::{SecretStore, file_backend::FileSecretStore, model::SecretKey};
+use provider_command::ProviderCommand;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -48,7 +50,7 @@ const WITNESS_CONTENT: &str = "captured\n";
 /// The longest Unix socket path macOS accepts (`sun_path` is 104 bytes with its NUL).
 const SOCKET_PATH_LIMIT: usize = 103;
 const USAGE: &str = "capture_typed_turns --provider claude|cursor|antigravity \
---runtime-dir PATH --executable ABSOLUTE_PATH [--argument ARG]... \
+--runtime-dir PATH (--claude-sdk-path ABSOLUTE_PATH | --executable ABSOLUTE_PATH [--argument ARG]...) \
 [--claude-router-port PORT] [--bridge ABSOLUTE_PATH] [--after-new JSON]... \
 --out FILE.jsonl [--drop-input-control]\n\
 --runtime-dir: an existing canonical owner-private directory, short enough for the Host's \
@@ -57,11 +59,15 @@ provider-only-debug-host). --after-new sends one raw ACP request \
 {\"method\":..,\"params\":{..}} after session/new, with sessionId filled in (use it to \
 choose the model). Debug build only.";
 
+enum CaptureProvider {
+    Claude(ProviderCommand),
+    Cursor(ProviderCommand),
+    Antigravity(ProviderCommand),
+}
+
 struct Options {
-    provider: String,
+    provider: CaptureProvider,
     runtime_dir: PathBuf,
-    executable: PathBuf,
-    arguments: Vec<String>,
     claude_router_port: Option<u16>,
     bridge: Option<PathBuf>,
     after_new: Vec<Value>,
@@ -131,7 +137,7 @@ async fn capture_turns() -> CaptureResult<()> {
             peer_registry_directory: None,
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
         own_program_policy,
     )
     .await?;
@@ -151,22 +157,17 @@ fn parse_options(arguments: Vec<String>) -> CaptureResult<Options> {
     let mut provider = None;
     let mut runtime_dir = None;
     let mut executable = None;
+    let mut sdk_path = None;
     let mut out = None;
-    let mut options = Options {
-        provider: String::new(),
-        runtime_dir: PathBuf::new(),
-        executable: PathBuf::new(),
-        arguments: Vec::new(),
-        claude_router_port: None,
-        bridge: None,
-        after_new: Vec::new(),
-        out: PathBuf::new(),
-        drop_input_control: false,
-    };
+    let mut provider_args = Vec::new();
+    let mut claude_router_port = None;
+    let mut bridge = None;
+    let mut after_new = Vec::new();
+    let mut drop_input_control = false;
     let mut remaining = arguments.into_iter();
     while let Some(flag) = remaining.next() {
         if flag == "--drop-input-control" {
-            options.drop_input_control = true;
+            drop_input_control = true;
             continue;
         }
         if flag == "--help" {
@@ -178,31 +179,56 @@ fn parse_options(arguments: Vec<String>) -> CaptureResult<Options> {
             "--provider" => provider = Some(value),
             "--runtime-dir" => runtime_dir = Some(PathBuf::from(value)),
             "--executable" => executable = Some(PathBuf::from(value)),
-            "--argument" => options.arguments.push(value),
-            "--claude-router-port" => options.claude_router_port = Some(value.parse()?),
-            "--bridge" => options.bridge = Some(PathBuf::from(value)),
-            "--after-new" => options.after_new.push(serde_json::from_str(&value)?),
+            "--argument" => provider_args.push(value),
+            "--claude-sdk-path" => sdk_path = Some(PathBuf::from(value)),
+            "--claude-router-port" => claude_router_port = Some(value.parse()?),
+            "--bridge" => bridge = Some(PathBuf::from(value)),
+            "--after-new" => after_new.push(serde_json::from_str(&value)?),
             "--out" => out = Some(PathBuf::from(value)),
             _ => return Err(USAGE.into()),
         }
     }
-    options.provider = provider.ok_or(USAGE)?;
-    options.runtime_dir = runtime_dir.ok_or(USAGE)?;
-    options.executable = executable.ok_or(USAGE)?;
-    options.out = out.ok_or(USAGE)?;
-    if !options.executable.is_absolute() || !options.executable.is_file() {
-        return Err("--executable must be an absolute file path".into());
-    }
-    Ok(options)
+    let provider = match (provider.as_deref(), executable, sdk_path) {
+        (Some("claude"), None, Some(path)) if provider_args.is_empty() => {
+            CaptureProvider::Claude(ProviderCommand::claude_sdk(path)?)
+        }
+        (Some("claude"), _, _) => {
+            return Err(
+                "Claude requires --claude-sdk-path without --executable or --argument".into(),
+            );
+        }
+        (Some(name @ ("cursor" | "antigravity")), Some(executable), None) => {
+            if !executable.is_absolute() || !executable.is_file() {
+                return Err("--executable must be an absolute file path".into());
+            }
+            let command = ProviderCommand {
+                executable,
+                arguments: provider_args,
+            };
+            if name == "cursor" {
+                CaptureProvider::Cursor(command)
+            } else {
+                CaptureProvider::Antigravity(command)
+            }
+        }
+        _ => return Err(USAGE.into()),
+    };
+    Ok(Options {
+        provider,
+        runtime_dir: runtime_dir.ok_or(USAGE)?,
+        out: out.ok_or(USAGE)?,
+        claude_router_port,
+        bridge,
+        after_new,
+        drop_input_control,
+    })
 }
 
 fn provider_binding(
     options: &Options,
 ) -> CaptureResult<(ExternalProviderLaunchBinding, &'static str)> {
-    let executable = options.executable.clone();
-    let arguments = options.arguments.clone();
-    match options.provider.as_str() {
-        "claude" => {
+    match &options.provider {
+        CaptureProvider::Claude(command) => {
             let port = options
                 .claude_router_port
                 .ok_or("Claude needs --claude-router-port for the debug Router")?;
@@ -210,8 +236,8 @@ fn provider_binding(
             validate_private_directory(&router_root)?;
             let store = FileSecretStore::open_read_only(router_root.join("secrets"))?;
             let token = store.read_secret(&SecretKey::new("local_router_token")?)?;
-            let mut binding = ExternalProviderLaunchBinding::claude(executable, arguments)?;
-            binding.launch.environment = vec![
+            let mut binding = command.claude_binding()?;
+            binding.launch.environment.extend([
                 (
                     "ANTHROPIC_BASE_URL".to_owned(),
                     format!("http://127.0.0.1:{port}/anthropic"),
@@ -220,28 +246,33 @@ fn provider_binding(
                     "ANTHROPIC_AUTH_TOKEN".to_owned(),
                     token.expose_secret().to_owned(),
                 ),
-            ];
+            ]);
             Ok((binding, "claude-local"))
         }
-        "cursor" => Ok((
-            ExternalProviderLaunchBinding::cursor(executable, arguments)?,
+        CaptureProvider::Cursor(command) => Ok((
+            ExternalProviderLaunchBinding::cursor(
+                command.executable.clone(),
+                command.arguments.clone(),
+            )?,
             "cursor-local",
         )),
-        "antigravity" => {
+        CaptureProvider::Antigravity(command) => {
             let bridge = options
                 .bridge
                 .clone()
                 .ok_or("Antigravity needs --bridge for the Router's MCP stdio bridge")?;
             Ok((
-                ExternalProviderLaunchBinding::antigravity(executable, arguments)?
-                    .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
-                        executable: bridge,
-                        arguments: vec!["mcp-stdio-bridge".to_owned()],
-                    }),
+                ExternalProviderLaunchBinding::antigravity(
+                    command.executable.clone(),
+                    command.arguments.clone(),
+                )?
+                .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: bridge,
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                }),
                 "antigravity-local",
             ))
         }
-        _ => Err(USAGE.into()),
     }
 }
 

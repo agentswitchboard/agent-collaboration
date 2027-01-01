@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::{
     fs::TryLockError,
     io::{BufRead, BufReader, Read},

@@ -13,7 +13,7 @@ use central_link_client::{
 };
 use central_link_protocol::{MAX_RECEIPTS, Receipt, ReceiptKind, ReceiptResult};
 use chrono::TimeDelta;
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use switchboard_machine_core_store::{
     DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxDecision,
     InboxOfferExpiry, InboxStore, MachineLocalStore, WakeHandoff,

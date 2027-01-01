@@ -6,7 +6,7 @@ use std::{
 
 use central_link_client::{AdmittedConnection, EnrollmentEnd, ReadyLinkLane};
 use collaboration_central_tokio::test_support::{MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ClockNow, ManualClock};
 use switchboard_central_link::{
     DialAddress,
     lease_source::{LeaseFailure, LeaseFuture, LeaseSource, LinkLease},

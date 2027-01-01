@@ -1,6 +1,6 @@
 use super::HostResult;
+pub(super) use crate::provider_command::ProviderCommand;
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Parser)]
@@ -15,16 +15,14 @@ pub(super) struct Arguments {
     resume_run_directory: Option<PathBuf>,
     #[arg(long)]
     admit_directory: Option<PathBuf>,
-    #[arg(long,requires_all=["port","claude_acp_executable","proxy_root"])]
+    #[arg(long, requires_all = ["port", "claude_sdk_path", "proxy_root"])]
     router_binary: Option<PathBuf>,
     #[arg(long, requires = "router_binary")]
     port: Option<u16>,
-    #[arg(long, requires_all=["claude_acp_executable","router_binary"])]
+    #[arg(long, requires_all = ["claude_sdk_path", "router_binary"])]
     proxy_root: Option<PathBuf>,
-    #[arg(long,required_unless_present_any=["cursor_acp_executable","antigravity_acp_executable","codex_executable"])]
-    claude_acp_executable: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
-    claude_acp_arguments: Vec<String>,
+    #[arg(long, required_unless_present_any = ["cursor_acp_executable", "antigravity_acp_executable", "codex_executable"])]
+    claude_sdk_path: Option<PathBuf>,
     #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
@@ -44,12 +42,6 @@ pub(super) struct Arguments {
 pub(super) enum LaunchMode {
     Fresh,
     Resume,
-}
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProviderCommand {
-    pub executable: PathBuf,
-    pub arguments: Vec<String>,
 }
 pub(super) struct ClaudeProxy {
     pub root: PathBuf,
@@ -168,7 +160,10 @@ impl Arguments {
             mode,
             run,
             admit_directory,
-            claude: provider(self.claude_acp_executable, self.claude_acp_arguments)?,
+            claude: self
+                .claude_sdk_path
+                .map(ProviderCommand::claude_sdk)
+                .transpose()?,
             cursor: provider(self.cursor_acp_executable, self.cursor_acp_arguments)?,
             antigravity: provider(
                 self.antigravity_acp_executable,

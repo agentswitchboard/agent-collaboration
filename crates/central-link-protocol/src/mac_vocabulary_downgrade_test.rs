@@ -47,10 +47,11 @@ mod v3_samples;
 use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
-#[path = "mac_vocabulary_v6_samples_test.rs"]
-mod v6_samples;
-const FIRST_V6_VARIANT: usize = 87;
-const TOTAL_VARIANTS: usize = 101;
+const FIRST_V6_DOWNGRADE_VARIANT: usize = 87;
+#[path = "mac_vocabulary_v7_samples_test.rs"]
+mod v7_samples;
+const FIRST_V7_VARIANT: usize = 89;
+const TOTAL_VARIANTS: usize = 103;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -138,8 +139,8 @@ fn call_reply_exception(label: &str, number: u16) -> Option<&'static CallReplySc
 }
 
 fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
-    if variant >= FIRST_V6_VARIANT {
-        v6_samples::sample(ids, variant)
+    if variant >= FIRST_V7_VARIANT {
+        v7_samples::sample(ids, variant)
     } else if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
         v3_samples::sample(ids, variant)
     } else if variant < FIRST_DOWNGRADE_VARIANT {
@@ -314,16 +315,20 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
+            if *number < 6 && label == "callMac:machineChangeNotice" {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 6, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
             if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
             }
-            if *number < 6 && (FIRST_V6_VARIANT..=96).contains(&variant) {
-                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 6, reader }) if reader == *number), "{label} reached an old Mac");
+            if *number < 7 && (FIRST_V7_VARIANT..=98).contains(&variant) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 7, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
             }
             let (text, oversized) = encoded.unwrap().into_parts();
-            if *number < 6 && variant >= 97 {
+            if *number < 7 && variant >= 99 {
                 let value: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(value["correlationId"], ids.id);
                 assert_eq!(value["result"], json!({"kind":"refused","reason":{"kind":"centralFault"}}));
@@ -599,7 +604,7 @@ fn stored_schema_diffs_are_covered_by_samples() {
 #[test]
 fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V5_DOWNGRADE_VARIANT..FIRST_V6_VARIANT {
+    for variant in FIRST_V5_DOWNGRADE_VARIANT..FIRST_V6_DOWNGRADE_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(adapt_link_frame_for_number(&frame, 5), None, "{label}");
         let older = adapt_link_frame_for_number(&frame, 4).unwrap();

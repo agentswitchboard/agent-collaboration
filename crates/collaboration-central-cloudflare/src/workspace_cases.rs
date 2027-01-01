@@ -224,6 +224,14 @@ pub(crate) async fn route(
     };
     let organization: OrganizationId =
         serde_json::from_value(serde_json::Value::String(organization.to_owned()))?;
+    if operation == "typed-change-production-ingress" {
+        return Ok(Ok(super::workspace_typed_link::probe_change(
+            env,
+            organization,
+            request,
+        )
+        .await?));
+    }
     if operation == "typed-mac-call" {
         return Ok(Ok(super::workspace_typed_link::probe(
             env,

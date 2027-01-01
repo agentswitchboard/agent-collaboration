@@ -164,7 +164,7 @@ async fn run_sequence(steps: Vec<u8>) {
                     router_auto_requested: false,
                 };
                 let accepted =
-                    binding.accept_settings(identity, settings.as_ref().unwrap_or(&empty));
+                    binding.accept_settings(identity, settings.as_ref().unwrap_or(&empty), &[]);
                 if !model.stopped && before == ModelOpening::Held {
                     accepted.expect("held row has the reader needed to prepare settings");
                     model.opening = ModelOpening::Prepared;
@@ -239,6 +239,8 @@ async fn run_sequence(steps: Vec<u8>) {
                         session: HarnessSessionId("unrelated".into()),
                         via: RestoreVia::Load,
                         requested_mode: None,
+                        requested_model: None,
+                        requested_effort: None,
                     },
                     Box::new(Reply(reply)),
                     Arc::new(AcceptEvents),

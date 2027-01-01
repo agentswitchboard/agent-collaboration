@@ -19,7 +19,7 @@ use collaboration_central_conformance::{
 };
 use fleet_contracts::MachineTokenDecision;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::{Value, json};
 use workspace_ids::PersonId;
 
@@ -205,7 +205,77 @@ async fn workerd_session_admission_push_requires_commit_and_a_capable_link() -> 
                 Ok(())
             },
         )
-        .await
+        .await?;
+        let target = central_link_protocol::MachineChangeNoticeTarget {
+            organization_id: target.organization_id,
+            machine_id: target.machine_id,
+            enrollment_id: target.enrollment_id,
+        };
+        for version in [5_u16, 6] {
+            let mut peer = fixture
+                .client
+                .get(fixture.link_url(fixture.organization.as_str()))
+                .bearer_auth(&fixture.token)
+                .header(
+                    central_link_protocol::MAC_VOCABULARY_HEADER,
+                    version.to_string(),
+                )
+                .upgrade()
+                .send()
+                .await?
+                .into_websocket()
+                .await?;
+            collaboration_central_conformance::session_approval_scenarios::check_change_approval(
+                &mut peer,
+                &target,
+                version,
+                async |op| {
+                    if version == 6 {
+                        fixture.host.c2_evict(&fixture.organization).await?;
+                    }
+                    let caller = json!({"person":owner,"permissions":[],"secondFactorFresh":true});
+                    let call = json!({"kind":"sessionApproval","caller":caller,"op":op});
+                    let answer: Value = store
+                        .control("raw-workspace-governance", &(&fixture.organization, call))
+                        .await?;
+                    if answer["kind"] != "answered" {
+                        return Err("approval was not answered after eviction".into());
+                    }
+                    Ok(serde_json::from_value(answer["reply"].clone())?)
+                },
+            )
+            .await?;
+            if version == 6 {
+                let request = fleet_rpc::Envelope {
+                    target: target.clone(),
+                    body: central_link_protocol::MachineChangeNoticeRequest {
+                        topic: central_link_protocol::MachineChangeTopic::KeepWarmPolicy {
+                            workspace_id: None,
+                            session_id: None,
+                        },
+                    },
+                };
+                let response = super::super::workerd_host::workerd_control_http_client()
+                    .post(format!(
+                        "{}/test-support/workspace/{}/typed-change-production-ingress",
+                        fixture.host.public_origin(),
+                        fixture.organization.as_str()
+                    ))
+                    .json(&request)
+                    .send()
+                    .await?;
+                if response.status() != reqwest::StatusCode::CONFLICT
+                    || response.json::<Value>().await? != json!({"kind":"neverReached"})
+                {
+                    return Err("internal ingress accepted a service-owned change".into());
+                }
+                collaboration_central_conformance::approval_link_scenarios::heartbeat(&mut peer)
+                    .await?;
+            }
+            peer.close(reqwest_websocket::CloseCode::Normal, None)
+                .await?;
+        }
+        Ok(())
     }
     .await;
     fixture.close().await?;

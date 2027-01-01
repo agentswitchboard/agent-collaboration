@@ -8,6 +8,7 @@
     reason = "Integration fixtures fail at the unexpected store, clock or custody result."
 )]
 
+use router_clock::ClockNow as _;
 use std::{
     sync::{
         Arc, Mutex,

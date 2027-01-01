@@ -18,15 +18,15 @@ use crate::{
     },
 };
 
-#[path = "approval_lease_activations.rs"]
+#[path = "approval_leases/activations.rs"]
 mod activations;
 #[path = "approval_store_destination_commands.rs"]
 mod destination_commands;
-#[path = "approval_lease_commands.rs"]
+#[path = "approval_leases/commands.rs"]
 mod lease_commands;
-#[path = "approval_lease_queries.rs"]
+#[path = "approval_leases/queries.rs"]
 mod lease_queries;
-#[path = "approval_lease_store.rs"]
+#[path = "approval_leases/store.rs"]
 mod leases;
 pub use lease_commands::LeaseAnswer;
 #[path = "approval_store_erasure.rs"]

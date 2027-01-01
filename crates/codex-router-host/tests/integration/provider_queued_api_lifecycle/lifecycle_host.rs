@@ -163,7 +163,7 @@ impl LifecycleHost {
             remote_control_server_name: None,
             owner_human_id: None,
         };
-        let providers = vec![ExternalProviderStartup::Launch(binding)];
+        let providers = vec![ExternalProviderStartup::Launch(Box::new(binding))];
         let runtime = if let Some(clock) = clock {
             CollaborationRuntime::runtime_test_start_with_provider_clock(inputs, providers, clock)
                 .await

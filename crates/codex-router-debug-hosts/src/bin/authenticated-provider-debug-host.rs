@@ -7,6 +7,7 @@ mod host_context;
 mod launch_options;
 #[path = "authenticated_provider_debug_host/local_central_stack.rs"]
 mod local_central_stack;
+mod provider_command;
 use clap::Parser;
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
@@ -39,14 +40,11 @@ async fn launch_provider(
     let mut providers = Vec::new();
     let mut child = None;
     if let Some(command) = &options.claude {
-        let mut binding = ExternalProviderLaunchBinding::claude(
-            command.executable.clone(),
-            command.arguments.clone(),
-        )?;
+        let mut binding = command.claude_binding()?;
         if let Some(proxy) = &options.proxy {
             child = Some(launch_proxy(options, proxy, &mut binding)?);
         }
-        providers.push(ExternalProviderStartup::Launch(binding));
+        providers.push(ExternalProviderStartup::Launch(Box::new(binding)));
     }
     if let Some(command) = &options.antigravity {
         let mut binding = ExternalProviderLaunchBinding::antigravity(
@@ -67,18 +65,19 @@ async fn launch_provider(
                 binding.fixture_principal = Some("fixture".into());
             }
         }
-        providers.push(ExternalProviderStartup::Launch(binding));
+        providers.push(ExternalProviderStartup::Launch(Box::new(binding)));
     }
     if let Some(command) = &options.cursor {
-        providers.push(ExternalProviderStartup::Launch(
+        providers.push(ExternalProviderStartup::Launch(Box::new(
             ExternalProviderLaunchBinding::cursor(
                 command.executable.clone(),
                 command.arguments.clone(),
             )?,
-        ));
+        )));
     }
     Ok((providers, child))
 }
+
 fn launch_proxy(
     options: &LaunchOptions,
     proxy: &launch_options::ClaudeProxy,
@@ -90,7 +89,7 @@ fn launch_proxy(
     if token.expose_secret().is_empty() {
         return Err("missing proxy token".into());
     }
-    binding.launch.environment = vec![
+    binding.launch.environment.extend([
         (
             "CLAUDE_CODE_EXECUTABLE".into(),
             proxy.claude.to_str().ok_or("invalid Claude path")?.into(),
@@ -103,7 +102,7 @@ fn launch_proxy(
             "ANTHROPIC_AUTH_TOKEN".into(),
             token.expose_secret().to_owned(),
         ),
-    ];
+    ]);
     drop(std::net::TcpListener::bind(("127.0.0.1", proxy.port))?);
     let child = Command::new(&proxy.binary)
         .args([

@@ -87,7 +87,12 @@ impl Listeners {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
-            crate::local_caller_descent::local_callers(clock),
+            crate::local_caller_descent::local_callers(
+                clock,
+                Arc::new(claude_code_peer_messaging::ClaudeCodeSessionRegistry::new(
+                    directory.path().join("sessions"),
+                )),
+            ),
         );
         let local = served.local_address();
         for selector in [

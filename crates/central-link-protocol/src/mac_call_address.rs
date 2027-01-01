@@ -1,7 +1,8 @@
 //! Expected receiver and reply for an outbound machine-link call.
 
 use crate::{
-    MacCall, MacCallReply, SessionAdmissionApprovedTarget, TypedCallResult,
+    MacCall, MacCallReply, MachineChangeNoticeTarget, SessionAdmissionApprovedTarget,
+    TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
     schedule_rpc::ScheduleRunTarget,
     session_create_rpc::CreateSessionTarget,
@@ -24,6 +25,7 @@ pub enum MacCallAddress {
     DeliverRemotePromptOutcome(CreateSessionTarget),
     CreateSession(CreateSessionTarget),
     SessionAdmissionApproved(SessionAdmissionApprovedTarget),
+    MachineChangeNotice(MachineChangeNoticeTarget),
     #[cfg(any(test, feature = "test-support"))]
     MacProbe(MachineId),
 }
@@ -49,6 +51,7 @@ impl From<&MacCall> for MacCallAddress {
             MacCall::SessionAdmissionApproved(call) => {
                 Self::SessionAdmissionApproved(call.target.clone())
             }
+            MacCall::MachineChangeNotice(call) => Self::MachineChangeNotice(call.target.clone()),
             #[cfg(any(test, feature = "test-support"))]
             MacCall::MacProbe(call) => Self::MacProbe(call.target.clone()),
         }
@@ -70,6 +73,7 @@ impl MacCallAddress {
             | Self::DeliverRemotePromptOutcome(target)
             | Self::CreateSession(target) => Some(&target.organization_id),
             Self::SessionAdmissionApproved(target) => Some(&target.organization_id),
+            Self::MachineChangeNotice(target) => Some(&target.organization_id),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }
@@ -89,6 +93,7 @@ impl MacCallAddress {
             | Self::DeliverRemotePromptOutcome(target)
             | Self::CreateSession(target) => &target.machine_id,
             Self::SessionAdmissionApproved(target) => &target.machine_id,
+            Self::MachineChangeNotice(target) => &target.machine_id,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(machine_id) => machine_id,
         }
@@ -113,7 +118,8 @@ impl MacCallAddress {
             | Self::ReadPromptPart(_)
             | Self::DeliverRemotePromptOutcome(_)
             | Self::CreateSession(_)
-            | Self::SessionAdmissionApproved(_) => true,
+            | Self::SessionAdmissionApproved(_)
+            | Self::MachineChangeNotice(_) => true,
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => true,
         }
@@ -157,6 +163,11 @@ impl MacCallAddress {
                     && &target.enrollment_id == enrollment
             }
             Self::SessionAdmissionApproved(target) => {
+                &target.organization_id == organization
+                    && &target.machine_id == machine
+                    && &target.enrollment_id == enrollment
+            }
+            Self::MachineChangeNotice(target) => {
                 &target.organization_id == organization
                     && &target.machine_id == machine
                     && &target.enrollment_id == enrollment
@@ -206,6 +217,9 @@ impl MacCallAddress {
             }
             MacCallReply::SessionAdmissionApproved(envelope) => {
                 matches!(self, Self::SessionAdmissionApproved(expected) if &envelope.target == expected)
+            }
+            MacCallReply::MachineChangeNotice(envelope) => {
+                matches!(self, Self::MachineChangeNotice(expected) if &envelope.target == expected)
             }
             #[cfg(any(test, feature = "test-support"))]
             MacCallReply::MacProbe(envelope) => {

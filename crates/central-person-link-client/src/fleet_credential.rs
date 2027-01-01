@@ -41,6 +41,43 @@ pub(crate) enum StoredFleetCredential {
     LoginRequired { refresh_attempt: uuid::Uuid },
 }
 
+/// A saved access token is reused only while more than this many seconds remain.
+pub(crate) const ACCESS_REUSE_MARGIN_SECONDS: i64 = 60;
+
+/// What a caller can accept from the saved access token.
+#[derive(Clone)]
+pub(crate) enum AccessDemand {
+    /// Any saved access token outside the reuse margin.
+    Usable,
+    /// Sign-in refused this access token; only a different one will do.
+    ReplacingRejected(Zeroizing<String>),
+}
+
+impl AccessDemand {
+    pub(crate) fn accepts(&self, access: &CachedFleetAccess, clock: &dyn RuntimeClock) -> bool {
+        let now_seconds = clock.now().unix_millis().div_euclid(1000);
+        let outside_margin =
+            now_seconds.saturating_add(ACCESS_REUSE_MARGIN_SECONDS) < access.expires_at_seconds;
+        outside_margin
+            && match self {
+                Self::Usable => true,
+                Self::ReplacingRejected(rejected) => access.token != *rejected,
+            }
+    }
+
+    /// Whether a refresh made for `active` also serves this demand. A refresh for `Usable`
+    /// may return the very token this caller had refused.
+    pub(crate) fn is_answered_by_refresh_for(&self, active: &Self) -> bool {
+        match (self, active) {
+            (Self::Usable, Self::Usable | Self::ReplacingRejected(_)) => true,
+            (Self::ReplacingRejected(_), Self::Usable) => false,
+            (Self::ReplacingRejected(rejected), Self::ReplacingRejected(replacing)) => {
+                rejected == replacing
+            }
+        }
+    }
+}
+
 /// The last access token Sign-in issued for the saved key, reused until near its expiry.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

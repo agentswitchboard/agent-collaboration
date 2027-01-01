@@ -4,7 +4,7 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, ReadOutcome, SqlValue, Statement, StatementBatch, StoreFailure,
 };
 use fleet_runtime::PausePoint;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model as m;
 
 #[tokio::test]

@@ -314,6 +314,19 @@ fn approval_reply<Reply>(
 ) -> Result<Reply, ApprovalToolRefusal> {
     use ApprovalToolRefusal as Refusal;
     match outcome {
+        CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline) => {
+            Err(Refusal::WaitLineDeadline)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::LinkChanged =>
+        {
+            Err(Refusal::LinkChanged)
+        }
+        CentralWorkOutcome::RefusedByLink(reason)
+            if reason.status == crate::CentralWorkRefusalStatus::RunRetired =>
+        {
+            Err(Refusal::RunRetired)
+        }
         CentralWorkOutcome::Answered(reply) => Ok(reply),
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
             Err(Refusal::SessionProofNotAccepted)

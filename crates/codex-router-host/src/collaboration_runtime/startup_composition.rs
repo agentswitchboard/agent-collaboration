@@ -499,7 +499,7 @@ impl CollaborationRuntime {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
-            crate::local_caller_descent::local_callers(worker_clock.clone()),
+            crate::local_caller_descent::local_callers(worker_clock.clone(), claude_code_sessions),
         );
         let mut provider_retirement_tasks = JoinSet::new();
         if let Some(terminal) = message_services.terminal_warm {
@@ -510,10 +510,9 @@ impl CollaborationRuntime {
         for app_server in provider_app_servers {
             tasks.spawn(app_server.run(shutdown.clone()));
         }
-        if let (Some(system), Some(admission)) = (&message_system, &interactive_admission) {
+        if let (Some(_), Some(admission)) = (&message_system, &interactive_admission) {
             tasks.spawn(
                 switchboard_session_registration::run_interactive_admission_reconciler(
-                    system.status(),
                     std::sync::Arc::clone(admission),
                     message_services.session_admission_push_wake,
                     worker_clock.clone(),

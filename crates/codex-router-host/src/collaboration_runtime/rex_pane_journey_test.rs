@@ -10,6 +10,7 @@
 //!
 //! Ignored by default: it needs Rex 1.0.2 or later, Claude Code and the built, signed programs.
 
+use router_clock::ClockNow as _;
 use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},

@@ -149,7 +149,7 @@ async fn boot(
         },
         clock(),
         accounts.then(|| root.clone()),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();
@@ -285,6 +285,7 @@ async fn ambient_launch_child() {
         [
             executable.to_str().unwrap(),
             "acp",
+            "--process-per-session",
             "--gemini-dir",
             gemini.to_str().unwrap(),
             "--app-data-dir",

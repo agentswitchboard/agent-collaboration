@@ -1,6 +1,7 @@
 //! Tests for T-0220: a mark that passes while a session's wake handover line is running
 //! still triggers one catch-up start when that line ends, without waiting a minute.
 
+use router_clock::ClockNow as _;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

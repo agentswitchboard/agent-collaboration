@@ -2,21 +2,10 @@
 use super::endpoint_description::text;
 use crate::{ExternalProviderLaunchBinding, built_in_provider_profile::built_in_provider_profile};
 use collaboration_protocol::{NonEmptyText, ProviderKind};
-use std::{
-    ffi::OsStr,
-    io,
-    path::{Path, PathBuf},
-};
+use std::io;
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    any(test, feature = "test-support", feature = "runtime-test-support"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold in fixture builds"
-    )
-)]
 pub enum ExternalProviderStartup {
-    Launch(ExternalProviderLaunchBinding),
+    Launch(Box<ExternalProviderLaunchBinding>),
     Unavailable {
         provider: ProviderKind,
         reason: NonEmptyText,
@@ -24,35 +13,7 @@ pub enum ExternalProviderStartup {
     },
 }
 
-pub(super) fn resolve_account_executable(
-    executable: &Path,
-    search_path: Option<&OsStr>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    if executable.is_absolute() {
-        return Some(executable.to_owned());
-    }
-    let mut directories = search_path
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .collect::<Vec<_>>();
-    if let Some(local) = home
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(".local/bin"))
-        && !directories.contains(&local)
-    {
-        directories.push(local);
-    }
-    directories
-        .into_iter()
-        .map(|dir| dir.join(executable))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
-}
+use crate::provider_executable::resolve_account_executable;
 
 /// Account sign-in probes run the executables the boot Claude and Cursor workers
 /// bind. A managed Cursor binding first resolves its executable, or becomes
@@ -122,7 +83,10 @@ impl ExternalProviderStartup {
     #[must_use]
     pub fn with_work_roots(self, work_roots: &[std::path::PathBuf]) -> Self {
         match self {
-            Self::Launch(binding) => Self::Launch(binding.with_work_roots(work_roots.to_vec())),
+            Self::Launch(mut binding) => {
+                binding.work_roots = work_roots.to_vec();
+                Self::Launch(binding)
+            }
             unavailable @ Self::Unavailable { .. } => unavailable,
         }
     }

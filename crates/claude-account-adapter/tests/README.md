@@ -2,14 +2,16 @@
 
 Run `cargo nextest run -p claude-account-adapter --all-targets`. Every case uses
 private temporary directories, synthetic identities and an injected manual clock.
-No installed Router, live Claude login, real macOS Keychain or provider network is
-used; custody runs on `SealedFileCustodyBackend` in a temporary directory.
+The suite uses a temporary sealed-file store or a controlled custody backend.
+It requires no installed Router, live Claude login, macOS Keychain or provider network.
 
 `integration/main.rs` gathers these modules:
 
 - `home_safety` prepares, locks, probes and launches two isolated profiles and
   proves a fixture default `~/.claude` is byte-for-byte and mtime unchanged, and
   that a router root nested in the default home is refused.
+- `keychain_timeout` holds the credential read open and checks that managed
+  startup returns the typed timeout at exactly five seconds on the injected clock.
 - `native_cli` drives `NativeClaudeCli` against a stand-in `claude` script that
   records its real environment: only allowlisted variables, the isolated
   `CLAUDE_CONFIG_DIR` and a sealed `CLAUDE_CODE_OAUTH_TOKEN` reach the child.

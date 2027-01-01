@@ -183,7 +183,11 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
                 Ok(Ok(mut opened)) => match opened.prepare_replay() {
                     Ok(replay) => {
                         let completeness = (via == RestoreVia::Load).then_some(replay.completeness);
-                        let planned = opened.restore_setting_plan(setup.requested_mode.as_deref());
+                        let planned = opened.restore_setting_plan(
+                            setup.requested_mode.as_deref(),
+                            None,
+                            None,
+                        );
                         let catalogue = Arc::new(opened.catalog().clone());
                         lock(&restores).insert(
                             run.attempt,
@@ -198,6 +202,9 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
                             run,
                             replay: completeness,
                             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
+                                model: None,
+                                effort: None,
+                                fast_fallback_application: None,
                                 catalogue,
                                 router_auto_requested: setup.requested_mode.as_deref()
                                     == Some(acp_client_runtime::AUTO_PERMISSION_MODE),

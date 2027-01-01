@@ -13,8 +13,8 @@ use collaboration_protocol::{
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
-    ExternalProviderRuntime,
-    external_provider_runtime::acp_scripted_fixture::{launch_fixture_agent, manual_clock},
+    claude_sdk_runtime::ClaudeSdkRuntime,
+    external_provider_runtime::acp_scripted_fixture::manual_clock,
     external_provider_supervisor::ExternalProviderSupervisor,
 };
 
@@ -67,18 +67,10 @@ impl CreatedSessionFixture {
         let working = root.join("project");
         std::fs::create_dir(&working).unwrap();
         let clock = manual_clock();
-        let runtime = ExternalProviderRuntime::initialize(
-            launch_fixture_agent(
-                "permission-mode-agent.ts",
-                vec![
-                    root.join("receipt.json").display().to_string(),
-                    "claude".to_owned(),
-                    "grants-directories".to_owned(),
-                ],
-            ),
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                acp_provider_adapters::ClaudeSkillSource::Annotated,
-            )),
+        let runtime = ClaudeSdkRuntime::start(
+            crate::external_provider_supervisor::claude_sdk_test::sdk_package(&root).launch,
+            vec![],
+            vec![],
             clock.clone(),
         )
         .await
@@ -92,6 +84,7 @@ impl CreatedSessionFixture {
         identity.endpoint.endpoint_id = EndpointId::try_from("claude-local".to_owned()).unwrap();
         identity.binding_id = ProviderBindingId::try_from("claude-binding".to_owned()).unwrap();
         identity.runtime.provider = ProviderKind::ClaudeCode;
+        identity.transport = collaboration_protocol::ProviderTransport::LocalProtocol;
         identity.runtime.runtime_name = NonEmptyText::try_from("claude".to_owned()).unwrap();
         let endpoint = identity.endpoint.clone();
         let requester = crate::external_provider_supervisor::tests::requester();

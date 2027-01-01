@@ -432,6 +432,7 @@ fn welcome_cancels_its_deadline_and_late_socket_close_does_not_double_backoff() 
         .receive(
             &attempt,
             LinkFrame::Data(DataFrame::Welcome {
+                central_vocabulary: None,
                 machine_id: client.machine.clone(),
                 central_time: clock.utc_now(),
                 effective_expires_at: workspace_model::Timestamp::from_timestamp(

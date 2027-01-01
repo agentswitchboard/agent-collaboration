@@ -138,6 +138,8 @@ pub enum OpenRequest {
         via: RestoreVia,
         setup: OpenSetup,
         requested_mode: Option<String>,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
     },
 }
 
@@ -182,14 +184,29 @@ pub enum RestoredOpening {
     },
 }
 
+/// A saved selection and whether restore may write it back on the wire.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RestoredSetting {
+    Reapply {
+        application: SettingApplication,
+        value: SettingValueId,
+    },
+    /// Preserve the agent's process-wide setting and report a mismatch on restore.
+    SharedAcrossSessions { value: SettingValueId },
+}
+
 /// The same projection used to decide restore preparation. The catalogue crosses as data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoreLoadReadback<Catalogue = ProviderSettingsCatalogRecord> {
     pub catalogue: Arc<Catalogue>,
     pub router_auto_requested: bool,
+    pub model: Option<RestoredSetting>,
+    pub effort: Option<RestoredSetting>,
     pub mode: RestoredMode,
     /// Fast was read back on. This identifies the application that puts it back to off.
     pub fast_on: Option<SettingApplication>,
+    /// A changed selection may make fast available and turn it on.
+    pub fast_fallback_application: Option<SettingApplication>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

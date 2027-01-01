@@ -65,6 +65,7 @@ impl ExternalProviderSupervisor {
                     None,
                 ));
             }
+            let mut approved_create = None;
             if let Some(mode) = request
                 .settings
                 .as_ref()
@@ -81,6 +82,7 @@ impl ExternalProviderSupervisor {
                     registration.as_ref().map(|start| start.workspace_id()),
                     mode,
                 ).await?;
+                approved_create=uuid::Uuid::parse_str(request.operation_id.as_str()).ok();
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
@@ -186,12 +188,14 @@ impl ExternalProviderSupervisor {
                             };
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
-                        let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
+                        let mut resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
+                        let selected_effort = requested_settings.effort.is_some();
                         let owner_door = runtime.owners.clone();
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());
                             registration.with_record(Box::new(move |target, now| provider_session_record(account, target, cwd, policy, creator, approver, resume, now)))
                         });
+                        let _access = approved_create.and_then(|id|runtime.connection.approved_access(super::harness_connection::ApprovedAccess::Create(id)));
                         let result = owner_door.create_with_registration(
                             endpoint.clone(),
                             operation_id.clone(),
@@ -221,6 +225,10 @@ impl ExternalProviderSupervisor {
                                 reason.kind, ConversationOperationFailureStage::Settlement,
                                 ProviderOperationEffect::Applied, &reason.diagnostic, operation_id, None,
                             ));
+                        }
+                        if !managed && let Ok(report) = &result {
+                            (resume.requested_model, resume.requested_effort) =
+                                report.confirmed_selection(model.is_some(), selected_effort);
                         }
                         let completion = if let Err(OwnerCreateFailure::Activation {
                             reason,

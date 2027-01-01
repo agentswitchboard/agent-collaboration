@@ -6,10 +6,10 @@ use claude_code_peer_messaging::{
 };
 use collaboration_runtime::provider_cache_warm::{
     TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
-    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmWriteOutcome,
+    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
+    WarmChangeScope,
 };
-use futures_util::future::BoxFuture;
-use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
+use futures_util::{future::BoxFuture, stream::BoxStream};
 use router_clock::RuntimeClock;
 use std::sync::{Arc, Mutex};
 use switchboard_session_registration::WakeSessionProof;
@@ -33,7 +33,17 @@ struct TerminalPolicy {
 }
 
 impl TerminalKeepWarmPolicyPort for TerminalPolicy {
-    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, Option<PolicyWarmCadence>> {
+    fn owed_retry_wake(&self) -> Option<BoxStream<'static, ()>> {
+        collaboration_runtime::provider_cache_warm::WarmPolicyResolver::owed_retry_wake(
+            self.resolver.as_ref(),
+        )
+    }
+
+    fn changes(&self) -> BoxStream<'static, Option<WarmChangeScope>> {
+        self.resolver.terminal_changes()
+    }
+
+    fn terminal_policy(&self, session_id: String) -> BoxFuture<'_, TerminalWarmPolicyLookup> {
         Box::pin(async move {
             self.resolver
                 .terminal_policy(&self.proof, &session_id)

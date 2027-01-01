@@ -27,10 +27,10 @@ pub(super) fn edge<A: OpeningAdapter>(
         Command::Configure(_) => Edge::Configure,
         Command::Configured(_) => worker_edge(state, CreateWorkerFact::Configured)?,
         Command::ConfigureClosed => worker_edge(state, CreateWorkerFact::ConfigureClosed)?,
-        Command::AcceptSettings(_) if matches!(state, State::ConfiguredCreate(_)) => {
+        Command::AcceptSettings(..) if matches!(state, State::ConfiguredCreate(_)) => {
             Edge::AcceptCreatedSettings
         }
-        Command::AcceptSettings(_) => Edge::AcceptSettings,
+        Command::AcceptSettings(..) => Edge::AcceptSettings,
         Command::PutSettingBack { .. } => Edge::PutSettingBack,
         Command::SetterReserved(_, _) => Edge::SetterReserved,
         Command::SetterDone(_) => Edge::SetterDone,

@@ -17,7 +17,11 @@ import {
   saveRecord,
 } from "../runtime/runtime-plan.ts";
 import { observeChild, processOperations, stopOwned } from "../runtime/runtime-processes.ts";
-import { qualifyGlobalClaude, sha256 } from "../runtime/runtime-qualification.ts";
+import {
+  qualifyClaudeSdkPackage,
+  qualifyGlobalClaude,
+  sha256,
+} from "../runtime/runtime-qualification.ts";
 import { hostMcpPublicationSchema, type ProcessIdentity } from "../shared/evidence-models.ts";
 import { decode } from "../../exact-json.ts";
 import {
@@ -62,6 +66,7 @@ const routePlanSchema = z.strictObject({
   version: z.string().min(1),
   claudeExecutable: pathSchema.optional(),
   claudeAdapter: pathSchema.optional(),
+  claudeSdkPath: pathSchema.optional(),
   cursor: z
     .strictObject({
       executable: pathSchema,
@@ -158,7 +163,8 @@ function prepare(plan: RoutePlan) {
   assertSigned(host, "dev.shravansunder.test.authenticated-provider-debug-host");
   const provider = prepareProvider(plan);
   const shared = join(homedir(), ".codex-router-debug");
-  if (provider.kind === "claude" && realpathSync(shared) !== shared)
+  const isClaude = provider.kind === "claude" || provider.kind === "claude-sdk";
+  if (isClaude && realpathSync(shared) !== shared)
     throw new Error("noncanonical shared debug root");
   if (
     canonicalPath(plan.runDirectory) !== plan.runDirectory ||
@@ -180,7 +186,7 @@ function prepare(plan: RoutePlan) {
   )
     throw new Error("use a fresh evidence directory outside Router runtime roots");
   processOperations.table();
-  const before = provider.kind === "claude" ? sharedSnapshot(shared) : undefined;
+  const before = isClaude ? sharedSnapshot(shared) : undefined;
   if (before !== undefined && before.lockConsumers.length > 0)
     throw new Error("the shared debug Host lock is held");
   return { router, host, provider, shared, before, evidence };
@@ -206,9 +212,19 @@ function prepareProvider(plan: RoutePlan) {
     return { kind: "cursor" as const, executable: realpathSync(plan.cursor.executable) };
   }
   if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
-  if (plan.claudeExecutable === undefined || plan.claudeAdapter === undefined)
-    throw new Error("Claude requires its qualified executable and ACP package entry");
+  if (plan.claudeExecutable === undefined)
+    throw new Error("Claude requires its qualified global executable");
   const claude = qualifyGlobalClaude(plan.claudeExecutable, process.env.PATH);
+  if (plan.claudeSdkPath !== undefined) {
+    const sdk = qualifyClaudeSdkPackage(plan.claudeSdkPath);
+    return {
+      kind: "claude-sdk" as const,
+      claude,
+      sdk,
+    };
+  }
+  if (plan.claudeAdapter === undefined)
+    throw new Error("Claude requires claudeSdkPath (or legacy claudeAdapter)");
   const adapter = realpathSync(plan.claudeAdapter);
   return {
     kind: "claude" as const,
@@ -586,6 +602,11 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
     ...process.env,
     RUST_LOG: "warn",
   };
+  if (provider.kind === "claude-sdk") {
+    throw new Error(
+      "Route A ACP pipe-gating does not apply to claude-sdk; use verification/observations/providers/claude-sdk/claude-sdk-live.ts for native Claude SDK live verification",
+    );
+  }
   if (provider.kind === "claude") {
     command.push(
       "--proxy-root",

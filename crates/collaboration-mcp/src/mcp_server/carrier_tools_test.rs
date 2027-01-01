@@ -1,5 +1,6 @@
 use super::{observation_deadline, stream_observed_events};
 use collaboration_protocol::ObservationEventNotification;
+use router_clock::ClockNow as _;
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use std::{cell::RefCell, future::pending, pin::pin, task::Poll, time::Duration};

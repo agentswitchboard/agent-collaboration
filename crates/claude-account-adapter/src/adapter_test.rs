@@ -3,6 +3,7 @@ use crate::{
     ClaudeAuthStatus, ClaudeCliFuture,
     test_fixtures::{commercial, manual_clock, person, personal, private_root},
 };
+use router_clock::ClockNow as _;
 use std::{path::Path, sync::Mutex};
 use switchboard_account_contracts::{LeaseId, LeaseRenewalHook};
 use switchboard_credential_custody::{HeldVaultCustodyPort, MemorySecretCustodyBackend};
@@ -123,6 +124,63 @@ fn adapter_with_custody<V: AccountCredentialCustodyPort + Send + Sync>(
 
 fn epoch() -> DoorEpoch {
     DoorEpoch::initial().next().unwrap()
+}
+
+#[tokio::test]
+async fn stalled_reads_keep_their_slots_after_timeout_and_queueing_uses_the_same_budget() {
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    let (_dir, mut adapter) = adapter(HeldVaultCustodyPort);
+    let clock = manual_clock();
+    adapter.clock = clock.clone();
+    let mut context = Context::from_waker(Waker::noop());
+    let mut stalled = Vec::new();
+    for _ in 0..2 {
+        let (entered, started) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        let mut read = pin!(adapter.custody_read(move |_, _| {
+            let _ = entered.send(());
+            let _ = resume.blocking_recv();
+            Ok(())
+        }));
+        assert!(read.as_mut().poll(&mut context).is_pending());
+        started.await.unwrap();
+        stalled.push(release);
+        clock.advance(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            read.as_mut().poll(&mut context),
+            Poll::Ready(Err(Error::KeychainTimedOut))
+        ));
+    }
+    assert_eq!(adapter.read_slots.available_permits(), 0);
+    for _ in 0..3 {
+        let (entered, mut started) = oneshot::channel();
+        let mut queued = pin!(adapter.custody_read(move |_, _| {
+            let _ = entered.send(());
+            Ok(())
+        }));
+        assert!(queued.as_mut().poll(&mut context).is_pending());
+        clock.advance(Duration::from_millis(4_999)).unwrap();
+        assert!(queued.as_mut().poll(&mut context).is_pending());
+        clock.advance(Duration::from_millis(1)).unwrap();
+        assert!(matches!(
+            queued.as_mut().poll(&mut context),
+            Poll::Ready(Err(Error::KeychainTimedOut))
+        ));
+        assert_eq!(
+            started.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+    }
+    for release in stalled {
+        release.send(()).unwrap();
+    }
+    adapter.custody_read(|_, _| Ok(())).await.unwrap();
 }
 
 #[tokio::test]

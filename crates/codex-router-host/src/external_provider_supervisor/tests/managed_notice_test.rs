@@ -19,7 +19,7 @@ mod steer_work_receipt;
 #[path = "work_offer_admission_test.rs"]
 mod work_offer_admission;
 use crate::ManagedAcpNoticeAdapter;
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_message_custody::{
     handover::NoticeWriteOutcome,
     handover_notice::{

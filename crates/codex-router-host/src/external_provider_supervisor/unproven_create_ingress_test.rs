@@ -67,9 +67,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
         )],
         hub.clone(),
         hub_endpoint,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await

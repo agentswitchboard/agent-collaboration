@@ -18,3 +18,28 @@ fn keep_warm_lane_full_maps_to_central_busy() {
         );
     }
 }
+#[test]
+fn keep_warm_preserves_queue_and_gate_refusals() {
+    let refused = |status| {
+        CentralWorkOutcome::RefusedByLink(crate::CentralWorkRefusal {
+            status,
+            reason: crate::MessageSystemReason::NoReason,
+        })
+    };
+    for (outcome, expected) in [
+        (
+            CentralWorkOutcome::NotReached(CallNotReached::WaitLineDeadline),
+            KeepWarmToolRefusal::WaitLineDeadline {},
+        ),
+        (
+            refused(crate::CentralWorkRefusalStatus::LinkChanged),
+            KeepWarmToolRefusal::LinkChanged {},
+        ),
+        (
+            refused(crate::CentralWorkRefusalStatus::RunRetired),
+            KeepWarmToolRefusal::RunRetired {},
+        ),
+    ] {
+        assert_eq!(keep_warm_reply(outcome, false), Err(expected));
+    }
+}

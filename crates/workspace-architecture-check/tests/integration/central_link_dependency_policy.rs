@@ -91,6 +91,7 @@ const CLIENT_DEV: &[Edge] = &[
     workspace("router-clock", &["test-support"]),
 ];
 const DRIVER_NORMAL: &[Edge] = &[
+    registry("tracing", true, &[]),
     workspace(CLIENT, &[]),
     workspace("central-link-protocol", &[]),
     workspace("router-clock", &[]),
@@ -153,10 +154,10 @@ const DRIVER_DEV: &[Edge] = &[
     workspace("outbound-tls-peer-test-support", &[]),
     workspace("switchboard-outbound-tls", &[]),
     registry("hegeltest", true, &["static-engine"]),
-    registry("tracing", true, &[]),
     registry("tracing-subscriber", true, &["env-filter", "fmt", "json"]),
 ];
 const LEASE_NORMAL: &[Edge] = &[
+    registry("tracing", true, &[]),
     workspace(CLIENT, &[]),
     workspace(DRIVER, &[]),
     workspace(ENROLLMENT, &[]),

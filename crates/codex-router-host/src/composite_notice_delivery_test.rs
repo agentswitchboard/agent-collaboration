@@ -5,7 +5,7 @@
 use super::*;
 use std::sync::Mutex;
 
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 use switchboard_message_custody::handover::{NoticePreTakeRefusal, NoticeWriteOutcome};
 use switchboard_message_custody::handover_notice::ClaimedNotice;

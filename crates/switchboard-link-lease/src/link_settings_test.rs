@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use switchboard_machine_enrollment::{StoredEnrollment, decode_discovery};
 use tokio::sync::{mpsc, oneshot};
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -33,13 +34,18 @@ import {
   createStateDirectory,
   descendantsOf,
   identifyProcess,
+  isSameProcess,
   launchProcess,
+  listLinuxProcesses,
   livingRecords,
   loadState,
+  logTail,
+  parseLinuxProcStat,
   parseProcesses,
   productionChanges,
   reservePorts,
   saveState,
+  stopRecorded,
   takeDown,
   teardownSucceeded,
 } from "./preview-down.ts";
@@ -149,14 +155,18 @@ function preparedMac(lastingRoot?: string): MacPlan {
   });
 }
 
-/** The real `ps`, `lsof` and signals, on a process that this test owns. */
-async function ownProcess(directory: string, script: string): Promise<ProcessRecord> {
+/** Real process inspection and signals, on a process that this test owns. */
+async function ownProcess(
+  directory: string,
+  script: string,
+  log = join(directory, `process-${(folders += 1)}.log`),
+): Promise<ProcessRecord> {
   return launchProcess({
     role: "test process",
     command: [process.execPath, "-e", script],
     environment: { PATH: process.env["PATH"] },
     directory,
-    log: join(directory, `process-${(folders += 1)}.log`),
+    log,
   });
 }
 
@@ -307,20 +317,168 @@ test("ps lines keep a start time and a program with spaces apart", () => {
   });
 });
 
+// Fields 5 through 21 separate the parent PID from the start ticks in /proc/<pid>/stat.
+const statFields = "5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21";
+
+test("Linux stat preserves the full command and exact start ticks", () => {
+  assert.deepEqual(parseLinuxProcStat(`71 (a (b) c)) S 0 ${statFields} 9007199254740993 23\n`), {
+    pid: 71,
+    parent: 0,
+    startedAt: "linux-ticks:9007199254740993",
+    command: "a (b) c)",
+  });
+});
+
+test("Linux stat excludes dead processes and malformed identities", () => {
+  for (const stat of [
+    `71 (node) Z 1 ${statFields} 22`,
+    `71 (node) X 1 ${statFields} 22`,
+    `71 (node S 1 ${statFields} 22`,
+    `71 () S 1 ${statFields} 22`,
+    `0 (node) S 1 ${statFields} 22`,
+    `7x (node) S 1 ${statFields} 22`,
+    `9007199254740993 (node) S 1 ${statFields} 22`,
+    `71 (node) S -1 ${statFields} 22`,
+    `71 (node) S abc ${statFields} 22`,
+    `71 (node) S 9007199254740993 ${statFields} 22`,
+    `71 (node) S 1 ${statFields} 22x`,
+    `71 (node) S 1 ${statFields}`,
+  ])
+    assert.equal(parseLinuxProcStat(stat), undefined, stat);
+});
+
+test("Linux process scans keep live descendants across reads and reject PID reuse", () => {
+  const procDir = folder("proc");
+  const parentStat = `71 (node) S 1 ${statFields} 100`;
+  for (const [name, stat] of [
+    ["71", parentStat],
+    ["72", `72 (worker) R 71 ${statFields} 101`],
+    ["73", `73 (zombie) Z 71 ${statFields} 102`],
+    ["74", `74 (dead) X 71 ${statFields} 103`],
+    ["75", `76 (mismatch) S 71 ${statFields} 104`],
+  ] as const) {
+    mkdirSync(join(procDir, name));
+    writeFileSync(join(procDir, name, "stat"), stat);
+  }
+  mkdirSync(join(procDir, "77"));
+  // Reading this non-PID entry would raise EISDIR.
+  mkdirSync(join(procDir, "self", "stat"), { recursive: true });
+  writeFileSync(join(procDir, "cpuinfo"), "");
+  writeFileSync(join(procDir, "78"), "");
+
+  const parent = { role: "host", pid: 71, startedAt: "linux-ticks:100", command: "node" };
+  const first = listLinuxProcesses(procDir);
+  assert.deepEqual(first.map((entry) => entry.pid).toSorted(), [71, 72]);
+  const [child] = descendantsOf([parent], first);
+  assert.deepEqual(child, {
+    role: "child of host",
+    pid: 72,
+    startedAt: "linux-ticks:101",
+    command: "worker",
+  });
+  const second = listLinuxProcesses(procDir);
+  assert.ok(isSameProcess(parent, second));
+  assert.ok(isSameProcess(child, second));
+  assert.deepEqual(descendantsOf([parent], second), [child]);
+
+  writeFileSync(join(procDir, "71", "stat"), `71 (node) S 1 ${statFields} 105`);
+  const reused = listLinuxProcesses(procDir);
+  assert.ok(!isSameProcess(parent, reused));
+  assert.deepEqual(descendantsOf([parent], reused), []);
+});
+
+test("Linux process identity survives a thread rename but rejects a different executable", () => {
+  const procDir = folder("proc");
+  const parentStat = join(procDir, "71", "stat");
+  const executable = join(procDir, "71", "exe");
+  mkdirSync(join(procDir, "71"));
+  mkdirSync(join(procDir, "72"));
+  writeFileSync(parentStat, `71 (node) S 1 ${statFields} 100`);
+  symlinkSync("/opt/node/bin/node", executable);
+  writeFileSync(join(procDir, "72", "stat"), `72 (worker) S 71 ${statFields} 101`);
+
+  const first = listLinuxProcesses(procDir).find((entry) => entry.pid === 71);
+  assert.ok(first);
+  const parent = { role: "host", ...first };
+  writeFileSync(parentStat, `71 (MainThread) S 1 ${statFields} 100`);
+  const second = listLinuxProcesses(procDir);
+  assert.ok(isSameProcess(parent, second));
+  assert.equal(parent.command, "/opt/node/bin/node");
+  const [child] = descendantsOf([parent], second);
+  assert.equal(child?.pid, 72);
+  assert.equal(child.command, "worker", "a missing exe falls back to comm");
+
+  rmSync(executable);
+  symlinkSync("/x/codex-router", executable);
+  const replaced = listLinuxProcesses(procDir);
+  assert.equal(replaced.find((entry) => entry.pid === 71)?.command, "/x/codex-router");
+  assert.ok(!isSameProcess(parent, replaced));
+  assert.deepEqual(descendantsOf([parent], replaced), []);
+});
+
+test("Linux process scans surface unexpected executable link errors", () => {
+  const procDir = folder("proc");
+  mkdirSync(join(procDir, "71"));
+  writeFileSync(join(procDir, "71", "stat"), `71 (node) S 1 ${statFields} 100`);
+  writeFileSync(join(procDir, "71", "exe"), "not a symlink");
+  assert.throws(() => listLinuxProcesses(procDir), { code: "EINVAL" });
+});
+
+test("Linux process scans surface unexpected stat read errors", () => {
+  const procDir = folder("proc");
+  mkdirSync(join(procDir, "71", "stat"), { recursive: true });
+  assert.throws(() => listLinuxProcesses(procDir), { code: "EISDIR" });
+});
+
 test("down stops the recorded process, its children and nothing with a changed identity", async () => {
   const directory = createStateDirectory(join(scratch, "down"));
+  const readyFile = join(directory, "child-ready");
+  const parentLog = join(directory, "parent.log");
   const childScript = "setInterval(()=>{},1000)";
+  let children: ProcessRecord[] = [];
+  let bystander: ReturnType<typeof spawn> | undefined;
   const parent = await ownProcess(
     directory,
-    `require("node:child_process").spawn(process.execPath,["-e",${JSON.stringify(childScript)}],{detached:true,stdio:"ignore"});${childScript}`,
+    `const fs = require("node:fs");
+     const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(childScript)}], {
+       detached: true, stdio: "ignore"
+     });
+     child.once("error", error => { console.error(error); process.exit(1); });
+     child.once("spawn", () => {
+       const readyFile = ${JSON.stringify(readyFile)};
+       try {
+         fs.writeFileSync(readyFile + ".next", String(child.pid));
+         fs.renameSync(readyFile + ".next", readyFile);
+       } catch (error) {
+         child.kill();
+         throw error;
+       }
+     });${childScript}`,
+    parentLog,
   );
-  const deadline = runtimeClock.monotonicNow() + 5_000;
-  while (descendantsOf([parent]).length === 0 && runtimeClock.monotonicNow() < deadline)
-    await immediate();
-  const [child] = descendantsOf([parent]);
-  assert.ok(child, "the child was never seen");
-  const bystander = spawn(process.execPath, ["-e", childScript], { stdio: "ignore" });
   try {
+    const deadline = runtimeClock.monotonicNow() + 20_000;
+    while (runtimeClock.monotonicNow() < deadline) {
+      if (existsSync(readyFile)) {
+        children = descendantsOf([parent]);
+        if (children.length > 0) break;
+      }
+      if (livingRecords([parent]).length === 0) break;
+      await runtimeClock.delay(25);
+    }
+    const [child] = children;
+    if (!child) {
+      const ready = existsSync(readyFile) ? readFileSync(readyFile, "utf8") : "missing";
+      const { pid, startedAt, command } = parent;
+      const parentAlive = livingRecords([parent]).length > 0;
+      const identity = JSON.stringify({ pid, startedAt, command });
+      assert.fail(
+        `the child was never seen: child-ready=${ready}, parent alive=${parentAlive}, parent=${identity}\n${logTail(parentLog)}`,
+      );
+    }
+    assert.equal(child.pid, Number(readFileSync(readyFile, "utf8")));
+    bystander = spawn(process.execPath, ["-e", childScript], { stdio: "ignore" });
+    await once(bystander, "spawn");
     assert.ok(bystander.pid);
     const real = identifyProcess("bystander", bystander.pid);
     // The number was recorded, but for a process that ended before this one began.
@@ -339,7 +497,9 @@ test("down stops the recorded process, its children and nothing with a changed i
     assert.ok(teardownSucceeded(receipt));
     assert.ok(!existsSync(directory));
   } finally {
-    bystander.kill();
+    bystander?.kill();
+    if (children.length === 0) children = descendantsOf([parent]);
+    await Promise.all([parent, ...children].map(stopRecorded));
   }
 });
 
@@ -348,11 +508,19 @@ test("a process that starts while the run is being taken down does not stay", as
   const run = new PreviewRun(startingState(directory));
   assert.deepEqual(run.stop().processes, []);
   const late = await ownProcess(directory, "setInterval(()=>{},1000)");
-  assert.throws(() => run.record(late), /started too late/u);
-  const deadline = runtimeClock.monotonicNow() + 5_000;
-  while (livingRecords([late]).length > 0 && runtimeClock.monotonicNow() < deadline)
-    await immediate();
-  assert.equal(livingRecords([late]).length, 0);
+  let alive = [late];
+  try {
+    assert.throws(() => run.record(late), /started too late/u);
+    const deadline = runtimeClock.monotonicNow() + 20_000;
+    alive = livingRecords([late]);
+    while (alive.length > 0 && runtimeClock.monotonicNow() < deadline) {
+      await runtimeClock.delay(25);
+      alive = livingRecords([late]);
+    }
+    assert.equal(alive.length, 0);
+  } finally {
+    if (alive.length > 0) await stopRecorded(late);
+  }
 });
 
 test("a port that is still open keeps the state for another try", async () => {
@@ -570,10 +738,6 @@ test("the command refuses an unknown word and a state that is not there", () => 
   assert.ok(!existsSync(join(scratch, "x")), "a refused start leaves nothing behind");
   assert.equal(ask("down", "--state-dir", realpathSync(scratch)).status, 1);
 });
-
-function immediate(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
 
 test("an aborted app walk stops before looking for scripts", async () => {
   const walk = automaticWalk(readyState(), "unused", undefined, undefined, AbortSignal.abort());

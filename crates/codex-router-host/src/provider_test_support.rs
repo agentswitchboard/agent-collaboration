@@ -165,11 +165,15 @@ pub(crate) async fn enroll_session_mac(
     )
     .expect("loopback dial address");
     let mac = enrolled
-        .start(
+        .start_with_events(
             dial,
             clock.clone(),
             Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-            None,
+            |events| {
+                events.with_session_admission_approved(Arc::new(
+                    switchboard_session_registration::SessionAdmissionPushWake::default(),
+                ))
+            },
         )
         .await;
 

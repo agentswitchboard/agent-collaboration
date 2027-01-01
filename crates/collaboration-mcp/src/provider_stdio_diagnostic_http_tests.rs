@@ -101,7 +101,8 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         .canonicalize()
         .expect("canonical fixture executable");
     let receipt_path = root.path().join("wire-receipt.json");
-    let mut binding = ExternalProviderLaunchBinding::claude(
+    // This peer speaks plain ACP without Cursor's login or model discovery extensions.
+    let mut binding = ExternalProviderLaunchBinding::cursor(
         node_fixture::node_executable().expect("Node"),
         vec![
             node_fixture::fixture_program("provider-stdio-diagnostic-agent.ts")
@@ -115,7 +116,8 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
                 .to_owned(),
         ],
     )
-    .expect("fixture binding");
+    .expect("fixture binding")
+    .with_fixture_behavior(Arc::new(acp_provider_adapters::StandardAcpBehavior));
     binding.launch.environment = vec![
         (
             "PATH".to_owned(),
@@ -126,6 +128,17 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         ),
         ("CLAUDE_CODE_EXECUTABLE".to_owned(), String::new()),
     ];
+    // The diagnostic peer also checks the resolved native executable across stdio.
+    let resolved = codex_router_host::resolve_bound_claude_executable(&binding.launch.environment)
+        .expect("resolve test-owned Claude executable");
+    binding
+        .launch
+        .environment
+        .retain(|(key, _)| key != "CLAUDE_CODE_EXECUTABLE");
+    binding.launch.environment.push((
+        "CLAUDE_CODE_EXECUTABLE".to_owned(),
+        resolved.to_str().expect("UTF-8 native path").to_owned(),
+    ));
     let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
@@ -138,7 +151,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
             remote_control_server_name: None,
             owner_human_id: None,
         },
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .expect("owning collaboration runtime");
@@ -161,7 +174,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         .as_array()
         .expect("endpoint inventory")
         .iter()
-        .find(|record| record["endpoint"]["endpointId"] == "claude-local")
+        .find(|record| record["endpoint"]["endpointId"] == "cursor-local")
         .expect("provider endpoint")["endpoint"]
         .clone();
     let actor = json!({"endpoint":{"serviceId":endpoint["serviceId"],"endpointId":"codex-local"},"sessionId":"test-requester"});
