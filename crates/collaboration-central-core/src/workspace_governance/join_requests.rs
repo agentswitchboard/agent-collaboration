@@ -176,6 +176,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         let (answer, statements) = plan(statements).await?;
+        let topic = (!matches!(answer, Reply::Refused { .. }))
+            .then_some(central_link_protocol::LiveTopic::Workspaces);
         self.commit_governance(
             operation,
             &actor.actor,
@@ -183,7 +185,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            None,
+            topic,
         )
         .await?;
         Ok(answer)

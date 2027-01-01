@@ -41,12 +41,59 @@ fn ticket_feed_person_attachment_fits_sixteen_subscriptions() {
     let mut legacy = serde_json::to_value(record).unwrap();
     assert_eq!(
         legacy.get("liveTopics"),
-        Some(&serde_json::json!(["approvals", "machines"]))
+        Some(&serde_json::json!([
+            "approvals",
+            "machines",
+            "boards",
+            "inbox",
+            "workspaces"
+        ]))
     );
-    let duplicate: LiveTopicSet =
-        serde_json::from_str(r#"["machines","approvals","machines"]"#).unwrap();
+    let duplicate: LiveTopicSet = serde_json::from_str(
+        r#"["workspaces","inbox","machines","boards","approvals","machines"]"#,
+    )
+    .unwrap();
     assert_eq!(duplicate, restored.live_topics);
     assert!(serde_json::from_str::<LiveTopicSet>(r#"["unknown"]"#).is_err());
+
+    // A hibernated pre-DEL-LS-2 attachment holding only ["approvals", "machines"]
+    // restores cleanly onto the 5-topic Worker with the 3 new topics unset.
+    let mut hibernated_two_topic = legacy.clone();
+    hibernated_two_topic["liveTopics"] = serde_json::json!(["approvals", "machines"]);
+    let hibernated: PersonSocketRecord = serde_json::from_value(hibernated_two_topic).unwrap();
+    assert!(
+        hibernated
+            .live_topics
+            .contains(central_link_protocol::LiveTopic::Approvals)
+    );
+    assert!(
+        hibernated
+            .live_topics
+            .contains(central_link_protocol::LiveTopic::Machines)
+    );
+    assert!(
+        !hibernated
+            .live_topics
+            .contains(central_link_protocol::LiveTopic::Boards)
+    );
+    assert!(
+        !hibernated
+            .live_topics
+            .contains(central_link_protocol::LiveTopic::Inbox)
+    );
+    assert!(
+        !hibernated
+            .live_topics
+            .contains(central_link_protocol::LiveTopic::Workspaces)
+    );
+    assert_eq!(
+        hibernated.live_topics.topics(),
+        [
+            central_link_protocol::LiveTopic::Approvals,
+            central_link_protocol::LiveTopic::Machines,
+        ]
+    );
+
     legacy.as_object_mut().unwrap().remove("liveTopics");
     let legacy: PersonSocketRecord = serde_json::from_value(legacy).unwrap();
     assert!(legacy.live_topics.is_empty());

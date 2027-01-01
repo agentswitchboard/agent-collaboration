@@ -221,6 +221,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let (answer, planned) = self
             .plan_membership(caller, &request, &workspace, &members, now)
             .await?;
+        let topic = (!planned.is_empty()).then_some(central_link_protocol::LiveTopic::Workspaces);
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         statements.extend(planned);
@@ -231,7 +232,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            None,
+            topic,
         )
         .await?;
         Ok(answer)

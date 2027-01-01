@@ -345,6 +345,17 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
     if let Some(result) = store_result(outcome)? {
         return Ok(reply(result));
     }
+    if matches!(
+        answer,
+        m::WorkspaceResult::Done(
+            m::WorkspaceAnswer::WorkspaceCreated { .. }
+                | m::WorkspaceAnswer::WorkspaceUpdated { .. }
+        )
+    ) {
+        runtime
+            .live_changes
+            .mark_committed(central_link_protocol::LiveTopic::Workspaces);
+    }
     #[cfg(feature = "test-support")]
     if runtime.execution.take_lost_reply(request_id) {
         return Ok(reply(m::WorkspaceResult::OutcomeUnknown));

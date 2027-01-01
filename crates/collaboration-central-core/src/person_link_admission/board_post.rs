@@ -147,6 +147,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         floor_guards: Vec<central_storage::GuardedStatement>,
         now: m::Timestamp,
     ) -> Result<PersonPostToThreadReply, StoreFailure> {
+        let has_addressees = !request.addressees.is_empty();
         let workspace = &request.workspace_id;
         let addressees: Vec<Addressee> = request
             .addressees
@@ -345,7 +346,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             )
             .await?
         {
-            BatchOutcome::Applied { .. } => {}
+            BatchOutcome::Applied { .. } => {
+                self.live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Boards);
+                if has_addressees {
+                    self.live_changes
+                        .mark_committed(central_link_protocol::LiveTopic::Inbox);
+                }
+            }
             BatchOutcome::GuardFailed { .. }
             | BatchOutcome::ConstraintViolated { .. }
             | BatchOutcome::StatementRejected { .. } => return Err(StoreFailure::Unavailable),

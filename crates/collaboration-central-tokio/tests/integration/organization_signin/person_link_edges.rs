@@ -528,3 +528,19 @@ live_expiry_case!(live_sync_expiry_late_decision, LateDecision);
 live_expiry_case!(live_sync_expiry_reuse_pending, ReusePending);
 live_expiry_case!(live_sync_expiry_reuse_approved, ReuseApproved);
 live_expiry_case!(live_sync_expiry_consume_full_access, ConsumeFullAccess);
+
+#[tokio::test]
+async fn live_sync_boards_and_inbox() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::boards_and_inbox(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_workspaces_and_governance() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::workspaces_and_governance(host).await
+    })
+    .await
+}

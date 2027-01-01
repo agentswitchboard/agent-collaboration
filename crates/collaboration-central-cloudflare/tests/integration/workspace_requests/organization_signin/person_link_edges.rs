@@ -684,3 +684,19 @@ async fn live_sync_expiry_fanout_ignores_unsubscribed_links() -> Result<()> {
     use collaboration_central_conformance::signin_fixtures::person_link::live_sync::worker_broadcast_skips_unsubscribed_links;
     with_host(async |host| worker_broadcast_skips_unsubscribed_links(host).await).await
 }
+
+#[tokio::test]
+async fn live_sync_boards_and_inbox() -> Result<()> {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::boards_and_inbox(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_workspaces_and_governance() -> Result<()> {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::workspaces_and_governance(host).await
+    })
+    .await
+}

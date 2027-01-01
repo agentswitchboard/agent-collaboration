@@ -330,6 +330,9 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         {
             return Ok(reply(result));
         }
+        for topic in committed_workspace_live_topics(&request.operation, &answer).topics() {
+            runtime.live_changes.mark_committed(topic);
+        }
     }
     #[cfg(feature = "test-support")]
     runtime
@@ -369,6 +372,81 @@ async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
         )
         .await?;
     Ok(m::WorkspaceReply { result, actors })
+}
+
+fn committed_workspace_live_topics(
+    operation: &m::WorkspaceOperation,
+    answer: &m::WorkspaceResult,
+) -> central_link_protocol::LiveTopicSet {
+    use central_link_protocol::{LiveTopic, LiveTopicSet};
+    use m::{WorkspaceAnswer as Answer, WorkspaceOperation as Op, WorkspaceResult as Result};
+
+    let mut topics = LiveTopicSet::default();
+    match answer {
+        Result::Done(Answer::Created { .. } | Answer::Updated { .. } | Answer::Removed { .. }) => {
+            match operation {
+                Op::CreateThread { addressees, .. } | Op::ThreadPost { addressees, .. } => {
+                    topics.insert(LiveTopic::Boards);
+                    if !addressees.is_empty() {
+                        topics.insert(LiveTopic::Inbox);
+                    }
+                }
+                Op::ResolveThread { .. }
+                | Op::JoinThread { .. }
+                | Op::AddThreadMember { .. }
+                | Op::LeaveThread { .. } => {
+                    topics.insert(LiveTopic::Boards);
+                }
+                Op::CreateProject { lead: Some(_), .. }
+                | Op::GrantProjectRole { .. }
+                | Op::ReleaseProjectRole { .. }
+                | Op::GrantDeliverableRole { .. }
+                | Op::ReleaseDeliverableRole { .. } => {
+                    topics.insert(LiveTopic::Inbox);
+                }
+                Op::CreateWorkspace { .. }
+                | Op::UpdateWorkspace { .. }
+                | Op::ArchiveWorkspace
+                | Op::CreateArea { .. }
+                | Op::ArchiveArea { .. }
+                | Op::UpdateArea { .. }
+                | Op::CreateProject { lead: None, .. }
+                | Op::UpdateProject { .. }
+                | Op::CreateInitiative { .. }
+                | Op::UpdateInitiative { .. }
+                | Op::CreateDeliverable { .. }
+                | Op::CreateIssue { .. }
+                | Op::UpdateIssue { .. }
+                | Op::SetNotifications { .. }
+                | Op::AddDependency { .. }
+                | Op::RemoveDependency { .. }
+                | Op::SetIssueStatus { .. }
+                | Op::SetProjectStatus { .. }
+                | Op::SetInitiativeStatus { .. }
+                | Op::AddBacklogItem { .. }
+                | Op::UpdateBacklogItem { .. }
+                | Op::RemoveBacklogItem { .. }
+                | Op::CloseBacklogItem { .. }
+                | Op::AddReference { .. }
+                | Op::RemoveReference { .. }
+                | Op::AddLink { .. }
+                | Op::RemoveLink { .. }
+                | Op::WorkLogAdd { .. }
+                | Op::ProposeOwnerDecision { .. }
+                | Op::Show { .. }
+                | Op::List { .. }
+                | Op::Inbox { .. }
+                | Op::MarkRead { .. } => {}
+            }
+        }
+        Result::Done(Answer::Marked { .. }) => {
+            if matches!(operation, Op::MarkRead { .. }) {
+                topics.insert(LiveTopic::Inbox);
+            }
+        }
+        _ => {}
+    }
+    topics
 }
 
 fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, StoreFailure> {
