@@ -131,6 +131,8 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
+  if (o.cwd === "/cache-lifetime")
+    throw Error(`cache lifetime ${o.env?.CLAUDE_CODE_PROMPT_CACHE_TTL ?? "not requested"}`);
   if (o.cwd === "/missing-session") throw Error("No conversation found for this session");
   if (o.cwd === "/auth-failure")
     throw Error(

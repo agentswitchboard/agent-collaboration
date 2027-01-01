@@ -106,7 +106,12 @@ export class LiveSession {
       options: {
         cwd: p.cwd,
         settingSources: sources,
-        env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
+        env: {
+          // Behind the Router's address Claude keeps its prompt cache for five minutes by default.
+          CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
+          ...process.env,
+          CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
+        },
         additionalDirectories: p.additionalDirectories,
         ...(p.kind === "create" ? { sessionId: id } : { resume: id }),
         permissionMode: p.permissionMode,
