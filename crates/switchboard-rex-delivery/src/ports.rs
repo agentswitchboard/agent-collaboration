@@ -66,9 +66,7 @@ pub enum ProcessStart {
 }
 pub trait ProcessIncarnationPort: Send + Sync {
     fn owner_uid(&self) -> u32;
-    fn router_pid(&self) -> Option<i32> {
-        None
-    }
+    fn router_pid(&self) -> Option<i32>;
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;
     /// The caller itself, its parent and so on, from one look at all processes.
     fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>>;

@@ -205,45 +205,10 @@ pub fn executable_identity_sync(
     hash_executable(executable.to_path_buf())
 }
 
-/// Returns true when an environment variable name belongs to the `REX_*` family.
-#[must_use]
-pub fn is_rex_env_key(key: &std::ffi::OsStr) -> bool {
-    #[cfg(unix)]
-    {
-        key.as_bytes().starts_with(b"REX_")
-    }
-    #[cfg(not(unix))]
-    {
-        key.to_string_lossy().starts_with("REX_")
-    }
-}
-
-/// Removes every inherited and explicitly queued `REX_*` variable from a `std::process::Command`.
-pub fn strip_rex_env_std(command: &mut std::process::Command) {
-    let explicit: Vec<OsString> = command
-        .get_envs()
-        .filter(|&(key, value)| value.is_some() && is_rex_env_key(key))
-        .map(|(key, _)| key.to_os_string())
-        .collect();
-    for key in explicit {
-        command.env_remove(key);
-    }
-    for (key, _) in std::env::vars_os() {
-        if is_rex_env_key(&key) {
-            command.env_remove(key);
-        }
-    }
-}
-
-/// Removes every inherited and explicitly queued `REX_*` variable from a `tokio::process::Command`.
-pub fn strip_rex_env_tokio(command: &mut tokio::process::Command) {
-    strip_rex_env_std(command.as_std_mut());
-}
-
 /// Reads the version token from an executable's `--version` output.
 pub async fn executable_version(executable: &Path) -> Result<String, ExecutableIdentityError> {
     let mut command = tokio::process::Command::new(executable);
-    strip_rex_env_tokio(&mut command);
+    crate::strip_rex_env_tokio(&mut command);
     let output = command
         .arg("--version")
         .output()
@@ -260,7 +225,7 @@ pub async fn executable_version(executable: &Path) -> Result<String, ExecutableI
 /// Reads the version token synchronously for APIs whose initialization hook is synchronous.
 pub fn executable_version_sync(executable: &Path) -> Result<String, ExecutableIdentityError> {
     let mut command = std::process::Command::new(executable);
-    strip_rex_env_std(&mut command);
+    crate::strip_rex_env_std(&mut command);
     let output = command
         .arg("--version")
         .output()

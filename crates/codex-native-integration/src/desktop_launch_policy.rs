@@ -40,7 +40,9 @@ impl DesktopLaunchPolicyCommand {
 
     /// Applies the launch-session policy and waits for its terminal result.
     pub async fn apply(&self) -> Result<(), DesktopLaunchPolicyError> {
-        let status = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        crate::strip_rex_env_tokio(&mut command);
+        let status = command
             .args(&self.arguments)
             .status()
             .await
