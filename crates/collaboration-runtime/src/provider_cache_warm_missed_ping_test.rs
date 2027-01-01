@@ -241,3 +241,103 @@ async fn missed_time_after_mac_sleep_gives_no_ping_while_within_grace_gives_one(
         harness.warm.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn real_macos_sleep_where_monotonic_pauses_and_utc_jumps_drops_pings_while_ntp_rewind_warms()
+{
+    // 1. Managed: advance 24m, sleep 2h (UTC jumps +2h while monotonic stays at 24m),
+    //    then advance 1m so timer fires at exact 25m monotonic (0s mono lateness, 2h UTC lateness).
+    {
+        let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(25, 3))));
+        let mut harness = managed_harness(WarmHarness::Antigravity, None, resolver);
+        harness.real_turn("mac-sleep-managed", "turn-1");
+        harness.settle().await;
+
+        harness.advance(Duration::from_secs(24 * 60)).await;
+        harness
+            .clock
+            .set_utc(harness.clock.utc_now() + chrono::Duration::hours(2));
+        harness.advance(Duration::from_secs(60)).await;
+        assert_eq!(
+            harness.attempts(),
+            0,
+            "managed timer waking at 0s monotonic lateness after 2h UTC sleep must send 0 pings"
+        );
+        assert!(harness.next_sent().is_none());
+        harness.warm.shutdown().await;
+    }
+
+    // 2. Standalone: advance 24m, UTC jumps +2h while monotonic pauses, advance 1m -> 0 pings.
+    {
+        let mut harness = standalone_harness(25, 3);
+        harness.real_turn("mac-sleep-standalone", "turn-1");
+
+        harness.advance(Duration::from_secs(24 * 60)).await;
+        harness
+            .clock
+            .set_utc(harness.clock.utc_now() + chrono::Duration::hours(2));
+        harness.advance(Duration::from_secs(60)).await;
+        assert_eq!(
+            harness.attempts(),
+            0,
+            "standalone timer waking at 0s monotonic lateness after 2h UTC sleep must send 0 pings"
+        );
+        assert!(harness.next_sent().is_none());
+        harness.warm.shutdown().await;
+    }
+
+    // 3. Setting change after real macOS sleep: advance 10m, UTC jumps +2h, policy refresh -> 0 pings.
+    {
+        let resolver = ScriptedPolicyResolver::new(Some(None));
+        resolver.register_scope("sleep-refresh", scope("central-sleep-refresh", "mac-1"));
+        let mut harness = managed_harness(WarmHarness::Antigravity, None, resolver.clone());
+        harness.real_turn("sleep-refresh", "turn-1");
+        harness.settle().await;
+
+        harness.advance(Duration::from_secs(10 * 60)).await;
+        harness
+            .clock
+            .set_utc(harness.clock.utc_now() + chrono::Duration::hours(2));
+        resolver.set(Some(Some(cadence(25, 3))));
+        harness.warm.notify_policy_changed(&WarmChangeNotice {
+            scope: WarmChangeScope::Session("central-sleep-refresh".to_owned()),
+            harness: WarmHarness::Antigravity,
+        });
+        harness.settle().await;
+        harness.advance(Duration::from_secs(60 * 60)).await;
+        assert_eq!(
+            harness.attempts(),
+            0,
+            "re-enabling after 2h UTC sleep must drop the missed ping"
+        );
+        assert!(harness.next_sent().is_none());
+        harness.warm.shutdown().await;
+    }
+
+    // 4. Backward NTP jump (-1h UTC) does NOT break an on-time ping (managed and standalone).
+    {
+        let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(25, 3))));
+        let mut managed = managed_harness(WarmHarness::Antigravity, None, resolver);
+        managed.real_turn("ntp-managed", "turn-1");
+        managed.settle().await;
+        managed.advance(Duration::from_secs(24 * 60)).await;
+        managed
+            .clock
+            .set_utc(managed.clock.utc_now() - chrono::Duration::hours(1));
+        managed.advance(Duration::from_secs(60)).await;
+        assert!(managed.next_sent().is_some());
+        assert_eq!(managed.attempts(), 1);
+        managed.warm.shutdown().await;
+
+        let mut standalone = standalone_harness(25, 3);
+        standalone.real_turn("ntp-standalone", "turn-1");
+        standalone.advance(Duration::from_secs(24 * 60)).await;
+        standalone
+            .clock
+            .set_utc(standalone.clock.utc_now() - chrono::Duration::hours(1));
+        standalone.advance(Duration::from_secs(60)).await;
+        assert!(standalone.next_sent().is_some());
+        assert_eq!(standalone.attempts(), 1);
+        standalone.warm.shutdown().await;
+    }
+}

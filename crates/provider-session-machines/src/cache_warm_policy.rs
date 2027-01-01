@@ -23,6 +23,45 @@ pub fn missed_fire_grace(every: Duration) -> Duration {
     Duration::from_secs(120).min(every / 4)
 }
 
+/// One instant observed on both the process's monotonic clock and UTC wall clock.
+///
+/// On macOS, `std::time::Instant` (`CLOCK_UPTIME_RAW`) pauses during host sleep while
+/// UTC advances across sleep. Taking `max(mono_elapsed, utc_elapsed)` catches real
+/// host sleep while staying immune to backward NTP jumps (which clamp the UTC delta to
+/// zero and fall back to monotonic elapsed time).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WarmInstant {
+    pub mono: MonotonicInstant,
+    pub utc_ms: i64,
+}
+
+impl WarmInstant {
+    #[must_use]
+    pub const fn new(mono: MonotonicInstant, utc_ms: i64) -> Self {
+        Self { mono, utc_ms }
+    }
+
+    /// Elapsed duration from `earlier` to `self`, taking the larger of monotonic
+    /// elapsed time and non-negative UTC elapsed time.
+    #[must_use]
+    pub fn elapsed_since(self, earlier: Self) -> Duration {
+        let mono_elapsed = self.mono.saturating_duration_since(earlier.mono);
+        let utc_delta_ms = self.utc_ms.saturating_sub(earlier.utc_ms).max(0);
+        let utc_elapsed = Duration::from_millis(utc_delta_ms.unsigned_abs());
+        mono_elapsed.max(utc_elapsed)
+    }
+
+    /// Shifts both clocks back by `age`, saturating `mono` at zero.
+    #[must_use]
+    pub fn before(self, age: Duration) -> Self {
+        let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
+        Self {
+            mono: MonotonicInstant::from_elapsed(self.mono.elapsed().saturating_sub(age)),
+            utc_ms: self.utc_ms.saturating_sub(age_ms),
+        }
+    }
+}
+
 /// One enabled prompt-cache keep-warm cadence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PolicyWarmCadence {
@@ -87,21 +126,21 @@ pub enum WarmTimerKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ManagedWarmPhase {
     Cold {
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
     },
     Busy {
         real: bool,
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
         warm: Option<InputId>,
     },
     Armed {
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
         deadline: MonotonicInstant,
         kind: WarmTimerKind,
     },
     Warming {
         input: InputId,
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
     },
 }
 
@@ -148,7 +187,7 @@ pub struct CacheWarmPolicyCell {
     fallback: Option<PolicyWarmCadence>,
     phase: ManagedWarmPhase,
     policy: ResolvedWarmPolicy,
-    last_turn_ended_at: Option<MonotonicInstant>,
+    last_turn_ended_at: Option<WarmInstant>,
     /// Warm prompt input IDs whose admission outcome is still pending. Retained across
     /// policy refreshes so an already-admitted warm prompt never gets reclassified as real work.
     pending_warm_inputs: Vec<InputId>,
@@ -259,7 +298,7 @@ impl CacheWarmPolicyCell {
 
     /// A turn ended. Returns `Some(epoch)` when the Host should spawn an async
     /// Central policy lookup (coalesced), or `None` if no real turn has completed.
-    pub fn turn_ended(&mut self, at: MonotonicInstant) -> Option<u64> {
+    pub fn turn_ended(&mut self, at: WarmInstant) -> Option<u64> {
         let last_real_end = match &self.phase {
             ManagedWarmPhase::Busy {
                 real,
@@ -356,7 +395,7 @@ impl CacheWarmPolicyCell {
     pub fn apply_resolved_policy(
         &mut self,
         epoch: u64,
-        now: MonotonicInstant,
+        now: WarmInstant,
         resolved: Option<Option<PolicyWarmCadence>>,
     ) -> (WarmScheduleDecision, Option<u64>) {
         self.in_flight_resolve = false;
@@ -389,7 +428,7 @@ impl CacheWarmPolicyCell {
     pub fn evaluate_fire_timer(
         &mut self,
         epoch: u64,
-        now: MonotonicInstant,
+        now: WarmInstant,
         input: InputId,
     ) -> WarmFireDecision {
         if self.epoch != epoch {
@@ -413,15 +452,16 @@ impl CacheWarmPolicyCell {
             };
             return WarmFireDecision::Suppressed;
         };
-        if now.saturating_duration_since(last_real_end) >= cadence.keep_warm_for {
+        if now.elapsed_since(last_real_end) >= cadence.keep_warm_for {
             self.phase = ManagedWarmPhase::Cold {
                 last_real_end: Some(last_real_end),
             };
             return WarmFireDecision::Suppressed;
         }
-        let next_allowed = ended_at.after(cadence.every);
-        if now.elapsed() < next_allowed.elapsed() {
-            let (deadline, kind) = (next_allowed, WarmTimerKind::FireWarm);
+        let elapsed = now.elapsed_since(ended_at);
+        if elapsed < cadence.every {
+            let deadline = now.mono.after(cadence.every.saturating_sub(elapsed));
+            let kind = WarmTimerKind::FireWarm;
             self.phase = ManagedWarmPhase::Armed {
                 last_real_end,
                 deadline,
@@ -433,7 +473,7 @@ impl CacheWarmPolicyCell {
                 epoch: self.epoch,
             };
         }
-        if now.saturating_duration_since(next_allowed) > missed_fire_grace(cadence.every) {
+        if elapsed.saturating_sub(cadence.every) > missed_fire_grace(cadence.every) {
             self.phase = ManagedWarmPhase::Cold {
                 last_real_end: Some(last_real_end),
             };
@@ -468,21 +508,18 @@ impl CacheWarmPolicyCell {
 
     fn schedule_from_policy(
         &mut self,
-        now: MonotonicInstant,
-        ended_at: MonotonicInstant,
-        last_real_end: MonotonicInstant,
+        now: WarmInstant,
+        ended_at: WarmInstant,
+        last_real_end: WarmInstant,
     ) -> WarmScheduleDecision {
         if let Some(cadence) = self.policy.effective_cadence(self.fallback)
-            && now.saturating_duration_since(last_real_end) < cadence.keep_warm_for
+            && now.elapsed_since(last_real_end) < cadence.keep_warm_for
         {
-            let target_fire = ended_at.after(cadence.every);
-            if now.saturating_duration_since(target_fire) <= SCHEDULE_MISSED_WARM_GRACE {
-                let due_at = if target_fire.elapsed() < now.elapsed() {
-                    now
-                } else {
-                    target_fire
-                };
-                let (deadline, kind) = (due_at, WarmTimerKind::FireWarm);
+            let elapsed = now.elapsed_since(ended_at);
+            if elapsed <= cadence.every.saturating_add(SCHEDULE_MISSED_WARM_GRACE) {
+                let remaining = cadence.every.saturating_sub(elapsed);
+                let deadline = now.mono.after(remaining);
+                let kind = WarmTimerKind::FireWarm;
                 self.phase = ManagedWarmPhase::Armed {
                     last_real_end,
                     deadline,
@@ -511,7 +548,7 @@ impl CacheWarmPolicyCell {
             )
     }
 
-    fn idle_last_real_end(&self) -> Option<MonotonicInstant> {
+    fn idle_last_real_end(&self) -> Option<WarmInstant> {
         match self.phase {
             ManagedWarmPhase::Cold { last_real_end } => last_real_end,
             ManagedWarmPhase::Armed { last_real_end, .. } => Some(last_real_end),
@@ -519,7 +556,7 @@ impl CacheWarmPolicyCell {
         }
     }
 
-    fn last_real_end(&self) -> Option<MonotonicInstant> {
+    fn last_real_end(&self) -> Option<WarmInstant> {
         match self.phase {
             ManagedWarmPhase::Cold { last_real_end }
             | ManagedWarmPhase::Busy { last_real_end, .. } => last_real_end,

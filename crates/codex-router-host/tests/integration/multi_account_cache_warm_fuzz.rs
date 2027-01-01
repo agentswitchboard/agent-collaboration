@@ -419,14 +419,14 @@ async fn generated_history(
             }
             Action::Policy { disabled } => {
                 history.disable_session(&target, disabled);
-                oracle.set_disabled(&target, disabled);
+                oracle.set_disabled(&target, disabled, reach);
                 reached = Some("policy_toggle");
             }
             Action::Model { opus } if held.is_none() && is_live => {
                 let expected = if opus { OPUS } else { GEMINI };
                 if current_model().is_some_and(|model| model.0 != expected) {
                     history.set_model(&target, expected).await;
-                    oracle.set_model(&target, expected);
+                    oracle.set_model(&target, expected, reach);
                     reached = Some("model_switch");
                 }
             }
@@ -511,6 +511,7 @@ fn multi_account_cache_warm_histories() {
         "release_busy",
         "advance",
         "due_session_warmed",
+        "missed_ping_dropped",
         "disabled_silent",
         "opus_silent",
         "late_observer_restored",

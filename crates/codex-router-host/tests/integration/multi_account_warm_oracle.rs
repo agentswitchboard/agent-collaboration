@@ -27,22 +27,27 @@ pub(super) struct WarmOracle {
 }
 
 impl WarmOracle {
-    fn reschedule(session: &mut Session, now: u64) {
-        session.armed_deadline = if session.live
+    /// Recomputes `armed_deadline` for a session at `now`. Returns `true` when an
+    /// otherwise-eligible session inside its keep-warm window dropped a missed ping.
+    fn reschedule(session: &mut Session, now: u64) -> bool {
+        let eligible = session.live
             && !session.busy
             && !session.disabled
             && session.confirmed_model != Some(OPUS)
             && session
                 .last_real_end
-                .is_some_and(|end| now - end < WINDOW_MINUTES)
-            && let Some(ended_at) = session.last_activity_at
+                .is_some_and(|end| now - end < WINDOW_MINUTES);
+        if eligible && let Some(ended_at) = session.last_activity_at {
             // Whole-minute advances mean within SCHEDULE_MISSED_WARM_GRACE (30s) is <= 0m late.
-            && now <= ended_at + CADENCE_MINUTES
-        {
-            Some(ended_at + CADENCE_MINUTES)
-        } else {
-            None
-        };
+            if now <= ended_at + CADENCE_MINUTES {
+                session.armed_deadline = Some(ended_at + CADENCE_MINUTES);
+                return false;
+            }
+            session.armed_deadline = None;
+            return true;
+        }
+        session.armed_deadline = None;
+        false
     }
 
     pub(super) fn load(&mut self, target: &SessionRef, account: Uuid) {
@@ -83,20 +88,34 @@ impl WarmOracle {
         self.session(target).live
     }
 
-    pub(super) fn set_disabled(&mut self, target: &SessionRef, disabled: bool) {
+    pub(super) fn set_disabled(
+        &mut self,
+        target: &SessionRef,
+        disabled: bool,
+        reach: &mut ReachTracker,
+    ) {
         let now = self.minutes;
         self.session(target).disabled = disabled;
         // `disable_session` sends a machine-scoped policy notice affecting every live idle session.
         for session in self.sessions.values_mut() {
-            Self::reschedule(session, now);
+            if Self::reschedule(session, now) {
+                reach.mark("missed_ping_dropped");
+            }
         }
     }
 
-    pub(super) fn set_model(&mut self, target: &SessionRef, model: &'static str) {
+    pub(super) fn set_model(
+        &mut self,
+        target: &SessionRef,
+        model: &'static str,
+        reach: &mut ReachTracker,
+    ) {
         let now = self.minutes;
         let session = self.session(target);
         session.confirmed_model = Some(model);
-        Self::reschedule(session, now);
+        if Self::reschedule(session, now) {
+            reach.mark("missed_ping_dropped");
+        }
     }
 
     pub(super) fn start_busy(&mut self, target: &SessionRef) {
@@ -165,6 +184,12 @@ impl WarmOracle {
                     .armed_deadline
                     .is_some_and(|deadline| self.minutes >= deadline)
             {
+                if session
+                    .last_real_end
+                    .is_some_and(|end| self.minutes - end < WINDOW_MINUTES)
+                {
+                    reach.mark("missed_ping_dropped");
+                }
                 session.armed_deadline = None;
             }
         }

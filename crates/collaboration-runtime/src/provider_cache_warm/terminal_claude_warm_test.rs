@@ -19,6 +19,7 @@ struct Terminal {
     peer: Mutex<Option<TerminalPeerSnapshot>>,
     enabled: AtomicBool,
     unavailable: AtomicBool,
+    refuse_writes: AtomicBool,
     reads: AtomicUsize,
     writes: AtomicUsize,
 }
@@ -37,7 +38,12 @@ impl TerminalClaudePeerPort for Terminal {
         assert_eq!(session_id, SESSION);
         assert_eq!(text, WARM_PROMPT_TEXT);
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(TerminalWarmWriteOutcome::Delivered))
+        let outcome = if self.refuse_writes.load(Ordering::SeqCst) {
+            TerminalWarmWriteOutcome::Busy
+        } else {
+            TerminalWarmWriteOutcome::Delivered
+        };
+        Box::pin(std::future::ready(outcome))
     }
 }
 
@@ -87,6 +93,7 @@ impl Fixture {
             })),
             enabled: AtomicBool::new(enabled),
             unavailable: AtomicBool::new(false),
+            refuse_writes: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
         });
@@ -155,11 +162,14 @@ async fn fast_and_observed_warms_preserve_the_window_and_real_completion_restart
             assert!(!fixture.in_flight());
         }
 
-        // Cross the 3h window: warming stops.
+        // Poll AT the next armed deadline (elapsed + EVERY > WINDOW): the deadline is
+        // on time (0s late), so only the original 3h keep-warm window from last_real_end
+        // suppresses it. If warm turns had extended the window, this poll would write.
         fixture
-            .poll(WINDOW - elapsed, Idle, elapsed.as_secs().cast_signed())
+            .poll(EVERY, Idle, (elapsed + EVERY).as_secs().cast_signed())
             .await;
-        elapsed = WINDOW;
+        elapsed += EVERY;
+        assert!(elapsed >= WINDOW);
         assert_eq!(fixture.writes(), writes);
 
         // A real Busy -> Idle turn restarts the window and warms on time after EVERY.
@@ -203,6 +213,52 @@ async fn missed_warm_after_sleep_or_reenable_sends_no_writes() {
     reenabled.poll(Duration::ZERO, Idle, 0).await;
     assert_eq!(reenabled.terminal.reads.load(Ordering::SeqCst), 2);
     assert_eq!(reenabled.writes(), 0);
+
+    // 3. Real macOS sleep: monotonic advances 239s, UTC jumps +2h while monotonic pauses,
+    //    then 1s later monotonic hits EVERY (240s) with 0s mono lateness -> 0 writes.
+    use router_clock::ClockNow;
+    let mut mac_sleep = Fixture::start(true).await;
+    mac_sleep.poll(EVERY - SECOND, Idle, 0).await;
+    assert_eq!(mac_sleep.writes(), 0);
+    mac_sleep
+        .clock
+        .set_utc(mac_sleep.clock.utc_now() + chrono::Duration::hours(2));
+    mac_sleep.poll(SECOND, Idle, 0).await;
+    assert_eq!(mac_sleep.writes(), 0);
+    assert!(!mac_sleep.in_flight());
+
+    // 4. Setting change after real macOS sleep (mono = 60s, UTC jumped +2h) -> 0 writes.
+    let mut sleep_refresh = Fixture::start(false).await;
+    sleep_refresh.poll(Duration::from_secs(60), Idle, 0).await;
+    sleep_refresh
+        .clock
+        .set_utc(sleep_refresh.clock.utc_now() + chrono::Duration::hours(2));
+    sleep_refresh.terminal.enabled.store(true, Ordering::SeqCst);
+    sleep_refresh.coordinator.invalidate_policy();
+    sleep_refresh.poll(Duration::ZERO, Idle, 0).await;
+    sleep_refresh.poll(EVERY, Idle, 0).await;
+    assert_eq!(sleep_refresh.writes(), 0);
+
+    // 5. Backward NTP jump (-1h UTC) does not break an on-time terminal warm write.
+    let mut ntp = Fixture::start(true).await;
+    ntp.poll(EVERY - SECOND, Idle, 0).await;
+    ntp.clock
+        .set_utc(ntp.clock.utc_now() - chrono::Duration::hours(1));
+    ntp.poll(SECOND, Idle, 0).await;
+    assert_eq!(ntp.writes(), 1);
+
+    // 6. A refused/busy write disarms without scheduling a dead full-cadence retry (N1).
+    let mut refused = Fixture::start(true).await;
+    refused.terminal.refuse_writes.store(true, Ordering::SeqCst);
+    refused.poll(EVERY, Idle, 0).await;
+    assert_eq!(refused.writes(), 1);
+    assert!(refused.coordinator.sessions[SESSION].next.is_none());
+    refused
+        .terminal
+        .refuse_writes
+        .store(false, Ordering::SeqCst);
+    refused.poll(EVERY, Idle, 0).await;
+    assert_eq!(refused.writes(), 1, "no retry timer after refused write");
 }
 
 #[tokio::test]

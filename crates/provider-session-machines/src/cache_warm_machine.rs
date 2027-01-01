@@ -5,7 +5,7 @@
 //! refusal means "not now" and waits for the next turn end.
 
 use crate::MonotonicInstant;
-use crate::cache_warm_policy::missed_fire_grace;
+use crate::cache_warm_policy::{SCHEDULE_MISSED_WARM_GRACE, WarmInstant, missed_fire_grace};
 use session_event_model::InputId;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
@@ -23,21 +23,22 @@ pub struct WarmCadence {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CacheWarm {
     Cold {
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
     },
     Busy {
         real: bool,
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
         /// The warm prompt this turn runs, while it is the module's own.
         warm: Option<InputId>,
     },
     Armed {
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
+        ended_at: WarmInstant,
         fires_at: MonotonicInstant,
     },
     Warming {
         input: InputId,
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
     },
 }
 
@@ -47,12 +48,13 @@ pub enum CacheWarmEvent {
         input: Option<InputId>,
     },
     TurnEnded {
-        at: MonotonicInstant,
+        at: WarmInstant,
+        now: WarmInstant,
         cadence: WarmCadence,
     },
     TimerFired {
         input: InputId,
-        at: MonotonicInstant,
+        at: WarmInstant,
         cadence: WarmCadence,
     },
     /// An input joined the running turn (a steer, or the prompt itself).
@@ -150,7 +152,7 @@ impl CacheWarmMachine {
     }
 }
 
-fn last_real(state: &CacheWarm) -> Option<MonotonicInstant> {
+fn last_real(state: &CacheWarm) -> Option<WarmInstant> {
     match state {
         CacheWarm::Cold { last_real_end } | CacheWarm::Busy { last_real_end, .. } => *last_real_end,
         CacheWarm::Armed { last_real_end, .. } | CacheWarm::Warming { last_real_end, .. } => {
@@ -199,17 +201,22 @@ impl StateMachine for CacheWarmMachine {
                     last_real_end,
                     ..
                 },
-                V::TurnEnded { at, cadence },
+                V::TurnEnded { at, now, cadence },
             ) => {
                 let last = if *real { Some(at) } else { *last_real_end };
+                let elapsed_since_end = now.elapsed_since(at);
                 match last {
                     Some(last_real_end)
-                        if at.saturating_duration_since(last_real_end) < cadence.keep_warm_for =>
+                        if now.elapsed_since(last_real_end) < cadence.keep_warm_for
+                            && elapsed_since_end
+                                <= cadence.every.saturating_add(SCHEDULE_MISSED_WARM_GRACE) =>
                     {
-                        let fires_at = at.after(cadence.every);
+                        let remaining = cadence.every.saturating_sub(elapsed_since_end);
+                        let fires_at = now.mono.after(remaining);
                         Ok((
                             S::Armed {
                                 last_real_end,
+                                ended_at: at,
                                 fires_at,
                             },
                             vec![E::ArmTimer { at: fires_at }],
@@ -229,11 +236,13 @@ impl StateMachine for CacheWarmMachine {
             (
                 S::Armed {
                     last_real_end,
-                    fires_at,
+                    ended_at,
+                    ..
                 },
                 V::TimerFired { input, at, cadence },
-            ) if at.saturating_duration_since(*last_real_end) < cadence.keep_warm_for
-                && at.saturating_duration_since(*fires_at) <= missed_fire_grace(cadence.every) =>
+            ) if at.elapsed_since(*last_real_end) < cadence.keep_warm_for
+                && at.elapsed_since(*ended_at).saturating_sub(cadence.every)
+                    <= missed_fire_grace(cadence.every) =>
             {
                 Ok((
                     S::Warming {

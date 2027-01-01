@@ -1,11 +1,10 @@
 //! Translate a persisted UTC turn end into this process's monotonic time.
 use super::{
     Arc, CacheWarmEvent, ClockInstant, Duration, MonotonicInstant, SessionRef, SessionWarmCell,
-    WarmInner, WarmRun, lock, machine_instant,
+    WarmInner, WarmRun, lock, warm_instant,
 };
 use provider_session_machines::{
-    cache_warm_machine::CacheWarm,
-    cache_warm_policy::{ManagedWarmPhase, SCHEDULE_MISSED_WARM_GRACE},
+    cache_warm_machine::CacheWarm, cache_warm_policy::ManagedWarmPhase,
 };
 
 // Reserve the interval before process start so an end two hours ago is representable
@@ -100,11 +99,8 @@ impl WarmInner {
         if age >= HISTORY_WINDOW {
             return;
         }
-        let at = MonotonicInstant::from_elapsed(
-            machine_instant(self.clock.as_ref())
-                .elapsed()
-                .saturating_sub(age),
-        );
+        let now = warm_instant(self.clock.as_ref());
+        let at = now.before(age);
         let state = lock(&self.sessions);
         let Some(cell) = state.sessions.get(id) else {
             return;
@@ -133,17 +129,13 @@ impl WarmInner {
                 self.spawn_policy_resolve(id.to_owned(), run, epoch, cancel);
             }
         } else if let Some(cadence) = self.standalone_cadence {
-            if age >= cadence.keep_warm_for
-                || age > cadence.every.saturating_add(SCHEDULE_MISSED_WARM_GRACE)
-            {
-                cell.standalone = CacheWarm::Cold {
-                    last_real_end: Some(at),
-                };
-                return;
-            }
             let _ =
                 self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnStarted { input: None });
-            let _ = self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnEnded { at, cadence });
+            let _ = self.apply_standalone(
+                &mut cell,
+                id,
+                CacheWarmEvent::TurnEnded { at, now, cadence },
+            );
         }
     }
 }
