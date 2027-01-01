@@ -120,7 +120,12 @@ export class LiveSession {
         allowDangerouslySkipPermissions: true,
         model: p.model,
         effort: p.effort === "default" ? undefined : p.effort,
-        settings: { deniedMcpServers: p.deniedMcpServers, fastMode: p.fast },
+        settings: {
+          deniedMcpServers: p.deniedMcpServers,
+          fastMode: p.fast,
+          // With the longer cache lifetime Claude may compact a resting conversation by itself.
+          idleCompaction: false,
+        },
         mcpServers: p.mcpServers,
         mcpServersDelivery: "initialize",
         plugins: p.plugins,

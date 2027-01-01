@@ -77,6 +77,7 @@ type Options = Pick<
   | "mcpServers"
   | "canUseTool"
   | "effort"
+  | "settings"
 >;
 type View = Pick<
   SDKControlInitializeResponse,
@@ -131,8 +132,12 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
-  if (o.cwd === "/cache-lifetime")
-    throw Error(`cache lifetime ${o.env?.CLAUDE_CODE_PROMPT_CACHE_TTL ?? "not requested"}`);
+  if (o.cwd === "/cache-lifetime") {
+    const idleCompaction = typeof o.settings === "object" ? o.settings.idleCompaction : undefined;
+    throw Error(
+      `cache lifetime ${o.env?.CLAUDE_CODE_PROMPT_CACHE_TTL}, idle compaction ${idleCompaction}`,
+    );
+  }
   if (o.cwd === "/missing-session") throw Error("No conversation found for this session");
   if (o.cwd === "/auth-failure")
     throw Error(

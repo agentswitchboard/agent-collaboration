@@ -26,6 +26,7 @@ const ROUTER_PROXY_ENDPOINT_NOT_PUBLISHED: &str =
 const ANTHROPIC_API_PATH: &str = "/anthropic";
 const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
+const PROMPT_CACHE_TTL_ENV: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 const LOCAL_ROUTER_TOKEN_FILE: &str = "local_router_token.secret";
 const CLAUDE_PROJECTS_DIRECTORY: &str = ".claude/projects";
 const ROUTER_HEALTH_PATH: &str = "/healthz";
@@ -45,6 +46,12 @@ pub struct ClaudeLaunchTarget {
 pub struct RoutedClaudeEnvironment {
     base_url: String,
     auth_token: String,
+    prompt_cache_ttl: OsString,
+}
+
+/// Behind the Router's address Claude keeps its prompt cache for five minutes by default.
+fn requested_prompt_cache_ttl(already_set: Option<OsString>) -> OsString {
+    already_set.unwrap_or_else(|| OsString::from("1h"))
 }
 
 pub(crate) struct NativeClaudeInventory {
@@ -184,6 +191,7 @@ impl ClaudeLaunchTarget {
         Ok(RoutedClaudeEnvironment {
             base_url: format!("http://{router_endpoint}{ANTHROPIC_API_PATH}"),
             auth_token,
+            prompt_cache_ttl: requested_prompt_cache_ttl(std::env::var_os(PROMPT_CACHE_TTL_ENV)),
         })
     }
 
@@ -248,7 +256,8 @@ impl ClaudeLaunchTarget {
         command
             .args(self.launch_arguments(session_id, passthrough_arguments))
             .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token);
+            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
+            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
         if let Some(working_directory) = working_directory {
             command.current_dir(working_directory);
         }
@@ -265,7 +274,8 @@ impl ClaudeLaunchTarget {
         command
             .args(["attach", &String::from(job_handle.clone())])
             .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token);
+            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
+            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
         if let Some(directory) = working_directory {
             command.current_dir(directory);
         }
@@ -282,7 +292,8 @@ impl ClaudeLaunchTarget {
         command
             .args(arguments)
             .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token);
+            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
+            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
         if let Some(directory) = working_directory {
             command.current_dir(directory);
         }

@@ -37,7 +37,11 @@ test("conversation reset waits for init, precedes its delivery and deduplicates 
 });
 
 for (const { name, environment, lifetime } of [
-  { name: "asks for the one-hour prompt cache", environment: {}, lifetime: "1h" },
+  {
+    name: "asks for the one-hour prompt cache and no idle compaction",
+    environment: {},
+    lifetime: "1h",
+  },
   {
     name: "keeps a cache lifetime that is already set",
     environment: { CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" },
@@ -48,7 +52,11 @@ for (const { name, environment, lifetime } of [
     const { rpc, uid } = connect(t, environment);
     for (const kind of ["create", "resume", "load"]) {
       const opened = await rpc("session/open", { kind, sessionId: uid(), cwd: "/cache-lifetime" });
-      assert.match(opened.error?.message ?? "", new RegExp(`cache lifetime ${lifetime}$`), kind);
+      assert.match(
+        opened.error?.message ?? "",
+        new RegExp(`cache lifetime ${lifetime}, idle compaction false$`),
+        kind,
+      );
     }
   });
 
