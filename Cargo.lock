@@ -1366,6 +1366,7 @@ dependencies = [
  "hegeltest",
  "provider-session-machines",
  "router-clock",
+ "rustls",
  "serde",
  "serde_json",
  "session-event-model",
