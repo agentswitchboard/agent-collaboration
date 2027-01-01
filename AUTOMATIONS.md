@@ -5,7 +5,10 @@ it leaves to local proof, how a failure shows, and which skill owns diagnosis
 and repair. Procedures live in the skills, not here.
 
 **Validate changes** runs on PRs, merge groups and pushes to `main`.
-Merge groups always run in full. Pushes run in full until queue activation.
+Merge groups select `docs` or `ts_only` when the diff from `merge_group.base_sha`
+touches only pure documentation or isolated TypeScript/guidance inputs; any
+Rust, Cargo, CI, SQL, quota, Worker or unknown input (or a missing/invalid
+`base_sha`) runs in full. Pushes run in full until queue activation.
 **CI Gate** checks the plan. Require it separately in the branch ruleset.
 Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
 live providers or hosted Cloudflare behavior.
@@ -55,7 +58,8 @@ release targets or architecture checks. Full plans always run both Variants jobs
 1. Keep `CI_MERGE_QUEUE_ACTIVE=false` until the `main` ruleset requires
    `CI Gate` and enables a squash-only Merge Queue.
 2. Set `CI_MERGE_QUEUE_ACTIVE=true` after the ruleset is active.
-3. Verify the first `merge_group` runs the full plan and passes `CI Gate`.
+3. Verify the first Rust `merge_group` runs the full plan and passes `CI Gate`
+   (zero-Rust doc/TS merge groups select `docs` or `ts_only` with a valid `base_sha`).
    Verify the first `push` to `main` selects `cache_warm` and warms the caches.
 
 In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both

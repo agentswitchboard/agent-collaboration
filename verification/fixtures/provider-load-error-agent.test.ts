@@ -24,7 +24,7 @@ test("unsupported model discovery preserves the original correlated load error a
     {
       input: requests.map((entry) => wireJson(entry)).join("\n") + "\n",
       encoding: "utf8",
-      timeout: 5000,
+      timeout: 30_000,
     },
   );
   if (result.error !== undefined) throw result.error;

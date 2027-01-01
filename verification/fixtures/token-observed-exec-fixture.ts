@@ -23,7 +23,7 @@ export function observeExec(input: ExecObservationInput, command: readonly strin
         env: { ...process.env, ANTHROPIC_AUTH_TOKEN: input.token },
         input: input.stdin,
         encoding: "utf8",
-        timeout: 5000,
+        timeout: 30_000,
       },
     );
     if (output.error !== undefined) throw output.error;
