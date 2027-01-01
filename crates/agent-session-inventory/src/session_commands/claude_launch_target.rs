@@ -54,6 +54,21 @@ fn requested_prompt_cache_ttl(already_set: Option<OsString>) -> OsString {
     already_set.unwrap_or_else(|| OsString::from("1h"))
 }
 
+fn routed_claude_command(
+    working_directory: Option<&Path>,
+    environment: RoutedClaudeEnvironment,
+) -> Command {
+    let mut command = Command::new("claude");
+    command
+        .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
+        .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
+        .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
+    if let Some(directory) = working_directory {
+        command.current_dir(directory);
+    }
+    command
+}
+
 pub(crate) struct NativeClaudeInventory {
     pub(crate) sessions: Vec<ProviderSessionSummary>,
     pub(crate) read_notice: Option<String>,
@@ -252,15 +267,8 @@ impl ClaudeLaunchTarget {
         working_directory: Option<&Path>,
         environment: RoutedClaudeEnvironment,
     ) -> Command {
-        let mut command = Command::new("claude");
-        command
-            .args(self.launch_arguments(session_id, passthrough_arguments))
-            .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
-            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
-        if let Some(working_directory) = working_directory {
-            command.current_dir(working_directory);
-        }
+        let mut command = routed_claude_command(working_directory, environment);
+        command.args(self.launch_arguments(session_id, passthrough_arguments));
         command
     }
 
@@ -270,15 +278,8 @@ impl ClaudeLaunchTarget {
         working_directory: Option<&Path>,
         environment: RoutedClaudeEnvironment,
     ) -> Command {
-        let mut command = Command::new("claude");
-        command
-            .args(["attach", &String::from(job_handle.clone())])
-            .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
-            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
-        if let Some(directory) = working_directory {
-            command.current_dir(directory);
-        }
+        let mut command = routed_claude_command(working_directory, environment);
+        command.args(["attach", &String::from(job_handle.clone())]);
         command
     }
 
@@ -288,15 +289,8 @@ impl ClaudeLaunchTarget {
         working_directory: Option<&Path>,
         environment: RoutedClaudeEnvironment,
     ) -> Command {
-        let mut command = Command::new("claude");
-        command
-            .args(arguments)
-            .env(ANTHROPIC_BASE_URL_ENV, environment.base_url)
-            .env(ANTHROPIC_AUTH_TOKEN_ENV, environment.auth_token)
-            .env(PROMPT_CACHE_TTL_ENV, environment.prompt_cache_ttl);
-        if let Some(directory) = working_directory {
-            command.current_dir(directory);
-        }
+        let mut command = routed_claude_command(working_directory, environment);
+        command.args(arguments);
         command
     }
 
