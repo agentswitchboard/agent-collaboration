@@ -1,6 +1,9 @@
 use super::*;
+#[cfg(target_os = "macos")]
 use router_clock::ManualClock;
-use std::{fs, process::Stdio};
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 
 #[tokio::test]
 async fn sqlite_sidecars_vanish_between_inventory_and_lsof() {
@@ -93,4 +96,23 @@ async fn holders_quiesced(clock: &ManualClock, db: &Path, front: &ManagedFront) 
         }
     };
     tokio::select! {answer=quiesce(db,Some(front),clock,Duration::ZERO)=>answer.expect("quiesce"),()=drive=>unreachable!()}
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unlinked_sidecar_stays_visible_and_a_sibling_blocks_worker_retirement() {
+    let root = tempfile::tempdir().expect("profile");
+    let directory = root.path().join("conversations");
+    fs::create_dir(&directory).expect("conversations");
+    let db = directory.join("chat.db");
+    let wal = db.with_extension("db-wal");
+    let held = fs::File::create(&wal).expect("open WAL");
+    fs::remove_file(&wal).expect("unlink WAL");
+    let pid = std::process::id();
+    assert!(open_holders(&db).await.expect("holders").contains(&pid));
+    assert!(linux_holders::holds_only_chat(pid, &db).expect("target only"));
+    let sibling = fs::File::create(directory.join("other.db")).expect("sibling");
+    assert!(!linux_holders::holds_only_chat(pid, &db).expect("both chats"));
+    drop((sibling, held));
+    assert!(!open_holders(&db).await.expect("closed").contains(&pid));
 }

@@ -4,6 +4,19 @@ use router_clock::RuntimeClock;
 use std::{collections::BTreeSet, time::Duration};
 use tokio::process::Command;
 
+#[cfg(target_os = "linux")]
+#[path = "linux_holders.rs"]
+mod linux_holders;
+
+#[cfg(target_os = "linux")]
+fn system_tool(bin: &'static str, usr_bin: &'static str) -> &'static str {
+    if Path::new(bin).is_file() {
+        bin
+    } else {
+        usr_bin
+    }
+}
+
 pub struct ManagedFront {
     pub pid: u32,
     pub retirement: tokio_util::sync::CancellationToken,
@@ -36,41 +49,65 @@ async fn scan_holders(
                 files.push(path);
             }
         }
+        #[cfg(not(target_os = "linux"))]
         if files.is_empty() {
             return Ok(BTreeSet::new());
         }
         before_scan()?;
-        let output = Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-t", "--"])
-            .args(&files)
-            .kill_on_drop(true)
-            .output()
-            .await?;
-        if !output.stderr.is_empty()
-            || !(output.status.success()
-                || (output.status.code() == Some(1) && output.stdout.is_empty()))
+        #[cfg(target_os = "linux")]
         {
-            if attempt < 2
-                && files
-                    .iter()
-                    .any(|path| path != db && matches!(exists(path), Ok(false)))
+            // A vanished sidecar can still be held open. Search all three names
+            // even when a fresh inventory no longer lists one.
+            let database = db.to_owned();
+            let holders =
+                tokio::task::spawn_blocking(move || linux_holders::open_holders(&database))
+                    .await
+                    .map_err(std::io::Error::other)??;
+            if files
+                .iter()
+                .any(|path| path != db && matches!(exists(path), Ok(false)))
             {
-                continue;
+                if attempt < 2 {
+                    continue;
+                }
+                break;
             }
-            return Err(Error::File(std::io::Error::other(
-                "cannot verify database holders",
-            )));
+            return Ok(holders);
         }
-        return String::from_utf8(output.stdout)
-            .map_err(|_| Error::UnsafeProfilePath)?
-            .lines()
-            .map(|line| {
-                line.parse::<u32>()
-                    .ok()
-                    .filter(|p| *p > 1)
-                    .ok_or(Error::UnsafeProfilePath)
-            })
-            .collect();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let output = Command::new("/usr/sbin/lsof")
+                .args(["-nP", "-t", "--"])
+                .args(&files)
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            if !output.stderr.is_empty()
+                || !(output.status.success()
+                    || (output.status.code() == Some(1) && output.stdout.is_empty()))
+            {
+                if attempt < 2
+                    && files
+                        .iter()
+                        .any(|path| path != db && matches!(exists(path), Ok(false)))
+                {
+                    continue;
+                }
+                return Err(Error::File(std::io::Error::other(
+                    "cannot verify database holders",
+                )));
+            }
+            return String::from_utf8(output.stdout)
+                .map_err(|_| Error::UnsafeProfilePath)?
+                .lines()
+                .map(|line| {
+                    line.parse::<u32>()
+                        .ok()
+                        .filter(|p| *p > 1)
+                        .ok_or(Error::UnsafeProfilePath)
+                })
+                .collect();
+        }
     }
     Err(Error::File(std::io::Error::other(
         "unstable database sidecars",
@@ -86,7 +123,11 @@ async fn verified_worker(front: &ManagedFront, pid: u32, db: &Path) -> Result<bo
     {
         return Ok(false);
     }
-    let ps = Command::new("/bin/ps")
+    #[cfg(target_os = "linux")]
+    let ps_path = system_tool("/bin/ps", "/usr/bin/ps");
+    #[cfg(not(target_os = "linux"))]
+    let ps_path = "/bin/ps";
+    let ps = Command::new(ps_path)
         .args(["-ww", "-p", &pid.to_string(), "-o", "ppid=,command="])
         .output()
         .await?;
@@ -104,24 +145,36 @@ async fn verified_worker(front: &ManagedFront, pid: u32, db: &Path) -> Result<bo
     {
         return Ok(false);
     }
-    let files = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-p", &pid.to_string(), "-Fn"])
-        .output()
-        .await?;
-    if !files.status.success() || !files.stderr.is_empty() {
-        return Ok(false);
+    #[cfg(target_os = "linux")]
+    {
+        let database = db.to_owned();
+        Ok(
+            tokio::task::spawn_blocking(move || linux_holders::holds_only_chat(pid, &database))
+                .await
+                .map_err(std::io::Error::other)??,
+        )
     }
-    let file_names = String::from_utf8(files.stdout).map_err(|_| Error::UnsafeProfilePath)?;
-    let mut found = false;
-    for name in file_names.lines().filter_map(|line| line.strip_prefix('n')) {
-        let path = Path::new(name);
-        if db_paths(db).contains(&path.to_owned()) {
-            found = true;
-        } else if name.contains("/conversations/") && name.contains(".db") {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let files = Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-p", &pid.to_string(), "-Fn"])
+            .output()
+            .await?;
+        if !files.status.success() || !files.stderr.is_empty() {
             return Ok(false);
         }
+        let file_names = String::from_utf8(files.stdout).map_err(|_| Error::UnsafeProfilePath)?;
+        let mut found = false;
+        for name in file_names.lines().filter_map(|line| line.strip_prefix('n')) {
+            let path = Path::new(name);
+            if db_paths(db).contains(&path.to_owned()) {
+                found = true;
+            } else if name.contains("/conversations/") && name.contains(".db") {
+                return Ok(false);
+            }
+        }
+        Ok(found)
     }
-    Ok(found)
 }
 
 async fn wait_clear(
@@ -169,7 +222,11 @@ pub async fn quiesce(
             if !verified_worker(front, pid, db).await? {
                 return Ok(open_holders(db).await?.is_empty());
             }
-            let status = Command::new("/bin/kill")
+            #[cfg(target_os = "linux")]
+            let kill_path = system_tool("/bin/kill", "/usr/bin/kill");
+            #[cfg(not(target_os = "linux"))]
+            let kill_path = "/bin/kill";
+            let status = Command::new(kill_path)
                 .args([signal, &pid.to_string()])
                 .status()
                 .await?;

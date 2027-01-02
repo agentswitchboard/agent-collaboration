@@ -22,10 +22,10 @@ test-support = [
 workspace = true
 
 [dependencies]
-acp-provider-adapters = { path = "../acp-provider-adapters" }
+acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.114" }
 codex-native-integration.workspace = true
 codex-router-core.workspace = true
-codex-router-state = { path = "../codex-router-state" }
+codex-router-state = { path = "../codex-router-state", version = "0.1.4" }
 switchboard-session-account-switch.workspace = true
 uuid.workspace = true
 state-machine-core.workspace = true
@@ -58,7 +58,7 @@ router-clock = { workspace = true, features = ["test-support"] }
 serde.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39" }
 sqlx = { workspace = true, features = ["sqlite"] }
-switchboard-session-command-service = { path = ".", features = ["test-support"] }
+switchboard-session-command-service = { path = ".", version = "0.1.203", features = ["test-support"] }
 switchboard-session-events = { workspace = true, features = ["test-support"] }
 switchboard-session-log = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }

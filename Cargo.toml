@@ -225,7 +225,7 @@ switchboard-message-custody = { path = "crates/switchboard-message-custody", ver
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
 switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }
 switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
-switchboard-session-account-switch = { path = "crates/switchboard-session-account-switch" }
+switchboard-session-account-switch = { path = "crates/switchboard-session-account-switch", version = "0.1.294" }
 switchboard-session-calls = { path = "crates/switchboard-session-calls", version = "0.1.192" }
 switchboard-session-ports = { path = "crates/switchboard-session-ports", version = "0.1.192" }
 switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.201" }
