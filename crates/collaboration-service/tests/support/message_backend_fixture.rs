@@ -119,8 +119,15 @@ async fn exercise_entry(
         Arc::new(UnmaterializedThreadHolder::new()),
     );
     let mode = scenario.delivery;
+    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let peer_clock = clock.clone();
     let backend = tokio::spawn(async move {
-        let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await??;
+        let (stream, _) = router_clock::timeout(
+            peer_clock.as_ref(),
+            Duration::from_secs(3),
+            listener.accept(),
+        )
+        .await??;
         let mut socket = tokio_tungstenite::accept_async(stream).await?;
         let init: Value = serde_json::from_str(
             socket
@@ -153,7 +160,13 @@ async fn exercise_entry(
         );
         let mut requests = Vec::new();
         for step in scenario.steps {
-            let frame = match tokio::time::timeout(Duration::from_secs(2), socket.next()).await? {
+            let frame = match router_clock::timeout(
+                peer_clock.as_ref(),
+                Duration::from_secs(2),
+                socket.next(),
+            )
+            .await?
+            {
                 Some(Ok(frame)) => frame,
                 _ => return Err("native socket closed before expected operation".into()),
             };
@@ -205,14 +218,16 @@ async fn exercise_entry(
                 .await?;
         }
         // No fallback, extra mutation or retry may follow the scripted terminal response.
-        if let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(2), socket.next()).await?
+        if let Some(Ok(frame)) =
+            router_clock::timeout(peer_clock.as_ref(), Duration::from_secs(2), socket.next())
+                .await?
         {
             assert!(frame.is_close(), "unexpected extra native frame: {frame}");
         }
         Ok::<_, FixtureError>(requests)
     });
 
-    let id = uuid::Uuid::now_v7().to_string();
+    let id = "019f0000-0000-7000-8000-000000000905".to_owned();
     let delivered = match entry {
         RouteEntry::PreparedPush => {
             let request = DeliveryRequest {
@@ -228,16 +243,20 @@ async fn exercise_entry(
                     expected: generation,
                 },
                 correlation: id.try_into()?,
-                attempt: agent_automation::AttemptId::generate(),
+                attempt: "019f0000-0000-7000-8000-000000000906"
+                    .to_owned()
+                    .try_into()?,
             };
-            tokio::time::timeout(
+            router_clock::timeout(
+                clock.as_ref(),
                 Duration::from_secs(3),
                 route.deliver(request, &UnstoredAttemptEvidenceSink),
             )
             .await?
         }
         RouteEntry::HostText(text) => {
-            tokio::time::timeout(
+            router_clock::timeout(
+                clock.as_ref(),
                 Duration::from_secs(3),
                 route.deliver_host_text(
                     target,
