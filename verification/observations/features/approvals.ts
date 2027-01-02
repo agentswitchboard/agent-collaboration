@@ -201,10 +201,11 @@ async function watchForCallerRequests(
     await inspectWaitingRequests(cli, file, seen, unexpected, guardianDenied, () => finished);
     if (!finished) await Promise.race([runtimeClock.delay(2_000), stop]);
   }
-  // Guardian-denial waits persist past turn/completed (T-0357); sweep once after settlement
-  // if no matching request was already seen during the turn.
-  if (unexpected.length === 0 && guardianDenied.length === 0) {
+  // Guardian requests can arrive after settlement, including after an earlier denial.
+  for (let sweep = 0; sweep < 3 && unexpected.length === 0; sweep++) {
+    const before = seen.size;
     await inspectWaitingRequests(cli, file, seen, unexpected, guardianDenied, () => true);
+    if (seen.size === before) break;
   }
   return {
     unexpectedRequestId: unexpected[0],

@@ -179,6 +179,18 @@ pub(crate) struct GuardianDeniedReview {
     completed_at_ms: Option<i64>,
     review: ReviewDetails,
     action: ReviewedAction,
+    #[serde(skip)]
+    stdin_cwd_uri: Option<url::Url>,
+}
+
+fn stdin_working_directory_uri(cwd: &str) -> Option<url::Url> {
+    if cwd.starts_with("file://")
+        && let Ok(uri) = url::Url::parse(cwd)
+        && uri.scheme() == "file"
+    {
+        return Some(uri);
+    }
+    url::Url::from_file_path(std::path::Path::new(cwd)).ok()
 }
 
 pub(crate) fn parse_denied_review(message: &Value) -> Option<GuardianDeniedReview> {
@@ -202,6 +214,13 @@ pub(crate) fn parse_denied_review(message: &Value) -> Option<GuardianDeniedRevie
         tracing::warn!("ignoring Codex denial without review identity");
         return None;
     }
+    if let ReviewedAction::WriteStdin { cwd, .. } = &denied.action {
+        let Some(uri) = stdin_working_directory_uri(cwd) else {
+            tracing::warn!("ignoring Codex write_stdin denial with invalid working directory");
+            return None;
+        };
+        denied.stdin_cwd_uri = Some(uri);
+    }
     if let ReviewedAction::RequestPermissions { permissions, .. } = &mut denied.action
         && let Some(files) = &mut permissions.file_system
     {
@@ -215,6 +234,11 @@ impl GuardianDeniedReview {
         let mut event = json!({"id":self.review_id,"turn_id":self.turn_id,"status":"denied",
             "started_at_ms":self.started_at_ms,"completed_at_ms":self.completed_at_ms.unwrap_or(self.started_at_ms),
             "decision_source":"agent","action":self.action});
+        if let Some(uri) = &self.stdin_cwd_uri
+            && let Some(cwd) = event.pointer_mut("/action/cwd")
+        {
+            *cwd = json!(uri.as_str());
+        }
         for (key, field) in [
             ("target_item_id", &self.target_item_id),
             ("rationale", &self.review.rationale),

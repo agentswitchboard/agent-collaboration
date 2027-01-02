@@ -104,9 +104,9 @@ pub use router_scratch_scopes::{
     SCRATCH_DIRECTORY_NAME, SCRATCH_LAST_USED_FILE_NAME, SCRATCH_REMOVAL_PREFIX,
     SESSION_TEMP_DIRECTORY_NAME, ScratchScopeExclusiveLock, checked_temp_root,
     prepare_scratch_scope, prepare_scratch_scope_used_at, prepare_session_temp,
-    remove_detached_temp, remove_scope_pair, rename_scope_pair, router_scratch_root,
-    router_session_temp_root, scope_pair_last_change, scratch_scope_last_change,
-    session_temp_dir_for_scratch, session_temp_dir_name, try_lock_scratch_scope_exclusively,
+    remove_detached_temp, remove_scope_pair, router_scratch_root, router_session_temp_root,
+    scope_pair_last_change, scratch_scope_last_change, session_temp_dir_for_scratch,
+    session_temp_dir_name, try_lock_scratch_scope_exclusively,
 };
 mod native_thread_operations;
 mod required_tool_servers;

@@ -100,7 +100,7 @@ async fn both_profiles_include_only_real_default_and_explicit_skill_roots_as_rea
 #[tokio::test]
 async fn managed_resume_recreates_a_swept_workspace_scope_and_short_temp() {
     use codex_native_integration::{
-        prepare_scratch_scope, rename_scope_pair, try_lock_scratch_scope_exclusively,
+        prepare_scratch_scope, remove_scope_pair, try_lock_scratch_scope_exclusively,
     };
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();
@@ -120,10 +120,10 @@ async fn managed_resume_recreates_a_swept_workspace_scope_and_short_temp() {
     let lock = try_lock_scratch_scope_exclusively(&scratch_root, "abc")
         .unwrap()
         .unwrap();
-    rename_scope_pair(&lock, &scratch, &scratch_root.join(".removing-abc"))
-        .unwrap()
-        .unwrap();
-    drop(lock);
+    remove_scope_pair(lock, &scratch, &scratch_root.join(".removing-abc"), |err| {
+        panic!("unexpected temp removal error: {err}")
+    })
+    .unwrap();
     assert!(!scratch.try_exists().unwrap() && !temp.try_exists().unwrap());
 
     let mut catalog = crate::AcpSchemaCatalog::load().unwrap();

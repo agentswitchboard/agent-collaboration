@@ -418,6 +418,12 @@ async fn all_seven_translated_guardian_actions_pass_native_request_validation() 
             assert_eq!(event["turn_id"], RESUMED_TURN);
             assert_eq!(event["id"], expected);
             assert_eq!(event["action"]["type"], expected);
+            match expected {
+                "write_stdin" => assert_eq!(event["action"]["cwd"], "file:///work"),
+                "command" | "execve" | "apply_patch" => assert_eq!(event["action"]["cwd"], "/work"),
+                _ => assert!(event["action"].get("cwd").is_none()),
+            }
+            eprintln!("Guardian assessment: {event}");
             send_reply(&mut wire, &request, json!({})).await;
             Ok::<_, Error>(())
         };

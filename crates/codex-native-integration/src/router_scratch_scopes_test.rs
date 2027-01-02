@@ -67,6 +67,65 @@ fn widened_temp_permissions_do_not_block_sweep_or_paired_rename() {
     assert!(!scratch.try_exists().unwrap() && !temp.try_exists().unwrap());
 }
 
+fn populate_read_only_temp(folder: &Path) {
+    let nested = folder.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("file"), b"contents").unwrap();
+    for path in [nested.as_path(), folder] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+}
+
+#[test]
+fn paired_removal_reclaims_read_only_temp_with_nested_files() {
+    let root = scratch_root();
+    let parent = root.path().join("scratch");
+    let scratch = parent.join("abc");
+    prepare_scratch_scope(&scratch).unwrap();
+    let temp = session_temp_dir_for_scratch(&scratch).unwrap();
+    populate_read_only_temp(&temp);
+    let lock = try_lock_scratch_scope_exclusively(&parent, "abc")
+        .unwrap()
+        .unwrap();
+    let hidden = parent.join(".removing-abc");
+    remove_scope_pair(lock, &scratch, &hidden, |err| {
+        panic!("temp removal failed: {err}")
+    })
+    .unwrap();
+    for path in [
+        scratch,
+        hidden,
+        temp.clone(),
+        temp.with_file_name(".removing-abc"),
+    ] {
+        assert!(!path.try_exists().unwrap());
+    }
+}
+
+#[test]
+fn detached_removal_reclaims_multiple_read_only_trees_without_following_links() {
+    let root = scratch_root();
+    let parent = root.path().join("scratch");
+    prepare_scratch_scope(&parent.join("abc")).unwrap();
+    let outside = root.path().join("outside");
+    populate_read_only_temp(&outside);
+    let trees = ["a", "b"].map(|name| root.path().join(format!("t/.removing-{name}")));
+    for tree in &trees {
+        std::fs::create_dir(tree).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
+        populate_read_only_temp(tree);
+    }
+    remove_detached_temp(&parent).unwrap();
+    for tree in trees {
+        assert!(!tree.try_exists().unwrap());
+    }
+    assert_eq!(outside.metadata().unwrap().mode() & 0o777, 0o500);
+    assert!(outside.join("nested/file").is_file());
+    for path in [outside.clone(), outside.join("nested")] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
 fn scratch_root() -> tempfile::TempDir {
     tempfile::tempdir().expect("scratch root")
 }

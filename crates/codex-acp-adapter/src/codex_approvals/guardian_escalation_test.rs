@@ -44,7 +44,7 @@ fn translates_remaining_action_variants_and_legacy_permission_paths() {
         ),
         (
             json!({"type":"writeStdin","approvalId":"a","processId":"p","stdin":"s","cwd":"/"}),
-            json!({"type":"write_stdin","approval_id":"a","process_id":"p","stdin":"s","cwd":"/"}),
+            json!({"type":"write_stdin","approval_id":"a","process_id":"p","stdin":"s","cwd":"file:///"}),
         ),
         (
             json!({"type":"applyPatch","files":["a"],"cwd":"/"}),
@@ -73,6 +73,27 @@ fn translates_remaining_action_variants_and_legacy_permission_paths() {
 }
 
 #[test]
+fn write_stdin_encodes_only_the_assessment_working_directory() {
+    for (cwd, uri) in [
+        ("/tmp/my work/dir", "file:///tmp/my%20work/dir"),
+        ("/tmp/#100%", "file:///tmp/%23100%25"),
+        (
+            "file:///tmp/already%20encoded",
+            "file:///tmp/already%20encoded",
+        ),
+    ] {
+        let input = notice(
+            json!({"type":"writeStdin","approvalId":"a","processId":"p","stdin":"s","cwd":cwd}),
+        );
+        let denied = parse_denied_review(&input).unwrap();
+        let offer = denied.to_approval_offer(&input["params"]).unwrap();
+        assert_eq!(offer.locations()[0].path, cwd);
+        assert!(offer.texts().iter().any(|text| text.contains(cwd)));
+        assert_eq!(denied.to_assessment_event()["action"]["cwd"], uri);
+    }
+}
+
+#[test]
 fn only_well_formed_denials_can_be_offered() {
     let message = notice(json!({"type":"applyPatch","cwd":"/","files":["a"]}));
     for status in ["timedOut", "aborted", "inProgress", "approved", "future"] {
@@ -86,6 +107,8 @@ fn only_well_formed_denials_can_be_offered() {
         assert!(parse_denied_review(&other).is_none());
     }
     for action in [
+        json!({"type":"writeStdin","approvalId":"a","processId":"p","stdin":"s","cwd":"relative/dir"}),
+        json!({"type":"writeStdin","approvalId":"a","processId":"p","stdin":"s","cwd":""}),
         json!({"type":"future"}),
         json!({"type":"command"}),
         json!({}),

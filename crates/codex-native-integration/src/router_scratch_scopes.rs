@@ -134,7 +134,7 @@ pub fn scope_pair_last_change(folder: &Path) -> io::Result<SystemTime> {
 
 /// Hide temp first. If interrupted, scratch is still discoverable and the
 /// next pass can reclaim the detached temporary tree independently.
-pub fn rename_scope_pair(
+pub(crate) fn rename_scope_pair(
     _lock: &ScratchScopeExclusiveLock,
     folder: &Path,
     hidden: &Path,
@@ -163,28 +163,69 @@ pub fn remove_scope_pair(
     let renamed = rename_scope_pair(&lock, folder, hidden);
     drop(lock);
     if let Some(temp) = renamed?
-        && let Err(error) = std::fs::remove_dir_all(temp)
+        && let Err(error) = remove_owned_temp_tree(&temp)
     {
         report_temp_error(error);
     }
     std::fs::remove_dir_all(hidden)
 }
 
+fn remove_owned_temp_tree(path: &Path) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
+    let uid = crate::current_effective_uid();
+    owned_temp_metadata(path, uid)?;
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    // Repair only the directories we opened, even if a child is replaced by a link.
+    let prepare = |folder: File| -> io::Result<Dir> {
+        let metadata = folder.metadata()?;
+        if metadata.uid() != uid {
+            return Err(io::Error::other("foreign session temporary directory"));
+        }
+        if metadata.mode() & 0o7777 != 0o700 {
+            folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Dir::new(folder)?)
+    };
+    let mut stack = vec![prepare(open(path, flags, Mode::empty())?.into())?];
+    while let Some(folder) = stack.last_mut() {
+        let Some(entry) = folder.next().transpose()? else {
+            stack.pop();
+            continue;
+        };
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let stat = statat(folder.fd()?, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            let child = openat(folder.fd()?, name, flags, Mode::empty())?;
+            stack.push(prepare(child.into())?);
+        }
+    }
+    std::fs::remove_dir_all(path)
+}
+
 pub fn remove_detached_temp(scratch_root: &Path) -> io::Result<()> {
+    let mut first_error = None;
     if let Some(root) = checked_temp_root(scratch_root)? {
         for entry in std::fs::read_dir(root)? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(SCRATCH_REMOVAL_PREFIX)
-                && entry.file_type()?.is_dir()
-            {
-                std::fs::remove_dir_all(entry.path())?;
+            let result = entry.and_then(|entry| {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(SCRATCH_REMOVAL_PREFIX)
+                    && entry.file_type()?.is_dir()
+                {
+                    remove_owned_temp_tree(&entry.path())?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
             }
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Marker touched whenever a scope is created, opened or closed.

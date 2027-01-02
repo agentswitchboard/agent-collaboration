@@ -147,6 +147,42 @@ void test("Codex Guardian denial escalating after turn completion is kept denied
   assert.deepEqual(decisions, [["approval", "decide", "guardian-req-1", "--option", "2"]]);
 });
 
+void test("post-turn sweeps decline late Guardian requests after an earlier denial", async (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "approvals-late-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  context.mock.method(runtimeClock, "delay", () => Promise.withResolvers<void>().promise);
+  const turn = Promise.withResolvers<unknown>();
+  const decisions: string[][] = [];
+  let file = "";
+  let lists = 0;
+  const cli = stubCli((args) => {
+    if (args[1] === "prompt") {
+      file = args[args.indexOf("--text") + 1]?.match(/auto-review-[a-f0-9]+\.txt/u)?.[0] ?? "";
+      return turn.promise;
+    }
+    if (args[1] === "list") {
+      lists++;
+      return waitingPage(...["early", "late", "last"].slice(0, lists));
+    }
+    if (args[1] === "read") return guardianOffer(file);
+    if (args[1] === "decide") {
+      decisions.push([...args]);
+      if (args[2] === "early") turn.resolve(completedCodexTurn("child", "denied"));
+    }
+    return {};
+  });
+  cli.target.folder = folder;
+  const rows = await checkApprovals(cli);
+  assert.deepEqual(
+    rows.map(({ status }) => status),
+    ["passed", "passed"],
+  );
+  assert.deepEqual(
+    decisions,
+    ["early", "late", "last"].map((id) => ["approval", "decide", id, "--option", "2"]),
+  );
+});
+
 void test("Codex Guardian denial fails if the denied file was created anyway", async (context) => {
   const folder = mkdtempSync(join(tmpdir(), "approvals-guardian-file-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
