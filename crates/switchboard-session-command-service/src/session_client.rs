@@ -126,16 +126,29 @@ impl SessionCommandService {
             .switch_tasks
             .spawn(async move {
                 let execution = service.core.switch_execution(&key);
-                let _driver = execution.lock().await;
-                let order = service.core.owner(&key).lock_owned().await;
-                if !service.core.gate.holds(&fence) || service.core.fork_stop.is_cancelled() {
-                    return None;
+                loop {
+                    // A contender can observe the durable hold under the command lock.
+                    // Never await the driver while owning that lock.
+                    let driver = execution.try_lock();
+                    let order = service.core.owner(&key).lock_owned().await;
+                    if !service.core.gate.holds(&fence) || service.core.fork_stop.is_cancelled() {
+                        return None;
+                    }
+                    if let Ok(_driver) = driver {
+                        let result = service.submit_switch(&key, request, fence, order).await;
+                        if !service.core.switch_held(&key).await {
+                            service.dispatch_waiting(&key).await;
+                        }
+                        return result;
+                    }
+                    match service.concurrent_switch(&key, &request).await? {
+                        std::ops::ControlFlow::Break(answer) => return Some(answer),
+                        std::ops::ControlFlow::Continue(()) => {
+                            drop(order);
+                            tokio::task::yield_now().await;
+                        }
+                    }
                 }
-                let result = service.submit_switch(&key, request, fence, order).await;
-                if !service.core.switch_held(&key).await {
-                    service.dispatch_waiting(&key).await;
-                }
-                result
             })
             .await
             .ok()

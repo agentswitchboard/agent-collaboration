@@ -163,6 +163,70 @@ impl SessionCommandService {
                 .await,
         )
     }
+    /// Called under the command lock when another driver owns execution.
+    /// Only idle admission and superseding a pending turn need the driver itself.
+    pub(crate) async fn concurrent_switch(
+        &self,
+        key: &SessionLogKey,
+        call: &SessionAccountSwitchRequest,
+    ) -> Option<std::ops::ControlFlow<Outcome>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        use switchboard_session_calls::session_account::AccountSwitchPhase;
+
+        let runtime = self.core.accounts.get()?;
+        let addr = address(key)?;
+        let id = call.request_id.parse().ok()?;
+        let target = call.target_profile_id.as_deref();
+        let mut db = runtime.store.lock().await;
+        if let Some(answer) = db
+            .account_switch_receipt(key.as_str(), &id, target, call.timing)
+            .await
+            .ok()?
+        {
+            return Some(Break(answer));
+        }
+        let prior = db.account_switch_state(&addr).await.ok()?;
+        let Some((current, phase)) = prior.active() else {
+            return Some(Continue(()));
+        };
+        if current.request_id == id {
+            return Some(Break(
+                if target != Some(current.to.as_str()) || call.timing != current.timing {
+                    Outcome::Refused {
+                        code: Code::RequestIdConflict,
+                    }
+                } else {
+                    Outcome::Accepted {
+                        switch_id: current.switch_id.to_string(),
+                        phase,
+                        warnings: current.warnings.clone(),
+                    }
+                },
+            ));
+        }
+        if matches!(prior, State::PendingAtTurnEnd(_))
+            && call.timing == Timing::CancelActiveTurnAndContinue
+        {
+            return Some(Continue(()));
+        }
+        let code = if phase == AccountSwitchPhase::RollbackPending {
+            Code::RollbackPending
+        } else {
+            Code::SwitchAlreadyInProgress
+        };
+        db.save_switch_refusal(
+            key.as_str(),
+            &id,
+            (target, call.timing),
+            &self.core.mint().parse().ok()?,
+            code,
+            self.core.clock.utc_now().timestamp_millis(),
+        )
+        .await
+        .ok()?;
+        Some(Break(Outcome::Refused { code }))
+    }
+
     pub(crate) async fn submit_switch(
         &self,
         key: &SessionLogKey,
@@ -456,3 +520,7 @@ impl SessionCommandService {
 #[cfg(test)]
 #[path = "rollback_test.rs"]
 mod rollback_test;
+
+#[cfg(test)]
+#[path = "switch_service_test.rs"]
+mod switch_service_test;

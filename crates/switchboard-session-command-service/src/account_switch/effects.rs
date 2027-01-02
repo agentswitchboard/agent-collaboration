@@ -4,11 +4,26 @@ use super::{
     Route, SessionCommandService, SessionLogEventPayload, SessionLogKey, State, SwitchAddress,
     SwitchRequest, Timing, address, view,
 };
-use crate::{RestoreOutcome, StopOutcome};
+use crate::{
+    RestoreOutcome, StopOutcome, TurnEnding,
+    command_core::{AfterStop, OwnerState},
+    owner_state_machine::GateEvent,
+};
 use acp_provider_adapters::antigravity_chat_migration::{ChatMigration, MigrationError, holders};
 use codex_router_core::{ids::AccountId, provider::Provider};
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 use uuid::Uuid;
+
+// Eviction may remove the old worker before its turn-end notification arrives.
+// A confirmed user stop takes precedence over the switch's automatic release.
+fn settle_switch_stop(state: &mut OwnerState, live: Option<&crate::AgentLiveState>) {
+    if matches!(state.gate.after_stop, AfterStop::Resume)
+        && let Some(turn) = state.gate.stop_fence.clone()
+        && live.is_none_or(|snapshot| snapshot.running_turn() != Some(&turn))
+    {
+        state.advance_gate(GateEvent::SettleTurnEnd(turn, TurnEnding::Cancelled));
+    }
+}
 
 fn refusal(error: MigrationError) -> Code {
     match error {
@@ -107,6 +122,50 @@ impl SessionCommandService {
         .await
     }
 
+    async fn interrupt_for_switch(
+        &self,
+        key: &SessionLogKey,
+        turn: &switchboard_session_payloads::TurnId,
+    ) -> bool {
+        let owner = self.core.owner(key);
+        let switch_fenced = {
+            let mut state = owner.lock().await;
+            if state.gate.stop_fence.is_none() && state.gate.settled_turn.as_ref() != Some(turn) {
+                state.advance_gate(GateEvent::BeginStopFence(turn.clone()));
+                state.advance_gate(GateEvent::ResumeQueue);
+                true
+            } else {
+                false
+            }
+        };
+        let outcome = self.core.agent.interrupt_turn(key, turn).await;
+        match outcome {
+            StopOutcome::Sent | StopOutcome::AlreadyStopping => true,
+            StopOutcome::TurnAlreadyEnded => {
+                if switch_fenced {
+                    let live = self.core.agent.live_state(key).await;
+                    let mut state = owner.lock().await;
+                    if state.gate.stop_fence.as_ref() == Some(turn) {
+                        settle_switch_stop(&mut state, live.as_ref());
+                    }
+                }
+                true
+            }
+            StopOutcome::Unsupported | StopOutcome::Lost => {
+                if switch_fenced {
+                    let mut state = owner.lock().await;
+                    if state.gate.stop_fence.as_ref() == Some(turn)
+                        && matches!(state.gate.after_stop, AfterStop::Resume)
+                    {
+                        state.advance_gate(GateEvent::RollbackStopFence(None));
+                        state.advance_gate(GateEvent::ResetRelease);
+                    }
+                }
+                false
+            }
+        }
+    }
+
     async fn execute_switch_step(
         &self,
         key: &SessionLogKey,
@@ -129,10 +188,7 @@ impl SessionCommandService {
         ) && request.timing == Timing::CancelActiveTurnAndContinue
             && let Some(live) = self.core.agent.live_state(key).await
             && let Some(turn) = live.running_turn()
-            && !matches!(
-                self.core.agent.interrupt_turn(key, turn).await,
-                StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::TurnAlreadyEnded
-            )
+            && !self.interrupt_for_switch(key, turn).await
         {
             return Some(if effect == Effect::RebindProxyAffinity {
                 Event::AffinityRebindFailed(Code::AffinityRebindFailed)
@@ -344,7 +400,13 @@ impl SwitchEffectsPort for SessionEffects<'_> {
                         tracing::warn!("source chat reload unavailable after account switch");
                     }
                     let owner = service.core.owner(key);
-                    let settlement = owner.lock().await;
+                    let mut settlement = owner.lock().await;
+                    if request.timing == Timing::CancelActiveTurnAndContinue
+                        && matches!(settlement.gate.after_stop, AfterStop::Resume)
+                    {
+                        let live = service.core.agent.live_state(key).await;
+                        settle_switch_stop(&mut settlement, live.as_ref());
+                    }
                     runtime
                         .store
                         .lock()
