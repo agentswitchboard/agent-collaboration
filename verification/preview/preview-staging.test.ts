@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   rmSync,
   statSync,
@@ -349,6 +351,102 @@ test("stageRouterBinaries prunes old cached builds by LRU while keeping active b
   assert.ok(existsSync(b1), "must keep old build when open-file check fails");
   assert.ok(existsSync(b3), "must keep old build when open-file check fails");
   assert.ok(existsSync(b4Staged.binaries.previewRouterHost.path));
+});
+
+test("stageRouterBinaries default lsof check keeps a partially open build and prunes a fully closed build", () => {
+  const cacheRoot = join(folder("lsof-cache"), "router-bins");
+  let clockMs = 1_700_000_000_000;
+  const stageBuild = (
+    tag: string,
+    extra: { readonly runOpenCheck?: Parameters<typeof stageRouterBinaries>[2] } = {},
+  ): RouterBuild => {
+    const { build } = makeSourceBuild(folder(`lsof-${tag}`), tag);
+    return stageRouterBinaries(build, cacheRoot, {
+      verifySigned: (executable) => executable,
+      maxCachedBuilds: 2,
+      nowMs: () => (clockMs += 10_000),
+      ...extra.runOpenCheck,
+    });
+  };
+
+  // Real default lsof path: hold codex-router & preview-router-host open while agent-collaboration
+  // is closed (the normal state of a running preview; on macOS lsof exits 1 with open files on stdout).
+  const first = stageBuild("one");
+  const firstDir = first.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+  const fdRouter = openSync(first.binaries.codexRouter.path, "r");
+  const fdHost = openSync(first.binaries.previewRouterHost.path, "r");
+  try {
+    const second = stageBuild("two");
+    const secondDir = second.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+    const third = stageBuild("three");
+    const thirdDir = third.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+    assert.ok(existsSync(firstDir), "partially open oldest build must survive real lsof pruning");
+    assert.ok(!existsSync(secondDir), "fully closed excess build must be pruned by real lsof");
+    assert.ok(existsSync(thirdDir), "current build must survive");
+  } finally {
+    closeSync(fdRouter);
+    closeSync(fdHost);
+  }
+
+  // Once all handles to the first build are closed, real lsof allows pruning it.
+  const fourth = stageBuild("four");
+  const fourthDir = fourth.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+  assert.ok(!existsSync(firstDir), "fully closed old build must now be pruned by real lsof");
+  assert.ok(existsSync(fourthDir));
+
+  // Deterministic check for the runOpenCheck branch with macOS lsof partial-open exit 1 + stdout.
+  const fifth = stageBuild("five", {
+    runOpenCheck: {
+      runOpenCheck: () => ({
+        status: 1,
+        stdout: `p123\nf0\nn${fourth.binaries.codexRouter.path}\n`,
+        stderr: "",
+      }),
+    },
+  });
+  assert.ok(existsSync(fourthDir), "status 1 with open path on stdout must keep the build");
+  assert.ok(existsSync(fifth.binaries.codexRouter.path));
+});
+
+test("stageRouterBinaries refreshes LRU mtime on reuse so a reused older build outlives an unused newer build", () => {
+  const cacheRoot = join(folder("lru-cache"), "router-bins");
+  let clockMs = 1_700_000_000_000;
+  const b1 = makeSourceBuild(folder("lru-b1"), "lru-b1").build;
+  const b2 = makeSourceBuild(folder("lru-b2"), "lru-b2").build;
+  const b3 = makeSourceBuild(folder("lru-b3"), "lru-b3").build;
+
+  const staged1 = stageRouterBinaries(b1, cacheRoot, {
+    verifySigned: (executable) => executable,
+    maxCachedBuilds: 2,
+    nowMs: () => (clockMs += 10_000),
+    activePaths: () => new Set(),
+  });
+  const staged2 = stageRouterBinaries(b2, cacheRoot, {
+    verifySigned: (executable) => executable,
+    maxCachedBuilds: 2,
+    nowMs: () => (clockMs += 10_000),
+    activePaths: () => new Set(),
+  });
+  // Reuse b1 so its mtime becomes newer than b2.
+  stageRouterBinaries(b1, cacheRoot, {
+    verifySigned: (executable) => executable,
+    maxCachedBuilds: 2,
+    nowMs: () => (clockMs += 10_000),
+    activePaths: () => new Set(),
+  });
+  const staged3 = stageRouterBinaries(b3, cacheRoot, {
+    verifySigned: (executable) => executable,
+    maxCachedBuilds: 2,
+    nowMs: () => (clockMs += 10_000),
+    activePaths: () => new Set(),
+  });
+
+  const dir1 = staged1.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+  const dir2 = staged2.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+  const dir3 = staged3.binaries.codexRouter.path.slice(0, -"/codex-router".length);
+  assert.ok(existsSync(dir1), "reused older build b1 must outlive unused newer build b2");
+  assert.ok(!existsSync(dir2), "unused newer build b2 must be evicted before reused b1");
+  assert.ok(existsSync(dir3), "current build b3 must be kept");
 });
 
 test("stageRouterBinaries handles a lost rename race by reusing valid winner files or failing closed on corrupt winner", () => {

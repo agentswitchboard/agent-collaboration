@@ -392,6 +392,21 @@ function verifyCachedBuild(
   return { codexRouter, agentCollaboration, previewRouterHost };
 }
 
+function isOpenFromLsofResult(result: {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error | undefined;
+}): boolean {
+  if (result.error || result.status === null) return true;
+  // On macOS, `lsof -w -Fn -- a b c` exits 1 with empty stderr when any listed file is closed
+  // even though other listed files ARE open and printed on stdout. Check stdout first.
+  if (/^n/mu.test(result.stdout)) return true;
+  if (result.status === 0) return false;
+  if (result.status === 1 && result.stderr.trim() === "") return false;
+  return true;
+}
+
 function isBuildInUse(
   directory: string,
   activePaths?: () => ReadonlySet<string>,
@@ -411,22 +426,17 @@ function isBuildInUse(
   if (files.length === 0) return false;
   if (runOpenCheck) {
     try {
-      const result = runOpenCheck(directory, "lsof", ["-w", "-Fn", "--", ...files]);
-      if (result.status === 0) return /^n/mu.test(result.stdout);
-      if (result.status === 1 && result.stderr.trim() === "") return false;
-      return true;
+      return isOpenFromLsofResult(runOpenCheck(directory, "lsof", ["-w", "-Fn", "--", ...files]));
     } catch {
       return true;
     }
   }
-  const result = spawnSync("lsof", ["-w", "-Fn", "--", ...files], {
-    encoding: "utf8",
-    timeout: 2000,
-  });
-  if (result.error || result.status === null) return true;
-  if (result.status === 0) return /^n/mu.test(result.stdout);
-  if (result.status === 1 && result.stderr.trim() === "") return false;
-  return true;
+  return isOpenFromLsofResult(
+    spawnSync("lsof", ["-w", "-Fn", "--", ...files], {
+      encoding: "utf8",
+      timeout: 2000,
+    }),
+  );
 }
 
 function pruneStagedBuilds(
