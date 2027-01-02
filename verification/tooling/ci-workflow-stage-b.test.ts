@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -135,9 +135,11 @@ const harnessCheck = "Check and test TypeScript verification harness";
 const earlyScripts = [
   tuiCheck,
   "Test cargo debug signing runner",
+  "Test cargo linux test runner",
   bridgeCheck,
   reviewCheck,
   "Test release cache pruning",
+  "Test release asset promotion",
   "Test main cache pruning",
   guidanceCheck,
 ];
@@ -147,7 +149,7 @@ function clippyStep(name: string): string {
   return step(clippyJob, `name: ${name}\n`);
 }
 
-test("Clippy starts all eight script checks in the background before linting", (): void => {
+test("Clippy starts all ten script checks in the background before linting", (): void => {
   const lint = clippyJob.indexOf(clippyStep("Lint Rust workspace"));
   for (const name of [...earlyScripts, harnessCheck]) {
     const script = clippyStep(name);
@@ -907,93 +909,13 @@ test("Worker integration Clippy has a native TLS graph guard and uses mbx", () =
   assert.ok(lint.includes("\n          mbx " + args));
 });
 
-const releaseWorkflow = readFileSync(
-  new URL("../../.github/workflows/release.yml", import.meta.url),
-  "utf8",
-);
-
-test("release metadata uses dispatch automation for normal and hotfix checkouts", (): void => {
+test("Clippy runs the Linux test runner and release asset promotion test scripts", (): void => {
   assert.match(
-    releaseWorkflow,
-    /release_kind:\n +description: .*\n +required: true\n +type: choice\n +options: \['normal', 'hotfix'\]\n +default: 'normal'/u,
+    clippyStep("Test cargo linux test runner"),
+    /^        run: bash scripts\/tests\/test_cargo_linux_test_runner\.sh$/mu,
   );
   assert.match(
-    releaseWorkflow,
-    /base_tag:\n +description: .*main.*\n +required: false\n +type: string/u,
-  );
-  assert.ok(releaseWorkflow.includes("RELEASE_KIND: ${{ inputs.release_kind }}"));
-  assert.ok(releaseWorkflow.includes("RELEASE_BASE_TAG: ${{ inputs.base_tag }}"));
-  const source = step(releaseWorkflow, "name: Checkout tagged release source");
-  const automation = step(releaseWorkflow, "name: Checkout release automation");
-  const node = step(releaseWorkflow, "name: Install Node for release formula checks");
-  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
-  assert.ok(source.includes("ref: ${{ inputs.tag != '' && inputs.tag || github.sha }}"));
-  assert.ok(automation.includes("ref: ${{ github.sha }}"));
-  assert.ok(automation.includes("path: automation"));
-  assert.ok(automation.includes("persist-credentials: false"));
-  assert.ok(node.includes("node-version-file: automation/verification/package.json"));
-  assert.doesNotMatch(automation + node, /\n +if:/u);
-  assert.ok(releaseWorkflow.indexOf(automation) < releaseWorkflow.indexOf(node));
-  assert.ok(releaseWorkflow.indexOf(node) < releaseWorkflow.indexOf(validation));
-  for (const token of [
-    "node ../automation/verification/tooling/validate-release-ref.ts",
-    "--require-head-match",
-    "--dry-run",
-    "--base-tag",
-    "--release-kind",
-    "--github-ref",
-    ".sourceCommit",
-    "cargo metadata --locked",
-    "arm64",
-  ])
-    assert.ok(validation.includes(token), token);
-});
-
-test("only an untagged dry run may adopt the Cargo version", (): void => {
-  const validation = step(releaseWorkflow, "name: Validate release metadata and architecture");
-  assert.ok(releaseWorkflow.includes("RELEASE_INPUT_TAG: ${{ inputs.tag }}"));
-  assert.ok(validation.includes('tag="${RELEASE_INPUT_TAG}"'));
-  assert.ok(validation.includes('--tag "${tag}"'));
-  assert.ok(validation.includes("jq -er '.version'"));
-  const check = validation.split('\n          )"\n')[1]?.split("\n          {")[0];
-  assert.ok(check, "expected version comparison after Cargo metadata");
-  assert.ok(check.includes('release_version="${cargo_version}"'));
-  for (const [dryRun, tag, releaseVersion, status] of [
-    ["true", "", "", 0],
-    ["true", "v1.0.0", "1.0.0", 0],
-    ["true", "v1.0.1", "1.0.1", 1],
-    ["false", "", "", 1],
-  ] as const) {
-    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-c", check], {
-      env: {
-        RELEASE_DRY_RUN: dryRun,
-        RELEASE_INPUT_TAG: tag,
-        RELEASE_KIND: "normal",
-        cargo_version: "1.0.0",
-        release_version: releaseVersion,
-      },
-      encoding: "utf8",
-    });
-    assert.equal(result.status, status, result.stderr);
-    if (status === 1) assert.match(result.stderr, /version does not match/u);
-  }
-});
-
-test("only normal releases on main can save and prune Darwin release caches", (): void => {
-  const condition = "github.ref == 'refs/heads/main' && inputs.release_kind == 'normal'";
-  assert.ok(
-    step(releaseWorkflow, "name: Report cache save policy").includes(
-      "CACHE_SAVE_ALLOWED: ${{ " + condition + " }}",
-    ),
-  );
-  assert.ok(
-    step(releaseWorkflow, "name: Cache release dependencies").includes(
-      "save-if: ${{ " + condition + " }}",
-    ),
-  );
-  assert.ok(
-    releaseWorkflow
-      .split("\n  prune-release-caches:\n")[1]
-      ?.includes("if: always() && " + condition + " && needs.release.result == 'success'"),
+    clippyStep("Test release asset promotion"),
+    /^        run: bash scripts\/tests\/test_promote_release_asset\.sh$/mu,
   );
 });

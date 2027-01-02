@@ -186,6 +186,9 @@ jobs:
       - name: Test cargo debug signing runner
         background: true
         run: bash scripts/tests/test_cargo_debug_signing_runner.sh
+      - name: Test cargo linux test runner
+        background: true
+        run: bash scripts/tests/test_cargo_linux_test_runner.sh
       - name: Check embedded Claude SDK bridge
         if: needs.plan.outputs.run_rust == 'true'
         background: true
@@ -209,6 +212,9 @@ jobs:
       - name: Test release cache pruning
         background: true
         run: bash scripts/tests/test_release_cache_pruning.sh
+      - name: Test release asset promotion
+        background: true
+        run: bash scripts/tests/test_promote_release_asset.sh
       - name: Test main cache pruning
         background: true
         run: bash scripts/tests/test_main_cache_pruning.sh
@@ -1170,6 +1176,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      RUNNER_NEXTEST_TMP: /tmp/ci-t
     steps:
       - name: Free runner disk space
         background: true
@@ -1334,6 +1341,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      RUNNER_NEXTEST_TMP: /tmp/ci-t
     steps:
       - name: Free runner disk space
         background: true
@@ -1430,9 +1438,12 @@ jobs:
           echo "$ARCHIVE_SHA256  $RUNNER_TEMP/workspace-tests.tar.zst" | sha256sum --check
           tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
           rm -f "$RUNNER_TEMP/workspace-tests.tar.zst"
+      - name: Prepare shard test temp root
+        run: mkdir -m 700 -p "$RUNNER_NEXTEST_TMP"
       - name: Run workspace test partition
         env:
           QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
+          TMPDIR: /tmp/ci-t
         run: |
           effective_filter="$WORKSPACE_TEST_FILTER"
           if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
@@ -1445,11 +1456,49 @@ jobs:
         if: matrix.shard == 1 && needs.plan.outputs.quarantine_include_filter != ''
         env:
           QUARANTINE_INCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_include_filter }}
+          TMPDIR: /tmp/ci-t
         run: |
           cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$QUARANTINE_INCLUDE_FILTER" || echo "::warning::Quarantined workspace test(s) failed or matched no tests"
       - name: Test isolated default Router port cutover
         if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
+        env:
+          TMPDIR: /tmp/ci-t
         run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
+      - name: Reject leaked test temp dirs and surviving test processes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          if [[ -d "$RUNNER_NEXTEST_TMP" ]]; then
+            leaked_dirs="$(find "$RUNNER_NEXTEST_TMP" -mindepth 1 -maxdepth 1 -type d -name 't*')"
+            if [[ -n "$leaked_dirs" ]]; then
+              echo "Leaked test temporary directories under $RUNNER_NEXTEST_TMP:" >&2
+              printf '%s\n' "$leaked_dirs" >&2
+              failed=1
+            else
+              rmdir "$RUNNER_NEXTEST_TMP" 2>/dev/null || true
+            fi
+          fi
+          deps_prefix="${GITHUB_WORKSPACE}/target/debug/deps/"
+          surviving="$(
+            ps -eo pid=,ppid=,args= |
+              DEPS_PREFIX="$deps_prefix" SELF_PID="$$" awk '
+                BEGIN {
+                  prefix = ENVIRON["DEPS_PREFIX"]
+                  if (prefix == "") exit 2
+                  self_pid = ENVIRON["SELF_PID"]
+                }
+                $1 == self_pid || $2 == self_pid { next }
+                index($0, prefix) > 0 { print }
+              '
+          )"
+          if [[ -n "$surviving" ]]; then
+            echo "Surviving test processes under $deps_prefix:" >&2
+            printf '%s\n' "$surviving" >&2
+            failed=1
+          fi
+          exit "$failed"
 
   deploy-wasm:
     name: Build production Central Worker WASM

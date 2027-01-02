@@ -7,7 +7,8 @@ set -euo pipefail
 repository_root="$(git rev-parse --show-toplevel)"
 runner="$repository_root/scripts/cargo_debug_signing_runner.sh"
 fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/cargo-debug-signing-runner.XXXXXX")"
-trap 'rm -rf "$fixture_root"' EXIT
+short_tmp="$(mktemp -d /tmp/dsrXXXXXX)"
+trap 'rm -rf "$fixture_root" "$short_tmp"' EXIT
 fixture_root="$(cd "$fixture_root" && pwd)"
 
 fake_tools="$fixture_root/bin"
@@ -876,4 +877,162 @@ for marker in 'ADHOC dev.shravansunder.codex-router.debug' \
   "$runner" --audit-unsigned "$mixed" 2> "$mixed/errors" || status=$?
   [[ $status == 1 && "$(cat "$mixed/errors")" == "$older" ]]
 done
+
+# 27. */deps test executables receive a unique mode-700 tXXXXXX TMPDIR, preserve
+# stdin/stdout/stderr and exit codes (0 and 42), work with trailing-slash TMPDIR,
+# and remove their private directory on exit.
+lifecycle="$fixture_root/lifecycle"
+mkdir -p "$lifecycle/deps"
+probe_ok="$lifecycle/deps/probe_ok-0123456789abcdef"
+cat > "$probe_ok" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+stdin_data="$(cat)"
+if stat --version > /dev/null 2>&1; then
+  mode="$(stat -c '%a' "$TMPDIR")"
+else
+  mode="$(stat -f '%Lp' "$TMPDIR")"
+fi
+printf 'sidecar' > "$TMPDIR/sidecar.txt"
+printf 'tmpdir=%s\nmode=%s\nstdin=%s\nargs=%s\n' "$TMPDIR" "$mode" "$stdin_data" "$*"
+printf 'probe stderr\n' >&2
+EOF
+chmod +x "$probe_ok"
+
+for suffix in "" "/"; do
+  printf 'piped-stdin-payload' | TMPDIR="${short_tmp}${suffix}" "$runner" "$probe_ok" one two > "$lifecycle/ok.out" 2> "$lifecycle/ok.err"
+  reported_tmp="$(sed -n 's/^tmpdir=//p' "$lifecycle/ok.out")"
+  reported_mode="$(sed -n 's/^mode=//p' "$lifecycle/ok.out")"
+  reported_stdin="$(sed -n 's/^stdin=//p' "$lifecycle/ok.out")"
+  reported_args="$(sed -n 's/^args=//p' "$lifecycle/ok.out")"
+  [[ "$reported_tmp" == "$short_tmp"/t?????? ]] || { echo "unexpected TMPDIR ($suffix): $reported_tmp" >&2; exit 1; }
+  [[ "$reported_mode" == "700" ]] || { echo "expected mode 700, got $reported_mode" >&2; exit 1; }
+  [[ "$reported_stdin" == "piped-stdin-payload" ]] || { echo "stdin lost: $reported_stdin" >&2; exit 1; }
+  [[ "$reported_args" == "one two" ]] || { echo "args lost: $reported_args" >&2; exit 1; }
+  [[ "$(cat "$lifecycle/ok.err")" == "probe stderr" ]] || { echo "stderr mismatch" >&2; exit 1; }
+  [[ ! -e "$reported_tmp" ]] || { echo "leaked temp dir after exit 0: $reported_tmp" >&2; exit 1; }
+  [[ -z "$(find "$short_tmp" -mindepth 1 -maxdepth 1)" ]] || { echo "leftover temp entries in $short_tmp" >&2; exit 1; }
+done
+
+probe_fail="$lifecycle/deps/probe_fail-0123456789abcdef"
+cat > "$probe_fail" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$TMPDIR"
+printf 'fail stderr\n' >&2
+exit 42
+EOF
+chmod +x "$probe_fail"
+
+status=0
+failed_tmp="$(TMPDIR="$short_tmp" "$runner" "$probe_fail" 2>"$lifecycle/fail.err")" || status=$?
+[[ "$status" == 42 ]] || { echo "expected exit 42, got $status" >&2; exit 1; }
+[[ "$failed_tmp" == "$short_tmp"/t?????? ]] || { echo "unexpected fail TMPDIR: $failed_tmp" >&2; exit 1; }
+[[ "$(cat "$lifecycle/fail.err")" == "fail stderr" ]] || { echo "stderr mismatch on fail" >&2; exit 1; }
+[[ ! -e "$failed_tmp" ]] || { echo "leaked temp dir after exit 42: $failed_tmp" >&2; exit 1; }
+
+# 27b. Passing test that leaves non-writable directories (chmod 500) inside
+# TMPDIR still exits 0 and removes the private directory completely.
+probe_ro="$lifecycle/deps/probe_ro-0123456789abcdef"
+cat > "$probe_ro" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$TMPDIR/ro-dir"
+printf 'locked' > "$TMPDIR/ro-dir/file"
+chmod 400 "$TMPDIR/ro-dir/file"
+chmod 500 "$TMPDIR/ro-dir"
+printf '%s\n' "$TMPDIR"
+EOF
+chmod +x "$probe_ro"
+
+ro_tmp="$(TMPDIR="$short_tmp" "$runner" "$probe_ro" </dev/null)"
+[[ "$ro_tmp" == "$short_tmp"/t?????? && ! -e "$ro_tmp" ]] || { echo "leaked non-writable temp dir: $ro_tmp" >&2; exit 1; }
+[[ -z "$(find "$short_tmp" -mindepth 1 -maxdepth 1)" ]] || { echo "ro test left entries in $short_tmp" >&2; exit 1; }
+
+# 28. SIGTERM and SIGINT (to a child with default INT action) forward the signal,
+# remove the private TMPDIR, leave zero surviving child processes, and terminate
+# the runner with that signal.
+mkfifo "$lifecycle/ready"
+probe_term="$lifecycle/deps/probe_term-0123456789abcdef"
+cat > "$probe_term" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+on_term() {
+  printf 'TERM\n' > "$SIGNAL_LOG"
+  kill "$sleeper" 2>/dev/null || true
+  trap - TERM
+  kill -TERM "$$"
+}
+trap on_term TERM
+sleep 60 &
+sleeper=$!
+printf '%s %s\n' "$$" "$TMPDIR" >&6
+wait "$sleeper"
+EOF
+chmod +x "$probe_term"
+
+exec 6<>"$lifecycle/ready"
+sig_log="$lifecycle/sig-term.log"
+TMPDIR="$short_tmp" SIGNAL_LOG="$sig_log" "$runner" "$probe_term" &
+runner_pid=$!
+IFS=' ' read -r child_pid child_tmp <&6
+[[ -d "$child_tmp" && "$child_tmp" == "$short_tmp"/t?????? ]] || { echo "missing child tmpdir on TERM: $child_tmp" >&2; exit 1; }
+kill -TERM "$runner_pid"
+status=0
+wait "$runner_pid" 2>/dev/null || status=$?
+[[ "$status" == 143 ]] || { echo "expected runner status 143 on SIGTERM, got $status" >&2; exit 1; }
+[[ -f "$sig_log" && "$(cat "$sig_log")" == "TERM" ]] || { echo "SIGTERM was not forwarded to child" >&2; exit 1; }
+if kill -0 "$child_pid" 2>/dev/null; then
+  kill -KILL "$child_pid" 2>/dev/null || true
+  echo "SIGTERM left surviving child process $child_pid" >&2
+  exit 1
+fi
+[[ ! -e "$child_tmp" ]] || { echo "SIGTERM leaked temp dir: $child_tmp" >&2; exit 1; }
+[[ -z "$(find "$short_tmp" -mindepth 1 -maxdepth 1)" ]] || { echo "SIGTERM left entries in $short_tmp" >&2; exit 1; }
+
+probe_default_int="$lifecycle/deps/probe_default_int-0123456789abcdef"
+cat > "$probe_default_int" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "$$" "$TMPDIR" >&6
+exec sleep 60
+EOF
+chmod +x "$probe_default_int"
+
+set -m
+TMPDIR="$short_tmp" "$runner" "$probe_default_int" &
+runner_pid=$!
+set +m
+IFS=' ' read -r child_pid child_tmp <&6
+exec 6>&-
+[[ -d "$child_tmp" && "$child_tmp" == "$short_tmp"/t?????? ]] || { echo "missing child tmpdir on INT: $child_tmp" >&2; exit 1; }
+kill -INT "$runner_pid"
+status=0
+wait "$runner_pid" 2>/dev/null || status=$?
+[[ "$status" == 130 ]] || { echo "expected runner status 130 on SIGINT, got $status" >&2; exit 1; }
+if kill -0 "$child_pid" 2>/dev/null; then
+  kill -KILL "$child_pid" 2>/dev/null || true
+  echo "SIGINT left surviving child process $child_pid" >&2
+  exit 1
+fi
+[[ ! -e "$child_tmp" ]] || { echo "SIGINT leaked temp dir: $child_tmp" >&2; exit 1; }
+[[ -z "$(find "$short_tmp" -mindepth 1 -maxdepth 1)" ]] || { echo "SIGINT left entries in $short_tmp" >&2; exit 1; }
+
+# 29. Non-*/deps executable runs via direct exec without creating any tXXXXXX dir.
+probe_bin="$lifecycle/codex-router"
+cat > "$probe_bin" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "$$" "$TMPDIR"
+EOF
+chmod +x "$probe_bin"
+
+TMPDIR="$short_tmp" "$runner" "$probe_bin" > "$lifecycle/bin.out" &
+bin_runner_pid=$!
+wait "$bin_runner_pid"
+IFS=' ' read -r bin_child_pid bin_tmpdir < "$lifecycle/bin.out"
+[[ "$bin_child_pid" == "$bin_runner_pid" ]] || { echo "non-deps did not exec directly (runner=$bin_runner_pid child=$bin_child_pid)" >&2; exit 1; }
+[[ "$bin_tmpdir" == "$short_tmp" ]] || { echo "non-deps modified TMPDIR: $bin_tmpdir" >&2; exit 1; }
+[[ -z "$(find "$short_tmp" -mindepth 1 -maxdepth 1)" ]] || { echo "non-deps created temp entries in $short_tmp" >&2; exit 1; }
+
 echo "cargo debug signing runner: all checks passed"
