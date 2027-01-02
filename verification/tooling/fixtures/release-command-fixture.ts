@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
+
+const installedExecutables = ["codex-router", "agent-collaboration", "agent-sessions"] as const;
 
 const fixtureSchema = z.object({
   root: z.string(),
   log: z.string(),
   version: z.string(),
   sessionsVersion: z.string(),
+  extraLibrary: z.string().optional(),
   commit: z.string(),
   asset: z.string(),
 });
@@ -43,14 +46,38 @@ function main(): number {
     }
   } else if (tool === "brew") {
     if (args[0] === "--repository") console.log(join(fixture.root, "tap"));
-    if (args[0] === "--prefix") console.log(join(fixture.root, "install"));
-    if (args[0] === "list") console.log("codex-router 0.1.101");
+    else if (args[0] !== "style" && args[0] !== "audit")
+      throw new Error(`forbidden brew command in local publish: brew ${args.join(" ")}`);
+  } else if (tool === "tar") {
+    const archiveIndex = args.indexOf("-xzf");
+    const directoryIndex = args.indexOf("-C");
+    if (archiveIndex === -1 || directoryIndex === -1)
+      throw new Error(`unexpected tar invocation: tar ${args.join(" ")}`);
+    const archivePath = z.string().parse(args[archiveIndex + 1]);
+    statSync(archivePath);
+    const stagingDirectory = z.string().parse(args[directoryIndex + 1]);
+    const fixtureScript = new URL(import.meta.url).pathname;
+    for (const executable of installedExecutables) {
+      symlinkSync(fixtureScript, join(stagingDirectory, executable));
+    }
+  } else if (tool === "otool") {
+    if (args[0] !== "-L") throw new Error(`unexpected otool invocation: otool ${args.join(" ")}`);
+    const binary = z.string().parse(args[1]);
+    const lines = [
+      `${binary}:`,
+      "\t/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61901.100.129)",
+      "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)",
+    ];
+    if (fixture.extraLibrary !== undefined) {
+      lines.push(`\t${fixture.extraLibrary} (compatibility version 3.0.0, current version 3.0.0)`);
+    }
+    console.log(lines.join("\n"));
   } else if (tool === "file") console.log("Mach-O 64-bit executable arm64");
   else if (tool === "codesign" && args[0] === "-dv")
     console.error(
       `Identifier=dev.shravansunder.${basename(z.string().parse(args.at(-1)))}\nTeamIdentifier=974QD84WVC`,
     );
-  else if (["codex-router", "agent-collaboration", "agent-sessions"].includes(tool))
+  else if (installedExecutables.some((name) => name === tool))
     console.log(`${tool} ${tool === "agent-sessions" ? fixture.sessionsVersion : fixture.version}`);
   else if (tool !== "ruby" && tool !== "codesign")
     throw new Error(`unexpected release fixture command ${tool}`);

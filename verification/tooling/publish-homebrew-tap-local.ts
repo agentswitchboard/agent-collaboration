@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -127,44 +127,78 @@ export function releaseSignatureProblem(details: string, executable: string): st
   return undefined;
 }
 
-export function installAction(
-  installedVersions: string,
-  version: string,
-): "install" | "reinstall" | "upgrade" {
-  if (!installedVersions) return "install";
-  return installedVersions.trim().split(/\s+/).slice(1).includes(version) ? "reinstall" : "upgrade";
+export function unexpectedLinkageLibraries(otoolOutput: string): readonly string[] {
+  const nonEmptyLines = otoolOutput.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const header = nonEmptyLines[0]?.trim();
+  if (nonEmptyLines.length < 2 || header === undefined || !header.endsWith(":")) {
+    throw new PublishError("otool -L output is missing a Mach-O header or linked libraries");
+  }
+  const unexpected: string[] = [];
+  for (const rawLine of nonEmptyLines.slice(1)) {
+    const libraryPath = rawLine
+      .trimEnd()
+      .replace(/(?:^|\s+)\([^)]*\)$/, "")
+      .trim();
+    if (libraryPath.length === 0) {
+      throw new PublishError(`otool -L output contains an empty library entry: ${rawLine.trim()}`);
+    }
+    const isSystemPrefix =
+      libraryPath.startsWith("/usr/lib/") || libraryPath.startsWith("/System/Library/");
+    const hasTraversal = libraryPath
+      .split("/")
+      .some((segment) => segment === ".." || segment === ".");
+    if (!isSystemPrefix || hasTraversal) {
+      unexpected.push(libraryPath);
+    }
+  }
+  return unexpected;
 }
 
-export function validateInstallation(version: string, runner: CommandRunner = runProcess): void {
+export function validateStagedRelease(
+  version: string,
+  archivePath: string,
+  runner: CommandRunner = runProcess,
+): void {
   runChecked(["brew", "style", formulaName], {}, runner);
   runChecked(["brew", "audit", "--strict", formulaName], {}, runner);
-  const installed = runner(["brew", "list", "--versions", "codex-router"], {});
-  const action = installAction(installed.status === 0 ? installed.stdout.trim() : "", version);
-  console.log(`$ brew ${action} ${formulaName}`);
-  const result = runner(["brew", action, formulaName], {
-    env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: "1" },
-    inherit: true,
-  });
-  if (result.status !== 0) throw new PublishError(`brew ${action} exited ${result.status}`);
-  runChecked(["brew", "test", formulaName], {}, runner);
-  runChecked(["brew", "linkage", "--test", "codex-router"], {}, runner);
-  const prefix = runChecked(["brew", "--prefix", "codex-router"], {}, runner);
-  if (
-    !runChecked(["file", join(prefix, "bin/codex-router")], {}, runner).includes(
-      "Mach-O 64-bit executable arm64",
-    )
-  )
-    throw new PublishError("Homebrew installed a non-arm64 binary");
-  for (const executable of installedExecutables) {
-    const binary = join(prefix, "bin", executable);
-    runChecked(["codesign", "--verify", "--strict", "--verbose=2", binary], {}, runner);
-    const details = runner(["codesign", "-dv", "--verbose=2", binary], {});
-    const problem = releaseSignatureProblem(details.stderr, executable);
-    if (problem !== undefined)
-      throw new PublishError(`Homebrew installed a binary with the wrong signature: ${problem}`);
-    const reported = runChecked([binary, "--version"], {}, runner);
-    if (reported !== `${executable} ${version}`)
-      throw new PublishError(`Homebrew installed '${reported}', expected ${executable} ${version}`);
+  const stagingDirectory = mkdtempSync(join(tmpdir(), "codex-router-staged-"));
+  chmodSync(stagingDirectory, 0o700);
+  try {
+    runChecked(["tar", "-xzf", archivePath, "-C", stagingDirectory], {}, runner);
+    for (const executable of installedExecutables) {
+      const binary = join(stagingDirectory, executable);
+      if (!runChecked(["file", binary], {}, runner).includes("Mach-O 64-bit executable arm64")) {
+        throw new PublishError(`staged ${executable} is not an arm64 Mach-O executable`);
+      }
+      runChecked(["codesign", "--verify", "--strict", "--verbose=2", binary], {}, runner);
+      const details = runner(["codesign", "-dv", "--verbose=2", binary], {});
+      if (details.status !== 0) {
+        throw new PublishError(
+          `codesign -dv failed for staged ${executable} (exit ${details.status}): ${details.stderr.trim()}`,
+        );
+      }
+      const problem = releaseSignatureProblem(details.stderr, executable);
+      if (problem !== undefined) {
+        throw new PublishError(
+          `staged archive contains a binary with the wrong signature: ${problem}`,
+        );
+      }
+      const linkageOutput = runChecked(["otool", "-L", binary], {}, runner);
+      const unexpected = unexpectedLinkageLibraries(linkageOutput);
+      if (unexpected.length > 0) {
+        throw new PublishError(
+          `staged ${executable} links non-system libraries: ${unexpected.join(", ")}`,
+        );
+      }
+      const reported = runChecked([binary, "--version"], {}, runner);
+      if (reported !== `${executable} ${version}`) {
+        throw new PublishError(
+          `staged archive reported '${reported}', expected ${executable} ${version}`,
+        );
+      }
+    }
+  } finally {
+    rmSync(stagingDirectory, { recursive: true, force: true });
   }
 }
 
@@ -220,6 +254,7 @@ export function main(): number {
   const repositoryRoot = resolve(import.meta.dirname, "../..");
   let tapPath: string | undefined;
   let formulaWritten = false;
+  let downloadDirectory: string | undefined;
   try {
     const version =
       values.version || workspaceVersion(readFileSync(join(repositoryRoot, "Cargo.toml"), "utf8"));
@@ -229,13 +264,9 @@ export function main(): number {
       baseTag: values["base-tag"],
     });
     tapPath = runChecked(["brew", "--repository", tapName]);
-    const directory = mkdtempSync(join(tmpdir(), "codex-router-release-"));
-    let sha256: string;
-    try {
-      sha256 = downloadVerifiedAsset(tag, directory);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+    downloadDirectory = mkdtempSync(join(tmpdir(), "codex-router-release-"));
+    chmodSync(downloadDirectory, 0o700);
+    const sha256 = downloadVerifiedAsset(tag, downloadDirectory);
     prepareTap(tapPath);
     formulaWritten = updateFormulaFile(join(tapPath, formulaRelativePath), {
       version,
@@ -243,11 +274,13 @@ export function main(): number {
       sourceCommit: commit,
     });
     runChecked(["ruby", "-c", join(tapPath, formulaRelativePath)]);
-    validateInstallation(version);
+    validateStagedRelease(version, join(downloadDirectory, releaseAssetName(version)));
     const outcome = commitAndPushFormula(tapPath, version, !values["no-push"]);
-    console.log(`codex-router ${version}: ${outcome}; validated install on this Mac.`);
     console.log(
-      "The running production Router is unchanged; restarting it is a separate decision.",
+      `codex-router ${version}: ${outcome}; validated formula and staged binaries without modifying installed Homebrew binaries.`,
+    );
+    console.log(
+      "Installed Homebrew binaries and the running production Router were not modified; run `brew update && brew upgrade codex-router` and restart separately when ready.",
     );
     return 0;
   } catch (error) {
@@ -262,6 +295,10 @@ export function main(): number {
     }
     console.error(`publish failed: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  } finally {
+    if (downloadDirectory !== undefined) {
+      rmSync(downloadDirectory, { recursive: true, force: true });
+    }
   }
 }
 
