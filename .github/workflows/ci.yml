@@ -103,6 +103,13 @@ jobs:
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --plan
+      - name: Enforce release-version PR boundary
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/check-release-version-pr.ts
 
   checks-clippy-ts:
     name: "Checks: Clippy, Lint and TS"
@@ -1861,9 +1868,70 @@ jobs:
       - name: Run TypeScript workerd targets
         run: pnpm --dir verification run test:workerd
 
+  checks-version-only:
+    name: "Checks: Release version cut"
+    cache-mode: read
+    needs: plan
+    if: needs.plan.outputs.mode == 'version_only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Locate pnpm store
+        id: store
+        run: |
+          store_path="$(pnpm store path --silent)"
+          test -n "$store_path"
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('verification/pnpm-lock.yaml', 'providers/claude-sdk/pnpm-lock.yaml', 'review/pnpm-lock.yaml', 'scripts/verification/tui/pnpm-lock.yaml') }}
+      - name: Install TypeScript verification dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Check release version consistency
+        run: node verification/tooling/set-release-version.ts --check
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        with:
+          backend: github
+          version: "2.6.1"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          cache-generation: v2-static
+          incremental: "false"
+          compiler-warm: "false"
+      - name: Verify provider observation schema snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/provider-observation-schema-test.log"
+          mbx test --locked -p collaboration-mcp --lib provider_observation_schema_test | tee "$log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log"
+      - name: Check release target binaries
+        run: |
+          mbx check --locked -p codex-router-cli -p agent-collaboration
+
   ci-gate:
     name: CI Gate
-    needs: [plan, checks-clippy-ts, checks-sqlx, checks-local-e2e, variants-cycles, variants-bins-guard, deploy-wasm, test-builder, wire-contracts-doctests, test-shards, wasm-test-builder, worker-shards, worker-ts]
+    needs: [plan, checks-clippy-ts, checks-sqlx, checks-local-e2e, variants-cycles, variants-bins-guard, deploy-wasm, test-builder, wire-contracts-doctests, test-shards, wasm-test-builder, worker-shards, worker-ts, checks-version-only]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1895,6 +1963,7 @@ jobs:
           WASM_BUILDER_RESULT: ${{ needs.wasm-test-builder.result }}
           WORKER_SHARDS_RESULT: ${{ needs.worker-shards.result }}
           WORKER_TS_RESULT: ${{ needs.worker-ts.result }}
+          VERSION_ONLY_RESULT: ${{ needs.checks-version-only.result }}
         run: |
           set -euo pipefail
           fail() {
@@ -1903,7 +1972,7 @@ jobs:
           }
           [[ "$PLAN_RESULT" == "success" ]] || fail "Select CI plan did not succeed: '$PLAN_RESULT'"
           case "$MODE" in
-            docs|ts_only|scoped|cache_warm|full) ;;
+            docs|ts_only|version_only|scoped|cache_warm|full) ;;
             *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
           esac
           for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
@@ -1917,16 +1986,16 @@ jobs:
             fi
           done
           expected_run_ts=true
-          [[ "$MODE" != "docs" ]] || expected_run_ts=false
+          if [[ "$MODE" == "docs" || "$MODE" == "version_only" ]]; then expected_run_ts=false; fi
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
           if [[ "$GITHUB_EVENT_NAME" == "merge_group" ]]; then
             case "$MODE" in
               full) ;;
-              docs|ts_only)
+              docs|ts_only|version_only)
                 [[ "${BASE_SHA:-}" =~ ^[0-9a-fA-F]{40,64}$ && ! "${BASE_SHA:-}" =~ ^0+$ ]] || fail "A merge group $MODE plan requires a valid BASE_SHA"
                 ;;
               *)
-                fail "A merge group requires a full, ts_only, or docs plan (got '$MODE')"
+                fail "A merge group requires a full, version_only, ts_only, or docs plan (got '$MODE')"
                 ;;
             esac
           fi
@@ -1955,8 +2024,8 @@ jobs:
             for flag in RUN_TS RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
             done
-          elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
-            for flag in RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+          elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" || "$MODE" == "version_only" ]]; then
+            for flag in RUN_RUST RUN_VARIANTS RUN_TESTS RUN_WIRE RUN_WORKER RUN_QUOTA RUN_E2E; do
               [[ "${!flag}" == "false" ]] || fail "A $MODE plan must not set $flag"
             done
           fi
@@ -1975,7 +2044,10 @@ jobs:
           fi
           require_clippy=false
           if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" ]]; then require_clippy=true; fi
+          require_version_only=false
+          if [[ "$MODE" == "version_only" ]]; then require_version_only=true; fi
           check_job "checks-clippy-ts" "$require_clippy" "$CLIPPY_RESULT"
+          check_job "checks-version-only" "$require_version_only" "$VERSION_ONLY_RESULT"
           check_job "checks-sqlx" "$RUN_RUST" "$SQLX_RESULT"
           check_job "checks-local-e2e" "$RUN_E2E" "$E2E_RESULT"
           check_job "variants-cycles" "$RUN_VARIANTS" "$CYCLES_RESULT"

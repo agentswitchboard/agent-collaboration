@@ -846,9 +846,9 @@ test("cache mode is never overridden through the runner environment", (): void =
   assert.equal(workflow.includes("ACTIONS_CACHE_MODE"), false);
 });
 
-test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
+test("ten pinned mbx steps isolate writers and wrap compilation only", () => {
   const action = "uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2";
-  assert.equal(workflow.split(action).length - 1, 9);
+  assert.equal(workflow.split(action).length - 1, 10);
   assert.doesNotMatch(
     workflow,
     /Swatinem\/rust-cache|CI_RUST_CACHE_|assert-tls-provider-graph\.ts .* -- mbx /u,
@@ -859,6 +859,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
     ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],
+    ["checks-version-only", "v2-static", "read", { check: 1, test: 1 }],
     ["test-builder", "v3-test", "writer", { "nextest archive": 1 }],
     ["wire-contracts-doctests", "v3-test", "read", { check: 2, "nextest run": 11, test: 5 }],
     ["deploy-wasm", "v1-wasm-release", "writer", { clippy: 2, check: 1 }],

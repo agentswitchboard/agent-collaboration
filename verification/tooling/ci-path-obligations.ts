@@ -1,5 +1,6 @@
 import { isQuotaInputPath } from "./select-quota-stage.ts";
 import type { VerificationInputIndex } from "./verification-input-index.ts";
+import { RELEASE_VERSION_FILES } from "./workspace-version-change.ts";
 
 export interface CiPrecheck {
   readonly cacheWarm: boolean;
@@ -73,13 +74,16 @@ const globalFullFiles = new Set([
   "scripts/tooling/tool-versions.tsv",
   "scripts/tooling/ci-rust-cache-command.sh",
   // The CI planner and its modules select every other job.
+  "verification/tooling/check-release-version-pr.ts",
   "verification/tooling/ci-path-obligations.ts",
   "verification/tooling/select-ci-plan.ts",
   "verification/tooling/select-quota-stage.ts",
   "verification/tooling/select-test-shards.ts",
+  "verification/tooling/set-release-version.ts",
   "verification/tooling/verification-input-index.ts",
   "verification/tooling/workspace-version-change.ts",
 ]);
+const releaseVersionFileSet: ReadonlySet<string> = new Set(RELEASE_VERSION_FILES);
 const verificationFixtureDirectory = "verification/fixtures/";
 
 /** Packages with standalone wire-export checks or doctests in wire-contracts-doctests. */
@@ -123,6 +127,18 @@ export function isQuotaSupportPath(path: string): boolean {
 
 export function isGlobalFullPath(path: string): boolean {
   return globalFullFiles.has(path) || underAnyDirectory(path, globalFullDirectories);
+}
+
+/**
+ * Returns true iff `changedPaths` contains all three and only the three exact
+ * release-version files (`Cargo.toml`, `Cargo.lock`, and `provider_observation.schema.json`).
+ */
+export function isPureReleaseVersionFileSet(changedPaths: readonly string[]): boolean {
+  const unique = new Set(changedPaths);
+  return (
+    unique.size === releaseVersionFileSet.size &&
+    [...unique].every((path) => releaseVersionFileSet.has(path))
+  );
 }
 
 export function classifyChangedPath(
@@ -188,6 +204,9 @@ export function evaluatePrecheck(
       docsOnly: false,
       tsOnly: false,
     };
+  }
+  if (eventName === "merge_group" && isPureReleaseVersionFileSet(changedPaths)) {
+    return { cacheWarm: false, needsCargo: true, docsOnly: false, tsOnly: false };
   }
   const classified = changedPaths.map((path) => classifyChangedPath(path, index));
   if (classified.every((entry) => entry.kind === "documentation")) {

@@ -47,8 +47,10 @@ const empty = {
   WASM_BUILDER_RESULT: "skipped",
   WORKER_SHARDS_RESULT: "skipped",
   WORKER_TS_RESULT: "skipped",
+  VERSION_ONLY_RESULT: "skipped",
 };
 const ts = { ...empty, MODE: "ts_only", RUN_TS: "true", CLIPPY_RESULT: "success" };
+const versionOnly = { ...empty, MODE: "version_only", VERSION_ONLY_RESULT: "success" };
 const scoped = {
   ...ts,
   MODE: "scoped",
@@ -90,7 +92,7 @@ const full = {
   WORKER_TS_RESULT: "success",
 };
 
-export const gatePlans = { empty, ts, scoped, variants, warm, full };
+export const gatePlans = { empty, ts, versionOnly, scoped, variants, warm, full };
 
 export function gate(env: typeof empty, expected: 0 | 1): void {
   const script = job("ci-gate").split("        run: |\n")[1];

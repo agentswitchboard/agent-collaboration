@@ -5,14 +5,14 @@ it leaves to local proof, how a failure shows, and which skill owns diagnosis
 and repair. Procedures live in the skills, not here.
 
 **Validate changes** runs on PRs, merge groups and pushes to `main`.
-Merge groups select `docs` or `ts_only` when the diff from `merge_group.base_sha`
-touches only pure documentation or isolated TypeScript/guidance inputs; any
-Rust, Cargo, CI, SQL, quota, Worker or unknown input (or a missing/invalid
-`base_sha`) runs in full. That scoping rests on the GitHub Merge Queue `ALLGREEN`
-merge strategy (every earlier queued entry must pass its own required checks
-before anything behind it merges); switching the queue away from `ALLGREEN`
-requires reverting `merge_group` to always run in full. Pushes run in full until
-queue activation.
+Merge groups select `docs`, `ts_only`, or pure three-file `version_only` release
+cuts when the diff from `merge_group.base_sha` matches those verified scopes;
+any other Rust, Cargo, CI, SQL, quota, Worker or unknown input (or a
+missing/invalid `base_sha`) runs in full. That `docs`/`ts_only`/`version_only`
+scoping rests on the GitHub Merge Queue `ALLGREEN` merge strategy (every earlier
+queued entry must pass its own required checks before anything behind it merges);
+switching the queue away from `ALLGREEN` requires reverting `merge_group` to
+always run in full. Pushes run in full until queue activation.
 **CI Gate** checks the plan. Require it separately in the branch ruleset.
 Linux CI does not exercise signed Apple Silicon debug builds, Keychain access,
 live providers or hosted Cloudflare behavior.
@@ -30,7 +30,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 
 | Job | When it runs | What to check on failure |
 | --- | --- | --- |
-| Select CI plan | Every run | Path precheck and Cargo graph select docs, TS only, scoped, cache_warm or full. Inspect the selected packages and flags first. |
+| Select CI plan | Every run | Path precheck and Cargo graph select `docs`, `ts_only`, `version_only`, `scoped`, `cache_warm` or `full`. On `pull_request` targeting `main`, also runs `check-release-version-pr.ts` to block mixed feature + release-version PRs. Inspect the selected packages and flags first. |
 | Checks: Clippy, Lint and TS | TS or Rust | Guidance drift, verification, Claude SDK bridge, review, TUI and shell tests. Rust adds workspace fmt, shipping support warning, deny, audit, source size limits (`check-source-sizes.ts`), Clippy, TLS graphs and TUI input ownership. The size check compares growth against the base commit. Only transient advisory fetch failures retry. |
 | Checks: SQLx | Rust | Check new migration filenames and query metadata against native migrations. Test plans also run SQLx compile-fail schema controls for the selected `fleet-signin` and `fleet-workspace-service` packages. `cache_warm` skips these controls. |
 | Checks: Local E2E | E2E | Selected Linux process journeys reject leaks and retain `rust-local-e2e-failures` on failure. |
@@ -43,6 +43,7 @@ Rust jobs with a disk cleanup step skip it when the runner reports at least
 | Build Central Worker test bundles | Worker | Check the bridge, build both test-support bundles and upload them with the native integration archive. |
 | Central Worker workerd (n/3) | Worker test builder succeeds | Each job verifies archive digests and runs one of three hash-partitioned nextest slices for local storage conformance. A leak or surviving workerd fails the partition. |
 | Test TypeScript workerd targets | Both Worker builds succeed | Verify the bundle digest and run `test:workerd` alongside the three partitions. |
+| Checks: Release version cut | `version_only` (`mode == 'version_only'`) | Verifies three-file release version consistency (`set-release-version.ts --check`), runs `collaboration-mcp` `provider_observation_schema_test` with a zero-match guard, and runs `mbx check` on `codex-router-cli` and `agent-collaboration` using read-only `v2-static` cache access. |
 | CI Gate | Always | Reject invalid plans, missing Rust coverage for Worker or tests, and unsuccessful required jobs in both waves. |
 | Prune superseded main caches | Rust pushes to main after writers and gate | Check writer start times, replacement keys and the repository-wide 10 GB budget. |
 
@@ -61,12 +62,14 @@ release targets or architecture checks. Full plans always run both Variants jobs
 
 1. Keep `CI_MERGE_QUEUE_ACTIVE=false` until the `main` ruleset requires
    `CI Gate` and enables a squash-only Merge Queue using the `ALLGREEN` merge
-   strategy (`merge_group` `docs`/`ts_only` scoping depends on `ALLGREEN`
-   requiring every earlier queue entry to pass before anything behind it merges;
-   revert `merge_group` to `full`-only if ever leaving `ALLGREEN`).
+   strategy (`merge_group` `docs`/`ts_only`/`version_only` scoping depends on
+   `ALLGREEN` requiring every earlier queue entry to pass before anything behind
+   it merges; revert `merge_group` to `full`-only if ever leaving `ALLGREEN`).
 2. Set `CI_MERGE_QUEUE_ACTIVE=true` after the ruleset is active.
 3. Verify the first Rust `merge_group` runs the full plan and passes `CI Gate`
-   (zero-Rust doc/TS merge groups select `docs` or `ts_only` with a valid `base_sha`).
+   (zero-Rust doc/TS merge groups select `docs` or `ts_only`, and pure
+   three-file release-cut merge groups select `version_only`, with a valid
+   `base_sha`).
    Verify the first `push` to `main` selects `cache_warm` and warms the caches.
 
 In `cache_warm`, Clippy and TS, SQLx, the workspace test builder and both
@@ -80,7 +83,8 @@ Only a 🦁 Lead may approve an entry in
 Record the exact crate and test, reason, issue, approver and UTC window
 of at most 14 days. In `cause`, describe the suspected root cause in 10–300
 characters or write `cause unknown, being looked at`. Future start dates,
-expired entries and invalid records fail every non-docs plan.
+expired entries and invalid records fail every plan except `docs` and
+`version_only`.
 
 Only tests in `agent-session-tui`, `agent-router-quota-tui` and
 `agent-collaboration-tui` are eligible for quarantine. All other crates,
@@ -208,7 +212,7 @@ Repository variables `UBICLOUD_MONTHLY_CAP_USD`, `UBICLOUD_GUARD_FRACTION` and
 PRs and merge groups only restore caches. Linux CI uses
 `jdx/mr-boxington-action` with `mbx 2.6.1` and the GitHub backend.
 Each family has one writer on pushes to `main`. Writers use the default
-cache mode. The five readers set `cache-mode: read` at job level because
+cache mode. The six readers set `cache-mode: read` at job level because
 the runner controls cache access for the whole job. Each generation
 isolates target files and source timestamps. CI disables incremental
 archives (`incremental: false`) and compiler warming.
@@ -219,7 +223,8 @@ writable when `prepare-sqlx.ts` and `worker-build` invoke Cargo directly.
 
 - **Checks: Clippy, Lint and TS** (`checks-clippy-ts`) writes `v2-static`,
   pinned Rust tools and the pnpm store keyed by all four lockfiles. SQLx,
-  Local E2E and both Variants jobs read `v2-static`.
+  Local E2E, both Variants jobs and **Checks: Release version cut**
+  (`checks-version-only`) read `v2-static`.
 - On Rust pushes to `main`, `checks-clippy-ts` measures the pinned Rust tools
   and saves the core tools and pnpm store before checking the SQLx tools
   (`rust-tools-sqlx`) and SQLite scan-status shell (`sqlite-scan`) caches
