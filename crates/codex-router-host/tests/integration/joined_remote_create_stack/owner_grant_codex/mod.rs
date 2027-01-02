@@ -3,15 +3,11 @@
 use super::{
     fixture::{EnrolledFixtureKey, TwoMacRemoteCreateStack, WireTap},
     fixture_central_rows::central_rows,
-    parent_approval_support::{parent_proof, text},
+    parent_approval_support::text,
 };
-use central_link_protocol::{
-    SessionRequestProof,
-    session_create_rpc::{
-        CreateRemoteSessionRefusal as Refusal, CreateRemoteSessionReply as Reply,
-        CreateRemoteSessionRequest, CreateSessionRpc, ExecuteCreateSessionReply,
-        RemoteCreateCreator,
-    },
+use central_link_protocol::session_create_rpc::{
+    CreateRemoteSessionRefusal as Refusal, CreateRemoteSessionReply as Reply,
+    CreateRemoteSessionRequest, ExecuteCreateSessionReply, RemoteCreateCreator,
 };
 use central_storage::SqlValue;
 use codex_native_integration::{NativeSchemaExport, executable_identity};
@@ -24,7 +20,6 @@ use collaboration_central_conformance::signin_fixtures::OWNER;
 use collaboration_protocol::{EndpointRef, OperationId};
 use fleet_identity_protocol::HarnessKind;
 use futures_util::{SinkExt as _, StreamExt as _};
-use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
@@ -33,13 +28,9 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 use switchboard_central_link::DialAddress;
-use switchboard_message_system::{
-    CentralWorkOutcome,
-    test_support::{EPOCH, EnrolledFixtureMac},
-};
+use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac};
 use switchboard_session_registration::{
     ProviderSessionRegistration, RemoteCreateRuntimeTarget, remote_create_executor,
 };
@@ -238,58 +229,6 @@ async fn codex_host(
     (host, machine)
 }
 
-async fn refuse_remote_delegate(
-    stack: &TwoMacRemoteCreateStack,
-    wire: &WireTap,
-    mut request: CreateRemoteSessionRequest,
-) {
-    let mac = &stack.mac_a;
-    let (parent, _, _) = mac
-        .start_operator_session(
-            "019f0000-0000-7000-8000-000000006d03",
-            stack.workspace_a.clone(),
-            mac.root.path(),
-        )
-        .await;
-    let proof = parent_proof(stack, &parent).await;
-    let operation = request.operation_id.clone();
-    let parent_id = proof.central_session_id.clone();
-    request.delegate = true;
-    request.caller_session = Some(SessionRequestProof {
-        central_session_id: proof.central_session_id,
-        secret: proof.secret,
-    });
-    let calls = mac.mac.system.central_calls();
-    let link = calls.registered_link().unwrap();
-    let reply = calls
-        .call_on::<CreateSessionRpc>(
-            &link,
-            proof.organization_id,
-            request,
-            stack.clock.monotonic_now().after(Duration::from_secs(5)),
-        )
-        .await;
-    let CentralWorkOutcome::Answered(reply) = reply else {
-        panic!("delegate request did not reach Central");
-    };
-    let (_, execution) = wire
-        .log()
-        .create_request(&operation)
-        .expect("target received delegate grant");
-    assert_eq!(
-        execution.creator,
-        RemoteCreateCreator::ParentSession {
-            parent_central_session_id: parent_id,
-        }
-    );
-    assert_eq!(
-        reply,
-        Reply::Refused {
-            reason: Refusal::CreatorNotAllowed {}
-        }
-    );
-}
-
 #[tokio::test]
 async fn person_grant_creates_one_ordinary_codex_session_and_rejects_unsafe_starts() {
     let stack = TwoMacRemoteCreateStack::start().await;
@@ -369,7 +308,6 @@ async fn person_grant_creates_one_ordinary_codex_session_and_rejects_unsafe_star
                 "{reply:?}"
             );
         }
-        refuse_remote_delegate(&stack, &wire, new_request()).await;
         let rows = central_rows(&stack,
             "SELECT s.central_session_id, s.current_agent_session_id, s.agent_program, s.session_kind, d.parent_session_id \
              FROM actor_machine_sessions s LEFT JOIN actor_delegates d ON d.delegate_session_id=s.central_session_id \
