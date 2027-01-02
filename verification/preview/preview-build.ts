@@ -1,8 +1,25 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { userInfo } from "node:os";
+import { join, resolve, sep } from "node:path";
 import { z } from "zod";
+import { requestIdentity } from "../clients/request-identity.ts";
 import { runtimeClock, saveRecord } from "../observations/runtime/runtime-plan.ts";
+import { realOwnerHome } from "./preview-accounts.ts";
 import { assertTlsProviderGraph, runGatedBuild } from "../tooling/assert-tls-provider-graph.ts";
 import {
   changedPaths,
@@ -283,6 +300,316 @@ export function buildRouter(options: {
       previewRouterHost: signedBinary(build.receipt.routerBinaryPath, hostIdentifiers),
     },
   };
+}
+
+export type VerifySigned = (executable: string, expectedIdentifiers?: readonly string[]) => string;
+
+export interface StageRouterOptions {
+  readonly verifySigned?: VerifySigned | undefined;
+  readonly maxCachedBuilds?: number | undefined;
+  readonly activePaths?: (() => ReadonlySet<string>) | undefined;
+  readonly nowMs?: (() => number) | undefined;
+  readonly runOpenCheck?: RunCommand | undefined;
+}
+
+const defaultMaxCachedBuilds = 3;
+const staleStagingAgeMs = 60 * 60 * 1000;
+const buildKeyPattern = /^[0-9a-f]{24}$/u;
+
+/** Durable cache root outside `target/` and `/tmp` so each build is staged once at a fixed path. */
+export function defaultRouterStageCacheRoot(
+  environment: NodeJS.ProcessEnv = process.env,
+  home: string = realOwnerHome(),
+): string {
+  return resolve(
+    join(
+      environment["XDG_CACHE_HOME"] || join(home, ".cache"),
+      "switchboard-preview",
+      "router-bins",
+    ),
+  );
+}
+
+function stagedBuildKey(binaries: RouterBinaries): string {
+  return sha512(
+    `${binaries.codexRouter.sha512}:${binaries.agentCollaboration.sha512}:${binaries.previewRouterHost.sha512}`,
+  ).slice(0, 24);
+}
+
+function stagedReceipt(receipt: BuildReceipt, binaries: RouterBinaries): BuildReceipt {
+  return buildReceiptSchema.parse({
+    ...receipt,
+    routerBinaryPath: binaries.previewRouterHost.path,
+    routerBinaryInode: inodeOf(binaries.previewRouterHost.path),
+    expectedRouterBinarySha512: binaries.previewRouterHost.sha512,
+    cliBinaryPath: binaries.agentCollaboration.path,
+    cliBinaryInode: inodeOf(binaries.agentCollaboration.path),
+    cliBinarySha512: binaries.agentCollaboration.sha512,
+  });
+}
+
+function verifyCachedBuild(
+  directory: string,
+  binaries: RouterBinaries,
+  verifySigned: VerifySigned,
+): RouterBinaries | undefined {
+  const dirEntry = lstatSync(directory, { throwIfNoEntry: false });
+  if (
+    !dirEntry?.isDirectory() ||
+    dirEntry.uid !== userInfo().uid ||
+    (dirEntry.mode & 0o7777) !== 0o700
+  )
+    return undefined;
+  const checkOne = (
+    name: string,
+    source: Binary,
+    expectedIdentifiers: readonly string[],
+  ): Binary | undefined => {
+    const target = join(directory, name);
+    const entry = lstatSync(target, { throwIfNoEntry: false });
+    if (!entry?.isFile() || entry.uid !== userInfo().uid || (entry.mode & 0o7777) !== 0o700)
+      return undefined;
+    try {
+      const verifiedPath = verifySigned(target, expectedIdentifiers);
+      const stagedHash = localInspector.hash(verifiedPath);
+      return stagedHash === source.sha512 ? { path: verifiedPath, sha512: stagedHash } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const codexRouter = checkOne("codex-router", binaries.codexRouter, routerIdentifiers);
+  const agentCollaboration = checkOne(
+    "agent-collaboration",
+    binaries.agentCollaboration,
+    collaborationIdentifiers,
+  );
+  const previewRouterHost = checkOne(
+    "preview-router-host",
+    binaries.previewRouterHost,
+    hostIdentifiers,
+  );
+  if (!codexRouter || !agentCollaboration || !previewRouterHost) return undefined;
+  return { codexRouter, agentCollaboration, previewRouterHost };
+}
+
+function isOpenFromLsofResult(result: {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error | undefined;
+}): boolean {
+  if (result.error || result.status === null) return true;
+  // On macOS, `lsof -w -Fn -- a b c` exits 1 with empty stderr when any listed file is closed
+  // even though other listed files ARE open and printed on stdout. Check stdout first.
+  if (/^n/mu.test(result.stdout)) return true;
+  if (result.status === 0) return false;
+  if (result.status === 1 && result.stderr.trim() === "") return false;
+  return true;
+}
+
+function isBuildInUse(
+  directory: string,
+  activePaths?: () => ReadonlySet<string>,
+  runOpenCheck?: RunCommand,
+): boolean {
+  if (activePaths) {
+    for (const active of activePaths()) {
+      if (active === directory || active.startsWith(`${directory}${sep}`)) return true;
+    }
+    return false;
+  }
+  const files = [
+    join(directory, "codex-router"),
+    join(directory, "agent-collaboration"),
+    join(directory, "preview-router-host"),
+  ].filter(existsSync);
+  if (files.length === 0) return false;
+  if (runOpenCheck) {
+    try {
+      return isOpenFromLsofResult(runOpenCheck(directory, "lsof", ["-w", "-Fn", "--", ...files]));
+    } catch {
+      return true;
+    }
+  }
+  return isOpenFromLsofResult(
+    spawnSync("lsof", ["-w", "-Fn", "--", ...files], {
+      encoding: "utf8",
+      timeout: 2000,
+    }),
+  );
+}
+
+function pruneStagedBuilds(
+  cacheRoot: string,
+  keepDir: string,
+  maxCachedBuilds: number,
+  nowMs: number,
+  activePaths?: () => ReadonlySet<string>,
+  runOpenCheck?: RunCommand,
+): void {
+  const builds: { readonly path: string; readonly name: string; readonly mtimeMs: number }[] = [];
+  for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+    const entryPath = join(cacheRoot, entry.name);
+    if (entry.name.startsWith(".evict-")) {
+      try {
+        rmSync(entryPath, { recursive: true, force: true });
+      } catch {
+        // Another preview may be removing the same directory.
+      }
+      continue;
+    }
+    if (entry.name.startsWith(".staging-")) {
+      const stat = lstatSync(entryPath, { throwIfNoEntry: false });
+      if (stat && nowMs - stat.mtimeMs > staleStagingAgeMs) {
+        try {
+          rmSync(entryPath, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of stale staging temp dirs.
+        }
+      }
+      continue;
+    }
+    if (!entry.isDirectory() || !buildKeyPattern.test(entry.name)) continue;
+    const stat = lstatSync(entryPath, { throwIfNoEntry: false });
+    if (stat) builds.push({ path: entryPath, name: entry.name, mtimeMs: stat.mtimeMs });
+  }
+  builds.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? 1 : -1));
+  const kept = new Set<string>([keepDir]);
+  const inactive: { readonly path: string }[] = [];
+  for (const entry of builds) {
+    if (kept.has(entry.path)) continue;
+    if (isBuildInUse(entry.path, activePaths, runOpenCheck)) kept.add(entry.path);
+    else inactive.push(entry);
+  }
+  for (const entry of inactive) {
+    if (kept.size < maxCachedBuilds) {
+      kept.add(entry.path);
+      continue;
+    }
+    try {
+      rmSync(entry.path, { recursive: true, force: true });
+    } catch {
+      // Best-effort eviction; another process may have removed or locked it.
+    }
+  }
+}
+
+function isAlreadyExistsError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "EEXIST" || error.code === "ENOTEMPTY" || error.code === "ENOTDIR")
+  );
+}
+
+/**
+ * Stages the three signed Router executables once per unique build inside a durable private cache
+ * outside `target/`, reusing the exact files across runs so macOS does not re-verify new copies
+ * while remaining immune to concurrent `target/debug` evictions (such as `mbx gc --automatic`).
+ */
+export function stageRouterBinaries(
+  build: RouterBuild,
+  cacheRoot: string = defaultRouterStageCacheRoot(),
+  options: StageRouterOptions = {},
+): RouterBuild {
+  const verifySigned = options.verifySigned ?? requireSigned;
+  const maxCachedBuilds = options.maxCachedBuilds ?? defaultMaxCachedBuilds;
+  if (!Number.isInteger(maxCachedBuilds) || maxCachedBuilds < 1)
+    throw new Error("maxCachedBuilds must be an integer >= 1");
+  const nowMs = options.nowMs ?? runtimeClock.wallNow;
+
+  mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
+  chmodSync(cacheRoot, 0o700);
+  const root = realpathSync(cacheRoot);
+  const key = stagedBuildKey(build.binaries);
+  const buildDir = join(root, key);
+
+  const touchAndFinalize = (binaries: RouterBinaries): RouterBuild => {
+    const now = new Date(nowMs());
+    utimesSync(buildDir, now, now);
+    pruneStagedBuilds(
+      root,
+      buildDir,
+      maxCachedBuilds,
+      now.getTime(),
+      options.activePaths,
+      options.runOpenCheck,
+    );
+    return {
+      checkout: build.checkout,
+      binaries,
+      receipt: stagedReceipt(build.receipt, binaries),
+    };
+  };
+
+  const reused = verifyCachedBuild(buildDir, build.binaries, verifySigned);
+  if (reused) return touchAndFinalize(reused);
+  const hadCorruptBuild = lstatSync(buildDir, { throwIfNoEntry: false }) !== undefined;
+
+  const tmpDir = join(root, `.staging-${key}-${requestIdentity()}`);
+  mkdirSync(tmpDir, { mode: 0o700 });
+  chmodSync(tmpDir, 0o700);
+  try {
+    const copyAndVerify = (
+      name: string,
+      source: Binary,
+      expectedIdentifiers: readonly string[],
+    ): void => {
+      const destination = join(tmpDir, name);
+      copyFileSync(source.path, destination);
+      chmodSync(destination, 0o700);
+      const verifiedPath = verifySigned(destination, expectedIdentifiers);
+      const stagedHash = localInspector.hash(verifiedPath);
+      if (stagedHash !== source.sha512)
+        throw new Error(`staged binary ${name} sha512 mismatch after copying from ${source.path}`);
+    };
+    copyAndVerify("codex-router", build.binaries.codexRouter, routerIdentifiers);
+    copyAndVerify(
+      "agent-collaboration",
+      build.binaries.agentCollaboration,
+      collaborationIdentifiers,
+    );
+    copyAndVerify("preview-router-host", build.binaries.previewRouterHost, hostIdentifiers);
+
+    if (hadCorruptBuild) {
+      const evictDir = join(root, `.evict-${key}-${requestIdentity()}`);
+      try {
+        renameSync(buildDir, evictDir);
+        rmSync(evictDir, { recursive: true, force: true });
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
+    }
+    try {
+      renameSync(tmpDir, buildDir);
+    } catch (error) {
+      if (!isAlreadyExistsError(error)) throw error;
+      rmSync(tmpDir, { recursive: true, force: true });
+      const raced = verifyCachedBuild(buildDir, build.binaries, verifySigned);
+      if (!raced)
+        throw new Error(`concurrent staging at ${buildDir} failed verification`, { cause: error });
+      return touchAndFinalize(raced);
+    }
+  } catch (error) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw error;
+  }
+
+  const published: RouterBinaries = {
+    codexRouter: {
+      path: join(buildDir, "codex-router"),
+      sha512: build.binaries.codexRouter.sha512,
+    },
+    agentCollaboration: {
+      path: join(buildDir, "agent-collaboration"),
+      sha512: build.binaries.agentCollaboration.sha512,
+    },
+    previewRouterHost: {
+      path: join(buildDir, "preview-router-host"),
+      sha512: build.binaries.previewRouterHost.sha512,
+    },
+  };
+  return touchAndFinalize(published);
 }
 
 export interface WebsiteBuild {

@@ -78,6 +78,7 @@ wire_enum! {
         ReceiptStatus { status: CommandReceiptStatus },
         /// The Router's own title for the session changed (R75).
         TitleChanged { title: String },
+        AccountStateChanged { payload: Box<crate::session_account::AccountStateChangedPayload> },
         /// The saved turn boundary. A normal end has no outcome field.
         TurnChanged {
             turn_id: TurnId,

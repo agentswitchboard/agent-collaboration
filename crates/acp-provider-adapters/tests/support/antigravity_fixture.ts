@@ -56,7 +56,7 @@ function protobufField(tag: number, data: Buffer): Buffer {
   const size = length < 128 ? [length] : [(length & 127) | 128, length >> 7];
   return Buffer.concat([Buffer.from([tag, ...size]), data]);
 }
-function step(session: string, action: string): string {
+function step(session: string, action: string, text: string): string {
   const directory = marker(".gemini/antigravity-cli/conversations");
   mkdirSync(directory, { recursive: true });
   const file = join(directory, session + ".db");
@@ -71,6 +71,15 @@ function step(session: string, action: string): string {
     db.exec(
       "CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY,step_type INTEGER,status INTEGER,step_payload BLOB)",
     );
+    if (action === "history") {
+      db.exec("CREATE TABLE IF NOT EXISTS prompts(text TEXT)");
+      db.prepare("INSERT INTO prompts VALUES (?)").run(text);
+      const first = z
+        .object({ text: z.string() })
+        .parse(db.prepare("SELECT text FROM prompts ORDER BY rowid LIMIT 1").get());
+      appendFileSync(marker("answers"), session + ":" + first.text + "\n");
+      return first.text;
+    }
     const data = Buffer.from(
       JSON.stringify({
         error: {
@@ -214,6 +223,14 @@ async function runAcp(): Promise<void> {
     } else if (method === "session/load") {
       await barrier("after.sock");
       const session = textField(req, "params", "sessionId");
+      if (existsSync(marker("reject-load"))) {
+        agent.send({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32603, message: "fixture load refused" },
+        });
+        continue;
+      }
       agent.respond(req, { configOptions: modelConfigOptions(selectedModels.get(session)) });
     } else if (method === "session/set_config_option") {
       await barrier("after.sock");
@@ -245,7 +262,7 @@ async function runAcp(): Promise<void> {
             agent.update(
               {
                 sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: step(session, action) },
+                content: { type: "text", text: step(session, action, text) },
               },
               session,
             );

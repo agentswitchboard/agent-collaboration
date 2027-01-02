@@ -229,10 +229,13 @@ where
                     ));
                 }
             };
-            let session_registration = self.revocations.register_cancellation_with_peer_addr(
+            let session_registration = self.revocations.register_selected_account(
                 token_generation,
                 selected_account_id,
                 self.local_peer_addr,
+                affinity_owner_context
+                    .as_ref()
+                    .is_some_and(|c| c.manual_pin_active),
             );
             let revocation = session_registration.cancellation().clone();
 
@@ -277,6 +280,13 @@ where
                 {
                     // The shared vector excludes this failed handshake candidate;
                     // release its connection/load ownership before choosing another.
+                    if let (Some(observer), Some(context)) =
+                        (&self.provider_error_observer, &affinity_owner_context)
+                    {
+                        observer
+                            .release_rejected_pins_now(&context.account_id)
+                            .await;
+                    }
                     drop(session_registration);
                     drop(affinity_owner_context);
                 }

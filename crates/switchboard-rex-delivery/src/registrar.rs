@@ -31,7 +31,33 @@ pub(crate) enum BoundRun {
     Ended,
     Unknown,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiveTerminalPresence {
+    Live,
+    Absent,
+    Unknown,
+}
+
 impl RexServices {
+    /// An unreadable pane store or process cannot establish that it is safe to resume.
+    pub async fn live_terminal_status(&self, session: &SessionRef) -> LiveTerminalPresence {
+        use LiveTerminalPresence::{Absent, Live, Unknown};
+        if !self.registry.ensure_loaded(self.process.owner_uid()).await {
+            return Unknown;
+        }
+        let Some(binding) = self.registry.get(session) else {
+            return Absent;
+        };
+        match self.run_of(&binding).await {
+            BoundRun::Ended => Absent,
+            BoundRun::Unknown => Unknown,
+            BoundRun::StillRuns => match self.open_chat_of(&binding).await {
+                OpenChat::Is(other) if other != session.session_id => Absent,
+                OpenChat::NoAnswer => Unknown,
+                OpenChat::Is(_) | OpenChat::NeverTold => Live,
+            },
+        }
+    }
     /// The same run of the program, or another one: the system reuses process numbers.
     pub(crate) async fn run_of(&self, binding: &VerifiedRexBinding) -> BoundRun {
         match self.process.started_at(binding.harness_pid).await {

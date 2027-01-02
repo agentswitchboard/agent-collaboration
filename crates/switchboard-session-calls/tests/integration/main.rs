@@ -3,6 +3,7 @@
     reason = "Invalid literal fixtures and unexpectedly accepted wire values must fail the test at their call site."
 )]
 
+mod account_wire;
 mod contract_export;
 mod follow_wire;
 mod position_wire;

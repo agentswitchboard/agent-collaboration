@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 85] = [
+const LAYER_POLICY: [(&str, &[&str]); 86] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -435,6 +435,8 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
     (
         "acp-provider-adapters",
         &[
+            "router-clock",
+            "switchboard-session-account-switch",
             "acp-client-runtime",
             "provider-session-machines",
             "vendor-protocol",
@@ -533,11 +535,16 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
-            // Its binaries install the post-quantum TLS provider first.
+            // On macOS, debug startup verifies its own signature before TLS setup.
+            "switchboard-local-peer-auth",
             "switchboard-outbound-tls",
             // Its binary makes the clock that bounds the Rex pane announcement.
             "router-clock",
         ],
+    ),
+    (
+        "switchboard-session-account-switch",
+        &["switchboard-session-payloads", "workspace-ids"],
     ),
     session_owner_layers::SESSION_STORE_CONTRACTS,
     session_owner_layers::SESSION_REGISTRATION,
@@ -651,7 +658,8 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
             "codex-router-selection",
             "collaboration-runtime",
             "collaboration-service",
-            // Every entry installs the post-quantum TLS provider first.
+            // On macOS, debug startup verifies its own signature before TLS setup.
+            "switchboard-local-peer-auth",
             "switchboard-outbound-tls",
         ],
     ),

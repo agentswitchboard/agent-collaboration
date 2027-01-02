@@ -224,7 +224,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Release fixtures invoke Cargo, so start after Rust setup on Node 26.11.1.
+      # Populate git checkouts before metadata and the parallel Rust checks share them.
+      - name: Fetch locked dependencies for release metadata
+        run: cargo fetch --locked
       # SCHED_IDLE and nice 19 can starve child processes with 5s or 10s deadlines
       # on slower runners. Use nice 10, two test workers and idle I/O on Rust plans.
       - name: Check and test TypeScript verification harness
@@ -232,6 +234,7 @@ jobs:
         background: true
         env:
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
+          CARGO_NET_OFFLINE: "true"
         run: |
           export PATH="$NODE_26_11_BIN:$PATH"
           echo "Verification harness Node: $(node -v)"
@@ -1412,6 +1415,7 @@ jobs:
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
       - name: Download workspace test archive
+        timeout-minutes: 5
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.test-builder.outputs.archive_name }}

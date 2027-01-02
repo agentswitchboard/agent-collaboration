@@ -46,6 +46,7 @@ pub(crate) struct WakeDeliveryTiers {
 }
 
 pub(crate) struct CompositeWakeDeliveryPort {
+    pub(crate) rescan: Option<Arc<tokio::sync::Notify>>,
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     saved_program: Option<SavedProgramLookup>,
     saved_program_readability: SavedProgramReadability,
@@ -76,6 +77,7 @@ impl CompositeWakeDeliveryPort {
         tiers: WakeDeliveryTiers,
     ) -> Self {
         Self {
+            rescan: None,
             fallback: None,
             saved_program: None,
             saved_program_readability: SavedProgramReadability::new(),
@@ -88,6 +90,9 @@ impl CompositeWakeDeliveryPort {
 }
 
 impl WakeDeliveryPort for CompositeWakeDeliveryPort {
+    fn wake_rescan(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.rescan.clone()
+    }
     fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_> {
         Box::pin(async move {
             if request.target.machine_id != self.machine {

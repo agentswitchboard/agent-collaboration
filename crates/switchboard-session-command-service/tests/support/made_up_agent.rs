@@ -374,6 +374,7 @@ impl MadeUpAgent {
     fn current_live_state(&self) -> Option<AgentLiveState> {
         let script = self.script();
         Some(AgentLiveState {
+            turn_stalled_on_quota: false,
             last_ended: script.last_end.clone(),
             loaded: script.loaded,
             turn: match script.running.clone() {

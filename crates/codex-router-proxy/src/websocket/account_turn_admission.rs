@@ -29,6 +29,7 @@ pub(super) struct AccountTurnAdmission {
     early_reconnect: CancellationToken,
     hard_reconnect: CancellationToken,
     source_account_id: Option<AccountId>,
+    session_id: Option<String>,
     pinned_credential_generation: Option<u64>,
     peer_assessor: Option<Arc<dyn LiveAccountAdmissionAssessor>>,
     credit_backed_admission_seen: Arc<AtomicBool>,
@@ -52,10 +53,16 @@ impl AccountTurnAdmission {
             early_reconnect,
             hard_reconnect,
             source_account_id,
+            session_id: None,
             pinned_credential_generation,
             peer_assessor,
             credit_backed_admission_seen: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(super) fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
+        self
     }
 
     pub(super) fn with_credit_backed_admission_seen(
@@ -227,6 +234,7 @@ impl AccountTurnAdmission {
                     pinned_generation,
                     RouteBand::Responses,
                     credit_backed_admission_seen,
+                    self.session_id.as_deref(),
                 ),
             ) => match assessment {
                 Ok(assessment) => assessment,

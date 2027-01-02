@@ -9,6 +9,10 @@ A feature check uses the Router the way a person does. It starts real agent prog
 
 [VERIFICATION.md](../../../VERIFICATION.md) says which features a change needs. [RELEASE.md](../../../RELEASE.md#39-feature-checks-with-real-agent-programs) says which ones a release needs. This skill says how to run them.
 
+## Debug binary signing
+
+On macOS, after every `cargo build`, run `scripts/cargo_debug_signing_runner.sh --sign-only <executable>...` before launching debug binaries directly or through another process. `cargo run`, `cargo test` and `cargo nextest` use the configured runner. On developer Macs, `codex-router`, `agent-collaboration`, `agent-sessions` and `board-debug-runtime` use `SecCodeCopySelf` to check their own Developer ID signature under `dev.shravansunder.<executable>.debug` and refuse linker-signed builds. Sign before recording hashes.
+
 ## Features
 
 | Feature | What must be true | Page |

@@ -364,6 +364,7 @@ impl ProviderCacheWarmRuntime {
             | SessionEvent::StateChanged { .. }
             | SessionEvent::CapabilitiesChanged { .. }
             | SessionEvent::SettingsChanged { .. }
+            | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => {}
         }
     }

@@ -143,6 +143,9 @@ impl CommandCore {
             if !can_continue {
                 return Ok(None);
             }
+            if self.switch_held(log_key).await {
+                return Ok(Some(WaitingReason::AccountSwitching));
+            }
             if state.gate.stop_fence.is_some() {
                 return Ok(Some(WaitingReason::StopSettling));
             }

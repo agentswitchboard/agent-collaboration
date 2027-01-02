@@ -1,5 +1,7 @@
 # Compiled Sessions and Quota journeys
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 Observe the actual iocraft UI through the non-publishable
 `codex-router-quota-reset-test-harness`, using a Rust-owned PTY. The oracle is the
 cell grid of `@wterm/ghostty` 0.5.7 (libghostty). Original PNGs render the same
