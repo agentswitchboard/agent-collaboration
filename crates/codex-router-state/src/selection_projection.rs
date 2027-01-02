@@ -607,7 +607,7 @@ fn active_credential_requires_login(input: &SelectorQuotaInput) -> bool {
         )
 }
 
-fn active_credential_is_routable(input: &SelectorQuotaInput) -> bool {
+pub fn active_credential_is_routable(input: &SelectorQuotaInput) -> bool {
     input.active_credential_generation().is_some() && !active_credential_requires_login(input)
 }
 

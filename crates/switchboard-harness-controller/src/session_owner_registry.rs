@@ -174,8 +174,8 @@ impl SessionOwnerRegistry {
         hook.close_session_run(target, &provider_session_id, &(incarnation, generation))
     }
 
-    /// Undo only the registration whose launch failed before its task started.
-    pub(crate) fn discard_unlaunched(&self, target: &SessionRef, incarnation: OwnerIncarnation) {
+    /// Stop and remove only the matching incarnation, including a failed launch.
+    pub(crate) fn withdraw_owner(&self, target: &SessionRef, incarnation: OwnerIncarnation) {
         let mut entries = self.entries();
         if entries
             .sessions
@@ -393,8 +393,8 @@ impl SessionOwnerRegistry {
         });
         OwnerTaskLaunch {
             owner: RegisteredOwner { address, handle },
+            shutdown: task.retirement(),
             task,
-            shutdown: CancellationToken::new(),
             target_slot,
         }
     }

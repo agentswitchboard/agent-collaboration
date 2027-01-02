@@ -1,6 +1,16 @@
 use super::*;
 use serde_json::json;
 #[test]
+fn quota_rejection_projects_a_distinct_usage_event() {
+    let mut projection = Projection::default();
+    let events = projection.observe(&Notification {
+        method: Notice::RateLimit,
+        params: json!({"rate_limit_info":{"status":"rejected"}}),
+    });
+    assert!(events.iter().any(|e|matches!(e,Observation::Event(SessionEvent::ItemStarted{item}) if item.kind==Kind::Usage && item.text.as_deref()==Some(r#"{"_meta":{"_claude/rateLimit":{"status":"rejected"}}}"#))));
+}
+
+#[test]
 fn actions_retain_structured_parameters() {
     let data = json!({"file_path":"a.rs","command":"pwd","pattern":"a","query":"find","url":"https://example.org","old_string":"old","new_string":"new","content":"written","description":"check"});
     for (name, key) in [

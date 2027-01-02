@@ -43,13 +43,20 @@ impl Drop for SessionLoadTurn {
     }
 }
 
-/// One load that another one holds. It keeps how exactly that load ends, however late it is asked.
-pub(super) struct RunningLoad(watch::Receiver<Option<SessionLoadEnd>>);
-
-impl RunningLoad {
-    async fn ended(mut self) -> Option<SessionLoadEnd> {
-        while self.0.changed().await.is_ok() {}
-        self.0.borrow().clone()
+/// A restore already serving the caller, including one that finished during the account hold.
+pub(super) enum JoinedLoad {
+    Running(watch::Receiver<Option<SessionLoadEnd>>),
+    RestoredDuringHold,
+}
+impl JoinedLoad {
+    async fn ended(self) -> Option<SessionLoadEnd> {
+        match self {
+            Self::RestoredDuringHold => Some(Ok(())),
+            Self::Running(mut result) => {
+                while result.changed().await.is_ok() {}
+                result.borrow().clone()
+            }
+        }
     }
 }
 
@@ -92,9 +99,9 @@ impl SessionLoadTurns {
     }
 
     /// The turn, or the load that has it: decided in one step.
-    fn begin(&self, target: &SessionRef) -> Result<SessionLoadTurn, RunningLoad> {
+    fn begin(&self, target: &SessionRef) -> Result<SessionLoadTurn, JoinedLoad> {
         match self.running().entry(target.clone()) {
-            Entry::Occupied(running) => Err(RunningLoad(running.get().clone())),
+            Entry::Occupied(running) => Err(JoinedLoad::Running(running.get().clone())),
             Entry::Vacant(free) => {
                 let (end, running) = watch::channel(None);
                 free.insert(running);
@@ -124,13 +131,33 @@ impl ExternalProviderSupervisor {
         self.inner.session_load_turns.wait_and_begin(target).await
     }
 
-    /// For an explicit load or resume. While another load runs, the caller joins that one:
-    /// [`Self::join_running_load`].
+    pub(super) fn live_owner(
+        &self,
+        target: &SessionRef,
+    ) -> Option<provider_session_machines::session_owner::OwnerIncarnation> {
+        let snapshot = self.owner_session_snapshot(target)?;
+        matches!(
+            snapshot.lifecycle,
+            provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { .. }
+        )
+        .then_some(snapshot.owner.incarnation)
+    }
+
+    /// An account hold may have ended with a new live owner while this load waited.
+    /// Join that restore instead of issuing a second explicit load to the new owner.
     pub(super) fn free_session_load_turn(
         &self,
         target: &SessionRef,
-    ) -> Result<SessionLoadTurn, RunningLoad> {
-        self.inner.session_load_turns.begin(target)
+        before: Option<provider_session_machines::session_owner::OwnerIncarnation>,
+    ) -> Result<SessionLoadTurn, JoinedLoad> {
+        let turn = self.inner.session_load_turns.begin(target)?;
+        if self
+            .live_owner(target)
+            .is_some_and(|current| Some(current) != before)
+        {
+            return Err(JoinedLoad::RestoredDuringHold);
+        }
+        Ok(turn)
     }
 
     /// An explicit load or resume that comes while another load of the session runs. It is on
@@ -139,9 +166,9 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Keeps the operation's typed refusal."
     )]
-    pub(super) async fn join_running_load(
+    pub(super) async fn join_load(
         &self,
-        running: RunningLoad,
+        running: JoinedLoad,
         operation: OperationId,
         target: SessionRef,
         via: RestoreVia,

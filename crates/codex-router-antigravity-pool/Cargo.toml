@@ -13,6 +13,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+switchboard-session-payloads.workspace = true
 futures-util.workspace = true
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.40" }
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.118" }

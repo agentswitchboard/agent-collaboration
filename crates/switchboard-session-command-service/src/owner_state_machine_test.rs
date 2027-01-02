@@ -31,12 +31,14 @@ fn every_declared_fence_edge_is_reachable() {
         Event::RollbackStopFence(Some(turn.clone())),
         Event::SettleTurnEnd(other, TurnEnding::Cancelled),
         Event::AcceptRelease(Some(AgentLiveState {
+            turn_stalled_on_quota: false,
             loaded: true,
             turn: AgentTurn::Stopping(turn.clone()),
             last_ended: None,
             capabilities: None,
         })),
         Event::AcceptRelease(Some(AgentLiveState {
+            turn_stalled_on_quota: false,
             loaded: true,
             turn: AgentTurn::Idle,
             last_ended: Some((turn.clone(), TurnEnding::Cancelled)),

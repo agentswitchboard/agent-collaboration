@@ -79,6 +79,8 @@ async fn completion_releases_before_blocked_affinity_recording() {
     )
     .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -140,6 +142,8 @@ fn websocket_metadata_scan_ignores_oversized_late_affinity_and_completion_fields
     let account_id = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id,
         credential_generation: 7,

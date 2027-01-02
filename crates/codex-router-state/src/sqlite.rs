@@ -294,11 +294,26 @@ pub struct AsyncWeeklyQuotaFloorMutationStore {
 impl AsyncSqliteStateStore {
     /// Opens a SQLite state database through SQLx and applies supported migrations.
     pub async fn open(database_path: &Path) -> Result<Self, StateStoreError> {
+        Self::open_writable(database_path, true).await
+    }
+
+    /// Join the serving proxy's database without creating a second authority.
+    pub async fn open_existing_proxy(router_root: &Path) -> Result<Self, StateStoreError> {
+        let path = crate::provider_proxy_database_path(router_root);
+        if !path.is_file() {
+            return Err(StateStoreError::Sqlite {
+                message: "provider proxy database is unavailable".into(),
+            });
+        }
+        Self::open_writable(&path, false).await
+    }
+
+    async fn open_writable(database_path: &Path, create: bool) -> Result<Self, StateStoreError> {
         let options = configure_writable_sqlite_options(
             database_path,
             SqliteConnectOptions::new()
                 .filename(database_path)
-                .create_if_missing(true)
+                .create_if_missing(create)
                 .journal_mode(SqliteJournalMode::Wal),
         )?;
         let pool = SqlitePoolOptions::new()

@@ -79,9 +79,9 @@ use crate::session_account_affinity_cache::SessionAccountAffinityCache;
 use crate::session_account_affinity_cache::SessionAffinityActivityHandle;
 use crate::session_account_affinity_cache::SharedSessionAccountAffinityCache;
 use crate::session_account_affinity_cache::lookup_session_account_affinity;
-use crate::session_account_affinity_cache::observe_claude_session_account_affinity;
+
 use crate::session_account_affinity_cache::publish_session_account_affinity;
-use crate::session_account_affinity_cache::reconcile_persisted_session_account_affinity;
+
 use crate::session_account_affinity_cache::release_claude_session_account_affinity;
 
 #[path = "account_selection/account_admission.rs"]
@@ -319,6 +319,7 @@ impl AccountHold {
 /// Runtime-only account exclusion created when a live socket sees quota exhaustion.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeQuotaExhaustion {
+    seq: u64,
     account_id: AccountId,
     expires_unix_seconds: u64,
 }
@@ -582,3 +583,9 @@ fn current_unix_seconds() -> u64 {
 #[cfg(test)]
 #[path = "account_selection/account_selection_tests.rs"]
 mod tests;
+
+static EXHAUSTION_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn exhaustion_sequence() -> u64 {
+    EXHAUSTION_SEQUENCE.load(std::sync::atomic::Ordering::SeqCst)
+}

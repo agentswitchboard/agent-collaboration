@@ -245,6 +245,23 @@ async fn watch_turn_ends(
     if let Ok(mut changes) = subscription
         && has_log_for_watch(&writer, &session, &shutdown).await
     {
+        service
+            .observe_turn_ends(&session, &mut changes, &shutdown)
+            .await;
+    }
+    watched
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&session);
+}
+
+impl SessionCommandService {
+    pub(crate) async fn observe_turn_ends(
+        &self,
+        session: &SessionLogKey,
+        changes: &mut broadcast::Receiver<switchboard_session_events::SessionLiveEntry>,
+        shutdown: &CancellationToken,
+    ) {
         loop {
             let change = tokio::select! {
                 biased;
@@ -257,21 +274,17 @@ async fn watch_turn_ends(
                         && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
                             &event.record.payload
                     {
-                        service.turn_ended(&session, turn_id).await;
+                        self.turn_ended(session, turn_id).await;
                     }
                 }
-                // A missed turn end still lets the next waiting prompt run if it may.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    service.dispatch_waiting(&session).await;
+                    self.dispatch_waiting(session).await;
+                    self.recheck_pending_switch_after_lag(session).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     }
-    watched
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&session);
 }
 
 #[cfg(test)]

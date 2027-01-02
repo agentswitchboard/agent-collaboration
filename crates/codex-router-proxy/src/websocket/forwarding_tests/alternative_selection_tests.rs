@@ -24,6 +24,8 @@ async fn upstream_usage_limit_frame_emits_state_unavailable_when_alternative_sel
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -124,6 +126,8 @@ async fn upstream_usage_limit_frame_emits_reconnect_when_runtime_quarantine_leav
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -230,6 +234,8 @@ async fn upstream_usage_limit_frame_emits_all_exhausted_when_runtime_quarantine_
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -352,6 +358,8 @@ async fn upstream_usage_limit_frame_emits_retryable_wait_when_every_alternative_
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account,
         credential_generation: 1,

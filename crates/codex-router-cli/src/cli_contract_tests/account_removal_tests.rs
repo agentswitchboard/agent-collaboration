@@ -585,7 +585,7 @@ const DEPENDENT_INSERTS: &[&str] = &[
     "INSERT INTO active_session_events (account_id, route_band, process_run_id, logical_session_id, reservation_id, event_kind, event_unix_seconds, session_started_unix_seconds, transport_kind) VALUES (?1, 'responses', 'fixture-run', ?1, ?1, 'started', 1, 1, 'http')",
     "INSERT INTO active_session_rollups VALUES (?1, 'responses', 1, 2, 1, 1, 0, 0)",
     "INSERT INTO account_routing_policies VALUES (?1, 500)",
-    "INSERT INTO session_account_affinities VALUES ('openai', ?1, ?1, 1, 0)",
+    "INSERT INTO session_account_affinities (provider, session_id, account_id, last_seen_unix_seconds, pin_version) VALUES ('openai', ?1, ?1, 1, 0)",
     "INSERT INTO credential_maintenance (account_id, credential_generation, state) VALUES (?1, 1, 'healthy')",
     "INSERT INTO account_window_observations (account_id, window_kind, remaining_basis_points, observation_started_at) VALUES (?1, 'five_hour', 9000, 1)",
     "INSERT INTO account_window_rejections (account_id, window_kind, rejected_at) VALUES (?1, 'five_hour', 1)",

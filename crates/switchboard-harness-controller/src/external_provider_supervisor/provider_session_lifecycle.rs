@@ -37,11 +37,20 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
-        let turn = match backend.free_session_load_turn(&target) {
+        let before = backend.live_owner(&target);
+        backend
+            .inner
+            .store
+            .wait_for_account(&target)
+            .await
+            .map_err(|_| {
+                super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
+            })?;
+        let turn = match backend.free_session_load_turn(&target, before) {
             Ok(turn) => turn,
             Err(running) => {
                 return backend
-                    .join_running_load(running, request.operation_id, target, RestoreVia::Resume)
+                    .join_load(running, request.operation_id, target, RestoreVia::Resume)
                     .await;
             }
         };
@@ -134,6 +143,35 @@ impl SavedChange {
 }
 
 impl ExternalProviderSupervisor {
+    /// Release the provider run without changing the saved session's desired state.
+    pub async fn close_for_account_switch(
+        &self,
+        target: SessionRef,
+        operation: OperationId,
+    ) -> bool {
+        let _turn = self.session_load_turn(&target).await;
+        let door = self.session_door(&target);
+        if !self.sleeping(&target)
+            && !matches!(
+                super::provider_owner_operations::close(self, operation, target.clone(), true)
+                    .await,
+                ProviderOperationCompletion::Owned {
+                    result: Ok(ConversationOperationSettlement::Closed {
+                        router_closed: false,
+                        ..
+                    }),
+                    ..
+                }
+            )
+        {
+            return false;
+        }
+        match door {
+            Some(door) => door.evict_for_account_switch(&target).await.is_ok(),
+            None => true,
+        }
+    }
+
     /// An attached binding only. Looking up an asleep session must never launch it.
     pub fn live_binding(&self, target: &SessionRef) -> Option<ProviderBindingIdentity> {
         self.inner

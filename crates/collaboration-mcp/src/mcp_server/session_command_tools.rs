@@ -20,6 +20,10 @@
 //! (R67, R78), and a rename echoes the title.
 
 use std::sync::Arc;
+use switchboard_session_calls::session_account::{
+    SessionAccountOptionsRequest, SessionAccountOptionsResponse, SessionAccountSwitchRequest,
+    SessionAccountSwitchResponse,
+};
 use switchboard_session_calls::side_question::SideQuestionAction;
 use switchboard_session_calls::side_question::{
     SideQuestionCancelRequest, SideQuestionReply, SideQuestionRequest, SideQuestionStatusRequest,
@@ -60,6 +64,8 @@ pub(crate) enum SessionCommandTool {
     SideQuestion,
     SideQuestionCancel,
     SideQuestionStatus,
+    AccountOptions,
+    AccountSwitch,
     Capabilities,
     ChangeSettings,
     FilesFind,
@@ -67,7 +73,7 @@ pub(crate) enum SessionCommandTool {
 }
 
 impl SessionCommandTool {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Submit,
         Self::StageBegin,
         Self::StageAppend,
@@ -78,6 +84,8 @@ impl SessionCommandTool {
         Self::SideQuestion,
         Self::SideQuestionCancel,
         Self::SideQuestionStatus,
+        Self::AccountOptions,
+        Self::AccountSwitch,
         Self::Capabilities,
         Self::ChangeSettings,
         Self::FilesFind,
@@ -98,6 +106,8 @@ impl SessionCommandTool {
             Self::SideQuestion => "session_side_question",
             Self::SideQuestionCancel => "session_side_question_cancel",
             Self::SideQuestionStatus => "session_side_question_status",
+            Self::AccountOptions => "session_account_options",
+            Self::AccountSwitch => "session_account_switch",
             Self::Capabilities => "session_capabilities",
             Self::BodyRange => "session_command_body_range",
         }
@@ -271,6 +281,20 @@ pub(crate) async fn answer_command(
             };
             unary(&id, reply).await
         }
+        SessionCommandTool::AccountOptions => {
+            let reply = match admitted::<SessionAccountOptionsRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.account_options(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
+        SessionCommandTool::AccountSwitch => {
+            let reply = match admitted::<SessionAccountSwitchRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.switch_account(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
         SessionCommandTool::Capabilities => {
             let reply = match admitted::<CapabilitiesRequest>(principal, arguments) {
                 Ok((principal, request)) => commands.capabilities(&principal, request).await,
@@ -376,6 +400,14 @@ pub(crate) fn command_tool_catalog() -> Vec<Tool> {
                     schema::<SideQuestionStatusRequest>(),
                     schema::<ClientReply<SideQuestionReply>>(),
                     "Reads the current or retained result of an inline question.",
+                ),
+                SessionCommandTool::AccountOptions => (
+                    schema::<SessionAccountOptionsRequest>(), schema::<SessionAccountOptionsResponse>(),
+                    "Lists the accounts and quota available for this session. Requires readVersion 3.",
+                ),
+                SessionCommandTool::AccountSwitch => (
+                    schema::<SessionAccountSwitchRequest>(), schema::<SessionAccountSwitchResponse>(),
+                    "Switches this session to the selected account at the requested turn boundary. Requires readVersion 3 and a UUIDv7 requestId.",
                 ),
                 SessionCommandTool::Capabilities => (
                     schema::<CapabilitiesRequest>(),schema::<ClientReply<SessionCapabilities>>(),

@@ -3,6 +3,7 @@
 //! name written in the request (R70).
 
 use std::future::Future;
+use switchboard_session_calls::session_account as account;
 
 use switchboard_session_calls::{
     AppendStagePieceRequest, BeginStageRequest, BodyRangeRequest, BodyRangeResponse,
@@ -15,6 +16,18 @@ use crate::read_principal::VerifiedReadPrincipal;
 /// The command calls of one Router. A caller who may not drive a session, or may not see it,
 /// gets the one generic refusal and nothing is written to the session's log.
 pub trait SessionCommandPort: Send + Sync {
+    fn account_options(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountOptionsRequest,
+    ) -> impl Future<Output = crate::GuardedReply<account::SessionAccountOptionsResponse>> + Send;
+
+    fn switch_account(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountSwitchRequest,
+    ) -> impl Future<Output = crate::GuardedReply<account::SessionAccountSwitchResponse>> + Send;
+
     /// A prompt, steer, queue change, interrupt, rename or fork.
     fn submit_command(
         &self,
