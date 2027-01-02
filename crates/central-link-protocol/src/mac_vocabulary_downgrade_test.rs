@@ -49,6 +49,11 @@ const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
 const FIRST_V6_DOWNGRADE_VARIANT: usize = 87;
 const TOTAL_VARIANTS: usize = 89;
+/// Number of Hegel-drawn `SampleIds` sets. Each Hegel case sweeps all
+/// `TOTAL_VARIANTS` variants across `0..=MacVocabulary::CURRENT`, so this
+/// exercises `HEGEL_ID_SETS * TOTAL_VARIANTS` (1,424) randomized frames
+/// without accidentally multiplying a large case count by `TOTAL_VARIANTS`.
+const HEGEL_ID_SETS: u64 = 16;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -294,75 +299,96 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
     Hegel::new(|case| {
         let ids = SampleIds::draw(&case);
         for variant in 0..TOTAL_VARIANTS {
-        let (label, frame) = sample_frame_with_ids(&ids, variant);
+            let (label, frame) = sample_frame_with_ids(&ids, variant);
 
+            let raw_original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+            let (person_text, person_oversized) =
+                encode_central_egress(&frame, EgressReader::Person)
+                    .unwrap()
+                    .into_parts();
+            assert_eq!(person_oversized, None);
+            assert_eq!(
+                person_text, raw_original,
+                "EgressReader::Person must never rewrite frames ({label})"
+            );
 
-        let raw_original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
-        let (person_text, person_oversized) = encode_central_egress(&frame, EgressReader::Person)
-            .unwrap()
-            .into_parts();
-        assert_eq!(person_oversized, None);
-        assert_eq!(
-            person_text, raw_original,
-            "EgressReader::Person must never rewrite frames ({label})"
-        );
-
-        for (number, validator) in &validators {
-            let reader = EgressReader::Mac(MacVocabulary::new(*number));
-            let encoded = encode_central_egress(&frame, reader);
-            if *number < 6 && label == "callMac:machineChangeNotice" {
-                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 6, reader }) if reader == *number), "{label} reached an old Mac");
-                continue;
-            }
-            if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
-                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
-                continue;
-            }
-            let (text, oversized) = encoded.unwrap().into_parts();
-            if *number < 3 && label == "downgrade:update" {
-                let value: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(value["result"]["reply"]["envelope"]["body"]["reason"],json!({"kind":"executionFailed","message":"update the Router on target"}));
-            }
-            assert_eq!(oversized, None, "unexpected oversized fallback for {label}");
-            if let Some(exception) = call_reply_exception(label, *number) {
-                assert!(!exception.reason.is_empty());
-                assert_eq!(
-                    text, raw_original,
-                    "call reply `{label}` ({}) must come out unchanged for MacVocabulary({number})",
-                    exception.reason
-                );
-                let value: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(
-                    value["result"]["reply"]["call"].as_str(),
-                    Some(exception.call_name),
-                    "named exception `{label}` must match its call name"
-                );
-            } else if text != "pong" {
-                let value: Value = serde_json::from_str(&text).unwrap();
-                if let Err(error) = validator.validate(&value) {
+            for (number, validator) in &validators {
+                let reader = EgressReader::Mac(MacVocabulary::new(*number));
+                let encoded = encode_central_egress(&frame, reader);
+                if *number < 6 && label == "callMac:machineChangeNotice" {
+                    assert!(
+                        matches!(
+                            encoded,
+                            Err(crate::ProtocolError::VocabularyTooOld {
+                                required: 6,
+                                reader
+                            }) if reader == *number
+                        ),
+                        "{label} reached an old Mac"
+                    );
+                    continue;
+                }
+                if *number < 3 && NEVER_SENT_BELOW_VOCABULARY.contains(&label) {
+                    assert!(
+                        matches!(
+                            encoded,
+                            Err(crate::ProtocolError::VocabularyTooOld {
+                                required: 3,
+                                reader
+                            }) if reader == *number
+                        ),
+                        "{label} reached an old Mac"
+                    );
+                    continue;
+                }
+                let (text, oversized) = encoded.unwrap().into_parts();
+                if *number < 3 && label == "downgrade:update" {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(
+                        value["result"]["reply"]["envelope"]["body"]["reason"],
+                        json!({"kind": "executionFailed", "message": "update the Router on target"})
+                    );
+                }
+                assert_eq!(oversized, None, "unexpected oversized fallback for {label}");
+                if let Some(exception) = call_reply_exception(label, *number) {
+                    assert!(!exception.reason.is_empty());
+                    assert_eq!(
+                        text, raw_original,
+                        "call reply `{label}` ({}) must come out unchanged for MacVocabulary({number})",
+                        exception.reason
+                    );
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(
+                        value["result"]["reply"]["call"].as_str(),
+                        Some(exception.call_name),
+                        "named exception `{label}` must match its call name"
+                    );
+                } else if text != "pong" {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if let Err(error) = validator.validate(&value) {
+                        panic!(
+                            "frame `{label}` downgraded for MacVocabulary({number}) failed stored schema: {error}\nwire: {text}"
+                        );
+                    }
+                }
+                let decoded = decode_text(&text, FrameDirection::ToRouter).unwrap_or_else(|error| {
                     panic!(
-                        "frame `{label}` downgraded for MacVocabulary({number}) failed stored schema: {error}\nwire: {text}"
+                        "frame `{label}` downgraded for MacVocabulary({number}) failed decode_text: {error}\nwire: {text}"
+                    )
+                });
+                if *number == 0 {
+                    assert_expected_v0_translation(label, &decoded);
+                } else if *number == MacVocabulary::CURRENT.number() {
+                    assert_eq!(
+                        text, raw_original,
+                        "current vocabulary must keep {label} intact"
                     );
                 }
             }
-            let decoded = decode_text(&text, FrameDirection::ToRouter).unwrap_or_else(|error| {
-                panic!(
-                    "frame `{label}` downgraded for MacVocabulary({number}) failed decode_text: {error}\nwire: {text}"
-                )
-            });
-            if *number == 0 {
-                assert_expected_v0_translation(label, &decoded);
-            } else if *number == MacVocabulary::CURRENT.number() {
-                assert_eq!(
-                    text, raw_original,
-                    "current vocabulary must keep {label} intact"
-                );
-            }
-        }
-        *counts.borrow_mut().entry(label).or_insert(0) += 1;
+            *counts.borrow_mut().entry(label).or_insert(0) += 1;
         }
     })
-    .settings(Settings::new().test_cases(800).seed(Some(225)))
+    .settings(Settings::new().test_cases(HEGEL_ID_SETS).seed(Some(225)))
     .run();
 
     let counts = counts.into_inner();
