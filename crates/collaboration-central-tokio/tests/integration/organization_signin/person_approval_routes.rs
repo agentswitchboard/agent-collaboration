@@ -139,6 +139,130 @@ macro_rules! socket_approval_case {
 }
 
 person_approval_cases!(socket_approval_case);
+
+#[tokio::test]
+async fn approval_lease_web_requires_an_approver_membership_even_with_decide_permission() -> Result
+{
+    use super::support::{PublicLink, WORKSPACE, signed, text};
+    use serde_json::json;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let fixture = Fixture::new().await?;
+    fixture.ready().await?;
+    fixture.apply(A, "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at)
+        VALUES (?, 'Lease authorization', 'active', '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z')",
+        vec![text(WORKSPACE)]).await?;
+    let public = PublicLink::start(&fixture.host).await?;
+    let now = fixture.clock_time();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let endpoint = PersonApprovalEndpoint {
+        client: &client,
+        origin: &public.origin,
+        now_seconds: now,
+    };
+    let owner = signed::Person::witnessing_owner(A, now)?;
+    let mut issuer = endpoint.connect(&owner).await?;
+    issuer.join_as_owner(A, WORKSPACE).await?;
+    let mut caller = signed::Person::member(A, now)?;
+    caller.permissions.push("approval:decide".to_owned());
+    let mut socket = endpoint.connect(&caller).await?;
+    // Observe commits from the host through a separate, fixed SQLite connection.
+    let mut observer = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(
+                fixture
+                    .root
+                    .path()
+                    .join("central")
+                    .join(format!("{A}.sqlite")),
+            )
+            .read_only(true),
+    )
+    .await?;
+    let version = async |db: &mut SqliteConnection| {
+        sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+            .fetch_one(db)
+            .await
+    };
+    let grant = |operation: String| {
+        json!({
+            "operationId":operation, "durationPreset":"1h",
+            "target":{"kind":"workspaceRoot","workspaceId":WORKSPACE}
+        })
+    };
+    let initial = version(&mut observer).await?;
+    let granted: Value = serde_json::from_slice(
+        &issuer
+            .call(
+                "grantApprovalLease",
+                A,
+                &grant(signed::fresh_request_id(now)?),
+            )
+            .await?
+            .answer()?,
+    )?;
+    if granted.get("kind") != Some(&json!("granted")) {
+        return Err(format!("owner grant failed: {granted}").into());
+    }
+    let id = granted
+        .pointer("/lease/approvalGrantLeaseId")
+        .and_then(Value::as_str)
+        .ok_or("missing grant ID")?;
+    if version(&mut observer).await? == initial {
+        return Err("observer missed the committed grant".into());
+    }
+
+    for member in [false, true] {
+        if member {
+            // The reserved member role is readable but cannot be assigned by the UI.
+            fixture.apply(A, "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,
+                membership_generation,added_via,added_by_person_id,created_at,updated_at)
+                VALUES (?, ?, ?, 'workspace_member', 'active', 1, 'invite', ?,
+                '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z')",
+                vec![text(signed::fresh_request_id(now)?), text(WORKSPACE), text(&caller.id), text(&owner.id)]).await?;
+        }
+        let roles = fixture.rows(A, "SELECT role FROM workspace_members WHERE workspace_id=? AND person_id=? AND state='active'",
+            vec![text(WORKSPACE), text(&caller.id)]).await?;
+        let expected = if member {
+            vec![vec![text("workspace_member")]]
+        } else {
+            vec![]
+        };
+        if roles != expected {
+            return Err(format!("expected {expected:?}, found {roles:?}").into());
+        }
+        let before = version(&mut observer).await?;
+        for (call, body, refusal) in [
+            (
+                "grantApprovalLease",
+                grant(signed::fresh_request_id(now)?),
+                "notPermitted",
+            ),
+            (
+                "revokeApprovalLease",
+                json!({"operationId":signed::fresh_request_id(now)?, "approvalGrantLeaseId":id}),
+                "notVisible",
+            ),
+        ] {
+            let result: Value =
+                serde_json::from_slice(&socket.call(call, A, &body).await?.answer()?)?;
+            if result != json!({"kind":refusal}) {
+                return Err(
+                    format!("{call} expected {refusal}, member={member}, got {result}").into(),
+                );
+            }
+            if version(&mut observer).await? != before {
+                return Err(format!("{call} committed a write, member={member}").into());
+            }
+        }
+    }
+    observer.close().await?;
+    drop(socket);
+    drop(issuer);
+    public.close().await?;
+    fixture.close().await
+}
+
 socket_approval_case!(
     socket_page_uses_the_ending_when_stored_cutoff_is_corrupt,
     Case::ListWithCorruptStoredCutoff

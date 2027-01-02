@@ -88,7 +88,13 @@ pub fn approval_holder_call_binds_socket(request: Option<&CentralCall>) -> bool 
 
 pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
     match request {
-        Some(CentralCall::RegisterRun(_) | CentralCall::Raise(_) | CentralCall::Stop(_)) => true,
+        Some(
+            CentralCall::RegisterRun(_)
+            | CentralCall::Raise(_)
+            | CentralCall::Stop(_)
+            | CentralCall::ActivateApprovalLeaseAck(_)
+            | CentralCall::ExpireApprovalLease(_),
+        ) => true,
         Some(
             CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::CreateOrganizationWorkspace(_)
@@ -99,6 +105,9 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::GrantApprovalLease(_)
+            | CentralCall::RevokeApprovalLease(_)
+            | CentralCall::ListApprovalLeases(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)

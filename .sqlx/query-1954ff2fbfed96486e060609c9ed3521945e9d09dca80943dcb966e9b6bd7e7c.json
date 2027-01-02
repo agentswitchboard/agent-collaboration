@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT activation_id,activation_state,armed_at_ms,ended_at_ms\nFROM approval_grant_lease_activations\nWHERE approval_grant_lease_id=? AND router_run_id=? AND organization_id=? AND machine_id=? AND enrollment_id=?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "activation_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "activation_id"
+          }
+        }
+      },
+      {
+        "name": "activation_state",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "activation_state"
+          }
+        }
+      },
+      {
+        "name": "armed_at_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "armed_at_ms"
+          }
+        }
+      },
+      {
+        "name": "ended_at_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "ended_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "1954ff2fbfed96486e060609c9ed3521945e9d09dca80943dcb966e9b6bd7e7c"
+}

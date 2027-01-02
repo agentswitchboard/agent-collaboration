@@ -41,6 +41,7 @@ where
         scope: ApprovalCommitScope,
     ) -> BoxFuture<'request, Result<AppliedPersonApproval, StoreFailure>> {
         let ids = self.inputs.ids.clone();
+        let capabilities = crate::approval_delivery::LiveLeaseRuns(self.ending_transport.clone());
         let organization = application.organization().clone();
 
         Box::pin(async move {
@@ -53,7 +54,12 @@ where
                     move |loan| {
                         Box::pin(async move {
                             application
-                                .apply(loan, &scope, ids.as_ref())
+                                .apply_with_capabilities(
+                                    loan,
+                                    &scope,
+                                    ids.as_ref(),
+                                    Some(&capabilities),
+                                )
                                 .await
                                 .map_err(ApprovalApplyFailure::Store)
                         })

@@ -37,7 +37,11 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         PersonFrame::EngineRepair { request, .. } => !request.body.is_read(),
         PersonFrame::PersonSessionApproval { request, .. } => !request.body.is_read(),
         PersonFrame::Approval { operation, .. } => {
-            matches!(operation, ApprovalPersonOperation::Decide(_))
+            // Listing can end expired grants and clear their outstanding countdowns.
+            matches!(
+                operation,
+                ApprovalPersonOperation::Decide(_) | ApprovalPersonOperation::Lease(_)
+            )
         }
         // Each is routed to its own handler, which chooses its own turns,
         // before the shared turn is considered.

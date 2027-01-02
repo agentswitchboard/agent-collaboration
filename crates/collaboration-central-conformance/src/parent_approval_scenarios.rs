@@ -369,7 +369,7 @@ enum Chain {
 
 // Only the separate-socket race and delivery fixtures connect pre-existing actors.
 // ParentSetup registers its chain through the session service.
-async fn seed_delegate_edge(
+pub(crate) async fn seed_delegate_edge(
     fixture: &impl ApprovalLinkFixture,
     child: &CentralSessionId,
     parent: &CentralSessionId,

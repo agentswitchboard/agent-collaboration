@@ -8,8 +8,9 @@ use fleet_rpc::{CorrelatedRpc, Envelope, IndependentReplyRpc};
 use crate::{
     CentralCall, CentralCallReply, CentralLinkRpc,
     approval_rpc::{
-        DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
-        RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
+        ActivateApprovalLeaseAckRpc, DecideApprovalAsSessionRpc, ExpireApprovalLeaseRpc,
+        ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
+        ReadApprovalForSessionRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
@@ -203,6 +204,8 @@ macro_rules! mac_work_calls {
 }
 
 mac_work_calls! {
+    ActivateApprovalLeaseAck(ActivateApprovalLeaseAckRpc, IndependentCheck),
+    ExpireApprovalLease(ExpireApprovalLeaseRpc, IndependentCheck),
     Raise(RaiseApprovalRpc, IndependentCheck),
     Stop(StopApprovalRpc, IndependentCheck),
     ListApprovalsForSession(ListApprovalsForSessionRpc, IndependentCheck),
@@ -242,6 +245,12 @@ impl MacReplyExpectation {
         use WorkReplyCheck as Check;
 
         let check = match call {
+            CentralCall::ActivateApprovalLeaseAck(request) => {
+                Check::ActivateApprovalLeaseAck(IndependentCheck::from_request(request))
+            }
+            CentralCall::ExpireApprovalLease(request) => {
+                Check::ExpireApprovalLease(IndependentCheck::from_request(request))
+            }
             CentralCall::Raise(request) => Check::Raise(IndependentCheck::from_request(request)),
             CentralCall::Stop(request) => Check::Stop(IndependentCheck::from_request(request)),
             CentralCall::ListApprovalsForSession(request) => {
@@ -340,6 +349,9 @@ impl MacReplyExpectation {
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::OrganizationTicketSigningKeys(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
+            | CentralCall::GrantApprovalLease(_)
+            | CentralCall::RevokeApprovalLease(_)
+            | CentralCall::ListApprovalLeases(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)

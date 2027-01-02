@@ -70,9 +70,9 @@ pub use governance_list_turn::GovernanceExpiryHold;
 mod organization_request_replay;
 mod workspace_governance;
 mod workspace_governance_store;
-pub use workspace_governance_store::GovernanceCaller;
 #[cfg(feature = "test-support")]
 pub use workspace_governance_store::workspace_access::read_active_workspace_roles;
+pub use workspace_governance_store::{GovernanceCaller, workspace_access::CentralApprovalGrantor};
 #[cfg(feature = "test-support")]
 pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
     workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_SQL;

@@ -226,6 +226,7 @@ where
         let prior = record
             .as_ref()
             .map_or(&ApprovalState::Unraised, |saved| &saved.state);
+        let key_for_match = request_id.clone();
         let (event, workspace) = match command {
             ApprovalHolderCommand::Raise(raise) => {
                 if record.is_none() && raise.check_new_offer_size().is_err() {
@@ -268,9 +269,43 @@ where
             ApprovalHolderCommand::Reoffer { .. } => (ApprovalEvent::Reoffer, None),
         };
         let row_id = record.as_ref().map(|saved| &saved.row_id);
-        let (applied, _) = self
+        let first_owner = record.is_none()
+            && matches!(
+                &event,
+                ApprovalEvent::Raise {
+                    routing: ApprovalRouting::Owner,
+                    ..
+                }
+            );
+        let (mut applied, _) = self
             .apply_request_event_with_workspace(row_id, scope, prior, event, at, workspace.as_ref())
             .await?;
+        if first_owner
+            && self.capabilities.is_some()
+            && let Some(workspace) = workspace.as_ref()
+            && matches!(
+                applied.reply,
+                Some(ApprovalReceipt::Raise(RaiseReply::Receipt { .. }))
+            )
+            && let ScopedHolderRequest::Retained(fresh) =
+                read_holder_request(self.transaction, scope, &key_for_match, at).await?
+            && let ApprovalState::Waiting { saved } = &fresh.state
+            && let Some(decision) = self
+                .match_lease(
+                    &fresh.state,
+                    workspace,
+                    saved.raise.requesting_session(),
+                    scope,
+                    scope,
+                    at,
+                )
+                .await?
+        {
+            let ended = self
+                .apply_request_event(Some(&fresh.row_id), scope, &fresh.state, decision, at)
+                .await?;
+            applied.ending_offers.extend(ended.ending_offers);
+        }
         let reply = match &applied.reply {
             Some(ApprovalReceipt::Raise(reply)) => ApprovalHolderReply::Raised(reply.clone()),
             Some(ApprovalReceipt::Stop(reply)) => ApprovalHolderReply::Stopped(reply.clone()),

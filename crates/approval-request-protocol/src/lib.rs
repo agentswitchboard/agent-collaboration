@@ -5,6 +5,18 @@ mod approval_answers;
 mod approval_digests;
 mod approval_endings;
 mod approval_holder_endings;
+#[path = "approval_leases/target_kind.rs"]
+mod approval_lease_target_kind;
+mod approval_leases;
+pub use approval_lease_target_kind::ApprovalLeaseTargetKind;
+pub use approval_leases::{
+    ActivateApprovalLeaseAckReply, ActivateApprovalLeaseAckRequest, ActivateApprovalLeaseReply,
+    ActivateApprovalLeaseRequest, ApprovalLeaseDurationPreset, ApprovalLeaseEndedReason,
+    ApprovalLeaseState, ApprovalLeaseTarget, ApprovalLeaseView, ClearApprovalLeaseReply,
+    ClearApprovalLeaseRequest, ExpireApprovalLeaseReply, ExpireApprovalLeaseRequest,
+    GrantApprovalLeaseReply, GrantApprovalLeaseRequest, ListApprovalLeasesReply,
+    RevokeApprovalLeaseReply, RevokeApprovalLeaseRequest,
+};
 mod approval_offers;
 mod approval_request_summary;
 mod approval_request_views;

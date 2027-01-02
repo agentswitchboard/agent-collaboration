@@ -50,7 +50,11 @@ impl MacCallDemuxFeeders {
     /// The one lane that serves `kind`, when this Mac serves it.
     fn lane_for(&self, kind: Option<MacCallKind>) -> Option<&MacCallFeeder> {
         match kind {
-            Some(MacCallKind::DeliverEnding) => self.approvals.as_ref(),
+            Some(
+                MacCallKind::DeliverEnding
+                | MacCallKind::ActivateApprovalLease
+                | MacCallKind::ClearApprovalLease,
+            ) => self.approvals.as_ref(),
             Some(MacCallKind::ApprovalNotice) => self.approval_notices.as_ref(),
             Some(MacCallKind::SessionAdmissionApproved | MacCallKind::MachineChangeNotice) => {
                 self.session_admission_approved.as_ref()

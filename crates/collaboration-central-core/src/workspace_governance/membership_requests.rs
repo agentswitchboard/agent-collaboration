@@ -221,6 +221,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let (answer, planned) = self
             .plan_membership(caller, &request, &workspace, &members, now)
             .await?;
+        let mut topics = central_link_protocol::LiveTopicSet::default();
+        if !planned.is_empty() {
+            match &request {
+                Request::AddMember { .. }
+                | Request::JoinWorkspaceAsOwner { .. }
+                | Request::RemoveMember { .. }
+                | Request::LeaveWorkspace { .. } => {
+                    topics.insert(central_link_protocol::LiveTopic::Boards);
+                    topics.insert(central_link_protocol::LiveTopic::Inbox);
+                    topics.insert(central_link_protocol::LiveTopic::Workspaces);
+                }
+                Request::UpdateMemberRole { .. } => {
+                    topics.insert(central_link_protocol::LiveTopic::Workspaces);
+                }
+                Request::ListMembers { .. } => {}
+            }
+        }
         let mut statements = caller.floor_guards()?;
         statements.extend(actor.statements);
         statements.extend(planned);
@@ -231,7 +248,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            None,
+            topics,
         )
         .await?;
         Ok(answer)

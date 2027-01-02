@@ -252,7 +252,11 @@ impl MessageUnit {
             handled_kinds.push(MacCallKind::StartScheduleRun);
         }
         if approval_link.is_some() {
-            handled_kinds.push(MacCallKind::DeliverEnding);
+            handled_kinds.extend([
+                MacCallKind::DeliverEnding,
+                MacCallKind::ActivateApprovalLease,
+                MacCallKind::ClearApprovalLease,
+            ]);
         }
         let mut remote_kinds = vec![MacCallKind::CreateSession];
         if let Some(executor) = &remote_create_executor {
@@ -354,7 +358,12 @@ impl MessageUnit {
         };
         let (approval_feeder, approval_handle) = if approval_link.is_some() {
             let (feeder, handle) = mac_call_channel(
-                HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap_or_default(),
+                HandledMacCalls::try_from(vec![
+                    MacCallKind::DeliverEnding,
+                    MacCallKind::ActivateApprovalLease,
+                    MacCallKind::ClearApprovalLease,
+                ])
+                .unwrap_or_default(),
             );
             (Some(feeder), Some(handle))
         } else {

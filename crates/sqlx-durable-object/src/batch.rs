@@ -134,8 +134,15 @@ impl DoConnection {
                 queries
                     .iter()
                     .map(|(query, arguments)| {
-                        js::execute(&tx.sql, query.as_str(), arguments.values(), None)
-                            .map(|(rows, result)| BatchResult::new(rows, result))
+                        js::execute(
+                            &tx.sql,
+                            query.as_str(),
+                            arguments.values(),
+                            None,
+                            #[cfg(feature = "test-support")]
+                            tx.fetch_observer.as_deref(),
+                        )
+                        .map(|(rows, result)| BatchResult::new(rows, result))
                     })
                     .collect::<Result<Vec<_>, Error>>()
             })

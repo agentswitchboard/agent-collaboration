@@ -156,7 +156,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         {
             #[cfg(feature = "test-support")]
             self.reached_governance_expiry_commit().await;
-            self.run_governance_batch(statements, None).await?;
+            self.run_governance_batch(statements, central_link_protocol::LiveTopicSet::default())
+                .await?;
             self.notify_session_approval_change(&expired);
             return Ok(answer(&expired));
         }
@@ -269,7 +270,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &answer,
             now,
             statements,
-            topic,
+            topic.into_iter().collect(),
         )
         .await?;
         if topic.is_some() {

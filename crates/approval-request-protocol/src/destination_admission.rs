@@ -24,7 +24,8 @@ impl<'request> AdmittedDestination<'request> {
         {
             return Err(InvalidApprovalEnding::RequesterIsReader);
         }
-        if !current_destinations.contains(actor) {
+        if matches!(actor, DecidedBy::ApprovalLease { .. }) || !current_destinations.contains(actor)
+        {
             return Err(InvalidApprovalEnding::DestinationNotAdmitted);
         }
         Ok(Self { raise, actor })
@@ -51,7 +52,9 @@ impl<'request> AdmittedDestination<'request> {
     pub(crate) fn session(&self) -> Result<&'request CentralSessionId, InvalidApprovalEnding> {
         match self.actor {
             DecidedBy::Session { session } => Ok(session),
-            DecidedBy::Person { .. } => Err(InvalidApprovalEnding::DestinationNotAdmitted),
+            DecidedBy::Person { .. } | DecidedBy::ApprovalLease { .. } => {
+                Err(InvalidApprovalEnding::DestinationNotAdmitted)
+            }
         }
     }
 }

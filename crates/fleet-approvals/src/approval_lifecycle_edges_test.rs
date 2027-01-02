@@ -86,6 +86,11 @@ fn apply(
 
 fn stale(state: &ApprovalState, event: &ApprovalEvent, at: CentralTime) -> bool {
     match event {
+        ApprovalEvent::LeaseDecided { key, option_id, .. } => !matches!(
+            state, ApprovalState::Waiting { saved } if &saved.key == key
+                && matches!(saved.destinations, crate::ApprovalDestinations::People { .. })
+                && at < saved.window.deadline() && option_id.get() == 1
+        ),
         ApprovalEvent::Alarm { deadline } => !matches!(
             state, ApprovalState::Waiting { saved } if saved.window.deadline() == *deadline && at >= *deadline
         ),
@@ -280,6 +285,24 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
         ))
     );
 
+    let automatic = |ordinal| ApprovalEvent::LeaseDecided {
+        key: key.clone(),
+        approval_grant_lease_id: id(10).parse().unwrap(),
+        issuer_person_id: person_id.clone(),
+        target_kind: approval_request_protocol::ApprovalLeaseTargetKind::WorkspaceRoot,
+        option_id: OfferedOptionId::new(ordinal).unwrap(),
+    };
+    let (approved, effects) = apply(&passed, automatic(1), 2).unwrap();
+    assert!(matches!(approved, ApprovalState::Ended { closed, .. }
+        if closed.decided_operation_id.is_none() && closed.delivery == (Delivery::Owed {})));
+    assert!(matches!(effects.as_slice(), [
+        ApprovalEffect::ClearDue { key: cleared },
+        ApprovalEffect::OfferEnding { holder, request },
+    ] if cleared == &key && holder == &key.run && matches!(request.as_ref().clone().into_ending(),
+        approval_request_protocol::Ending::Decided {
+            by: approval_request_protocol::DecidedBy::ApprovalLease { issuer_person_id, .. },
+            answer: approval_request_protocol::ProviderAnswer::Approval { option_id }
+        } if issuer_person_id == person_id && option_id.get() == 1)));
     let states = [
         unraised,
         marker,
@@ -301,6 +324,8 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
         parent_decide,
         person_decide,
         mismatched_decide,
+        automatic(1),
+        automatic(2),
         ApprovalEvent::Read {
             key: key.clone(),
             actor: crate::ApprovalActor::Person(person_id),

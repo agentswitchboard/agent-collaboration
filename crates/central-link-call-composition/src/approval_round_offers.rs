@@ -99,6 +99,104 @@ where
                 }
             })
             .await;
+        for lease in offers.leases {
+            self.schedule_lease(lease);
+        }
+    }
+
+    // Delivery lives with the socket. Registration reconstructs the work from
+    // pending_arm after replacement, and a repeated announcement shares the claim.
+    pub(crate) fn schedule_lease(&self, lease: fleet_approvals::ApprovalLeaseDelivery) {
+        use central_link_protocol::{MacCall, MacCallAddress};
+        use fleet_approvals::ApprovalLeaseDelivery;
+        let scope = match &lease {
+            ApprovalLeaseDelivery::Activate(scope, _) => Some(scope.clone()),
+            ApprovalLeaseDelivery::Clear(..) => None,
+        };
+        let mut call = crate::approval_delivery::lease_call(lease);
+        let address = MacCallAddress::from(&call);
+        let (Some(scope), MacCall::ActivateApprovalLease(envelope)) = (scope, &call) else {
+            if let MacCall::ClearApprovalLease(clear) = &call
+                && let Some(socket) = self.transport.rounds_for(&address, None)
+            {
+                socket.settle_activation((
+                    clear.body.approval_grant_lease_id.clone(),
+                    clear.body.router_run.clone(),
+                ));
+            }
+            self.transport
+                .schedule_lease(&address, self.transport.send_lease(call));
+            return;
+        };
+        let Some(socket) = self.transport.rounds_for(&address, None) else {
+            tracing::warn!("lease pending until Router registration");
+            return;
+        };
+        let id = envelope.body.approval_grant_lease_id.clone();
+        let Some((claim, cancelled)) =
+            socket.claim_activation((id.clone(), scope.run.router_run.clone()))
+        else {
+            return;
+        };
+        let delivery = self.clone();
+        let retry = async move {
+            // D203/D205: only the first two sends schedule another check. On exhaustion
+            // the durable pending_arm row remains available for socket recovery.
+            for delay in [5, 30] {
+                let send = delivery.transport.send_lease(call.clone());
+                let wait = delivery
+                    .transport
+                    .wait_for_activation_retry(std::time::Duration::from_secs(delay));
+                futures_util::future::join(send, wait).await;
+
+                let target = scope.clone();
+                let lease = id.clone();
+                let clock = delivery.application.clock.clone();
+                let check = delivery.application.transactions.apply_approval(
+                    scope.organization_id.clone(),
+                    crate::ApprovalAlarmPublication::WithCommit,
+                    move |loan| {
+                        Box::pin(async move {
+                            use fleet_runtime_ports::Clock;
+                            let sampled = fleet_approvals::ApprovalApplyingTime::read(loan, clock.now()).await?.now();
+                            let now = central_engine_model::EngineTime::from_timestamp_millis(sampled.unix_millis())
+                                .ok_or(central_storage::StoreFailure::Unavailable)?;
+                            let deadline = crate::approval_dispatch::ApprovalStore::pending_activation_deadline(
+                                loan, &target, &lease, now,
+                            ).await?;
+                            Ok(deadline.map(|at| (at, now)))
+                        })
+                    },
+                ).await;
+                let pending = match check {
+                    Ok(applied) => applied.output,
+                    Err(error) => {
+                        tracing::error!(?error, %id, "approval lease activation recheck failed; waiting for next Router event");
+                        return;
+                    }
+                };
+                let Some((at, now)) = pending else {
+                    return;
+                };
+                let MacCall::ActivateApprovalLease(activation) = &mut call else {
+                    return;
+                };
+                let Ok(remaining) = u64::try_from(at.timestamp_millis() - now.timestamp_millis())
+                else {
+                    return;
+                };
+                activation.body.remaining_ms = remaining.min(activation.body.remaining_ms);
+            }
+            delivery.transport.send_lease(call).await;
+            tracing::error!(%id, attempts = 3, "approval lease activation retry budget exhausted; leaving pending until next Router event");
+        };
+        self.transport.schedule_lease(
+            &address,
+            Box::pin(async move {
+                let _claim = claim;
+                let _ = futures_util::future::Abortable::new(retry, cancelled).await;
+            }),
+        );
     }
 
     pub(crate) async fn offer_single_item(
@@ -192,3 +290,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "approval_round_offers_test.rs"]
+mod tests;

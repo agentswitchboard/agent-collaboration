@@ -1,5 +1,7 @@
 # collaboration-central-cloudflare test contracts
 
+`approval_lease_on_workerd` runs the shared Web and machine socket scenario on the compiled CentralObject, including eviction and retained replies, provider endings, MCP isolation and cross-Mac parent escalation.
+
 This package has one native Rust integration target, `integration/main.rs`,
 requiring `test-support`, and no e2e target. Unit tests stay colocated with their
 implementation (`src/*_test.rs`).

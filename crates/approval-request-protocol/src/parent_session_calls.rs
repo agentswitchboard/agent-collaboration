@@ -136,6 +136,7 @@ approval_wire_union! {
 #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
 pub enum PassOnApprovalReply {
     PassedOn { to: ApprovalDestination },
+    PassedOnAndDecided { to: ApprovalDestination, by: DecidedBy, at: CentralTime },
     AlreadyDecided { by: DecidedBy, at: CentralTime },
     TooLate {},
     NotVisible {},

@@ -188,13 +188,14 @@ where
     }
     let machine = machine.clone();
     let clock = delivery.application.clock.clone();
+    let capabilities = crate::approval_delivery::LiveLeaseRuns(delivery.transport.clone());
     let ids = delivery.application.ids.clone();
     let target = call.target.clone();
     match commit_approval_with_publication(
         delivery.application.transactions.clone(),
         organization.clone(),
         ApprovalAlarmPublication::WithCommit,
-        move |loan, scope| apply_parent(loan, scope, machine, call, clock, ids),
+        move |loan, scope| apply_parent(loan, scope, machine, call, clock, ids, capabilities),
     )
     .await
     {
@@ -270,6 +271,7 @@ fn apply_parent<'loan, Transaction, Db>(
     call: ParentApprovalCall,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
+    capabilities: impl fleet_approvals::ApprovalRunCapabilities + 'loan,
 ) -> ApprovalTransactionFuture<'loan, ParentPendingApply>
 where
     Transaction: ApprovalStoreTransaction<Database = Db> + 'loan,
@@ -329,7 +331,8 @@ where
             &ActorApprovalSessionFacts,
             &clock,
             &mut row_ids,
-        );
+        )
+        .with_lease_capabilities(&capabilities);
         let mut publish_time = true;
         let reply = match call.operation {
             ParentApprovalOperation::List(input) => ParentPendingReply::List(

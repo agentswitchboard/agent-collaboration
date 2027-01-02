@@ -110,6 +110,52 @@ impl NativeApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for NativeApprovalDelivery {
+    fn lease_runs(&self) -> Vec<ApprovalHolderTarget> {
+        self.registry.lease_runs()
+    }
+
+    fn schedule_lease(&self, address: &MacCallAddress, task: LinkCallCompletion) {
+        let Some(org) = address.organization_id() else {
+            return;
+        };
+        if let Ok((_, _, ended)) = self.registry.select_delivery_socket(org, address) {
+            self.registry.spawn_socket_completion(ended, task);
+        } else {
+            tracing::warn!("lease socket unavailable during scheduling");
+        }
+    }
+
+    fn wait_for_activation_retry(&self, delay: std::time::Duration) -> LinkCallCompletion {
+        let clock = self.clock.clone();
+        let due = clock.monotonic_now().after(delay);
+        Box::pin(async move { clock.sleep_until(due).await })
+    }
+
+    fn send_lease(&self, call: central_link_protocol::MacCall) -> LinkCallCompletion {
+        let registry = self.registry.clone();
+        let clock = self.clock.clone();
+        Box::pin(async move {
+            let address = MacCallAddress::from(&call);
+            let Some(org) = address.organization_id().cloned() else {
+                return;
+            };
+            let correlation = FreshCorrelationId::mint_at(clock.now().unix_millis());
+            let deadline = clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
+            let answer = match registry.queue_call(&org, correlation, call, address, deadline) {
+                Ok(pending) => pending.wait(clock.as_ref()).await,
+                Err(_) => {
+                    tracing::warn!("could not enqueue approval lease call");
+                    return;
+                }
+            };
+            let accepted = matches!(&answer, Ok(TypedCallResult::Answered {reply:central_link_protocol::MacCallReply::ActivateApprovalLease(envelope)}) if envelope.body == central_link_protocol::approval_rpc::ActivateApprovalLeaseReply::Accepted {})
+                || matches!(&answer, Ok(TypedCallResult::Answered {reply:central_link_protocol::MacCallReply::ClearApprovalLease(envelope)}) if envelope.body == central_link_protocol::approval_rpc::ClearApprovalLeaseReply::Cleared {});
+            if !accepted {
+                tracing::warn!("approval lease call was lost, refused or holder not ready");
+            }
+        })
+    }
+
     fn rounds_for(
         &self,
         address: &MacCallAddress,

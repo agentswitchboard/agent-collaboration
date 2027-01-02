@@ -56,6 +56,8 @@ pub(crate) type ApprovalStore<'loan, Transaction> =
     ApprovalApplyingStore<'loan, Transaction, ActorApprovalSessionFacts>;
 
 pub(crate) enum HolderCommand {
+    Ack(workspace_ids::ApprovalGrantLeaseId),
+    Expire(workspace_ids::ApprovalGrantLeaseId),
     Register,
     Raise(Box<Raise>),
     Stop(StopRequest),
@@ -69,6 +71,8 @@ pub(crate) enum HolderCommand {
 }
 
 pub(crate) enum HolderReply {
+    Ack(approval_request_protocol::ActivateApprovalLeaseAckReply),
+    Expire(approval_request_protocol::ExpireApprovalLeaseReply),
     Register(RegisterRunReply),
     Raise(RaiseReply),
     Stop(StopReply),
@@ -77,6 +81,8 @@ pub(crate) enum HolderReply {
 }
 
 enum PendingHolderReply {
+    Ack(PendingApprovalReply<approval_request_protocol::ActivateApprovalLeaseAckReply>),
+    Expire(PendingApprovalReply<approval_request_protocol::ExpireApprovalLeaseReply>),
     Register(PendingApprovalReply<RegisterRunReply>),
     Raise(PendingApprovalReply<RaiseReply>),
     Stop(PendingApprovalReply<StopReply>),
@@ -91,6 +97,12 @@ impl PendingHolderReply {
         address: &ApprovalReplyAddress,
     ) -> Result<HolderReply, ApprovalReleaseFailure> {
         match self {
+            Self::Ack(reply) => reply
+                .take_for_recipient(proof, address)
+                .map(HolderReply::Ack),
+            Self::Expire(reply) => reply
+                .take_for_recipient(proof, address)
+                .map(HolderReply::Expire),
             Self::Register(reply) => reply
                 .take_for_recipient(proof, address)
                 .map(HolderReply::Register),
@@ -153,6 +165,17 @@ where
         command: HolderCommand,
     ) -> Pin<Box<dyn Future<Output = Result<HolderApplied, ApprovalDispatchFailure>> + Send + 'call>>
     {
+        self.apply_holder_on(machine, run, command, None)
+    }
+
+    pub(crate) fn apply_holder_on(
+        &self,
+        machine: ValidatedMachineConnection,
+        run: RouterRunId,
+        command: HolderCommand,
+        capabilities: Option<crate::approval_delivery::LiveLeaseRuns>,
+    ) -> Pin<Box<dyn Future<Output = Result<HolderApplied, ApprovalDispatchFailure>> + Send + '_>>
+    {
         Box::pin(async move {
             let organization = machine.organization_id().clone();
             let clock = self.clock.clone();
@@ -162,7 +185,15 @@ where
                 organization,
                 ApprovalAlarmPublication::WithCommit,
                 move |loan, scope| {
-                    apply_checked_holder(loan, scope, machine, run, clock, ids, command)
+                    apply_checked_holder(
+                        loan,
+                        scope,
+                        (machine, run),
+                        clock,
+                        ids,
+                        command,
+                        capabilities,
+                    )
                 },
             )
             .await
@@ -193,11 +224,11 @@ where
 fn apply_checked_holder<'loan, Transaction, Db>(
     loan: &'loan mut Transaction,
     scope: ApprovalCommitScope,
-    machine: ValidatedMachineConnection,
-    run: RouterRunId,
+    (machine, run): (ValidatedMachineConnection, RouterRunId),
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
     command: HolderCommand,
+    capabilities: Option<crate::approval_delivery::LiveLeaseRuns>,
 ) -> ApprovalTransactionFuture<'loan, PendingHolderApply>
 where
     Transaction: fleet_approvals::ApprovalStoreTransaction<Database = Db> + 'loan,
@@ -228,7 +259,16 @@ where
             &applying_clock,
             &mut row_ids,
         );
+        if let Some(caps) = &capabilities {
+            store = store.with_lease_capabilities(caps);
+        }
         let reply = match command {
+            HolderCommand::Ack(id) => {
+                PendingHolderReply::Ack(store.acknowledge_lease(&holder, id).await?)
+            }
+            HolderCommand::Expire(id) => {
+                PendingHolderReply::Expire(store.expire_lease(&holder, id).await?)
+            }
             HolderCommand::Register => {
                 PendingHolderReply::Register(store.register_approval_run(&holder).await?)
             }
@@ -243,11 +283,16 @@ where
                     .record_holder_delivery(&holder, request, reply)
                     .await?,
             ),
-            HolderCommand::Recover { after } => PendingHolderReply::Recover(
-                store
-                    .recover_owed_approval_endings(&holder, after.as_ref())
-                    .await?,
-            ),
+            HolderCommand::Recover { after } => {
+                if after.is_none() {
+                    store.offer_run_leases(&holder).await?;
+                }
+                PendingHolderReply::Recover(
+                    store
+                        .recover_owed_approval_endings(&holder, after.as_ref())
+                        .await?,
+                )
+            }
         };
         let effects = store.finish_effects();
         Ok(PendingHolderApply::Applied {

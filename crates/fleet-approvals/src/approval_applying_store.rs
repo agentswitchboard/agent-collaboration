@@ -18,8 +18,17 @@ use crate::{
     },
 };
 
+#[path = "approval_leases/activations.rs"]
+mod activations;
 #[path = "approval_store_destination_commands.rs"]
 mod destination_commands;
+#[path = "approval_leases/commands.rs"]
+mod lease_commands;
+#[path = "approval_leases/queries.rs"]
+mod lease_queries;
+#[path = "approval_leases/store.rs"]
+mod leases;
+pub use lease_commands::LeaseAnswer;
 #[path = "approval_store_erasure.rs"]
 mod erasure;
 #[path = "approval_store_fixture_destinations.rs"]
@@ -46,6 +55,7 @@ mod person_commands;
 mod person_decide;
 pub use person_application::{
     PersonApprovalStoreOutput, PersonApprovalStoreReply, apply_person_command,
+    apply_person_with_capabilities,
 };
 #[path = "approval_store_run_commands.rs"]
 mod run_commands;
@@ -100,6 +110,8 @@ pub struct ApprovalApplyingStore<'loan, Transaction, Sessions> {
     sessions: &'loan Sessions,
     clock: &'loan dyn Clock,
     row_ids: &'loan mut dyn IdSource,
+    lease_deliveries: Vec<crate::ApprovalLeaseDelivery>,
+    capabilities: Option<&'loan dyn crate::ApprovalRunCapabilities>,
     person_visible_changed: bool,
     holder_offers: Vec<CommittedApprovalOffer>,
     notice_offers: Vec<CommittedApprovalNotice>,
@@ -123,6 +135,8 @@ where
             sessions,
             clock,
             row_ids,
+            lease_deliveries: Vec::new(),
+            capabilities: None,
             person_visible_changed: false,
             holder_offers: Vec::new(),
             notice_offers: Vec::new(),
@@ -130,8 +144,18 @@ where
         }
     }
 
+    #[must_use]
+    pub fn with_lease_capabilities(
+        mut self,
+        capabilities: &'loan dyn crate::ApprovalRunCapabilities,
+    ) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
     pub fn finish_effects(self) -> PendingApprovalEffects {
         self.commit.pending_effects(CommittedApprovalEffects {
+            leases: self.lease_deliveries,
             person_visible_changed: self.person_visible_changed,
             endings: self.holder_offers,
             notices: self.notice_offers,

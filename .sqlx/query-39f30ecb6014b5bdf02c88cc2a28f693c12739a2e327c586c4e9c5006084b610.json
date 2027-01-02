@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO approval_grant_lease_activations (activation_id,approval_grant_lease_id,organization_id,\nmachine_id,enrollment_id,router_run_id,activation_state,created_at,updated_at)\nSELECT batch.value->>0, l.approval_grant_lease_id, ?2, r.machine_id, r.enrollment_id, r.router_run_id,\n       'pending_arm', ?3, ?3\nFROM json_each(?1) batch\nCROSS JOIN approval_grant_leases l ON l.approval_grant_lease_id=batch.value->>1 AND l.organization_id=?2\nCROSS JOIN approval_router_runs r ON r.router_run_id=batch.value->>2 AND r.organization_id=?2\nCROSS JOIN login_machine_allowances m ON m.machine_id=r.machine_id AND m.workspace_id=l.workspace_id AND m.state='active'\nWHERE r.machine_id=batch.value->>3 AND r.enrollment_id=batch.value->>4 AND r.retired_at IS NULL\nAND l.state IN ('pending_activation','active')\nAND (l.target_kind='workspace_root' OR EXISTS(SELECT 1 FROM actor_machine_sessions\n    WHERE central_session_id=l.target_session_id AND current_machine_id=r.machine_id\n      AND current_enrollment_id=r.enrollment_id AND workspace_id=l.workspace_id\n      AND session_state='active' AND session_kind='ordinary'))\nON CONFLICT(approval_grant_lease_id,router_run_id) DO NOTHING\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "39f30ecb6014b5bdf02c88cc2a28f693c12739a2e327c586c4e9c5006084b610"
+}

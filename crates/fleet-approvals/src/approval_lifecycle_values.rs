@@ -387,6 +387,13 @@ impl From<DecideRequest> for ApprovalDecideInput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApprovalEvent {
+    LeaseDecided {
+        key: ApprovalRequestKey,
+        approval_grant_lease_id: workspace_ids::ApprovalGrantLeaseId,
+        issuer_person_id: PersonId,
+        target_kind: approval_request_protocol::ApprovalLeaseTargetKind,
+        option_id: approval_request_protocol::OfferedOptionId,
+    },
     Raise {
         key: ApprovalRequestKey,
         raise: Box<Raise>,
@@ -430,6 +437,7 @@ impl EventTag for ApprovalEvent {
         match self {
             ApprovalEvent::Raise { .. } => "raise",
             ApprovalEvent::Decide { .. } => "decide",
+            ApprovalEvent::LeaseDecided { .. } => "leaseDecided",
             ApprovalEvent::Read { .. } => "read",
             ApprovalEvent::PassOn { .. } => "passOn",
             ApprovalEvent::Stop { .. } => "stop",

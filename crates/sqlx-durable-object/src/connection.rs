@@ -29,6 +29,17 @@ impl DoConnection {
         mut self,
         observer: impl Fn(&str, u64) + Send + Sync + 'static,
     ) -> Self {
+        self.fetch_observer = Some(std::sync::Arc::new(move |sql, read, _| observer(sql, read)));
+        self
+    }
+
+    /// Observe the platform cursor after each statement, including writes.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_cursor_observer(
+        mut self,
+        observer: impl Fn(&str, u64, u64) + Send + Sync + 'static,
+    ) -> Self {
         self.fetch_observer = Some(std::sync::Arc::new(observer));
         self
     }

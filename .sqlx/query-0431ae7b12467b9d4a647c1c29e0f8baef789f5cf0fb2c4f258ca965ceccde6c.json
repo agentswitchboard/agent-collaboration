@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approval_grant_leases\nSET state='active',updated_at=?\nWHERE approval_grant_lease_id=? AND state IN ('pending_activation','active') AND hard_expires_at_ms>?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0431ae7b12467b9d4a647c1c29e0f8baef789f5cf0fb2c4f258ca965ceccde6c"
+}

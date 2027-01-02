@@ -13,6 +13,8 @@ use workspace_ids::{MachineId, RouterRunId};
 /// The destination comes from the call envelope and stays attached to its waiter.
 #[derive(Clone)]
 pub enum MacCallAddress {
+    ActivateApprovalLease(ApprovalHolderTarget),
+    ClearApprovalLease(ApprovalHolderTarget),
     DeliverEnding(ApprovalHolderTarget),
     ApprovalNotice(ApprovalNoticeTarget),
     StartScheduleRun(ScheduleRunTarget),
@@ -31,6 +33,10 @@ pub enum MacCallAddress {
 impl From<&MacCall> for MacCallAddress {
     fn from(call: &MacCall) -> Self {
         match call {
+            MacCall::ActivateApprovalLease(call) => {
+                Self::ActivateApprovalLease(call.target.clone())
+            }
+            MacCall::ClearApprovalLease(call) => Self::ClearApprovalLease(call.target.clone()),
             MacCall::DeliverEnding(call) => Self::DeliverEnding(call.target.clone()),
             MacCall::ApprovalNotice(call) => Self::ApprovalNotice(call.target.clone()),
             MacCall::StartScheduleRun(call) => Self::StartScheduleRun(call.target.clone()),
@@ -55,7 +61,9 @@ impl From<&MacCall> for MacCallAddress {
 impl MacCallAddress {
     pub fn organization_id(&self) -> Option<&OrganizationId> {
         match self {
-            Self::DeliverEnding(target) => Some(&target.organization_id),
+            Self::ActivateApprovalLease(target)
+            | Self::ClearApprovalLease(target)
+            | Self::DeliverEnding(target) => Some(&target.organization_id),
             Self::ApprovalNotice(target) => Some(&target.organization_id),
             Self::StartScheduleRun(target) => Some(&target.organization_id),
             Self::ControlSession(target)
@@ -73,7 +81,9 @@ impl MacCallAddress {
 
     pub fn machine_id(&self) -> &MachineId {
         match self {
-            Self::DeliverEnding(target) => &target.machine_id,
+            Self::ActivateApprovalLease(target)
+            | Self::ClearApprovalLease(target)
+            | Self::DeliverEnding(target) => &target.machine_id,
             Self::ApprovalNotice(target) => &target.machine_id,
             Self::StartScheduleRun(target) => &target.machine_id,
             Self::ControlSession(target)
@@ -97,7 +107,9 @@ impl MacCallAddress {
             return false;
         }
         match self {
-            Self::DeliverEnding(target) => &target.router_run == run,
+            Self::ActivateApprovalLease(target)
+            | Self::ClearApprovalLease(target)
+            | Self::DeliverEnding(target) => &target.router_run == run,
             Self::ApprovalNotice(_)
             | Self::StartScheduleRun(_)
             | Self::ControlSession(_)
@@ -122,7 +134,9 @@ impl MacCallAddress {
         run: Option<&RouterRunId>,
     ) -> bool {
         match self {
-            Self::DeliverEnding(target) => {
+            Self::ActivateApprovalLease(target)
+            | Self::ClearApprovalLease(target)
+            | Self::DeliverEnding(target) => {
                 &target.organization_id == organization
                     && &target.machine_id == machine
                     && &target.enrollment_id == enrollment
@@ -168,6 +182,12 @@ impl MacCallAddress {
             return true;
         };
         match reply {
+            MacCallReply::ActivateApprovalLease(envelope) => {
+                matches!(self, Self::ActivateApprovalLease(expected) if &envelope.target == expected)
+            }
+            MacCallReply::ClearApprovalLease(envelope) => {
+                matches!(self, Self::ClearApprovalLease(expected) if &envelope.target == expected)
+            }
             MacCallReply::DeliverEnding(envelope) => {
                 matches!(self, Self::DeliverEnding(expected) if &envelope.target == expected)
             }

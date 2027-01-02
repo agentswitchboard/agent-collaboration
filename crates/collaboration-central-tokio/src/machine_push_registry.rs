@@ -169,6 +169,29 @@ impl MachinePushRegistry {
         registration
     }
 
+    pub(crate) fn lease_runs(
+        &self,
+    ) -> Vec<central_link_protocol::approval_rpc::ApprovalHolderTarget> {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sockets
+            .iter()
+            .filter_map(|((organization_id, machine_id), entries)| {
+                let socket = entries.last()?;
+                if socket.replaced.is_cancelled()
+                    || socket.vocabulary < central_link_protocol::MacVocabulary::V7
+                {
+                    return None;
+                }
+                Some(central_link_protocol::approval_rpc::ApprovalHolderTarget {
+                    organization_id: organization_id.clone(),
+                    machine_id: machine_id.clone(),
+                    enrollment_id: socket.enrollment.clone(),
+                    router_run: socket.calls.lease_run()?,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn select_approval_socket(
         &self,
         target: &central_link_protocol::approval_rpc::ApprovalHolderTarget,
