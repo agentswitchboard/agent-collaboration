@@ -251,7 +251,7 @@ impl SessionOwnerDoor {
                 None,
                 work_roots.clone(),
             ).inspect_err(|_| {
-                self.registry.discard_unlaunched(&target, launch.owner.address.incarnation);
+                self.registry.withdraw_owner(&target, launch.owner.address.incarnation);
             })?;
             self.run_registered_inner(
                 target.clone(),
@@ -263,6 +263,43 @@ impl SessionOwnerDoor {
             sessions.insert(target, session.clone());
             Ok(session)
         }
+    }
+
+    pub(crate) async fn evict_for_account_switch(
+        &self,
+        target: &SessionRef,
+    ) -> Result<(), OwnerDoorError> {
+        let mut snapshots = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(owner) = sessions.get(target) else {
+                return Ok(());
+            };
+            let old = owner.owner.address.incarnation;
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target)
+                .map_err(|_| OwnerDoorError::Unavailable)?;
+            let (inbox, worker) = self
+                .hub
+                .owner_inbox(board, NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN));
+            if let Some(worker) = worker {
+                self.reader_tasks
+                    .spawn(worker.run(self.stop_readers.clone()));
+            } else {
+                inbox
+                    .release_for_account_switch(old.0)
+                    .map_err(|_| OwnerDoorError::Unavailable)?;
+            }
+            let snapshots = owner.snapshots();
+            self.registry.withdraw_owner(target, old);
+            self.registry.retire_approval_binding(target);
+            sessions.remove(target);
+            snapshots
+        };
+        // The owner task is the sole snapshot sender, including for adopted creates.
+        while snapshots.changed().await.is_ok() {}
+        Ok(())
     }
 
     fn prepare_adopted(
@@ -312,7 +349,9 @@ impl SessionOwnerDoor {
         let expected = if publisher_task.is_some() {
             None
         } else {
-            replaced.map(|old| old.0)
+            replaced
+                .map(|old| old.0)
+                .or_else(|| inbox.released_incarnation())
         };
         inbox
             .install_incarnation(expected, registered.owner.address.incarnation.0)

@@ -522,6 +522,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                 }
             };
         Ok(Self {
+            process: None,
             admission,
             base_capabilities,
             auth_status,

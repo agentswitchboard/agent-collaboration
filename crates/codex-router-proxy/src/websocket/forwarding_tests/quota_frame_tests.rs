@@ -39,6 +39,8 @@ async fn upstream_usage_limit_frame_is_hidden_behind_codex_reconnect_signal() {
         reservation_handle,
     );
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -160,6 +162,8 @@ async fn oversized_upstream_usage_limit_error_frame_is_hidden_behind_codex_recon
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -269,6 +273,8 @@ async fn oversized_spaced_usage_limit_error_frame_is_hidden_behind_codex_reconne
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -386,6 +392,8 @@ async fn oversized_non_error_quota_text_frame_is_forwarded_without_quota_policy(
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account,
         credential_generation: 1,

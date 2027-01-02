@@ -229,12 +229,14 @@ impl LiveAccountAdmissionAssessor for ObservedRuntimeAccountAssessor {
         pinned_credential_generation: u64,
         route_band: RouteBand,
         credit_backed_admission_seen: bool,
+        session_id: Option<&'a str>,
     ) -> BoxFuture<'a, AccountSourceAdmission> {
         let result = self.assessor.assess_source_account(
             source_account_id,
             pinned_credential_generation,
             route_band,
             credit_backed_admission_seen,
+            session_id,
         );
         let observed_source_results = self.observed_source_results.clone();
         Box::pin(async move {

@@ -18,7 +18,7 @@ use switchboard_session_payloads::{
 };
 
 pub(crate) fn old_stage(state: &OwnerState, id: &StageId, version: ReadContractVersion) -> bool {
-    version != ReadContractVersion::V2
+    !version.supports_v2()
         && state
             .stages
             .get(id.as_str())
@@ -141,7 +141,7 @@ impl CommandCore {
         a: &Admitted,
         m: &BeginStageRequest,
     ) -> Option<Result<StageResponse, Code>> {
-        if has_files(m) && (m.read_version != ReadContractVersion::V2 || m.attachments.len() > 32) {
+        if has_files(m) && (!m.read_version.supports_v2() || m.attachments.len() > 32) {
             return Some(Err(Code::ContentUnsupported));
         }
         if !matches!(m.verb, StagedVerb::Attachment) {
@@ -251,7 +251,7 @@ impl CommandCore {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        if version != ReadContractVersion::V2 || ids.len() > 32 {
+        if !version.supports_v2() || ids.len() > 32 {
             return Err(Code::ContentUnsupported);
         }
         let mut unique = std::collections::BTreeSet::new();

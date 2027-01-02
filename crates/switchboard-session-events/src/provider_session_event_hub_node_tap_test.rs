@@ -75,6 +75,7 @@ fn variant_name(kind: &SessionItemKind) -> &'static str {
 /// is a JSON string, which is today's defect on the wire.
 fn event_kind(event: &SessionEvent) -> String {
     match event {
+        SessionEvent::AccountStateChanged { .. } => "AccountStateChanged".into(),
         SessionEvent::TurnStarted { .. } => "TurnStarted".into(),
         SessionEvent::TurnEnded { .. } => "TurnEnded".into(),
         SessionEvent::ItemStarted { item } => format!("ItemStarted({})", item_label(item)),
