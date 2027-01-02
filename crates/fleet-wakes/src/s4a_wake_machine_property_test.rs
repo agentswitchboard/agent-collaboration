@@ -173,7 +173,7 @@ impl World {
         });
     }
 
-    /// The owner's coordinated re-arm; a refusal changes nothing.
+    /// A coordinated re-arm. A refusal changes nothing.
     fn rearm(&mut self, index: usize, by: WakeCaller) {
         let delivery = self.deliveries[index].clone();
         let mut ids = SequenceIds(self.next_step());
@@ -182,7 +182,7 @@ impl World {
         else {
             return;
         };
-        assert!(by.is_owner(), "only the owner re-arms");
+        assert!(matches!(by, WakeCaller::Owner { .. }) || by == as_session("creator"));
         assert_eq!(
             index,
             self.deliveries.len() - 1,

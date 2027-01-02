@@ -1,6 +1,4 @@
-//! Which mode a Claude or Cursor start must name, and what create and show
-//! report about it, through the real Host create and inspect paths (D1 spec
-//! R1, R2).
+//! Provider start defaults and permission outcomes through Host create and inspect.
 use super::*;
 
 const PERMISSION_MODE_AGENT: &str = "permission-mode-agent.ts";
@@ -88,15 +86,44 @@ impl ModeFixture {
     }
 }
 
-/// Oracle: D1 spec R1 — a Claude or Cursor start without a mode is refused
-/// before anything starts: invalid setting, stage validation, a message that
-/// names `--mode auto`; nothing is recorded and nothing reaches the agent.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_provider_create_without_a_mode_is_refused() -> TestResult {
+async fn omitted_provider_mode_records_auto() -> TestResult {
     for profile in ["claude", "cursor"] {
         let fixture = ModeFixture::start(profile, &[]).await?;
         for settings in [None, Some(ProviderRequestedSettings::default())] {
+            let id = OperationId::generate();
+            operation(
+                fixture
+                    .backend
+                    .create(fixture.create_request(id.clone(), settings)?)
+                    .await,
+            )?;
+            let result = operation(wait(&fixture.backend, id).await)?.output;
+            let ConversationOperationWaitOutput::Available {
+                settlement: ConversationOperationSettlement::Created { target, .. },
+            } = result
+            else {
+                return Err(format!("unexpected start: {result:?}").into());
+            };
+            let recorded = fixture.recorded_mode(&target).await?;
+            ensure_eq!(recorded.as_deref(), Some("auto"));
+        }
+        fixture.backend.shutdown().await.map_err(str::to_owned)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_blank_provider_mode_is_refused() -> TestResult {
+    for profile in ["claude", "cursor"] {
+        let fixture = ModeFixture::start(profile, &[]).await?;
+        for mode in ["", "  "] {
+            let settings = Some(ProviderRequestedSettings {
+                mode: Some(mode.into()),
+                ..Default::default()
+            });
             let operation_id = OperationId::generate();
             let refused = fixture
                 .backend
@@ -104,7 +131,7 @@ async fn a_provider_create_without_a_mode_is_refused() -> TestResult {
                 .await;
             let Err(refusal) = refused else {
                 return Err(
-                    format!("{profile} {settings:?}: a create without a mode started").into(),
+                    format!("{profile} {settings:?}: a create with blank mode started").into(),
                 );
             };
             ensure_eq!(

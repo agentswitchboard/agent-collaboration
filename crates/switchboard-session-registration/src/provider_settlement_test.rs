@@ -102,6 +102,23 @@ async fn failed_credential_lookup_preserves_the_secret_until_the_generation_can_
     use switchboard_session_read_service::ReadSessionDirectory;
     let id = "lead".parse().unwrap();
     assert!(directory.locate(&id).await.is_none());
+    let machine = &fixture.attachment.machine_id;
+    let organization = fixture.attachment.organization_id.as_str();
+    let snapshot = directory
+        .registered_workspaces(machine, organization)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.len(), 1);
+    let point = directory
+        .registered_workspace_for_session(machine, organization, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    for row in [&snapshot[0], &point] {
+        assert_eq!(row.session_id, "lead");
+        assert_eq!(row.workspace_id, fixture.attachment.workspace_id);
+        assert_eq!(row.attachment_generation, 7);
+    }
     let entry = directory.history(&id).await.unwrap();
     assert_eq!(entry.attachment_generation.get(), 7);
     assert_eq!(

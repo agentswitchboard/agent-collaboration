@@ -83,11 +83,23 @@ where
         // crash recovery (D95) names the approval its session was created
         // with, already used; the approval is never used a second time.
         let usage = match (&request.mode, approval.detail.consumed_at) {
-            (RegisterMode::Initial {}, None) if now < approval.expires_at => {
+            (RegisterMode::Initial {}, None)
+                if approval.decided_at.is_some_and(|decision| {
+                    now < workspace_model::workspace_membership::approved_usable_until(
+                        approval.expires_at,
+                        decision,
+                    )
+                }) =>
+            {
                 AdmissionApprovalUse::Consume
             }
             (RegisterMode::CrashRecovery {}, Some(_)) => AdmissionApprovalUse::Recover,
-            (RegisterMode::Initial {} | RegisterMode::CrashRecovery {}, _) => {
+            (
+                RegisterMode::Initial {}
+                | RegisterMode::CrashRecovery {}
+                | RegisterMode::Ephemeral { .. },
+                _,
+            ) => {
                 return not_usable();
             }
         };

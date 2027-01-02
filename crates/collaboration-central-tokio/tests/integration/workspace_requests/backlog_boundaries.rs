@@ -110,7 +110,7 @@ async fn r21_close_cannot_link_an_existing_item_from_another_workspace() {
 }
 
 #[tokio::test]
-async fn r21_invalid_stored_status_and_closing_note_fail_show_and_list_decode() {
+async fn r21_invalid_status_and_closing_note_fail_show_and_leave_healthy_list_rows() {
     let f = Fixture::new().await;
     let area = f.area(2120).await;
     let item = created(
@@ -120,6 +120,17 @@ async fn r21_invalid_stored_status_and_closing_note_fail_show_and_list_decode() 
                 area_id: area.clone(),
                 title: name("Backlog"),
                 description: "Details".to_owned().try_into().unwrap(),
+            },
+        )
+        .await,
+    );
+    let healthy = created(
+        f.call(
+            2150,
+            m::WorkspaceOperation::AddBacklogItem {
+                area_id: area.clone(),
+                title: name("Healthy"),
+                description: "Readable".to_owned().try_into().unwrap(),
             },
         )
         .await,
@@ -160,6 +171,7 @@ async fn r21_invalid_stored_status_and_closing_note_fail_show_and_list_decode() 
                 limit: 10.try_into().unwrap(),
             },
         ] {
+            let list = matches!(&operation, m::WorkspaceOperation::List { .. });
             let result = f
                 .host
                 .request(
@@ -171,6 +183,18 @@ async fn r21_invalid_stored_status_and_closing_note_fail_show_and_list_decode() 
                     },
                 )
                 .await;
+            if list {
+                let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page { items, .. }) =
+                    result.unwrap().result
+                else {
+                    panic!("backlog page")
+                };
+                assert_eq!(
+                    items.iter().map(m::ItemView::item_ref).collect::<Vec<_>>(),
+                    std::slice::from_ref(&healthy)
+                );
+                continue;
+            }
             assert!(
                 matches!(result, Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { column } }) if column==expected_column)
             );
@@ -190,6 +214,17 @@ async fn r21_stored_closing_note_uses_description_utf8_byte_bound() {
                 area_id: area.clone(),
                 title: name("Bounded note"),
                 description: "Details".to_owned().try_into().unwrap(),
+            },
+        )
+        .await,
+    );
+    let healthy = created(
+        f.call(
+            2150,
+            m::WorkspaceOperation::AddBacklogItem {
+                area_id: area.clone(),
+                title: name("Healthy"),
+                description: "Readable".to_owned().try_into().unwrap(),
             },
         )
         .await,
@@ -220,6 +255,7 @@ async fn r21_stored_closing_note_uses_description_utf8_byte_bound() {
                 limit: 10.try_into().unwrap(),
             },
         ] {
+            let list = matches!(&operation, m::WorkspaceOperation::List { .. });
             let result = f
                 .host
                 .request(
@@ -231,7 +267,17 @@ async fn r21_stored_closing_note_uses_description_utf8_byte_bound() {
                     },
                 )
                 .await;
-            if note.len() > 16_384 {
+            if list && note.len() > 16_384 {
+                let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page { items, .. }) =
+                    result.unwrap().result
+                else {
+                    panic!("backlog page")
+                };
+                assert_eq!(
+                    items.iter().map(m::ItemView::item_ref).collect::<Vec<_>>(),
+                    std::slice::from_ref(&healthy)
+                );
+            } else if note.len() > 16_384 {
                 assert!(
                     matches!(result, Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { column } }) if column=="workspace_backlog_items.closing_note"),
                     "oversized stored closing note must fail decode"
@@ -243,7 +289,7 @@ async fn r21_stored_closing_note_uses_description_utf8_byte_bound() {
                         item: m::ItemView::BacklogItem(item),
                     }) => item,
                     m::WorkspaceResult::Done(m::WorkspaceAnswer::Page { mut items, .. })
-                        if items.len() == 1 =>
+                        if items.len() == 2 && items[1].item_ref() == healthy =>
                     {
                         let m::ItemView::BacklogItem(item) = items.remove(0) else {
                             panic!("backlog list");

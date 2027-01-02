@@ -1,0 +1,35 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT CAST(service_id AS BLOB) AS \"service_id!: Vec<u8>\",\n       CAST(endpoint_id AS BLOB) AS \"endpoint_id!: Vec<u8>\",\n       CAST(child_session_id AS BLOB) AS \"child_session_id!: Vec<u8>\"\nFROM ephemeral_side_sessions\nWHERE state = 'active' AND service_id = ? AND endpoint_id = ? AND parent_session_id = ?\nORDER BY rowid LIMIT 64 OFFSET ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "service_id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": "Expression"
+      },
+      {
+        "name": "endpoint_id!: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": "Expression"
+      },
+      {
+        "name": "child_session_id!: Vec<u8>",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bdbc25554aa7274d436e5083b7c84211ae4721097e2c1770a87bbda5ae4854d1"
+}

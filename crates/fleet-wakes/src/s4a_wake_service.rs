@@ -236,7 +236,10 @@ where
             WakeOperation::Cancel { .. }
             | WakeOperation::Pause { .. }
             | WakeOperation::Resume { .. } => self.lifecycle(caller, operation, context).await,
-            WakeOperation::DeliveryReconcile { .. } | WakeOperation::DeliveryDiscard { .. } => {
+            WakeOperation::DeliveryReconcile { .. }
+            | WakeOperation::DeliveryDiscard { .. }
+            | WakeOperation::RetryDelivery { .. }
+            | WakeOperation::DiscardDelivery { .. } => {
                 self.delivery_write(caller, operation, context).await
             }
             WakeOperation::List { .. }
@@ -301,6 +304,8 @@ where
             | WakeOperation::Pause { .. }
             | WakeOperation::Resume { .. }
             | WakeOperation::DeliveryReconcile { .. }
+            | WakeOperation::RetryDelivery { .. }
+            | WakeOperation::DiscardDelivery { .. }
             | WakeOperation::DeliveryDiscard { .. } => {
                 return Err(corrupt("s4a wake write routed as a read"));
             }

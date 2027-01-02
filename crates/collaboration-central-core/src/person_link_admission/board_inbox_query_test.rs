@@ -1,5 +1,8 @@
+use super::super::decode_inbox_post;
 use super::*;
-use fleet_runtime_ports::workspace_decode_error::corrupt;
+#[path = "board/board_inbox_upgrade_test.rs"]
+mod upgrade;
+use fleet_runtime_ports::{stored_values::string, workspace_decode_error::corrupt};
 
 #[tokio::test]
 async fn inbox_seeks_marks_active_roles_and_the_post_cursor() {
@@ -135,10 +138,12 @@ async fn read_ids(
 ) -> Result<Vec<PostId>, StoreFailure> {
     let cursor = after.map(|n| inbox_post(n).parse().unwrap());
     let rows = read_inbox(db, cursor.as_ref()).await;
-    Ok(decode_inbox_rows(&WORKSPACE.parse().unwrap(), &rows)?
-        .into_iter()
-        .map(|post| post.post_id)
-        .collect())
+    Ok(
+        decode_inbox_rows(&mut Default::default(), &WORKSPACE.parse().unwrap(), &rows)?
+            .into_iter()
+            .map(|post| post.post_id)
+            .collect(),
+    )
 }
 
 #[tokio::test]
@@ -148,7 +153,7 @@ async fn inbox_only_includes_roles_held_now_and_resumes_below_the_cursor() {
     let deliverable = "019a0000-0000-7000-8000-000000000031";
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"
         INSERT INTO workspace_projects VALUES ('{project}','019a0000-0000-7000-8000-000000000002','P','D','open','t','t',1);
-        INSERT INTO workspace_deliverables VALUES ('{deliverable}','{project}','D','t','t',1);
+        INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES ('{deliverable}','{project}','D','t','t',1);
         INSERT INTO workspace_project_roles VALUES ('019a0000-0000-7000-8000-000000000032','{project}','advisor','{READER}','t',NULL,'t','t',1);
         INSERT INTO workspace_deliverable_roles VALUES ('019a0000-0000-7000-8000-000000000033','{deliverable}','reviewer','{READER}','t',NULL,'t','t',1);
         DELETE FROM workspace_post_addressees WHERE post_id IN (SELECT post_id FROM workspace_posts WHERE created_position IN (2,3));
@@ -198,17 +203,36 @@ async fn inbox_only_includes_roles_held_now_and_resumes_below_the_cursor() {
 }
 
 #[tokio::test]
-async fn inbox_refuses_nonpositive_post_positions() {
+async fn inbox_skips_nonpositive_post_positions_and_reports_one_skip() {
     let mut db = addressed_board().await;
+    let workspace = WORKSPACE.parse().unwrap();
+    let damaged_id = inbox_post(3);
     for position in [0_i64, -1] {
         sqlx::query("UPDATE workspace_posts SET created_position=? WHERE post_id=?")
             .bind(position)
-            .bind(inbox_post(3))
+            .bind(&damaged_id)
             .execute(&mut db)
             .await
             .unwrap();
+        let rows = read_inbox(&mut db, None).await;
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+        let posts = decode_inbox_rows(&mut skipped, &workspace, &rows).unwrap();
         assert_eq!(
-            read_ids(&mut db, None).await,
+            posts
+                .into_iter()
+                .map(|post| post.post_id)
+                .collect::<Vec<_>>(),
+            [5, 4, 2, 1].map(|n| inbox_post(n).parse::<PostId>().unwrap())
+        );
+        assert_eq!(skipped.count(), 1);
+
+        let damaged_row = rows
+            .rows
+            .iter()
+            .find(|row| string(&rows, row, "post_id").unwrap() == damaged_id)
+            .unwrap();
+        assert_eq!(
+            decode_inbox_post(&workspace, &rows, damaged_row).map(|_| ()),
             Err(corrupt("workspace_posts.created_position"))
         );
     }
@@ -348,7 +372,7 @@ async fn held_role_history(size: usize) -> SqliteConnection {
         r#"
         INSERT INTO workspace_projects VALUES
           ('{HISTORY_PROJECT}','019a0000-0000-7000-8000-000000000002','P','D','open','t','t',1);
-        INSERT INTO workspace_deliverables VALUES
+        INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES
           ('{HISTORY_DELIVERABLE}','{HISTORY_PROJECT}','D','t','t',1);
         INSERT INTO workspace_project_roles VALUES
           ('019a0000-0000-7000-8000-000000000032','{HISTORY_PROJECT}','advisor',

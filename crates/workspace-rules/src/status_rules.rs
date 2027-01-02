@@ -12,7 +12,9 @@ pub fn deliverable_status(deliverable: &Deliverable, issues: &[Issue]) -> Delive
         .iter()
         .filter(|issue| issue.deliverable_id == deliverable.deliverable_id)
         .peekable();
-    if children.peek().is_some() && children.all(|issue| issue.status == WorkStatus::Closed) {
+    if (children.peek().is_some() || deliverable.status == WorkStatus::Closed)
+        && children.all(|issue| issue.status == WorkStatus::Closed)
+    {
         DeliverableStatus::Closed
     } else {
         DeliverableStatus::Open
@@ -51,6 +53,36 @@ pub(crate) fn require_open_project(project: &Project) -> Result<(), RefusalReaso
     }
     Ok(())
 }
+
+pub(crate) fn require_open_deliverable(deliverable: &Deliverable) -> Result<(), RefusalReason> {
+    if deliverable.status == WorkStatus::Closed {
+        return Err(RefusalReason::ParentClosed {
+            parent: Blocker {
+                item: ItemRef::Deliverable(deliverable.deliverable_id.clone()),
+                title: deliverable.title.as_str().to_owned(),
+                status: BlockerStatus::Deliverable(DeliverableStatus::Closed),
+            },
+        });
+    }
+    Ok(())
+}
+
+fn issue_blockers<'a>(
+    deliverable: &'a Deliverable,
+    issues: &'a [Issue],
+) -> impl Iterator<Item = Blocker> + 'a {
+    issues
+        .iter()
+        .filter(|issue| {
+            issue.deliverable_id == deliverable.deliverable_id && issue.status != WorkStatus::Closed
+        })
+        .map(|issue| Blocker {
+            item: ItemRef::Issue(issue.issue_id.clone()),
+            title: issue.title.as_str().to_owned(),
+            status: BlockerStatus::Work(issue.status),
+        })
+}
+
 pub fn set_work_status(
     context: &WriteContext,
     command: &StatusCommand,
@@ -71,16 +103,43 @@ pub fn set_work_status(
                 .project
                 .filter(|row| row.project_id == deliverable.project_id)
                 .ok_or_else(|| not_found(ItemRef::Project(deliverable.project_id.clone())))?;
-            if *status != WorkStatus::Closed && project.status == WorkStatus::Closed {
-                return Err(RefusalReason::ParentClosed {
-                    parent: project_blocker(project),
-                });
+            if *status != WorkStatus::Closed {
+                require_open_project(project)?;
+                require_open_deliverable(deliverable)?;
             }
             (
                 ItemRef::Issue(issue_id.clone()),
                 issue.status,
                 *status,
                 "UPDATE workspace_issues SET status=?,updated_at=? WHERE issue_id=? AND status=?",
+            )
+        }
+        StatusCommand::SetDeliverable {
+            deliverable_id,
+            status,
+        } => {
+            let deliverable = reads
+                .deliverables
+                .iter()
+                .find(|row| row.deliverable_id == *deliverable_id)
+                .ok_or_else(|| not_found(ItemRef::Deliverable(deliverable_id.clone())))?;
+            let project = reads
+                .project
+                .filter(|row| row.project_id == deliverable.project_id)
+                .ok_or_else(|| not_found(ItemRef::Project(deliverable.project_id.clone())))?;
+            if *status == WorkStatus::Closed {
+                let blockers = issue_blockers(deliverable, reads.issues).collect::<Vec<_>>();
+                if !blockers.is_empty() {
+                    return Err(RefusalReason::ChildrenNotClosed { blockers });
+                }
+            } else {
+                require_open_project(project)?;
+            }
+            (
+                ItemRef::Deliverable(deliverable_id.clone()),
+                deliverable.status,
+                *status,
+                "UPDATE workspace_deliverables SET status=?,updated_at=? WHERE deliverable_id=? AND status=?",
             )
         }
         StatusCommand::SetProject { project_id, status } => {
@@ -103,20 +162,7 @@ pub fn set_work_status(
                         title: row.title.as_str().to_owned(),
                         status: BlockerStatus::Deliverable(DeliverableStatus::Open),
                     });
-                    blockers.extend(
-                        reads
-                            .issues
-                            .iter()
-                            .filter(|issue| {
-                                issue.deliverable_id == row.deliverable_id
-                                    && issue.status != WorkStatus::Closed
-                            })
-                            .map(|issue| Blocker {
-                                item: ItemRef::Issue(issue.issue_id.clone()),
-                                title: issue.title.as_str().to_owned(),
-                                status: BlockerStatus::Work(issue.status),
-                            }),
-                    );
+                    blockers.extend(issue_blockers(row, reads.issues));
                 }
                 if !blockers.is_empty() {
                     return Err(RefusalReason::ChildrenNotClosed { blockers });
@@ -183,9 +229,9 @@ pub fn set_work_status(
         ],
     )];
     let project = match command {
-        StatusCommand::SetIssue { .. } | StatusCommand::SetProject { .. } => {
-            reads.project.map(|row| &row.project_id)
-        }
+        StatusCommand::SetIssue { .. }
+        | StatusCommand::SetDeliverable { .. }
+        | StatusCommand::SetProject { .. } => reads.project.map(|row| &row.project_id),
         StatusCommand::SetInitiative { .. } => None,
     };
     Ok(change_metadata(

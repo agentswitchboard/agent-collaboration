@@ -13,8 +13,8 @@ use workspace_ids::{
 )]
 pub enum NoticeCadence {
     #[default]
-    #[serde(rename = "m15")]
-    M15,
+    #[serde(rename = "m10", alias = "m15")]
+    M10,
     #[serde(rename = "m25")]
     M25,
     #[serde(rename = "m55")]
@@ -24,7 +24,7 @@ impl NoticeCadence {
     #[must_use]
     pub const fn seconds(self) -> u32 {
         match self {
-            Self::M15 => 900,
+            Self::M10 => 600,
             Self::M25 => 1500,
             Self::M55 => 3300,
         }

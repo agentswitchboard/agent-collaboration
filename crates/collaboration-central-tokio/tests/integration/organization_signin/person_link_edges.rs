@@ -308,7 +308,7 @@ async fn native_person_list_refuses_without_view_permission() -> Result {
 }
 
 #[tokio::test]
-async fn native_person_list_refuses_corrupt_directory_row() -> Result {
+async fn native_person_list_skips_corrupt_directory_row_but_lookup_refuses_it() -> Result {
     with_host(async |host| {
         check_workspace_list_refusal(host, WorkspaceListRefusalCase::CorruptDirectoryRow).await
     })
@@ -528,3 +528,27 @@ live_expiry_case!(live_sync_expiry_late_decision, LateDecision);
 live_expiry_case!(live_sync_expiry_reuse_pending, ReusePending);
 live_expiry_case!(live_sync_expiry_reuse_approved, ReuseApproved);
 live_expiry_case!(live_sync_expiry_consume_full_access, ConsumeFullAccess);
+
+#[tokio::test]
+async fn live_sync_boards_and_inbox() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::boards_and_inbox(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_workspaces_and_governance() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::boards_inbox_workspaces::workspaces_and_governance(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn live_sync_membership_changes_inbox_visibility() -> Result {
+    with_host(async |host| {
+        collaboration_central_conformance::signin_fixtures::person_link::live_sync::membership_inbox_visibility::membership_changes_inbox_visibility(host).await
+    })
+    .await
+}

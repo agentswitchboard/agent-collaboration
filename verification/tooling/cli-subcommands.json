@@ -4,12 +4,14 @@
     "approval",
     "area",
     "backlog",
+    "board",
     "conversation",
     "deliverable",
     "dependency",
     "endpoints",
     "events",
     "inbox",
+    "initiative",
     "issue",
     "keep-warm",
     "message",
@@ -46,6 +48,7 @@
     "quota",
     "serve",
     "session",
+    "setup",
     "token",
     "version"
   ]

@@ -49,6 +49,9 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
         agent_program: HarnessKind::Codex,
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
+        working_folder: None,
+        summary: None,
+        closed_at: None,
         session_state: PersonSessionState::Active,
         registered_at: "2030-03-17T17:00:00.000Z".to_owned().try_into().unwrap(),
         settled_at: None,
@@ -61,6 +64,8 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
 fn largest(n: u64) -> PersonSessionSummary {
     let mut summary = session(n, 1, Some("\u{1}".repeat(1024)));
     summary.read_address.session_id = SessionId::try_from("\"".repeat(4096)).unwrap();
+    summary.working_folder = Some("\"".repeat(4096).try_into().unwrap());
+    summary.summary = Some("\"".repeat(1024).try_into().unwrap());
     summary.attachment_generation =
         AttachmentGeneration::try_from(AttachmentGeneration::MAX).unwrap();
     summary.session_state = PersonSessionState::Ended;
@@ -92,7 +97,7 @@ fn page_through(all: &[PersonSessionSummary], limit: usize) -> Vec<PersonSession
     loop {
         let fetched: Vec<_> = all.iter().skip(start).take(limit).cloned().collect();
         let more = all.len() > start + limit;
-        let page = fill_reply_frame(fetched, more, &correlation(), &organization()).unwrap();
+        let page = fill_reply_frame(fetched, more, None, &correlation(), &organization()).unwrap();
         assert!(
             !page.sessions.is_empty() || all.len() == start,
             "a page must move forward"
@@ -134,6 +139,7 @@ fn a_full_page_of_largest_sessions_splits_under_the_whole_reply_frame() {
     // Arrange
     let all: Vec<_> = (0..250).map(largest).collect();
     let unbounded = PersonSessionPage {
+        unreadable_records: None,
         sessions: all.iter().take(100).cloned().collect(),
         next: None,
     };
@@ -173,6 +179,7 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     // session by exactly one byte per character, so the last session is sized
     // to put the body there.
     let empty = PersonSessionPage {
+        unreadable_records: None,
         sessions: Vec::new(),
         next: None,
     };
@@ -183,13 +190,15 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     let body = |sessions: &[PersonSessionSummary]| {
         let next = sessions.last().map(PersonSessionSummary::cursor);
         serde_json::to_vec(&PersonSessionPage {
+            unreadable_records: None,
             sessions: sessions.to_vec(),
             next,
         })
         .unwrap()
         .len()
     };
-    while body(&all) + 20_000 < target {
+    let largest_bytes = serde_json::to_vec(&largest(0)).unwrap().len() + 1;
+    while body(&all) + largest_bytes + 400 < target {
         all.push(largest(n));
         n += 1;
     }
@@ -209,7 +218,8 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     // Act
     let body_only =
         PersonSessionPage::fill_within(all.clone(), true, LINK_MAX_EGRESS_TEXT_BYTES).unwrap();
-    let whole_frame = fill_reply_frame(all.clone(), true, &correlation(), &organization()).unwrap();
+    let whole_frame =
+        fill_reply_frame(all.clone(), true, None, &correlation(), &organization()).unwrap();
 
     // Assert: the body-only page carries every session yet its frame is over
     // the limit and is replaced by a fault; the whole-frame page is not.

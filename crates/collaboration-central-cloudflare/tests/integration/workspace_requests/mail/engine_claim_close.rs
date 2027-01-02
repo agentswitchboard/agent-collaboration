@@ -51,7 +51,7 @@ async fn a_window_crossing_the_last_pass_runs_without_an_alarm_or_another_clock_
 
     // Straddle the real cadence boundary. An arbitrary millisecond
     // deadline in the window itself would be rejected as corrupt.
-    let due = at(now(&fixture), 15, 0, 0);
+    let due = at(now(&fixture), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(due)]]);
     let windows = open_windows(&runtime).await;
     assert!(windows > 0);
@@ -92,7 +92,7 @@ async fn closing_a_pass_does_not_retry_its_failed_window() {
     let runtime = runtime(&fixture).await;
     open_notice_window(&fixture, 36720).await;
 
-    let start = at(now(&fixture), 15, 0, 0);
+    let start = at(now(&fixture), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
     // The poster and the observer each have a window, both due at `start`.
     let windows = open_windows(&runtime).await;
@@ -227,7 +227,7 @@ async fn windows_and_drains_due_together_run_once_in_one_pass() {
         create_workspace(&fixture, 36762).await,
         create_workspace(&fixture, 36763).await,
     ];
-    let start = at(now(&fixture), 15, 0, 0);
+    let start = at(now(&fixture), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
     let windows = open_windows(&runtime).await;
     assert!(windows > 0);

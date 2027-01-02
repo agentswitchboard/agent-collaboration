@@ -110,6 +110,14 @@ impl WakeCall {
                 .wake_delivery_discard(args)
                 .await
                 .map(WakeCommandAnswer::Command),
+            Self::RetryDelivery(args) => client
+                .wake_retry_delivery(args)
+                .await
+                .map(WakeCommandAnswer::Command),
+            Self::DiscardDelivery(args) => client
+                .wake_discard_delivery(args)
+                .await
+                .map(WakeCommandAnswer::Command),
             Self::OperationShow(args) => client
                 .wake_operation_show(args)
                 .await

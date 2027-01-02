@@ -12,9 +12,15 @@ use collaboration_client::switchboard_workspace_ports::workspace_tools::{Project
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::{ListPageArguments, WorkItemScopeArguments};
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::RoleListArguments;
 
 /// The role commands this build carries; every other `role` subcommand stays retired.
 pub(crate) const ROLE_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "list",
+        removed_inputs: RoleListArguments::REMOVED_INPUTS,
+    },
     LinkCommand {
         verb: "project-grant",
         removed_inputs: RoleProjectGrantArguments::REMOVED_INPUTS,
@@ -48,6 +54,17 @@ struct RoleArguments {
 
 #[derive(Subcommand)]
 enum RoleCommand {
+    /// List project or deliverable role holders.
+    List {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        #[command(flatten)]
+        scope: WorkItemScopeArguments,
+        #[arg(long)]
+        include_ended: bool,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Grant a project role (lead or advisor).
     ProjectGrant(ProjectGrantArguments),
     /// Release a project role (lead or advisor; Central refuses releasing lead).
@@ -128,6 +145,28 @@ pub(crate) fn run_role_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        RoleCommand::List {
+            workspace_id,
+            scope,
+            include_ended,
+            page,
+        } => {
+            let Some(scope) = scope.scope() else {
+                return 2;
+            };
+            run_link_call(
+                args.options,
+                |caller_session_id| RoleListArguments {
+                    caller_session_id,
+                    workspace_id,
+                    scope,
+                    include_ended,
+                    cursor: page.cursor(),
+                    limit: page.limit(),
+                },
+                |client, input| async move { client.role_list(input).await },
+            )
+        }
         RoleCommand::ProjectGrant(grant) => run_link_call(
             args.options,
             |caller_session_id| RoleProjectGrantArguments {

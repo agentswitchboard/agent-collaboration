@@ -51,6 +51,7 @@ pub(crate) enum FollowFrom {
 
 /// What an admitted follow runs with.
 pub(crate) struct AdmittedFollow {
+    pub(crate) side_guard: Box<dyn Send + Sync>,
     pub(crate) waiting_changes: Option<tokio::sync::watch::Receiver<Option<crate::PassingWait>>>,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) gate: Arc<RevocationGate>,
@@ -85,7 +86,7 @@ struct FollowRun {
     open_texts: Option<Vec<FrameBody>>,
     live: Arc<FollowQueue>,
     receipt_detail: ReceiptDetail,
-    _pump: DropGuard,
+    _pump: (DropGuard, Box<dyn Send + Sync>),
 }
 
 /// One follow call's frames, numbered from 1, the last always an end frame.
@@ -121,6 +122,7 @@ impl ReadFollow {
     /// Starts an admitted follow: its live pump runs from the join on.
     pub(crate) fn start(admitted: AdmittedFollow) -> Self {
         let AdmittedFollow {
+            side_guard,
             waiting_changes,
             writer,
             gate,
@@ -169,7 +171,6 @@ impl ReadFollow {
         let replay_after = match from {
             FollowFrom::After(after) => after,
             FollowFrom::Baseline(as_of) => {
-                // Its items are read when the frame is reached.
                 staged.push_back(FrameBody::Baseline {
                     history_id: wire_history.clone(),
                     as_of,
@@ -195,7 +196,7 @@ impl ReadFollow {
             open_texts: Some(open_texts),
             live,
             receipt_detail,
-            _pump: stop.drop_guard(),
+            _pump: (stop.drop_guard(), side_guard),
         };
         Self {
             address,

@@ -1,4 +1,145 @@
 use super::*;
+
+#[tokio::test]
+async fn ordered_projects_and_deliverable_edits_survive_reopen() {
+    use m::{WorkspaceAnswer as Answer, WorkspaceOperation as Op, WorkspaceResult as Result};
+    let mut f = Fixture::new().await;
+    let area = f.area(550).await;
+    let first = f.project(551, area.clone()).await;
+    let second = f.project(552, area).await;
+    let deliverable = f.deliverable(553, first.clone()).await;
+    let m::ItemRef::Initiative(initiative) = created(
+        f.call(
+            554,
+            Op::CreateInitiative {
+                name: name("Release"),
+                description: "Roadmap".to_owned().try_into().unwrap(),
+            },
+        )
+        .await,
+    ) else {
+        panic!("expected an initiative")
+    };
+    let order = |project_ids| Op::SetInitiativeProjects {
+        initiative_id: initiative.clone(),
+        project_ids,
+    };
+    for (number, operation) in [
+        (555, order(vec![first.clone(), second.clone()])),
+        (556, order(vec![second.clone(), first.clone()])),
+        (
+            557,
+            Op::UpdateDeliverable {
+                deliverable_id: deliverable.clone(),
+                title: name("Renamed"),
+            },
+        ),
+        (
+            558,
+            Op::SetDeliverableStatus {
+                deliverable_id: deliverable.clone(),
+                status: m::WorkStatus::OnHold,
+            },
+        ),
+    ] {
+        let result = f.call(number, operation).await.result;
+        assert!(
+            matches!(result, Result::Done(Answer::Updated { .. })),
+            "{result:?}"
+        );
+    }
+    assert!(matches!(
+        f.call(559, order(vec![first.clone(), first.clone()]))
+            .await
+            .result,
+        Result::Refused(m::RefusalReason::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        f.call(560, order(vec![id(998)])).await.result,
+        Result::NotFound { .. }
+    ));
+    f.reopen().await;
+    let shown = f
+        .call(
+            0,
+            Op::Show {
+                item: m::ItemRef::Initiative(initiative),
+            },
+        )
+        .await
+        .result;
+    let Result::Done(Answer::Item {
+        item: m::ItemView::Initiative(row),
+    }) = shown
+    else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(row.project_ids, [second, first]);
+    let shown = f
+        .call(
+            0,
+            Op::Show {
+                item: m::ItemRef::Deliverable(deliverable),
+            },
+        )
+        .await
+        .result;
+    let Result::Done(Answer::Item {
+        item: m::ItemView::Deliverable { view, .. },
+    }) = shown
+    else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(view.deliverable.title, name("Renamed"));
+    assert_eq!(view.deliverable.status, m::WorkStatus::OnHold);
+    f.host.close().await;
+}
+
+#[tokio::test]
+async fn missing_creator_allows_joined_participant_to_resolve_and_reopen() {
+    use m::{WorkspaceAnswer as Answer, WorkspaceOperation as Op, WorkspaceResult as Result};
+    let f = Fixture::new().await;
+    let area = f.area(570).await;
+    let thread = f.thread(571, area).await;
+    f.workspace_batch(
+        "UPDATE workspace_threads SET creator=? WHERE thread_id=?",
+        vec![text(id::<m::ActorIdentityId>(998)), text(&thread)],
+    )
+    .await;
+    for (number, operation) in [
+        (
+            572,
+            Op::ResolveThread {
+                thread_id: thread.clone(),
+                closing_post: None,
+            },
+        ),
+        (
+            573,
+            Op::ReopenThread {
+                thread_id: thread.clone(),
+            },
+        ),
+    ] {
+        let result = f.call(number, operation).await.result;
+        assert!(
+            matches!(result, Result::Done(Answer::Updated { .. })),
+            "{result:?}"
+        );
+    }
+    created(
+        f.call(
+            574,
+            Op::ThreadPost {
+                thread_id: thread,
+                body: "Resumed".to_owned().try_into().unwrap(),
+                addressees: vec![],
+            },
+        )
+        .await,
+    );
+    f.host.close().await;
+}
 #[tokio::test]
 async fn closed_initiative_guards_reopening_and_references_never_move_projects() {
     let f = Fixture::new().await;

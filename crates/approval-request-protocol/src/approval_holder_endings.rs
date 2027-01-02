@@ -281,6 +281,11 @@ pub(crate) fn check_decision_actor(
 ) -> Result<(), InvalidApprovalEnding> {
     let offer = raise.offer_view();
     check_answer(&offer, answer).map_err(InvalidApprovalEnding::Answer)?;
+    if matches!(actor, DecidedBy::ApprovalLease { .. })
+        && !matches!(answer, Answer::Approval { option_id } if raise.unique_allow_once_option() == Some(option_id))
+    {
+        return Err(InvalidApprovalEnding::IneligibleDecider);
+    }
     if let DecidedBy::Session { session } = actor
         && (raise.requesting_session() == session || !admits_session_answer(raise, answer))
     {

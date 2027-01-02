@@ -62,7 +62,9 @@ impl<'de, Secret: Deserialize<'de>, Input: Deserialize<'de>> Deserialize<'de>
     }
 }
 
-pub use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, ScheduleRunReportKind};
+pub use workspace_model::s4b_schedule_wire::{
+    RunSummaryText, ScheduleRunOutcome, ScheduleRunReportKind, StartFailureReason,
+};
 
 /// Why a reply was refused at the link boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -101,9 +103,7 @@ impl CorrelatedRpc for ScheduleCommandRpc {
     type InvalidReply = ScheduleReplyMismatch;
 
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {
-        ScheduleReplyExpectation {
-            subject: request.input.subject(),
-        }
+        ScheduleReplyExpectation::from_operation(&request.input)
     }
 
     fn check_reply(
@@ -125,6 +125,13 @@ pub struct ScheduleReplyExpectation {
 }
 
 impl ScheduleReplyExpectation {
+    #[must_use]
+    pub fn from_operation(operation: &ScheduleOperation) -> Self {
+        Self {
+            subject: operation.subject(),
+        }
+    }
+
     pub fn check(
         self,
         reply: ScheduleCommandReply,
@@ -204,10 +211,28 @@ impl JsonSchema for OpensUnloadedSession {
     }
 }
 
+/// A single delegate start bound to the current parent attachment and enrollment.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartFreshSessionRun {
+    pub endpoint_id: String,
+    pub working_directory: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub workspace_id: workspace_ids::WorkspaceId,
+    pub parent_central_session_id: CentralSessionId,
+    pub create_grant: fleet_identity_protocol::SessionCreateGrant,
+    pub launch_operation_id: workspace_model::s4b_schedule_wire::OperationId,
+    pub organization_id: OrganizationId,
+    pub enrollment_id: fleet_identity_protocol::EnrollmentId,
+}
+
 /// Central asks the run's Mac to prompt the session with the frozen instruction for one try.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartScheduleRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_launch: Option<Box<StartFreshSessionRun>>,
     pub run_id: ScheduleRunId,
     pub schedule_id: AutomationId,
     pub attempt: StartAttempt,
@@ -231,6 +256,10 @@ impl StartScheduleRun {
     #[must_use]
     pub fn is_addressed_to(&self, target: &ScheduleRunTarget) -> bool {
         self.machine_id == target.machine_id
+            && self
+                .fresh_launch
+                .as_ref()
+                .is_none_or(|fresh| fresh.organization_id == target.organization_id)
     }
 }
 

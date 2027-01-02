@@ -83,6 +83,7 @@ impl FollowRig {
 
     fn request(&self, max_bytes: u32) -> FollowRequest {
         FollowRequest {
+            side_lease_id: None,
             address: self.session.address().clone(),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: max_bytes.try_into().expect("budget"),

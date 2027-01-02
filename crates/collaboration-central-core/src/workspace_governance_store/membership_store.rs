@@ -23,7 +23,7 @@ use workspace_rules::workspace_membership_machine::{MemberChangeRecord, Membersh
 macro_rules! select_members {
     ($filter:literal) => {
         concat!(
-            "SELECT m.membership_id,m.workspace_id,m.person_id,m.role,m.state,m.membership_generation,m.added_via,m.added_by_person_id,m.removed_at,m.removed_by_person_id,m.created_at,m.updated_at,f.state AS floor_state FROM workspace_members m LEFT JOIN signin_person_authorization_floors f ON f.organization_id=? AND f.person_id=m.person_id",
+            "SELECT m.membership_id,m.workspace_id,m.person_id,m.role,m.state,m.membership_generation,m.workspace_auth_epoch,m.added_via,m.added_by_person_id,m.removed_at,m.removed_by_person_id,m.created_at,m.updated_at,f.state AS floor_state FROM workspace_members m LEFT JOIN signin_person_authorization_floors f ON f.organization_id=? AND f.person_id=m.person_id",
             $filter
         )
     };
@@ -147,14 +147,25 @@ pub(crate) async fn read_membership(
     workspace: &WorkspaceId,
     person: &PersonId,
 ) -> Result<Option<MemberRow>, StoreFailure> {
-    const SQL: &str = select_members!(" WHERE m.workspace_id=? AND m.person_id=?");
     let rows = host
-        .read(Statement {
-            sql: SQL,
-            args: vec![text(organization), text(workspace), text(person)],
-        })
+        .read(membership_lookup(organization, workspace, person))
         .await?;
-    match decode_rows(&rows)?.as_slice() {
+    decode_membership(&rows)
+}
+
+pub(super) fn membership_lookup(
+    organization: &str,
+    workspace: &WorkspaceId,
+    person: &PersonId,
+) -> Statement {
+    Statement {
+        sql: select_members!(" WHERE m.workspace_id=? AND m.person_id=?"),
+        args: vec![text(organization), text(workspace), text(person)],
+    }
+}
+
+pub(super) fn decode_membership(rows: &ReadOutcome) -> Result<Option<MemberRow>, StoreFailure> {
+    match decode_rows(rows)?.as_slice() {
         [] => Ok(None),
         [row] => Ok(Some(row.clone())),
         _ => Err(corrupt("workspace_members.workspace_person")),

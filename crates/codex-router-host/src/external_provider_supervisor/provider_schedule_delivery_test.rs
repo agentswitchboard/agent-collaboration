@@ -139,6 +139,7 @@ fn start(
     instruction: &str,
 ) -> StartScheduleRun {
     StartScheduleRun {
+        fresh_launch: None,
         run_id: run
             .to_owned()
             .try_into()
@@ -253,9 +254,10 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
         *outcomes.outcomes.lock().unwrap(),
         [
             ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
                 accepted_at: clock.utc_now()
             },
-            ScheduleRunOutcome::TurnFinished {},
+            ScheduleRunOutcome::finished(),
         ]
     );
     supervisor.shutdown().await.unwrap();
@@ -337,9 +339,10 @@ async fn a_pre_armed_schedule_refuses_a_durable_close_and_runs_after_reopen() {
         *accepted.outcomes.lock().unwrap(),
         [
             ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
                 accepted_at: clock.utc_now()
             },
-            ScheduleRunOutcome::TurnFinished {},
+            ScheduleRunOutcome::finished(),
         ]
     );
     supervisor.shutdown().await.unwrap();
@@ -486,9 +489,10 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         *uncontended_outcomes.outcomes.lock().unwrap(),
         [
             ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
                 accepted_at: clock.utc_now()
             },
-            ScheduleRunOutcome::TurnFinished {},
+            ScheduleRunOutcome::finished(),
         ]
     );
     supervisor.shutdown().await.unwrap();

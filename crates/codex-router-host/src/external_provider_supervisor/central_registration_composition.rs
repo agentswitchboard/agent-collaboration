@@ -141,6 +141,8 @@ impl HostSupervisor {
             .clone();
         self.start_session_title_producer(&registrar);
         let retire = self.controller.retirement_callback();
+        let disposed = self.controller.disposed_side_callback();
+        let side_owner = registrar.clone();
         let close_reversible = self.controller.reversible_close_callback();
         let stopped = self.services.central_registration_stop.clone();
         let started = registrar
@@ -156,7 +158,12 @@ impl HostSupervisor {
                 },
                 move |target| {
                     close_codex(&target);
-                    retire(target)
+                    let check=side_owner.clone();
+                    let normal=retire(target.clone());
+                    let side=disposed(target.clone());
+                    async move{
+                        if check.side_disposed(&target).await {side.await;}else{normal.await;}
+                    }
                 },
                 move |target| {
                     release_codex(&target);

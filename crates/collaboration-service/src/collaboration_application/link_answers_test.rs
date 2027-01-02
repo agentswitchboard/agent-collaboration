@@ -269,7 +269,7 @@ fn a_shown_thread_is_stated_one_fact_per_line_with_the_caller_s_standing_when_re
         "State: resolved".to_owned(),
         format!("Thread ID: {ID}"),
         format!("Area ID: {OTHER_ID}"),
-        "Created by: 019a0000-0000-7000-8000-000000000043".to_owned(),
+        "Created by: Unknown actor".to_owned(),
     ];
     let member = json!({"role":"observer","notifications":"off","readThrough":7});
     let unread_member = json!({"role":"participant","notifications":"on","readThrough":null});
@@ -330,7 +330,7 @@ fn a_shown_project_states_title_status_ids_lead_then_its_description() {
         assert_eq!(
             output.text,
             format!(
-                "Project: Router release\nStatus: {worded}\nProject ID: {ID}\nArea ID: {OTHER_ID}\nLead: 019a0000-0000-7000-8000-000000000043\nDescription: Two lines\nof scope"
+                "Project: Router release\nStatus: {worded}\nProject ID: {ID}\nArea ID: {OTHER_ID}\nLead: Unknown actor\nDescription: Two lines\nof scope"
             )
         );
         assert!(output.result.succeeded());
@@ -357,14 +357,12 @@ fn a_shown_post_states_its_ids_author_addressees_then_its_text() {
     let addressed = link_tool_output(post(every_addressee));
 
     // Assert
-    let head = format!(
-        "Post ID: {ID}\nThread ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
-    );
+    let head = format!("Post ID: {ID}\nThread ID: {OTHER_ID}\nAuthor: Unknown actor");
     assert_eq!(unaddressed.text, format!("{head}\nText: Looks good"));
     assert_eq!(
         addressed.text,
         format!(
-            "{head}\nAddressed to: actor 019a0000-0000-7000-8000-000000000044; advisor of project {ID}; verifier of deliverable {OTHER_ID}\nText: Looks good"
+            "{head}\nAddressed to: Unknown actor; advisor of project {ID}; verifier of deliverable {OTHER_ID}\nText: Looks good"
         )
     );
 }
@@ -387,7 +385,7 @@ fn a_page_counts_its_items_states_each_and_says_how_to_continue() {
     };
     let thread_text = |title: &str| {
         format!(
-            "Thread: {title}\nState: open\nThread ID: {ID}\nArea ID: {OTHER_ID}\nCreated by: {OTHER_ID}"
+            "Thread: {title}\nState: open\nThread ID: {ID}\nArea ID: {OTHER_ID}\nCreated by: Unknown actor"
         )
     };
 
@@ -429,9 +427,7 @@ fn a_work_log_entry_states_its_ids_category_standing_deliverable_tags_then_its_t
             "category":category,"standing":standing,"deliverableId":deliverable}}),
         )
     };
-    let head = format!(
-        "Work log entry ID: {ID}\nProject ID: {OTHER_ID}\nAuthor: 019a0000-0000-7000-8000-000000000043"
-    );
+    let head = format!("Work log entry ID: {ID}\nProject ID: {OTHER_ID}\nAuthor: Unknown actor");
 
     // Act
     let current = link_tool_output(entry(
@@ -576,4 +572,27 @@ fn an_unknown_link_caller_keeps_its_state_and_gets_the_shared_admission_guidance
         )
     );
     assert!(!output.result.succeeded());
+}
+
+#[test]
+fn a_known_creator_uses_the_person_from_the_reply() {
+    let mut result = thread_show_answer(Value::Null);
+    let LinkToolResult::Answered {
+        reply: central_tool_port::ReplyPayload::Workspace(reply),
+    } = &mut result
+    else {
+        panic!("workspace reply")
+    };
+    reply.actors.push(central_tool_port::ActorView {
+        actor_identity_id: "019a0000-0000-7000-8000-000000000043".parse().unwrap(),
+        identity: central_tool_port::Identity::Person {
+            person_id: ID.parse().unwrap(),
+        },
+        session_liveness: None,
+    });
+    assert!(
+        link_tool_output(result)
+            .text
+            .contains(&format!("Created by: Person {ID}"))
+    );
 }

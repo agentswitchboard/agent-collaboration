@@ -57,7 +57,7 @@ impl CollaborationMcpServer {
             None,
         )
     }
-    #[tool(name = "conversation_create", description = "Creates one conversation through its advertised client. Requires a caller UUIDv7 operationId and exact endpoint, working directory, access, and creator; approver defaults to creator. model and effort are required for Codex endpoints. Claude, Cursor, and Antigravity require mode: auto, or a mode the agent offers; they accept advertised model, effort, and fast values and default fast to off when offered. fork and rootMessageId are Codex-only and rejected for provider endpoints. Returns created with target or pending with the inspectable operation ID.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationCreateOutcome>>())]
+    #[tool(name = "conversation_create", description = "Creates one conversation through its advertised client. Requires a caller UUIDv7 operationId and exact endpoint, working directory, access, and creator; approver defaults to creator. model and effort are required for Codex endpoints. Omitting mode defaults to auto on every endpoint. Claude, Cursor, and Antigravity accept advertised mode, model, effort, and fast values and default fast to off when offered. fork and rootMessageId are Codex-only and rejected for provider endpoints. Returns created with target or pending with the inspectable operation ID.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationCreateOutcome>>())]
     pub(super) async fn conversation_create(
         &self,
         Parameters(mut request): Parameters<ConversationCreateToolRequest>,
@@ -160,6 +160,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ConversationLoadToolRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.load.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = request.load.operation_id.clone();
         if let Err(kind) = self
             .application
@@ -227,6 +238,17 @@ impl CollaborationMcpServer {
             }
             Err(message) => return super::validation_failure(message),
         };
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&prompt.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = prompt.operation_id.clone();
         let authenticated = super::caller_auth::authenticated_caller(&context);
         let caller = match &authenticated {
@@ -312,6 +334,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<ConversationCancelInput>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let operation_id = request.operation_id.clone();
         let endpoint = request.target.endpoint.clone();
         let connected = tokio::select! {
@@ -338,7 +371,7 @@ impl CollaborationMcpServer {
         conversation_tool_result(result, Some(operation_id))
     }
 
-    #[tool(name = "conversation_create_and_prompt", description = "Supply targetMachineId and promptOperationId for cross-Mac creation and prompting. Locally this creates and prompts through the advertised client. model and effort are required for Codex endpoints. Claude, Cursor, and Antigravity require mode: auto, or a mode the agent offers; they accept advertised model, effort, and fast values and default fast to off when offered. fork and rootMessageId are Codex-only and rejected for provider endpoints. The create operation ID is inspectable; provider prompt requires a second caller UUIDv7 ID, while local Codex prompt omits it because it is not inspectable. The result names a pending create or the prompt settlement. A completed turn is not an assignment verdict or peer reply; cancellation never silently replays a submission.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationCreatePromptOutcome,RemotePromptResult>>>())]
+    #[tool(name = "conversation_create_and_prompt", description = "Supply targetMachineId and promptOperationId for cross-Mac creation and prompting. Locally this creates and prompts through the advertised client. model and effort are required for Codex endpoints. Omitting mode defaults to auto on every endpoint. Claude, Cursor, and Antigravity accept advertised mode, model, effort, and fast values and default fast to off when offered. fork and rootMessageId are Codex-only and rejected for provider endpoints. The create operation ID is inspectable; provider prompt requires a second caller UUIDv7 ID, while local Codex prompt omits it because it is not inspectable. The result names a pending create or the prompt settlement. A completed turn is not an assignment verdict or peer reply; cancellation never silently replays a submission.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationCreatePromptOutcome,RemotePromptResult>>>())]
     pub(super) async fn conversation_create_and_prompt(
         &self,
         Parameters(mut request): Parameters<ConversationCreatePromptToolRequest>,
@@ -416,6 +449,17 @@ impl CollaborationMcpServer {
         Parameters(request): Parameters<BoundedObservationRequest>,
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        if !self
+            .application
+            .conversations()
+            .public_session_target(&request.target)
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(
+                collaboration_protocol::ConversationOperationFailureKind::NotFound,
+                None,
+            );
+        }
         let clock = self.application.observation().clock();
         let deadline = observation_deadline(clock, request.timeout_seconds);
         let (observed, mut streamed) = tokio::sync::mpsc::unbounded_channel();

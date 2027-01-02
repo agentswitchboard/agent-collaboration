@@ -39,6 +39,8 @@ pub(super) fn valid_wake_outputs() -> impl Iterator<Item = (&'static str, Value)
             "deliveryId":delivery_id,"evidence":{"kind":"acceptedBySession","acceptedAt":due},"state":"accepted"})),
         ("wake_delivery_discard", json!({"kind":"deliveryDiscarded","operationId":operation,
             "deliveryId":delivery_id,"possiblyDelivered":true})),
+        ("wake_retry_delivery", json!({"kind":"deliveryRetryScheduled","operationId":operation,"deliveryId":delivery_id})),
+        ("wake_discard_delivery", json!({"kind":"retiredDeliveryDiscarded","operationId":operation,"deliveryId":delivery_id})),
         ("wake_operation_show", json!({"kind":"operationShown","operationId":operation,"status":{"status":"notFound"}})),
         ("wake_wait_first_fire", json!({"kind":"fired","occurrenceId":occurrence,"dueAt":due,"firedAt":due})),
     ].into_iter().map(|(tool, value)| (tool, json!({"kind":"returned","value":value})))

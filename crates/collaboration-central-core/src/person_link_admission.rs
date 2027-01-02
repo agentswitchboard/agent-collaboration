@@ -14,11 +14,22 @@ mod machine_revocation;
 mod mcp_person_calls;
 mod organization_workspaces;
 mod owner_decision;
+#[path = "person_link_admission/person/person_automation.rs"]
+mod person_automation;
 mod person_session_list;
 mod replies;
+#[path = "person_link_admission/sessions/session_control.rs"]
+mod session_control;
 mod session_create;
 mod session_reattachment;
+#[path = "person_link_admission/person/socket_admission.rs"]
+mod socket_admission;
+#[path = "person_link_admission/person/ticket_issuance.rs"]
+mod ticket_issuance;
 mod ticket_signing_keys;
+#[path = "person_link_admission/person/work_log_deletion.rs"]
+mod work_log_deletion;
+pub use person_automation::AdmittedPersonAutomation;
 mod workspace_content;
 mod workspace_governance;
 
@@ -26,30 +37,28 @@ use replies::{approval_reply, committed_write_reply, organization_read_reply, pe
 
 use crate::person_event::PersonEvent;
 use crate::{
-    WorkspaceRuntime, organization_authority::SignInVerification,
-    organization_authority_cache::StampStanding,
+    WorkspaceRuntime, organization_authority_cache::StampStanding,
     person_approval_application::PersonApprovalApplication,
 };
 use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
     mcp_control_plane_rpc::McpPersonOp,
     person_link_rpc::{
-        CreateOrganizationWorkspaceRpc, EngineRepairRpc, IssueMachineCapabilityTicketRpc,
-        ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
-        LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
+        CreateOrganizationWorkspaceRpc, EngineRepairRpc, ListOrganizationMachinesRpc,
+        ListOrganizationWorkspacesRpc, ListPersonSessionsRpc, LookupOrganizationWorkspaceRpc,
+        ReadOrganizationChangeRecordsRpc, RevokeOrganizationMachineEnrollmentRpc,
+        SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
 };
 use central_person_link::{
     PersonFrame, PersonSocketAttachment, UNSUPPORTED_PERSON_FRAME, dispatch,
 };
-use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
     authorization_floor_store::{read_organization_floor, read_person_floor},
-    person_link_token_store::claim_person_link_token,
-    person_proof::{OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal},
+    person_proof::{OrganizationFloor, PersonFloor},
 };
 
 pub enum PersonLinkAdmission {
@@ -90,95 +99,6 @@ enum PersonLinkFloors {
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
-    /// Admits a bearer presented on `client`'s route: its signature and claims,
-    /// then the live floors, then its one use. A bearer is recorded as used only
-    /// once central can judge the organization, so a 503 never spends it.
-    pub async fn admit_person_link(
-        &self,
-        client: PersonClientType,
-        token: &str,
-    ) -> Result<PersonLinkAdmission, StoreFailure> {
-        let check = self
-            .signin_authority
-            .check()
-            .ok_or(StoreFailure::Unavailable)?;
-        self.admit_person_link_with_verifier(client, token, check.as_ref())
-            .await
-    }
-
-    /// Reverify the upgrade inside admission with the host's request-scoped verifier.
-    pub async fn admit_person_link_with_verifier(
-        &self,
-        client: PersonClientType,
-        token: &str,
-        check: &dyn SignInVerification,
-    ) -> Result<PersonLinkAdmission, StoreFailure> {
-        let checked = match check
-            .verify_person_link(token, client, self.execution.organization())
-            .await
-        {
-            Ok(checked) => checked,
-            Err(PersonRequestRefusal::VerificationUnavailable | PersonRequestRefusal::Policy) => {
-                return Err(StoreFailure::Unavailable);
-            }
-            Err(_) => return Ok(PersonLinkAdmission::Refused),
-        };
-        let _turn = self.execution.take_central_turn().await;
-        let (organization, person) = match self
-            .person_link_floors(&checked.facts().organization_id, &checked.facts().person_id)
-            .await?
-        {
-            PersonLinkFloors::Ready(organization, person) => (organization, person),
-            PersonLinkFloors::PersonRefused => return Ok(PersonLinkAdmission::Refused),
-            // Central cannot judge anyone in this organization yet; sign-in's
-            // guard recovers on this, not on a refusal.
-            PersonLinkFloors::OrganizationUnavailable => return Err(StoreFailure::Unavailable),
-        };
-        let now = self.execution.clock().now().unix_millis();
-        let Some(connection) = PersonSocketAttachment::admit(
-            &checked,
-            self.execution.organization(),
-            now,
-            &organization,
-            &person,
-            self.execution.ids().new_id(),
-        ) else {
-            return Ok(PersonLinkAdmission::Refused);
-        };
-        // Prune and claim in one batch, still inside this organization turn.
-        let statements =
-            claim_person_link_token(checked.token_id(), checked.token_expires_at_ms(), now)?;
-        match self
-            .execution
-            .statement_host()
-            .run_batch(StatementBatch {
-                statements: statements.into(),
-                alarm: AlarmUpdate::Unchanged,
-            })
-            .await?
-        {
-            BatchOutcome::Applied { .. } => Ok(PersonLinkAdmission::Admitted(connection)),
-            // The bearer was already used: a replay, refused like any other bearer.
-            BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
-                Ok(PersonLinkAdmission::Refused)
-            }
-            BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
-        }
-    }
-
-    /// Register the physical socket under the same turn that advances a revision.
-    pub async fn register_person_socket<T>(
-        &self,
-        connection: &PersonSocketAttachment,
-        register: impl FnOnce() -> T,
-    ) -> Result<PersonSocketRegistration<T>, StoreFailure> {
-        let _turn = self.execution.take_central_turn().await;
-        if self.current_person_link_floors(connection).await?.is_none() {
-            return Ok(PersonSocketRegistration::Stale);
-        }
-        Ok(PersonSocketRegistration::Registered(register()))
-    }
-
     async fn person_link_floors(
         &self,
         organization: &fleet_identity_protocol::OrganizationId,
@@ -294,6 +214,30 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_owner_decision(completed, connection, correlation, request)
                 .await;
         }
+        if let PersonFrame::DeleteWorkLogText {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_person_delete_work_log_text(completed, connection, correlation, request)
+                .await;
+        }
+        if let PersonFrame::Automation { correlation, call } = request {
+            return self
+                .handle_person_automation(completed, connection, correlation, call)
+                .await;
+        }
+        if let PersonFrame::SessionControl {
+            correlation,
+            request,
+            action,
+        } = request
+        {
+            return self
+                .handle_person_session_control(connection, correlation, request, action)
+                .await;
+        }
         if let PersonFrame::CreateSession {
             correlation,
             request,
@@ -383,6 +327,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 PersonLinkReply::ProtocolViolation { reason }
             }
             PersonFrame::OwnerDecision { .. }
+            | PersonFrame::DeleteWorkLogText { .. }
+            | PersonFrame::Automation { .. }
+            | PersonFrame::SessionControl { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
@@ -632,43 +579,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 }
             }
         })
-    }
-
-    /// Decides the ticket's grants from the current floors and scopes, then signs it.
-    async fn handle_ticket_issuance(
-        &self,
-        connection: &PersonSocketAttachment,
-        correlation: central_link_protocol::CorrelationId,
-        request: fleet_rpc::Envelope<
-            fleet_identity_protocol::OrganizationId,
-            central_link_protocol::person_link_rpc::IssueMachineCapabilityTicket,
-        >,
-    ) -> Result<PersonLinkReply, StoreFailure> {
-        if connection.client_type() == central_person_link::PersonClientType::TuiGateway
-            && connection.target_machine_id() != Some(&request.body.machine_id)
-        {
-            return Ok(person_call_reply(
-                correlation,
-                TypedCallResult::Refused {
-                    reason: LinkCallRefusal::NotPermitted,
-                },
-            ));
-        }
-        if self.current_person_link_floors(connection).await?.is_none() {
-            return Ok(PersonLinkReply::Reconnect);
-        }
-        let decided = self
-            .decide_ticket_on_person_link(connection, &request.body)
-            .await;
-        let answer = match decided {
-            Ok(decided) => Ok(decided.issue().await),
-            Err(failure) => Err(failure),
-        };
-        Ok(organization_read_reply::<IssueMachineCapabilityTicketRpc>(
-            correlation,
-            request.target,
-            answer,
-        ))
     }
 }
 

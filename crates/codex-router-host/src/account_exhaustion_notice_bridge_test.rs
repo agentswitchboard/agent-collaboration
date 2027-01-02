@@ -127,3 +127,25 @@ fn message_ids_are_stable_per_episode_sender_and_parent() {
     notice.episode_id = ExhaustionEpisodeId::new_v7(10, [2; 10]);
     assert_ne!(original, id("a", "bc", &notice));
 }
+
+#[tokio::test]
+async fn claude_can_deliver_after_codex_fails_without_masking_a_missing_terminal() {
+    for codex in [Answer::Failed, Answer::Kept, Answer::NotKnown] {
+        assert!(matches!(
+            deliver_to_terminals(codex, std::future::ready(Answer::Received)).await,
+            LocalDelivery::Delivered
+        ));
+        assert!(matches!(
+            deliver_to_terminals(codex, std::future::ready(Answer::NotHere)).await,
+            LocalDelivery::Failed
+        ));
+    }
+    assert!(matches!(
+        deliver_to_terminals(Answer::Received, async { panic!("already delivered") }).await,
+        LocalDelivery::Delivered
+    ));
+    assert!(matches!(
+        deliver_to_terminals(Answer::NotHere, std::future::ready(Answer::NotHere)).await,
+        LocalDelivery::NotHere
+    ));
+}

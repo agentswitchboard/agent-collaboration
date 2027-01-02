@@ -30,6 +30,60 @@ use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionRef, Workspac
 
 const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
 
+#[tokio::test]
+async fn machine_dispatch_refuses_person_only_approval_lease_grant() {
+    use approval_request_protocol::{
+        ApprovalLeaseDurationPreset, ApprovalLeaseTarget, GrantApprovalLeaseRequest,
+    };
+    use central_link_protocol::{
+        LinkCallRefusal, MacVocabulary, person_link_rpc::GrantApprovalLeaseRpc,
+    };
+
+    let store = Arc::new(CompositionStore::open().await);
+    let machine = store.machine().await;
+    let dispatcher = OrganizationLinkDispatcher::new(
+        StoreTx::new(store.clone()),
+        StoreTx::new(store.clone()),
+        Arc::new(DummyApprovalTransport),
+        Arc::new(FixedClock(2_000)),
+        Arc::new(CountingIds::default()),
+        fill_secret,
+        Arc::new(|_| {}),
+    );
+    let grant = GrantApprovalLeaseRpc::request(Envelope {
+        target: organization(),
+        body: GrantApprovalLeaseRequest {
+            operation_id: "019ac19f-aa00-7000-8000-00000000a808".parse().unwrap(),
+            target: ApprovalLeaseTarget::WorkspaceRoot {
+                workspace_id: WORKSPACE_ID.parse().unwrap(),
+            },
+            duration_preset: ApprovalLeaseDurationPreset::OneHour,
+        },
+    });
+    let work = dispatcher
+        .dispatch(
+            &machine,
+            grant,
+            TypedCallCarrier::Session {
+                vocabulary: MacVocabulary::CURRENT,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        work.result,
+        Ok(TypedCallResult::Refused {
+            reason: LinkCallRefusal::WrongTarget
+        })
+    ));
+    assert_eq!(
+        store
+            .count("SELECT COUNT(*) FROM approval_grant_leases")
+            .await,
+        0
+    );
+}
+
 #[path = "session_create_transport_fixture.rs"]
 mod transport_fixture;
 use transport_fixture::{
@@ -92,6 +146,8 @@ fn registration_call(agent_session_id: &str, execute: &ExecuteCreateSession) -> 
             },
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         },
     })
 }

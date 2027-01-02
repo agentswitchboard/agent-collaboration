@@ -388,7 +388,7 @@ pub(super) async fn until_board_steps(database: &Path, settled: impl Fn(&Steps) 
     super::wait_for_stored_handoff(
         "the stored board-notice handover to settle",
         async || {
-            let scan = store.scan_board_notice_handoffs().await.unwrap();
+            let scan = stored_board_steps(database, &mut store).await;
             assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
             scan.healthy
                 .into_iter()
@@ -423,4 +423,87 @@ pub(super) fn board_text(changes: usize) -> String {
 /// A fresh manual clock twenty seconds before the first mark.
 pub(super) fn before_first_mark() -> Arc<ManualClock> {
     manual_clock(MARK_MS - 20_000)
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "The O2 baseline case corrupts one disposable SQLite inbox row to verify isolation."
+)]
+pub(super) fn corrupt_board_notice_row(database: &Path, message_id: &str) {
+    let sql = format!(
+        "UPDATE inbox_messages SET delivery_state_json = '{{' WHERE message_id = '{message_id}';"
+    );
+    let output = std::process::Command::new("sqlite3")
+        .arg("-batch")
+        .arg("-cmd")
+        .arg(".timeout 5000")
+        .arg(database)
+        .arg(&sql)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "fixture SQLite failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "The fault isolation fixture must fail on any store error."
+)]
+pub(super) async fn until_healthy_board_steps(
+    database: &Path,
+    expected_corrupt: usize,
+    settled: impl Fn(&Steps) -> bool,
+) -> (Steps, Vec<String>) {
+    let mut store = InboxStore::new(MachineLocalStore::open(database).await.unwrap());
+    super::wait_for_stored_handoff(
+        &format!("healthy board notices to settle with {expected_corrupt} corrupt rows"),
+        async || {
+            let scan = stored_board_steps(database, &mut store).await;
+            let corrupt: Vec<String> = scan
+                .corrupt_rows
+                .iter()
+                .map(|row| row.key.clone())
+                .collect();
+            let steps: Steps = scan
+                .healthy
+                .into_iter()
+                .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
+                .collect();
+            (steps, corrupt)
+        },
+        |(steps, corrupt)| corrupt.len() == expected_corrupt && settled(steps),
+    )
+    .await
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "A failed fixture read must fail the test"
+)]
+async fn stored_board_steps(
+    database: &Path,
+    store: &mut InboxStore,
+) -> switchboard_machine_core_store::StoreScan<
+    Vec<switchboard_machine_core_store::BoardNoticeHandoffRow>,
+> {
+    // NotKnown must remain observable here even though it no longer belongs in the active scan.
+    let output = std::process::Command::new("sqlite3")
+        .args(["-batch", "-cmd", ".timeout 5000"])
+        .arg(database)
+        .arg("SELECT message_id FROM inbox_messages ORDER BY created_at,message_id")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ids: Vec<_> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|id| id.parse().unwrap())
+        .collect();
+    let mut scan = store.load_board_notice_handoffs_by_ids(&ids).await.unwrap();
+    scan.healthy
+        .retain(|row| row.handoff != BoardNoticeHandoff::Handed);
+    scan
 }

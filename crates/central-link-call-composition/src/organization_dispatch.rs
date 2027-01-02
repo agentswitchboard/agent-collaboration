@@ -19,14 +19,16 @@ use central_link_protocol::{
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         CloseSessionRpc, ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc,
-        ListClosedMachineSessionsRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        ListClosedMachineSessionsRpc, PromoteEphemeralSessionRpc, ReopenSessionRpc,
+        UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, CentralLinkDispatcher, NoRemoteCreateMacTransport, RemoteCreateMacTransport,
-    TypedCallCarrier, ValidatedMachineConnection, dispatch_fallible_central_call,
+    CentralCallWork, CentralLinkDispatcher, NoRemoteCreateMacTransport, PersonCreateSessionOutcome,
+    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
+    dispatch_fallible_central_call,
 };
 use fleet_actor_identity::{
     PendingRemoteCreateGrants, SessionCallOutcome, SessionService, SessionServiceError,
@@ -55,6 +57,12 @@ mod organization_session_apply;
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
 
+#[path = "person/person_automation_dispatch.rs"]
+mod person_automation_dispatch;
+
+#[path = "person/person_session_control.rs"]
+mod person_session_control;
+
 #[path = "saved_session_dispatch.rs"]
 mod saved_session_dispatch;
 #[path = "session_create_dispatch.rs"]
@@ -79,7 +87,7 @@ pub struct OrganizationLinkDispatcher<Transactions, Approvals> {
     inputs: ApplyingInputs,
     approvals: ApprovalLinkApplication<Approvals>,
     ending_transport: Arc<dyn crate::ApprovalDeliveryTransport>,
-    pending_create_grants: Arc<PendingRemoteCreateGrants>,
+    pub(crate) pending_create_grants: Arc<PendingRemoteCreateGrants>,
     remote_create_transport: Arc<dyn RemoteCreateMacTransport>,
 }
 
@@ -224,25 +232,7 @@ where
         &self,
         machine: ValidatedMachineConnection,
     ) -> collaboration_central_core::LinkCallCompletion {
-        use central_link_protocol::{
-            MacCall,
-            session_create_rpc::CreateSessionTarget,
-            session_remote_ops_rpc::{ControlSession, ControlSessionScope},
-        };
-        let transport = self.remote_create_transport.clone();
-        let target = CreateSessionTarget {
-            organization_id: machine.organization_id().clone(),
-            machine_id: machine.machine_id().clone(),
-            enrollment_id: machine.enrollment_id().clone(),
-        };
-        Box::pin(async move {
-            let body = ControlSession {
-                scope: ControlSessionScope::FullSync {},
-            };
-            let _ = transport
-                .execute_session_call(MacCall::ControlSession(Envelope { target, body }))
-                .await;
-        })
+        person_session_control::recover_controls(self.remote_create_transport.clone(), machine)
     }
 
     fn recover_approval_endings(
@@ -372,6 +362,16 @@ where
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::PersonSessionApproval(_)
+                | CentralCall::PersonListSchedules(_)
+                | CentralCall::PersonDisableSchedule(_)
+                | CentralCall::PersonManageSchedule(_)
+                | CentralCall::PersonEnableSchedule(_)
+                | CentralCall::PersonListRetiredWakes(_)
+                | CentralCall::PersonRetryWakeDelivery(_)
+                | CentralCall::PersonDiscardWakeDelivery(_)
+                | CentralCall::PersonDeleteWorkLogText(_)
+                | CentralCall::PersonCloseSession(_)
+                | CentralCall::PersonReopenSession(_)
                 // Board and nudge calls belong to a signed-in person only.
                 | CentralCall::ListWorkspaceThreads(_)
                 | CentralCall::ListThreadPosts(_)
@@ -396,6 +396,7 @@ where
                 | CentralCall::EngineRepair(_)
                 | CentralCall::ListOrganizationMachines(_)
                 | CentralCall::SetMachineWorkspaceAllowance(_)
+                | CentralCall::GrantApprovalLease(_) | CentralCall::RevokeApprovalLease(_) | CentralCall::ListApprovalLeases(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_)
@@ -423,7 +424,7 @@ where
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
                 }
-                CentralCall::CloseSession(_) | CentralCall::ReopenSession(_) | CentralCall::ListClosedMachineSessions(_) | CentralCall::EndedSessionsSince(_) | CentralCall::UpdateSessionTitle(_) => self.dispatch_saved_session(machine,request).await,
+                CentralCall::CloseSession(_) | CentralCall::ReopenSession(_) | CentralCall::ListClosedMachineSessions(_) | CentralCall::EndedSessionsSince(_) | CentralCall::PromoteEphemeralSession(_) | CentralCall::UpdateSessionTitle(_) => self.dispatch_saved_session(machine,request).await,
                 CentralCall::ListWorkspaceSessions(request) => self.dispatch_list_workspace_sessions(machine,request).await,
                 CentralCall::ControlRemoteSession(request) => self.dispatch_control_remote_session(machine,request).await,
                 CentralCall::ReadMachineSessionControlState(request) => self.dispatch_read_machine_session_control_state(machine,request).await,
@@ -499,6 +500,26 @@ where
                     let call = ParentApprovalCall::pass_on(request, carrier.vocabulary());
                     dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
+                CentralCall::ActivateApprovalLeaseAck(request) => {
+                    use central_link_protocol::approval_rpc::ActivateApprovalLeaseAckRpc;
+                    let run=request.body.router_run.clone();
+                    self.approval_delivery().dispatch_holder::<ActivateApprovalLeaseAckRpc>(
+                        machine, request,(run,&carrier),|body|HolderCommand::Ack(body.approval_grant_lease_id),
+                        |target,reply| if let HolderReply::Ack(body)=reply {
+                            Some(ActivateApprovalLeaseAckRpc::reply(Envelope{target,body}))
+                        } else {None}
+                    ).await
+                }
+                CentralCall::ExpireApprovalLease(request) => {
+                    use central_link_protocol::approval_rpc::ExpireApprovalLeaseRpc;
+                    let run=request.body.router_run.clone();
+                    self.approval_delivery().dispatch_holder::<ExpireApprovalLeaseRpc>(
+                        machine, request,(run,&carrier),|body|HolderCommand::Expire(body.approval_grant_lease_id),
+                        |target,reply| if let HolderReply::Expire(body)=reply {
+                            Some(ExpireApprovalLeaseRpc::reply(Envelope{target,body}))
+                        } else {None}
+                    ).await
+                }
                 CentralCall::RegisterRun(request) => {
                     let run = request.body.router_run.clone();
                     self.approval_delivery()
@@ -559,21 +580,29 @@ where
         })
     }
 
+    fn dispatch_person_automation(
+        &self,
+        call: collaboration_central_core::AdmittedPersonAutomation,
+    ) -> Pin<Box<dyn Future<Output = collaboration_central_core::CentralCallDispatch> + Send + '_>>
+    {
+        Box::pin(person_automation_dispatch::dispatch(&self.approvals, call))
+    }
+
+    fn dispatch_person_session_control(
+        &self,
+        call: collaboration_central_core::AdmittedPersonSessionControl,
+    ) -> Pin<Box<dyn Future<Output = collaboration_central_core::CentralCallDispatch> + Send + '_>>
+    {
+        Box::pin(self.apply_person_session_control(call))
+    }
+
     fn dispatch_person_create_session<'call>(
         &'call self,
         organization: &'call OrganizationId,
         caller: collaboration_central_core::OwnerCreateAuthority,
         request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
     ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        collaboration_central_core::PersonCreateSessionOutcome,
-                        StoreFailure,
-                    >,
-                > + Send
-                + 'call,
-        >,
+        Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
     > {
         self.dispatch_owner_create_session(
             organization,
@@ -587,14 +616,6 @@ where
         )
     }
 }
-
-fn session_reply<Reply>(
-    outcome: Result<SessionCallOutcome<Reply>, SessionServiceError>,
-) -> Result<Reply, SessionApplyFailure> {
-    match outcome? {
-        SessionCallOutcome::Answered(reply) => Ok(reply),
-        SessionCallOutcome::Revoked => Err(SessionApplyFailure::Terminal(
-            SessionApplyFault::InconsistentEnrollment,
-        )),
-    }
-}
+#[path = "sessions/session_result.rs"]
+mod session_result;
+use session_result::session_reply;

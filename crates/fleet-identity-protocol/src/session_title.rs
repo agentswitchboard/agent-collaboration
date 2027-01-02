@@ -167,6 +167,11 @@ named_wire_record! {
         pub attachment_generation: AttachmentGeneration,
         pub title_seq: TitleSequence,
         pub title: SessionTitle,
+        /// Absent metadata leaves the previous value intact.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub working_folder: Option<crate::SessionWorkingFolder>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub summary: Option<crate::SessionSummaryText>,
     }
 }
 

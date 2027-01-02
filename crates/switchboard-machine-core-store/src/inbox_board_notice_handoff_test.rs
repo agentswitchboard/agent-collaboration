@@ -162,11 +162,8 @@ async fn a_kept_board_notice_is_waiting_and_its_claim_and_outcome_survive_a_reop
     .await;
     drop(reopened);
     let mut last = open(&path).await;
-    let finished = last
-        .scan_board_notice_handoffs()
-        .await
-        .unwrap()
-        .expect_clean();
+    let active = last.scan_board_notice_handoffs().await.unwrap();
+    assert!(active.corrupt_rows.is_empty());
 
     // Assert
     assert_eq!(
@@ -192,7 +189,12 @@ async fn a_kept_board_notice_is_waiting_and_its_claim_and_outcome_survive_a_reop
         ]
     );
     assert_eq!(settled, HandoffCommit::Committed);
-    // A handed notice is finished; one the writer may have taken stays, never waiting again.
+    assert!(active.healthy.is_empty());
+    let finished = last
+        .load_board_notice_handoffs_by_ids(std::slice::from_ref(&second.message_id))
+        .await
+        .unwrap()
+        .expect_clean();
     assert_eq!(
         steps(&finished),
         [(second.message_id.clone(), BoardNoticeHandoff::NotKnown)]
@@ -554,6 +556,7 @@ fn every_committed_path_reads_back_after_a_reopen_and_handed_notices_leave_the_s
             let writing = final_steps()[1];
             // Act: walk the notice through the steps the runner takes to reach its final step.
             let walk: Vec<BoardNoticeHandoff> = match last {
+                BoardNoticeHandoff::Expired => vec![BoardNoticeHandoff::Expired],
                 BoardNoticeHandoff::Waiting => vec![],
                 BoardNoticeHandoff::Writing { .. } => vec![writing],
                 BoardNoticeHandoff::NotKnown => vec![writing, BoardNoticeHandoff::NotKnown],
@@ -570,7 +573,10 @@ fn every_committed_path_reads_back_after_a_reopen_and_handed_notices_leave_the_s
                 assert_eq!(committed, HandoffCommit::Committed);
                 current = *next;
             }
-            if current != BoardNoticeHandoff::Handed {
+            if matches!(
+                current,
+                BoardNoticeHandoff::Waiting | BoardNoticeHandoff::Writing { .. }
+            ) {
                 model.insert(notice.message_id, current);
             }
         }

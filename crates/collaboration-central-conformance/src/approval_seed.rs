@@ -59,6 +59,8 @@ pub async fn create_bound(
             creator,
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         },
     )
     .await?;

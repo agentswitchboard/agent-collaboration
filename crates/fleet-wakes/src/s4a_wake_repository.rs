@@ -1,7 +1,7 @@
 //! S4a wakes, deliveries, change events and operation receipts on the organization's lent
 //! transaction. Every read decodes strictly; every update is guarded on the row exactly as it
 //! was read, so a row that moved since affects nothing and fails the transaction.
-use crate::s4a_delivery_store_rows::{DeliveryRecord, StoredWakeDelivery};
+use crate::s4a_delivery_store_rows::{DeliveryRecord, StoredRetiredDelivery, StoredWakeDelivery};
 use crate::s4a_due_entries::{keep_delivery_due, keep_wake_due};
 use crate::s4a_store_values::{encode_json, time};
 use crate::s4a_wake_model::WakeCreator;
@@ -13,11 +13,16 @@ use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_err
 use serde::Serialize;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
-    encode::Encode, query::query, query_as::query_as, types::Type,
+    encode::Encode, from_row::FromRow, query::query, query_as::query_as, row::Row, types::Type,
 };
 use workspace_ids::{CentralSessionId, ChangeId, SessionRef, WakeId};
 use workspace_model::automation_timing::{DeliveryId, WakeState};
-use workspace_model::s4a_wake_wire::OperationId;
+use workspace_model::s4a_wake_wire::{OperationId, WakeDeliveryView};
+
+pub(crate) struct RetiredDeliveryRow {
+    pub(crate) delivery_id: String,
+    pub(crate) view: Result<WakeDeliveryView, StoreFailure>,
+}
 
 /// One recorded operation receipt as SQLite returns it.
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -299,6 +304,37 @@ where
         .into_iter()
         .map(|row| row.decode(creator))
         .collect()
+    }
+
+    pub(crate) async fn retired_deliveries(
+        &mut self,
+        after: &str,
+        fetch: i64,
+    ) -> Result<Vec<RetiredDeliveryRow>, StoreFailure> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file_as!(
+            StoredRetiredDelivery,
+            "src/queries/wakes/s4a_list_retired_deliveries.sql",
+            after.to_owned(),
+            fetch
+        );
+        query::<Transaction::Database>(include_str!(
+            "queries/wakes/s4a_list_retired_deliveries.sql"
+        ))
+        .bind(after.to_owned())
+        .bind(fetch)
+        .try_map(|row| {
+            let delivery_id = row.try_get("delivery_id")?;
+            let view = match StoredRetiredDelivery::from_row(&row) {
+                Ok(stored) => stored.view(),
+                Err(error @ sqlx_core::Error::ColumnDecode { .. }) => Err(read_failure(error)),
+                Err(error) => return Err(error),
+            };
+            Ok(RetiredDeliveryRow { delivery_id, view })
+        })
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(read_failure)
     }
 
     pub(crate) async fn insert_delivery(

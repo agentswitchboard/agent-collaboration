@@ -44,6 +44,8 @@ pub(super) fn grant_request(
         },
         mode,
         title: None,
+        working_folder: None,
+        summary: None,
     }
 }
 

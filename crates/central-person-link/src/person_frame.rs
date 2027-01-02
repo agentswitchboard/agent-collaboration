@@ -18,9 +18,44 @@ use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::ApprovalPersonOperation;
 
+pub enum PersonAutomationCall {
+    ListSchedules(central_link_protocol::person_link_rpc::PersonListSchedules),
+    DisableSchedule(central_link_protocol::person_link_rpc::PersonScheduleChange),
+    ManageSchedule(central_link_protocol::person_link_rpc::PersonScheduleManagement),
+    EnableSchedule(central_link_protocol::person_link_rpc::PersonScheduleChange),
+    ListRetiredWakes(central_link_protocol::person_link_rpc::PersonListRetiredWakes),
+    RetryWakeDelivery(central_link_protocol::person_link_rpc::PersonWakeDeliveryChange),
+    DiscardWakeDelivery(central_link_protocol::person_link_rpc::PersonWakeDeliveryChange),
+}
+
+impl PersonAutomationCall {
+    #[must_use]
+    pub fn is_write(&self) -> bool {
+        match self {
+            Self::ListSchedules(_) | Self::ListRetiredWakes(_) => false,
+            Self::ManageSchedule(request) => request.operation().is_write(),
+            Self::DisableSchedule(_)
+            | Self::EnableSchedule(_)
+            | Self::RetryWakeDelivery(_)
+            | Self::DiscardWakeDelivery(_) => true,
+        }
+    }
+}
+
 pub enum PersonFrame {
     SubscribeChanges {
         topics: Vec<central_link_protocol::LiveTopic>,
+    },
+    Automation {
+        correlation: CorrelationId,
+        call: PersonAutomationCall,
+    },
+    DeleteWorkLogText {
+        correlation: CorrelationId,
+        request: Envelope<
+            OrganizationId,
+            central_link_protocol::person_link_rpc::PersonDeleteWorkLogText,
+        >,
     },
     Reply(Vec<LinkFrame>),
     ListWorkspaces {
@@ -82,6 +117,12 @@ pub enum PersonFrame {
     PersonSessionApproval {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, PersonSessionApprovalOp>,
+    },
+    SessionControl {
+        correlation: CorrelationId,
+        request:
+            Envelope<OrganizationId, central_link_protocol::person_link_rpc::PersonSessionTarget>,
+        action: central_link_protocol::session_remote_ops_rpc::RemoteSessionAction,
     },
     ListSessions {
         correlation: CorrelationId,

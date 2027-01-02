@@ -16,6 +16,13 @@ Each `mac-vocabulary-<N>.json` file records the canonical JSON Schema of every
 - `mac-vocabulary-4.json`: what Macs read once a direct message waits seven
   days (adds the `stillWaiting` outcome). The longer `timeLeft` is a reader
   limit the schema cannot show; older Macs get at most 900,000 ms.
+- `mac-vocabulary-6.json` is the frozen v0.1.286 Push-on-Change schema (#778).
+  It adds `MachineChangeNotice` and the Welcome frame’s `centralVocabulary`.
+- `mac-vocabulary-7.json` adds approval lease activation, expiry, and decision attribution.
+- `mac-vocabulary-8.json` adds W2 Rust parity (D230). It covers the
+  ten-minute notice cadence, Central busy reason, board status and project order,
+  wake recovery, schedule instructions and timing, fresh-session runs and summaries,
+  and ephemeral session promotion.
 
 ## When `mac_vocabulary_snapshot_matches_current_code` fails
 

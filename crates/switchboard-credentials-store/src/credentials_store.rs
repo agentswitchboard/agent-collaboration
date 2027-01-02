@@ -68,6 +68,7 @@ pub struct CredentialsStore {
     page_limit: Option<u32>,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) binding_writes: tokio::sync::broadcast::Sender<Option<workspace_ids::SessionId>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) credential_save_fault: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -167,6 +168,7 @@ impl CredentialsStore {
             page_limit: None,
             database_path: path.to_path_buf(),
             commits: CommitSignal::new(),
+            binding_writes: tokio::sync::broadcast::channel(256).0,
             #[cfg(any(test, feature = "test-support"))]
             credential_save_fault: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -250,6 +252,21 @@ impl CredentialsStore {
     #[must_use]
     pub fn subscribe_commits(&self) -> tokio::sync::watch::Receiver<u64> {
         self.commits.subscribe()
+    }
+
+    /// Hints are consumed only after the commit signal, under the store lock.
+    /// A rollback can add a redundant lookup, never an uncommitted binding.
+    pub fn subscribe_binding_writes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Option<workspace_ids::SessionId>> {
+        self.binding_writes.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn binding_cost_connection(
+        &mut self,
+    ) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
+        self.connection_mut().await
     }
 
     pub async fn close(self) -> Result<(), CredentialsStoreError> {

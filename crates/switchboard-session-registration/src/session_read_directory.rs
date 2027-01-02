@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use collaboration_protocol::{EndpointRef, SessionRef};
 use switchboard_credentials_store::{CredentialsStore, StoredSessionCredential};
-use switchboard_session_read_service::{BindingChanges, BindingLease};
+use switchboard_session_read_service::{BindingChange, BindingChanges, BindingLease};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry, SessionLogKey,
 };
@@ -109,14 +109,90 @@ impl StoredSessionReadDirectory {
     }
 
     pub async fn subscribe_commits(&self) -> BindingChanges {
-        let credentials = self.credentials.lock().await.subscribe_commits();
         let store = self.sessions.lock().await;
+        let credentials = self.credentials.lock().await;
         BindingChanges::new(
             store.subscribe_commits(),
-            credentials,
+            credentials.subscribe_commits(),
             store.subscribe_read_scope_changes(),
             store.session_row_writes(),
         )
+        .with_binding_writes(
+            store.subscribe_binding_writes(),
+            credentials.subscribe_binding_writes(),
+        )
+    }
+
+    pub async fn take_binding_change(&self, changes: &mut BindingChanges) -> BindingChange {
+        let _sessions = self.sessions.lock().await;
+        let _credentials = self.credentials.lock().await;
+        changes.take_change()
+    }
+
+    /// Outer None fences the feed. An inner None withdraws only this address.
+    pub async fn registered_workspace_for_session(
+        &self,
+        machine: &MachineId,
+        organization: &str,
+        id: &SessionId,
+    ) -> Option<Option<RegisteredWorkspace>> {
+        let mut sessions = self.sessions.lock().await;
+        let mut credentials = self.credentials.lock().await;
+        let binding = if !sessions.has_any_provider_session_record(id).await.ok()? {
+            credentials
+                .lookup_session_credential_by_agent_session_id(id)
+                .await
+                .ok()?
+                .and_then(|credential| interactive_binding(&sessions, &credential))
+        } else if let Some((target, attachment, central)) =
+            sessions.lookup_registered_scope(id).await.ok()?
+        {
+            let Some(credential) = credentials
+                .lookup_session_credential_by_agent_session_id(id)
+                .await
+                .ok()?
+            else {
+                return Some(None);
+            };
+            if !sessions.allows_attachment_read(&target, &attachment)
+                || !super::credential_matches_binding(
+                    &credential,
+                    &target,
+                    &attachment,
+                    &switchboard_session_store_contracts::ProviderSessionBinding::new(central),
+                )
+            {
+                return Some(None);
+            }
+            Some((
+                target,
+                attachment,
+                AttachmentGeneration::try_from(credential.attachment_generation).ok()?,
+            ))
+        } else {
+            sessions
+                .archived_session(id)
+                .await
+                .ok()?
+                .map(|row| (row.target, row.attachment, row.generation))
+        };
+        if let Some((target, _, _)) = &binding
+            && sessions
+                .side_session(target)
+                .await
+                .ok()?
+                .is_some_and(|side| {
+                    !matches!(
+                        side.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                })
+        {
+            return Some(None);
+        }
+        Some(binding.and_then(|(target, attachment, generation)| {
+            scoped_workspace(machine, organization, target, attachment, generation)
+        }))
     }
 
     /// Read both sides under the same lock order as a guarded release.
@@ -172,20 +248,46 @@ impl StoredSessionReadDirectory {
             else {
                 continue;
             };
-            if &attachment.machine_id != machine
-                || attachment.organization_id.as_str() != organization
-            {
-                continue;
-            }
-            result.push(RegisteredWorkspace {
-                service_id: String::from(target.endpoint.service_id),
-                endpoint_id: String::from(target.endpoint.endpoint_id),
-                session_id: session_id.as_str().to_owned(),
-                workspace_id: attachment.workspace_id,
-                attachment_generation: generation.get(),
-            });
+            result.extend(scoped_workspace(
+                machine,
+                organization,
+                target,
+                attachment,
+                generation,
+            ));
         }
-        Some(result)
+        for row in sessions.list_archived_sessions().await.ok()? {
+            result.extend(scoped_workspace(
+                machine,
+                organization,
+                row.target,
+                row.attachment,
+                row.generation,
+            ));
+        }
+        let mut hidden = vec![false; result.len()];
+        for (page, bindings) in hidden.chunks_mut(128).zip(result.chunks(128)) {
+            let keys: Vec<_> = bindings
+                .iter()
+                .map(|binding| {
+                    (
+                        binding.service_id.as_str(),
+                        binding.endpoint_id.as_str(),
+                        binding.session_id.as_str(),
+                    )
+                })
+                .collect();
+            for index in sessions.hidden_side_bindings(&keys).await.ok()? {
+                *page.get_mut(index)? = true;
+            }
+        }
+        Some(
+            result
+                .into_iter()
+                .zip(hidden)
+                .filter_map(|(row, private)| (!private).then_some(row))
+                .collect(),
+        )
     }
 
     async fn lookup(
@@ -286,7 +388,55 @@ async fn archived_history(
     entry.workspace_id = Some(row.attachment.workspace_id);
     Some(entry)
 }
+fn target_for_log(log: &SessionLogKey) -> Option<SessionRef> {
+    let (service, endpoint, agent) = log.hub_session()?;
+    Some(SessionRef {
+        endpoint: EndpointRef {
+            service_id: service.to_owned().try_into().ok()?,
+            endpoint_id: endpoint.to_owned().try_into().ok()?,
+        },
+        session_id: agent.to_owned().try_into().ok()?,
+    })
+}
+
 impl ReadSessionDirectory for StoredSessionReadDirectory {
+    fn side_access<'a>(
+        &'a self,
+        entry: &'a SessionDirectoryEntry,
+        person: &'a workspace_ids::PersonId,
+        lease: Option<&'a workspace_ids::SideLeaseId>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+        follow: bool,
+    ) -> DirectoryLookup<'a, (bool, Box<dyn Send + Sync>)> {
+        Box::pin(async move {
+            use switchboard_session_store::side_session_records::LeaseLifetime;
+            let normal = (false, Box::new(()) as Box<dyn Send + Sync>);
+            let target = target_for_log(&entry.log_key)?;
+            let mut store = self.sessions.lock().await;
+            store.flush_side_disconnects().await.ok()?;
+            let Some(side) = store.side_session(&target).await.ok()? else {
+                return Some(normal);
+            };
+            if matches!(side.lifetime, LeaseLifetime::Kept) {
+                return Some(normal);
+            }
+            if side.workspace != entry.workspace_id
+                || !side.permits_access(person, lease, clock.utc_now().timestamp_millis())
+            {
+                return None;
+            }
+            let guard = if follow {
+                store
+                    .follow_side(&side, Box::new(move || clock.utc_now().timestamp_millis()))
+                    .await
+                    .ok()?
+            } else {
+                Box::new(())
+            };
+            Some((true, guard))
+        })
+    }
+
     fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
         Box::pin(async move { archived_history(&mut *self.sessions.lock().await, id).await })
     }
@@ -318,9 +468,40 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
                 Some(entry) => entry,
                 None => archived_history(&mut sessions, id).await?,
             };
+            // An already admitted stream must also stop releasing frames on disposal.
+            if sessions
+                .side_session(&target_for_log(&actual.log_key)?)
+                .await
+                .ok()?
+                .is_some_and(|side| {
+                    matches!(
+                        side.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Disposed
+                    )
+                })
+            {
+                return None;
+            }
             actual
                 .same_binding(expected)
                 .then(|| Box::new((sessions, credentials)) as BindingLease<'a>)
+        })
+    }
+
+    fn search_address<'call>(
+        &'call self,
+        log_key: &'call SessionLogKey,
+        person: &'call workspace_ids::PersonId,
+        lease: Option<&'call workspace_ids::SideLeaseId>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        Box::pin(async move {
+            let (_, _, agent) = log_key.hub_session()?;
+            let id = agent.parse().ok()?;
+            let entry = self.history(&id).await?;
+            self.side_access(&entry, person, lease, clock, false)
+                .await?;
+            (&entry.log_key == log_key).then_some((id, entry.attachment_generation))
         })
     }
 
@@ -331,11 +512,46 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
         Box::pin(async move {
             let (_, _, session_id) = log_key.hub_session()?;
             let session_id: SessionId = session_id.parse().ok()?;
+            let target = target_for_log(log_key)?;
+            if self
+                .sessions
+                .lock()
+                .await
+                .side_session(&target)
+                .await
+                .ok()?
+                .is_some_and(|s| {
+                    !matches!(
+                        s.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                })
+            {
+                return None;
+            }
             let located = self.history(&session_id).await?;
             // The log key must be the one the directory names the session's log by now.
             (located.log_key == *log_key).then_some((session_id, located.attachment_generation))
         })
     }
+}
+
+fn scoped_workspace(
+    machine: &MachineId,
+    organization: &str,
+    target: SessionRef,
+    attachment: ProviderRegistrationAttachment,
+    generation: AttachmentGeneration,
+) -> Option<RegisteredWorkspace> {
+    (&attachment.machine_id == machine && attachment.organization_id.as_str() == organization).then(
+        || RegisteredWorkspace {
+            service_id: String::from(target.endpoint.service_id),
+            endpoint_id: String::from(target.endpoint.endpoint_id),
+            session_id: String::from(target.session_id),
+            workspace_id: attachment.workspace_id,
+            attachment_generation: generation.get(),
+        },
+    )
 }
 
 #[cfg(test)]

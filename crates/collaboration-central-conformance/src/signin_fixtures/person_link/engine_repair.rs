@@ -156,7 +156,7 @@ pub async fn reads(host: &impl PersonLinkEdgeHost) -> Result<()> {
         .get("kinds")
         .and_then(Value::as_array)
         .ok_or("missing kinds")?;
-    if kinds.len() != 9
+    if kinds.len() != 11
         || health.get("result") != Some(&json!("health"))
         || health.get("alarmMissing") != Some(&Value::Bool(false))
         || health.get("alarmAtMillis") != Some(&Value::Null)
@@ -164,6 +164,8 @@ pub async fn reads(host: &impl PersonLinkEdgeHost) -> Result<()> {
         return Err(format!("unexpected engine health {health}").into());
     }
     for name in [
+        "s4aWake",
+        "s4aWakeDelivery",
         "wakeTimer",
         "automationTimer",
         "directMessage",
@@ -210,7 +212,7 @@ pub async fn reads(host: &impl PersonLinkEdgeHost) -> Result<()> {
     )
     .await?;
     client
-        .corrupt(json!({"operation":"listRetired","limit":10}))
+        .expect(&json!({"operation":"listRetired","limit":10}),json!({"result":"retired","items":[{"attemptId":FIRST,"subjectKey":FIRST,"kind":"wakeTimer","count":2,"retiredAtMillis":1767225600000_i64,"failureClass":"statementRejected","lastFailure":null}],"next":null}))
         .await?;
     client.corrupt(json!({"operation":"health"})).await
 }

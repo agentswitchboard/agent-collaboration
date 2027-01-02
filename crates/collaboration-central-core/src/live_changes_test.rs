@@ -17,13 +17,21 @@ fn due_changes_survive_interleaved_event_flushes_and_each_batch_flushes_once() {
         drop(scope);
     }
     let event = changes.event();
+    changes.mark_committed(LiveTopic::Workspaces);
+    changes.mark_committed(LiveTopic::Inbox);
     changes.mark_committed(LiveTopic::Machines);
+    changes.mark_committed(LiveTopic::Boards);
     changes.mark_committed(LiveTopic::Approvals);
     changes.mark_committed(LiveTopic::Machines);
+    changes.mark_committed(LiveTopic::Workspaces);
     drop(event);
-    use LiveTopic::{Approvals, Machines};
+    use LiveTopic::{Approvals, Boards, Inbox, Machines, Workspaces};
     assert_eq!(
         *seen.lock().unwrap(),
-        [vec![Approvals], vec![Approvals], vec![Approvals, Machines]]
+        [
+            vec![Approvals],
+            vec![Approvals],
+            vec![Approvals, Machines, Boards, Inbox, Workspaces],
+        ]
     );
 }

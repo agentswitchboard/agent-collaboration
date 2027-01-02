@@ -55,7 +55,7 @@ fn project_show_submits_one_show_of_the_generated_project_and_returns_central_s_
         assert_eq!(
             output.text,
             format!(
-                "Project: Router release\nStatus: on hold\nProject ID: {project}\nArea ID: {AREA}\nLead: {ACTOR}\nDescription: Ship 0.2"
+                "Project: Router release\nStatus: on hold\nProject ID: {project}\nArea ID: {AREA}\nLead: Unknown actor\nDescription: Ship 0.2"
             )
         );
     } else {
@@ -105,7 +105,7 @@ fn post_show_submits_one_show_of_the_generated_post_and_returns_central_s_answer
         assert_eq!(
             output.text,
             format!(
-                "Post ID: {post}\nThread ID: {AREA}\nAuthor: {ACTOR}\nAddressed to: lead of project {AREA}\nText: Ready for review"
+                "Post ID: {post}\nThread ID: {AREA}\nAuthor: Unknown actor\nAddressed to: lead of project {AREA}\nText: Ready for review"
             )
         );
     } else {

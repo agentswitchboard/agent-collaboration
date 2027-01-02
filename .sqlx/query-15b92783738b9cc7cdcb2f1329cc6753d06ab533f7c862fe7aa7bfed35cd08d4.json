@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT agent_session_id FROM session_credentials WHERE central_session_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "agent_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "agent_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "15b92783738b9cc7cdcb2f1329cc6753d06ab533f7c862fe7aa7bfed35cd08d4"
+}

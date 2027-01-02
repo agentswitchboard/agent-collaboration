@@ -92,6 +92,60 @@ async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() 
             SqlValue::Text("decisionOwner".into()),
         ]]
     );
+    let deletion = [
+        "work-log",
+        "delete-text",
+        workspace.as_str(),
+        entry_id.as_str(),
+        "--confirm-permanent-delete",
+        "--json",
+    ];
+    let CentralCommand::Management(command) =
+        CentralCommand::parse(deletion.iter().map(OsString::from).collect()).unwrap()
+    else {
+        panic!("expected work-log deletion");
+    };
+    let mut output = Vec::new();
+    let status = crate::central_command::person_management::run(command, &client, &mut output)
+        .await
+        .unwrap();
+    assert_eq!(status.code(), 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap(),
+        json!({"result":"deleted","entryId":entry_id})
+    );
+
+    let replay = capture(&fixture, &mut client, &args).await;
+    assert_eq!(replay.status, ApprovalExit::Success);
+    assert_eq!(replay.json::<OwnerDecisionReply>(), recorded);
+
+    let rows = owner.runtime().inspect_workspace(
+        &workspace,
+        Statement {
+            sql: "SELECT body,category,text_deleted_by_person_id,text_deleted_at FROM workspace_work_log_entries WHERE entry_id = ?1",
+            args: vec![SqlValue::Text(entry_id.to_string())],
+        },
+    ).await.unwrap().rows;
+    let [row] = rows.as_slice() else {
+        panic!("missing deletion tombstone")
+    };
+    assert!(matches!(row.as_slice(),
+        [SqlValue::Text(body),SqlValue::Text(category),SqlValue::Text(person),SqlValue::Text(at)]
+        if body.is_empty() && category == "decisionOwner" && person == OWNER && !at.is_empty()
+    ));
+
+    let rows = owner.runtime().statement_host().read(Statement {
+        sql: "SELECT draft_json FROM approval_owner_decision_proposals WHERE entry_id = ?1 AND workspace_id = ?2",
+        args: vec![SqlValue::Text(entry_id.to_string()), SqlValue::Text(workspace.to_string())],
+    }).await.unwrap().rows;
+    let [row] = rows.as_slice() else {
+        panic!("missing proposal")
+    };
+    let [SqlValue::Text(draft)] = row.as_slice() else {
+        panic!("missing draft")
+    };
+    assert!(!draft.contains("Record the decision from the approval CLI"));
+    assert_eq!(serde_json::from_str::<Value>(draft).unwrap()["body"], "");
     drop(machine);
     drop(client);
     fixture.close().await;

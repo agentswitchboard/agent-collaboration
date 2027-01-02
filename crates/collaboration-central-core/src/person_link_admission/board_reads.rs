@@ -208,11 +208,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .execution
             .read_workspace(&request.workspace_id, statement)
             .await?;
-        let mut threads = rows
-            .rows
-            .iter()
-            .map(|row| decode_thread(&rows, row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut threads = {
+            let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+            let items =
+                skipped.display_rows(&rows, "thread_id", |row| decode_thread(&rows, row))?;
+            if skipped.count() > 0 {
+                self.execution
+                    .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                        list: fleet_contracts::StoredList::Threads,
+                        skipped,
+                    });
+            }
+            items
+        };
         let more = threads.len() > usize::from(limit);
         threads.truncate(usize::from(limit));
         let actors = by_actor(
@@ -309,11 +317,18 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             },
         };
         let rows = self.execution.read_workspace(workspace, statement).await?;
-        let mut stored = rows
-            .rows
-            .iter()
-            .map(|row| decode_post(&rows, row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut stored = {
+            let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+            let items = skipped.display_rows(&rows, "post_id", |row| decode_post(&rows, row))?;
+            if skipped.count() > 0 {
+                self.execution
+                    .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                        list: fleet_contracts::StoredList::Posts,
+                        skipped,
+                    });
+            }
+            items
+        };
         let more = stored.len() > usize::from(limit);
         stored.truncate(usize::from(limit));
         let actors = self

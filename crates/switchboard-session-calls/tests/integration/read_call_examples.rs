@@ -81,6 +81,7 @@ fn examples<T: serde::Serialize>(rows: Vec<(&'static str, T)>) -> Vec<(&'static 
 
 pub(super) fn inspect_examples() -> [RootExamples; 2] {
     let request = InspectRequest {
+        side_lease_id: None,
         address: address(),
         read_version: ReadContractVersion::SERVED,
     };
@@ -162,6 +163,7 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
 
 pub(super) fn page_examples() -> [RootExamples; 2] {
     let request = |selector| PageRequest {
+        side_lease_id: None,
         address: address(),
         selector,
         limit: 64.try_into().unwrap(),
@@ -265,6 +267,7 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
 
 pub(super) fn follow_examples() -> [RootExamples; 3] {
     let request = |start| FollowRequest {
+        side_lease_id: None,
         address: address(),
         start,
         max_bytes: 1_048_576.try_into().unwrap(),
@@ -418,6 +421,7 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
 
 pub(super) fn search_examples() -> [RootExamples; 2] {
     let request = |selector| SearchRequest {
+        side_lease_id: None,
         machine_id: MACHINE_ID.parse().unwrap(),
         selector,
         limit: 50.try_into().unwrap(),
@@ -536,6 +540,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
             examples: examples(vec![(
                 "at-pin",
                 WaitingApprovalsRequest {
+                    side_lease_id: None,
                     address: address(),
                     pin_id: PIN_ID.parse().unwrap(),
                     read_version: ReadContractVersion::SERVED,

@@ -1,6 +1,5 @@
 use super::*;
 use crate::session_lifecycle_machine::SessionLifecycle;
-use crate::session_owner::FastReadback;
 use crate::session_owner::{
     EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
     SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionStoreResult,
@@ -35,6 +34,8 @@ fn advertised_record(
             current_value: ProviderConfigValue::Boolean(true),
             choices: Vec::new(),
         }],
+        reported_at: Default::default(),
+        companion_base: Default::default(),
         model_reasoning: ModelReasoningMetadata::Unknown(reasoning),
     }
 }
@@ -48,7 +49,7 @@ fn applied_setting_rebuilds_the_entire_catalogue_record() {
     let incoming = SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
         value: value.clone(),
         catalogue: Arc::clone(&provider_record),
-        fast: FastReadback::Off,
+        fast: None,
         mode_reason: None,
     }));
 

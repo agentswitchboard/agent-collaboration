@@ -99,6 +99,7 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
             }
         };
         let mode = match request.mode {
+            RegisterMode::Ephemeral { .. } => "ephemeral",
             RegisterMode::Initial {} => "initial",
             RegisterMode::CrashRecovery {} => "crashRecovery",
         };

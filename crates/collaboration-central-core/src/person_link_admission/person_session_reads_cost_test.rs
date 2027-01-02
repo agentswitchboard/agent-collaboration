@@ -25,6 +25,7 @@ async fn inventory(unrelated: u32, damaged: &[u32]) -> CountedStore {
         (10000, 320, None),
         (100, unrelated / 2, Some(23)),
         (20000, unrelated / 2, Some(23)),
+        (30000, unrelated, None),
     ] {
         sqlx::query(
             "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?1)
@@ -43,6 +44,10 @@ async fn inventory(unrelated: u32, damaged: &[u32]) -> CountedStore {
             .bind(key(6)).bind(key(66)).bind(ws.map(key)).bind(key(20)).bind(key(22)).bind(EARLY)
             .bind(key(base)).bind(key(base+count)).execute(&mut db).await.unwrap();
     }
+    // An equally large hidden prefix belongs to readable workspaces on this Mac.
+    // It must affect neither the visible cursor nor the number of page reads.
+    sqlx::query("UPDATE actor_machine_sessions SET is_ephemeral=1 WHERE central_session_id>? AND central_session_id<=?")
+        .bind(key(30000)).bind(key(30000+unrelated)).execute(&mut db).await.unwrap();
     for &bad in damaged {
         sqlx::query(
             "UPDATE actor_machine_sessions SET agent_program='invalid' WHERE central_session_id=?",
@@ -117,6 +122,7 @@ async fn measure(unrelated: u32) -> Vec<usize> {
                     assert!(plan.iter().any(|s| {
                         s.contains(&format!("SEARCH s USING INDEX {index} "))
                             && s.contains("workspace_id=?")
+                            && s.contains("is_ephemeral=?")
                             && (!pinned || s.contains("current_machine_id=?"))
                             && (page == 0 || s.contains("registered_at") && s.contains('<'))
                     }));

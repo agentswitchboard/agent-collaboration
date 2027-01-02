@@ -65,6 +65,9 @@ impl History<'_> {
             _ => vec![],
         };
         let resolved = ResolvedOperation {
+            initiative_project_ids: vec![],
+            creator_missing: false,
+            can_manage_workspace: false,
             command,
             tag_ids,
             post_addressee_ids: vec![],

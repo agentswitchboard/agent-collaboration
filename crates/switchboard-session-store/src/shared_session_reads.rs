@@ -8,6 +8,19 @@ use switchboard_session_store_contracts::{
 use workspace_ids::{CentralSessionId, SessionId};
 
 impl SessionStoreReadPort for SharedSessionStore {
+    fn list_sessions_with_unreadable_count<'call>(
+        &'call self,
+        endpoint: &'call EndpointRef,
+    ) -> StoreFuture<'call, (Vec<ProviderSessionRecord>, u32)> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .await
+                .list_sessions_with_unreadable_count(endpoint)
+                .await
+                .map_err(Into::into)
+        })
+    }
     fn archived_session<'a>(
         &'a self,
         id: &'a SessionId,

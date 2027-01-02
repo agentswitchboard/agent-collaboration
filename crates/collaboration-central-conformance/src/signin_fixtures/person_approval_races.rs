@@ -5,6 +5,9 @@ mod owner_decision_case;
 pub use owner_decision_case::{
     OwnerDecisionRaceStep, check_record_owner_decision, propose_owner_decision_for_cli,
 };
+#[path = "person/work_log_deletion.rs"]
+mod work_log_deletion;
+pub use work_log_deletion::check_work_log_deletion;
 
 use crate::fixture_link_reader::read_fixture_frame;
 use std::future::Future;
@@ -33,6 +36,9 @@ use crate::{
 };
 
 use super::approval_socket::{DECIDE, PersonApprovalSocket};
+#[path = "approval_leases/mod.rs"]
+mod approval_lease_case;
+pub use approval_lease_case::check_approval_lease;
 const REVISIONS: &str = "/internal/organization-authorization-revisions";
 
 #[derive(Clone, Copy)]
@@ -63,6 +69,11 @@ pub enum RacePauseStep {
 
 pub trait PersonApprovalRaceFixture {
     type Link: ApprovalLinkFixture;
+
+    /// Only the Worker host exposes Durable Object cursor counts.
+    fn lease_cost(&self, _completed: Option<&'static str>) -> impl Future<Output = Result<()>> {
+        async { Ok(()) }
+    }
 
     fn link(&self) -> &Self::Link;
 

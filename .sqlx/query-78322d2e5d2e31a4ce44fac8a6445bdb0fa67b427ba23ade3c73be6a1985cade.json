@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions SET is_ephemeral=0,updated_at=? WHERE central_session_id=? AND current_machine_id=? AND current_enrollment_id=? AND current_agent_session_id=? AND attachment_generation=? AND is_ephemeral=1 AND session_state='active'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "78322d2e5d2e31a4ce44fac8a6445bdb0fa67b427ba23ade3c73be6a1985cade"
+}

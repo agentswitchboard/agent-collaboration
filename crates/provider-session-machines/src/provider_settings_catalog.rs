@@ -20,6 +20,13 @@ pub use switchboard_harness_contracts::{
     ProviderModeObservation, ProviderSettingsCatalogRecord, ProviderSettingsUpdate,
 };
 
+pub(crate) const SETTINGS: [ProviderSettingKind; 4] = [
+    ProviderSettingKind::Mode,
+    ProviderSettingKind::Model,
+    ProviderSettingKind::Effort,
+    ProviderSettingKind::Fast,
+];
+
 /// Last options advertised by a provider session, with its catalogue operations.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSettingsCatalog(Arc<ProviderSettingsCatalogRecord>);
@@ -60,7 +67,16 @@ impl ProviderSettingsCatalog {
 
 impl ProviderSettingsCatalog {
     pub fn apply_update(&mut self, update: ProviderSettingsUpdate) {
+        self.apply_report(update, None);
+    }
+
+    fn apply_report(&mut self, update: ProviderSettingsUpdate, frame: Option<u64>) {
+        let previous = self.clone();
+        let mode_only = matches!(update, ProviderSettingsUpdate::CurrentMode(_));
         match update {
+            ProviderSettingsUpdate::Ordered { frame, update } => {
+                return self.apply_report(*update, Some(frame));
+            }
             ProviderSettingsUpdate::CurrentMode(mode) => {
                 self.current_mode = Some(mode.clone());
                 self.mode_observation = ProviderModeObservation::FromCatalogue;
@@ -88,24 +104,65 @@ impl ProviderSettingsCatalog {
                 }
             }
         }
+        for kind in SETTINGS {
+            if mode_only && kind != ProviderSettingKind::Mode {
+                continue;
+            }
+            if !mode_only && kind == ProviderSettingKind::Mode && self.config_option(kind).is_none()
+            {
+                self.copy_setting(kind, &previous);
+                continue;
+            }
+            self.reported_at.remove(&kind);
+            if let Some(frame) = frame {
+                self.reported_at.insert(kind, frame);
+            }
+        }
+        *self = previous.merge_readback(self);
     }
 
-    pub(crate) fn preserve_setting_value(
-        &mut self,
-        kind: ProviderSettingKind,
-        value: &crate::session_setting_machine::SettingValueId,
-    ) {
-        let Some(selected) = self.config_option(kind) else {
-            return;
-        };
-        let id = selected.id.clone();
-        if let Some(option) = self
-            .config_options
-            .iter_mut()
-            .find(|option| option.category == Some(kind) && option.id == id)
-        {
-            option.current_value = ProviderConfigValue::Select(value.0.clone());
+    fn wire_value(&self, kind: ProviderSettingKind) -> Option<ProviderConfigValue> {
+        match self.config_option(kind) {
+            Some(option) => Some(option.current_value.clone()),
+            None if kind == ProviderSettingKind::Mode => {
+                self.current_mode.clone().map(ProviderConfigValue::Select)
+            }
+            None => None,
         }
+    }
+
+    /// A setter may change a companion without a separate notification. Carry
+    /// its starting value so the owner can distinguish that adjustment from a
+    /// copy of a superseded snapshot, without advancing the companion's frame.
+    pub fn record_companion_base(&mut self, target: ProviderSettingKind, request: &Self) {
+        self.companion_base = SETTINGS
+            .into_iter()
+            .filter(|kind| *kind != target)
+            .map(|kind| (kind, request.wire_value(kind)))
+            .collect();
+    }
+
+    pub(crate) fn merge_readback(&self, reply: &Self) -> Self {
+        let mut merged = reply.clone();
+        if !merged.companion_base.is_empty() {
+            merged.companion_base.clear();
+        }
+        for kind in SETTINGS {
+            let current = self.reported_at.get(&kind);
+            let incoming = reply.reported_at.get(&kind);
+            let keep = match current.cmp(&incoming) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => match reply.companion_base.get(&kind) {
+                    Some(base) => *base != self.wire_value(kind),
+                    None => current.is_some(),
+                },
+            };
+            if keep {
+                merged.copy_setting(kind, self);
+            }
+        }
+        merged
     }
 
     pub(crate) fn apply_late_setting_readback(
@@ -113,6 +170,19 @@ impl ProviderSettingsCatalog {
         kind: ProviderSettingKind,
         readback: &Self,
     ) {
+        let mut target = self.clone();
+        target.copy_setting(kind, readback);
+        *self = self.merge_readback(&target);
+    }
+
+    fn copy_setting(&mut self, kind: ProviderSettingKind, readback: &Self) {
+        self.reported_at.remove(&kind);
+        if let Some(frame) = readback.reported_at.get(&kind) {
+            self.reported_at.insert(kind, *frame);
+        }
+        if kind == ProviderSettingKind::Model {
+            self.model_reasoning.clone_from(&readback.model_reasoning);
+        }
         if kind == ProviderSettingKind::Mode {
             self.current_mode = readback.effective_settings().mode;
             self.mode_observation = readback.mode_observation;
@@ -127,6 +197,30 @@ impl ProviderSettingsCatalog {
                 .filter(|option| option.category == Some(kind))
                 .cloned(),
         );
+    }
+
+    pub(crate) fn setting_value(
+        &self,
+        kind: ProviderSettingKind,
+    ) -> Option<crate::session_setting_machine::SettingValueId> {
+        match kind {
+            ProviderSettingKind::Mode => self.effective_settings().mode,
+            ProviderSettingKind::Model => self.effective_settings().model,
+            ProviderSettingKind::Effort => self.effective_settings().effort,
+            ProviderSettingKind::Fast => self.fast_setting_name().map(str::to_owned),
+        }
+        .map(crate::session_setting_machine::SettingValueId)
+    }
+
+    /// Owner evidence and holds use a speed. The catalogue and session
+    /// log retain the provider's selected identifier or boolean.
+    #[must_use]
+    pub fn fast_setting_name(&self) -> Option<&'static str> {
+        match self.fast_observed() {
+            FastObserved::Off => Some("off"),
+            FastObserved::On => Some("on"),
+            FastObserved::NoOption => None,
+        }
     }
 
     /// Snapshot the values currently reported by the agent for the ordered

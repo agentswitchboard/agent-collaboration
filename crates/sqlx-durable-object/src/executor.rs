@@ -35,7 +35,13 @@ macro_rules! impl_executor {
             {
                 async move {
                     let (sql, arguments) = take(query)?;
-                    js::run(&self.sql, sql.as_str(), arguments_of(arguments.as_ref()))
+                    js::run(
+                        &self.sql,
+                        sql.as_str(),
+                        arguments_of(arguments.as_ref()),
+                        #[cfg(feature = "test-support")]
+                        self.fetch_observer.as_deref(),
+                    )
                 }
                 .boxed()
             }

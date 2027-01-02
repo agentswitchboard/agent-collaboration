@@ -29,7 +29,12 @@ impl CentralObject {
         self.migrate().await?;
         let host = self.statement_host();
         let clock: Arc<dyn fleet_runtime_ports::Clock> = Arc::new(self.clock.clone());
+        let grants = central_link_call_composition::ScheduleGrants::new(
+            organization.clone(),
+            fill_session_secret,
+        );
         let schedule_transactions = Arc::new(s4b_schedules::WorkerScheduleTransactions::new(
+            grants.clone(),
             host.clone(),
             self.pending_mac_calls.clone(),
         ));
@@ -105,6 +110,7 @@ impl CentralObject {
                 Arc::new(crate::signin_observation::observe_signin),
             )
             .with_live_changes(changes)
+            .with_schedule_grants(&grants)
             .with_remote_create_transport(remote_create_transport.clone()),
         );
         let central = central.with_person_approval_transactions(dispatcher.clone());

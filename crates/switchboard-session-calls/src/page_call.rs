@@ -40,6 +40,8 @@ wire_enum! {
 wire_object! {
     /// The caller's request for one page.
     pub struct PageRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub selector: PageSelector,
         /// The most items the page may hold.

@@ -6,33 +6,25 @@
 
 use router_clock::ClockNow as _;
 use std::{
-    path::Path,
-    process::Command,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
-use switchboard_machine_core_store::{BoardNoticeHandoff, InboxStore, MachineLocalStore};
+use router_clock::RuntimeClock;
+use switchboard_machine_core_store::BoardNoticeHandoff;
 use switchboard_message_custody::{
-    custody_link::CustodyLink,
-    custody_operator::CustodyOperatorEvent,
-    custody_task::CustodyTaskEvent,
-    handover::NoticeWriteOutcome,
-    handover_notice::{
-        ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
-    },
-    recipient_inbox::InboxCustodyError,
+    custody_link::CustodyLink, custody_operator::CustodyOperatorEvent,
+    custody_task::CustodyTaskEvent, recipient_inbox::InboxCustodyError,
 };
-use workspace_ids::SessionRef;
 
 use super::{
     batch_limits::custody_with_store,
     batch_replay::{ScriptedBatchLane, new_admission},
     board_notice_fixtures::{
-        MINUTE, OfferedNotice, ScriptedNoticePort, ScriptedSession, Steps, TO_FIRST_MARK,
-        before_first_mark, board_offer, board_text, custody_over, direct_offer, inbox, keep,
-        notice_offer, start, step, stop, until_board_steps, written,
+        MINUTE, OfferedNotice, ScriptedNoticePort, ScriptedSession, TO_FIRST_MARK,
+        before_first_mark, board_offer, board_text, corrupt_board_notice_row, custody_over,
+        direct_offer, inbox, keep, notice_offer, start, step, stop, until_board_steps,
+        until_healthy_board_steps, written,
     },
     inbox_custody::recipient_session,
 };
@@ -280,60 +272,6 @@ async fn a_stalled_writer_takes_only_its_share_and_the_next_session_is_served_in
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "The O2 baseline case corrupts one disposable SQLite inbox row to verify isolation."
-)]
-fn corrupt_board_notice_row(database: &Path, message_id: &str) {
-    let sql = format!(
-        "UPDATE inbox_messages SET delivery_state_json = '{{' WHERE message_id = '{message_id}';"
-    );
-    let output = Command::new("sqlite3")
-        .arg("-batch")
-        .arg("-cmd")
-        .arg(".timeout 5000")
-        .arg(database)
-        .arg(&sql)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "fixture SQLite failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "The fault isolation fixture must fail on any store error."
-)]
-async fn until_healthy_board_steps(
-    database: &Path,
-    expected_corrupt: usize,
-    settled: impl Fn(&Steps) -> bool,
-) -> (Steps, Vec<String>) {
-    let mut store = InboxStore::new(MachineLocalStore::open(database).await.unwrap());
-    super::wait_for_stored_handoff(
-        &format!("healthy board notices to settle with {expected_corrupt} corrupt rows"),
-        async || {
-            let scan = store.scan_board_notice_handoffs().await.unwrap();
-            let corrupt: Vec<String> = scan
-                .corrupt_rows
-                .iter()
-                .map(|row| row.key.clone())
-                .collect();
-            let steps: Steps = scan
-                .healthy
-                .into_iter()
-                .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
-                .collect();
-            (steps, corrupt)
-        },
-        |(steps, corrupt)| corrupt.len() == expected_corrupt && settled(steps),
-    )
-    .await
-}
-
 #[tokio::test]
 async fn faulted_multi_session_pass_matches_healthy_only_same_mark_baseline() {
     // 1. Healthy-only baseline: bravo and charlie receive their board notices in the first mark.
@@ -453,83 +391,9 @@ async fn faulted_multi_session_pass_matches_healthy_only_same_mark_baseline() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-/// Port where `alpha`'s `ready()` consumes `ready_delay` before returning a writer that records
-/// `ClaimedNotice::not_after()` and stalls forever, while `bravo` accepts immediately.
-struct SlowReadyStalledOfferPort {
-    clock: Arc<ManualClock>,
-    ready_delay: Duration,
-    alpha_not_after: Arc<Mutex<Option<ClockInstant>>>,
-    bravo_offered: Arc<Mutex<Vec<OfferedNotice>>>,
-    alpha_ready_entered: tokio::sync::watch::Sender<bool>,
-    alpha_offer_entered: tokio::sync::watch::Sender<bool>,
-}
-
-struct RecordingRun {
-    stall: bool,
-    clock: Arc<ManualClock>,
-    not_after: Arc<Mutex<Option<ClockInstant>>>,
-    bravo_offered: Arc<Mutex<Vec<OfferedNotice>>>,
-    offer_entered: tokio::sync::watch::Sender<bool>,
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "Recording test port fails loudly on mutex poison."
-)]
-impl ManagedNoticeRun for RecordingRun {
-    fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
-        if self.stall {
-            *self.not_after.lock().unwrap() = Some(notice.not_after());
-            let _ = self.offer_entered.send(true);
-            return Box::pin(std::future::pending());
-        }
-        let taken_at = self.clock.utc_now();
-        notice.while_live(|| {
-            self.bravo_offered.lock().unwrap().push(OfferedNotice {
-                session: notice.target().session_id.as_str().to_owned(),
-                text: notice.text(),
-                board_notices: notice.board_notices().to_vec(),
-            });
-        });
-        Box::pin(async move { NoticeWriteOutcome::Written { taken_at } })
-    }
-}
-
-impl ManagedNoticePort for SlowReadyStalledOfferPort {
-    fn ready<'a>(
-        &'a self,
-        target: &'a SessionRef,
-    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
-        let session = target.session_id.as_str().to_owned();
-        let clock = self.clock.clone();
-        let delay = self.ready_delay;
-        let not_after = self.alpha_not_after.clone();
-        let bravo_offered = self.bravo_offered.clone();
-        let ready_entered = self.alpha_ready_entered.clone();
-        let offer_entered = self.alpha_offer_entered.clone();
-        Box::pin(async move {
-            if session == "alpha" {
-                let wake_at = clock.monotonic_now().after(delay);
-                let _ = ready_entered.send(true);
-                clock.sleep_until(wake_at).await;
-                return Ok(Box::new(RecordingRun {
-                    stall: true,
-                    clock,
-                    not_after,
-                    bravo_offered,
-                    offer_entered,
-                }) as Box<dyn ManagedNoticeRun>);
-            }
-            Ok(Box::new(RecordingRun {
-                stall: false,
-                clock,
-                not_after,
-                bravo_offered,
-                offer_entered,
-            }) as Box<dyn ManagedNoticeRun>)
-        })
-    }
-}
+#[path = "notices/board_notice_stalled_port.rs"]
+mod stalled_port;
+use stalled_port::SlowReadyStalledOfferPort;
 
 #[tokio::test]
 async fn a_slow_ready_plus_stalled_offer_shares_one_visit_deadline_and_fences_claimed_notice() {

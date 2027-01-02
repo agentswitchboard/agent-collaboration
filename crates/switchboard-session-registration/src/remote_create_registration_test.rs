@@ -135,3 +135,108 @@ async fn ordinary_starts_keep_the_creator_without_giving_the_starter_approval_au
         );
     }
 }
+
+#[test]
+fn start_execution_defaults_only_missing_modes_across_harnesses() {
+    for endpoint in [
+        "claude-local",
+        "cursor-local",
+        "antigravity-local",
+        "codex-local",
+    ] {
+        let mut request = crate::registration_fixture::create_request();
+        request.endpoint.endpoint_id = endpoint.to_owned().try_into().unwrap();
+        request.settings = None;
+        let execution = crate::provider_start_facts::execution_for_start(&request).unwrap();
+        assert_eq!(execution.mode.as_str(), "auto");
+        for mode in ["", "  "] {
+            request.settings = Some(collaboration_protocol::ProviderRequestedSettings {
+                mode: Some(mode.into()),
+                ..Default::default()
+            });
+            assert!(crate::provider_start_facts::execution_for_start(&request).is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_create_submits_auto_and_rejects_bypass_before_dispatch() {
+    use crate::registration_fixture::{RegistrationFixture, create_request, parent};
+    use central_link_protocol::{
+        CentralCall, CentralCallReply,
+        session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply},
+    };
+    use collaboration_protocol::{ConversationOperationFailureKind, ProviderRequestedSettings};
+
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    fixture.record_registered_parent(&registrar).await;
+    fixture
+        .save_parent_credential(&registrar, None, "claude-local", false)
+        .await;
+    let caller = parent();
+    for (endpoint, program) in [
+        ("claude-local", HarnessKind::Claude),
+        ("cursor-local", HarnessKind::Cursor),
+        ("antigravity-local", HarnessKind::Antigravity),
+        ("codex-local", HarnessKind::Codex),
+    ] {
+        for mode in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("bypassPermissions"),
+            Some("danger-full-access"),
+        ] {
+            let mut request = create_request();
+            request.operation_id = collaboration_protocol::OperationId::generate();
+            request.endpoint.endpoint_id = endpoint.to_owned().try_into().unwrap();
+            request.created_by = ProviderIdentity::Session(caller.clone());
+            request.approver = request.created_by.clone();
+            request.target_machine_id = Some("019abcde-f001-7a23-8b45-6789abcdef29".into());
+            request.settings = Some(ProviderRequestedSettings {
+                mode: mode.map(str::to_owned),
+                model: Some("fixture".into()),
+                effort: Some("high".into()),
+                fast: None,
+            });
+            let action = registrar.submit_remote_create_from_session(
+                &request,
+                &caller,
+                None,
+                crate::CALL_BUDGET,
+            );
+            let mut sent = 0;
+            let refusal = fixture
+                .drive(action, |call| {
+                    let CentralCall::CreateSession(envelope) = call else {
+                        panic!("expected create")
+                    };
+                    sent += 1;
+                    assert!(mode.is_none());
+                    assert_eq!(envelope.body.agent_program, program);
+                    assert_eq!(envelope.body.mode, "auto");
+                    assert_eq!(envelope.body.access, RemoteSessionAccess::WriteRestricted);
+                    CentralCallReply::CreateSession(fleet_rpc::Envelope {
+                        target: envelope.target.clone(),
+                        body: CreateRemoteSessionReply::Refused {
+                            reason: CreateRemoteSessionRefusal::WorkspaceRequired {},
+                        },
+                    })
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(
+                sent,
+                usize::from(mode.is_none()),
+                "{endpoint} {mode:?}: {refusal:?}"
+            );
+            let expected = if mode.is_none() {
+                ConversationOperationFailureKind::InvalidRequest
+            } else {
+                ConversationOperationFailureKind::AuthenticationRequired
+            };
+            assert_eq!(refusal.kind, expected);
+        }
+    }
+}

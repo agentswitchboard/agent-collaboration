@@ -307,6 +307,19 @@ impl CommandCore {
         version: ReadContractVersion,
         needed: &[WorkspaceSessionPermission],
     ) -> Result<Admitted, NotAdmitted> {
+        self.admit_leased(principal, address, version, needed, None, false)
+            .await
+    }
+
+    pub(crate) async fn admit_leased(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        address: &SessionReadAddress,
+        version: ReadContractVersion,
+        needed: &[WorkspaceSessionPermission],
+        lease: Option<&workspace_ids::SideLeaseId>,
+        normal_only: bool,
+    ) -> Result<Admitted, NotAdmitted> {
         if !version.is_served() || address.machine_id != self.machine_id {
             return Err(NotAdmitted::Refused);
         }
@@ -323,6 +336,20 @@ impl CommandCore {
                 true,
             ),
         };
+        let (private, _) = self
+            .directory
+            .side_access(
+                &entry,
+                principal.person_id(),
+                lease,
+                self.clock.clone(),
+                false,
+            )
+            .await
+            .ok_or(NotAdmitted::Refused)?;
+        if private && normal_only {
+            return Err(NotAdmitted::Refused);
+        }
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -334,7 +361,8 @@ impl CommandCore {
         };
         // A live log can have been bound since its directory entry was created.
         // History alone requires a matching, nonempty archived workspace.
-        if history_only && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id)
+        if (history_only && entry.workspace_id.is_none())
+            || ((history_only || private) && entry.workspace_id != head.workspace_id)
         {
             return Err(NotAdmitted::Refused);
         }

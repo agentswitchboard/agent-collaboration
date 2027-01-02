@@ -33,6 +33,8 @@ pub enum EngineAttemptAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineKindName {
+    S4aWake,
+    S4aWakeDelivery,
     WakeTimer,
     AutomationTimer,
     DirectMessage,
@@ -80,6 +82,8 @@ pub(crate) enum EngineAdminResult {
         kinds: Vec<EngineKindHealth>,
         alarm: Option<chrono::DateTime<chrono::Utc>>,
         alarm_missing: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_retired_wake_deliveries: bool,
     },
     EngineRetired {
         items: Vec<EngineRetiredItem>,

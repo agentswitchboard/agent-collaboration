@@ -145,7 +145,10 @@ async fn accepted_schedule_prevents_a_provider_load() {
         .record_with_context(
             &run,
             attempt,
-            &ScheduleRunOutcome::TurnAccepted { accepted_at: now },
+            &ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
+                accepted_at: now,
+            },
             now,
             Some(&context),
         )

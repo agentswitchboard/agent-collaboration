@@ -12,6 +12,8 @@ pub mod session_client;
 mod session_event_record;
 mod session_item;
 mod session_load;
+#[path = "side_sessions/side_fork.rs"]
+pub mod side_fork;
 pub mod side_question;
 pub mod text_size_bounds;
 mod tool_call;

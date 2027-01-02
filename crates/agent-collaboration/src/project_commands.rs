@@ -14,10 +14,16 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::ListPageArguments;
 use crate::work_status_argument::parse_work_status;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::ProjectListArguments;
 
 /// The project commands this build carries; every other `project` subcommand stays retired.
 pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "list",
+        removed_inputs: ProjectListArguments::REMOVED_INPUTS,
+    },
     LinkCommand {
         verb: "show",
         removed_inputs: ProjectShowArguments::REMOVED_INPUTS,
@@ -51,6 +57,15 @@ struct ProjectArguments {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
+    /// List projects in an area.
+    List {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        #[arg(long)]
+        area_id: AreaId,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Read one project from Central.
     Show(ShowArguments),
     /// Create one project in an area of a workspace.
@@ -126,6 +141,21 @@ pub(crate) fn run_project_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        ProjectCommand::List {
+            workspace_id,
+            area_id,
+            page,
+        } => run_link_call(
+            args.options,
+            |caller_session_id| ProjectListArguments {
+                caller_session_id,
+                workspace_id,
+                area_id,
+                cursor: page.cursor(),
+                limit: page.limit(),
+            },
+            |client, input| async move { client.project_list(input).await },
+        ),
         ProjectCommand::Show(show) => run_link_call(
             args.options,
             |caller_session_id| ProjectShowArguments {

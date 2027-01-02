@@ -17,6 +17,8 @@ pub const INLINE_PROMPT_MAX_BYTES: usize = 384 * 1024;
 wire_object! {
     /// One command for one session, from one sender, under one request id.
     pub struct CommandRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub read_version: ReadContractVersion,
         /// Made by the sender before it sends; one per send (D44).

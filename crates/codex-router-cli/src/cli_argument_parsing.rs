@@ -7,6 +7,7 @@ pub(super) use serve_command::ServeCommand;
 #[path = "cli_argument_parsing/debug_plaintext_tests.rs"]
 mod debug_plaintext_tests;
 
+use super::setup_command::SetupCommand;
 use super::{
     AccountCommand, CliError, DEFAULT_ROUTER_PORT, HostCommand, LiveCommand, QuotaCommand, Shell,
     router_secret_root_or_default,
@@ -22,6 +23,7 @@ use crate::enrollment_command::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CliCommand {
+    Setup(SetupCommand),
     Serve(ServeCommand),
     Token(TokenCommand),
     Profile(ProfileCommand),
@@ -73,6 +75,7 @@ impl CliCommand {
 
     fn parse_after_binary(command: String, parser: &mut ArgumentParser) -> Result<Self, CliError> {
         match command.as_str() {
+            "setup" => parse_setup(parser),
             "serve" => {
                 if parser.next_if_help()? {
                     parser.reject_remaining()?;
@@ -514,6 +517,51 @@ fn parse_usize_option(option: &'static str, value: &str) -> Result<usize, CliErr
             option,
             value: value.to_owned(),
         })
+}
+
+const SETUP_HELP: &str = "codex-router setup show|apply|undo [--home PATH] [--router-root PATH] [--router-origin URL] [--json]\n";
+
+fn parse_setup(parser: &mut ArgumentParser) -> Result<CliCommand, CliError> {
+    use switchboard_harness_setup::SetupAction;
+    let verb = parser.next_string()?;
+    let action = match verb.as_deref() {
+        Some("show") => SetupAction::Show,
+        Some("apply") => SetupAction::Apply,
+        Some("undo") => SetupAction::Undo,
+        None | Some("help" | "-h" | "--help") => {
+            parser.reject_remaining()?;
+            return Ok(CliCommand::Help(SETUP_HELP));
+        }
+        Some(other) => {
+            return Err(CliError::UnknownOption {
+                option: other.into(),
+            });
+        }
+    };
+    let mut command = SetupCommand {
+        action,
+        home: None,
+        root: None,
+        origin: None,
+        json: false,
+    };
+    while let Some(option) = parser.next_string()? {
+        match option.as_str() {
+            "--home" if command.home.is_none() => {
+                command.home = Some(parser.next_required_value("--home")?.into())
+            }
+            "--router-root" if command.root.is_none() => {
+                command.root = Some(parser.next_required_value("--router-root")?.into())
+            }
+            "--router-origin" if command.origin.is_none() => {
+                command.origin = Some(parser.next_required_value("--router-origin")?)
+            }
+            "--json" if !command.json => command.json = true,
+            "-h" | "--help" => return Ok(CliCommand::Help(SETUP_HELP)),
+            _ => return Err(CliError::UnknownOption { option }),
+        }
+    }
+    Ok(CliCommand::Setup(command))
 }
 
 #[cfg(test)]

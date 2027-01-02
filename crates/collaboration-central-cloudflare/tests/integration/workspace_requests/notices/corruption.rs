@@ -266,7 +266,7 @@ async fn corrupt_existing_notice_body_stops_drain_before_cursor_or_new_effects()
         .await,
     );
     let runtime = f.host.central(&f.caller.organization_id).await;
-    f.clock.0.fetch_add(900_000, Ordering::SeqCst);
+    f.clock.0.fetch_add(600_000, Ordering::SeqCst);
     runtime.after_event().await.unwrap();
     let before = runtime.statement_host().read(Statement { sql: "SELECT drained_through_position,(SELECT COUNT(*) FROM mail_messages WHERE source_thread_id=? AND message_kind='notice') FROM mail_workspace_drains WHERE workspace_id=?", args: vec![text(&thread), text(&f.workspace)] }).await.unwrap();
     assert_eq!(before.rows[0][1], SqlValue::Integer(2.try_into().unwrap()));
@@ -427,16 +427,16 @@ async fn workerd_cadence_retime_rejects_the_next_mark_above_the_ceiling() {
     assert_eq!(
         fixture
             .host
-            .request_central(&observer, operation(7603, m::NoticeCadence::M15))
+            .request_central(&observer, operation(7603, m::NoticeCadence::M10))
             .await
             .unwrap(),
         CentralMailResult::Done(CentralMailAnswer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         }),
     );
     let before = store.read(snapshot()).await.unwrap();
     let expected =
-        chrono::DateTime::from_timestamp((now.div_euclid(1_000).div_euclid(900) + 1) * 900, 0)
+        chrono::DateTime::from_timestamp((now.div_euclid(1_000).div_euclid(600) + 1) * 600, 0)
             .unwrap();
     assert_eq!(
         before.rows[0][1],

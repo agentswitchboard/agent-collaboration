@@ -203,6 +203,7 @@ fn live_address(stack: &V10Stack, target: &SessionRef) -> workspace_ids::Session
 /// What inspect reports of the readiness of `target` to the owner's `ticket`.
 async fn readiness_of(stack: &V10Stack, ticket: &str, target: &SessionRef) -> serde_json::Value {
     let request = serde_json::to_value(switchboard_session_calls::InspectRequest {
+        side_lease_id: None,
         address: live_address(stack, target),
         read_version: switchboard_session_calls::ReadContractVersion::SERVED,
     })
@@ -259,6 +260,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     let address = stack.address_of(&String::from(target.session_id.clone()));
     let address_json = serde_json::to_value(&address).expect("address");
     let inspect_request = serde_json::to_value(InspectRequest {
+        side_lease_id: None,
         address: address.clone(),
         read_version: ReadContractVersion::SERVED,
     })
@@ -280,6 +282,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     // before closing, so `saved_head` read after close reflects the settled turn (B1 serializes
     // saving batches so TurnEnded commits after ItemFinished).
     let mut drain_request = serde_json::to_value(FollowRequest {
+        side_lease_id: None,
         address: address.clone(),
         start: FollowStart::AfterPage {
             history_id: history_id
@@ -343,6 +346,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     assert_ne!(saved_head, json!("0"), "the exchange was saved");
 
     let load = serde_json::to_value(switchboard_session_payloads::LoadRequest {
+        side_lease_id: None,
         address: address.clone(),
         operation_id: "019f0000-0000-7000-8000-00000000f004"
             .parse()
@@ -453,6 +457,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     assert_eq!(reloaded["historyId"], history_id);
 
     let mut follow = serde_json::to_value(FollowRequest {
+        side_lease_id: None,
         address,
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),

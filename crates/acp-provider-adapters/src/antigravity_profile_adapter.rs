@@ -484,7 +484,20 @@ impl NativeAntigravityCli {
         })
     }
     pub fn login(&self, home: &Path) -> Result<Command, ProbeUnavailable> {
-        self.command(home, &["login"])
+        self.login_with_mode(home, false)
+    }
+
+    pub fn login_with_mode(
+        &self,
+        home: &Path,
+        no_browser: bool,
+    ) -> Result<Command, ProbeUnavailable> {
+        let args: &[&str] = if no_browser {
+            &["login", "--no-browser"]
+        } else {
+            &["login"]
+        };
+        self.command(home, args)
     }
     fn command(&self, home: &Path, arguments: &[&str]) -> Result<Command, ProbeUnavailable> {
         let mut command = Command::new(&self.executable);

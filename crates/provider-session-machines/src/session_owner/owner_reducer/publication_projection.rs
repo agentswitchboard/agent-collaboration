@@ -4,8 +4,8 @@ use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::provider_settings_catalog::ProviderSettingsUpdate;
 use crate::session_lifecycle_machine::{LoadAttempt, RestoreVia};
 use crate::session_owner::{
-    AcceptedRunSettings, ObservedRunActivity, PublicationFact, RunAttempt, SessionLifecycle,
-    SessionOwnerState, SessionProjection, SessionPublication,
+    AcceptedRunSettings, ObservationCause, ObservedRunActivity, PublicationFact, RunAttempt,
+    SessionLifecycle, SessionOwnerState, SessionProjection, SessionPublication,
 };
 use crate::session_turn_machine::{SessionTurn, TurnId};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog, SessionGeneration};
@@ -109,13 +109,87 @@ impl OwnerTransition {
         Ok(())
     }
 
+    /// Every catalogue replaces the display, including missing options.
+    /// Only a new report can refresh recovery. Observed keeps any hold intact.
+    pub(super) fn accept_catalogue(
+        &mut self,
+        merged: Arc<ProviderSettingsCatalog>,
+        reason: Option<(ProviderSettingKind, ObservationCause)>,
+    ) -> OwnerResult {
+        use crate::session_cell_machine::SessionCellEvent;
+        use crate::session_owner::{ObservedSetting, SettingEvidence};
+        use crate::session_setting_machine::SessionSettingEvent;
+
+        let previous = self
+            .next
+            .ports
+            .settings_catalogue
+            .replace(Arc::clone(&merged));
+        for kind in crate::provider_settings_catalog::SETTINGS {
+            let Some(value) = merged.setting_value(kind) else {
+                self.next.ports.observed.remove(&kind);
+                continue;
+            };
+            let prior = previous
+                .as_ref()
+                .and_then(|catalogue| catalogue.reported_at.get(&kind));
+            if merged.reported_at.get(&kind) > prior {
+                self.cell_move(SessionCellEvent::Setting {
+                    initial: None,
+                    kind,
+                    event: SessionSettingEvent::Observed {
+                        value: value.clone(),
+                    },
+                })?;
+            }
+            let previous_cause =
+                self.next
+                    .ports
+                    .observed
+                    .get(&kind)
+                    .and_then(|evidence| match &evidence.value {
+                        ObservedSetting::Confirmed(old) | ObservedSetting::LastConfirmed(old)
+                            if old == &value =>
+                        {
+                            evidence.cause
+                        }
+                        _ => None,
+                    });
+            let cause = reason
+                .filter(|(target, _)| *target == kind)
+                .map(|(_, cause)| cause)
+                .or(previous_cause);
+            let held = self.setting_fenced(kind)
+                || self
+                    .next
+                    .cell
+                    .settings
+                    .get(&kind)
+                    .is_some_and(|cell| cell.outcome_unknown());
+            let value = if held {
+                ObservedSetting::LastConfirmed(value)
+            } else {
+                ObservedSetting::Confirmed(value)
+            };
+            self.next
+                .ports
+                .observed
+                .insert(kind, SettingEvidence { value, cause });
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_accepted_catalogue(
         &mut self,
         run: SessionGeneration,
         catalogue: Arc<ProviderSettingsCatalog>,
-    ) {
+        refused: Option<ProviderSettingKind>,
+    ) -> OwnerResult {
+        self.accept_catalogue(
+            Arc::clone(&catalogue),
+            refused.map(|kind| (kind, ObservationCause::Refused)),
+        )?;
         let settings = catalogue.to_session_settings();
-        self.next.ports.settings_catalogue = Some(Arc::clone(&catalogue));
         self.next.ports.projection.settings = Some(settings.clone());
         self.offer_commit(vec![PublicationFact::Settings {
             run,
@@ -123,9 +197,10 @@ impl OwnerTransition {
             observed: self.next.ports.observed.clone(),
             accepted: Some(AcceptedRunSettings {
                 catalogue,
-                router_auto_requested: self.next.ports.router_auto_requested,
+                router_auto_requested: self.next.ports.router_auto.is_requested(),
             }),
         }]);
+        Ok(())
     }
 
     pub(super) fn observe_live_catalogue(
@@ -136,31 +211,15 @@ impl OwnerTransition {
         if !self.is_live(run) {
             return Err(OwnerRejection::IgnoredLate);
         }
-        let current = self
+        let mut catalogue = self
             .next
             .ports
             .settings_catalogue
-            .as_ref()
-            .ok_or(OwnerRejection::IgnoredLate)?;
-        let mut catalogue = current.as_ref().clone();
+            .as_deref()
+            .ok_or(OwnerRejection::IgnoredLate)?
+            .clone();
         catalogue.apply_update(update);
-        if !self.accepts_stream_setting(ProviderSettingKind::Mode) {
-            catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, current);
-        }
-        let settings = catalogue.to_session_settings();
-        self.observe_catalogue_values(&settings)?;
-        self.publish_accepted_catalogue(run, Arc::new(catalogue));
-        Ok(())
-    }
-
-    fn accepts_stream_setting(&self, kind: ProviderSettingKind) -> bool {
-        !self.setting_fenced(kind)
-            && self.next.cell.settings.get(&kind).is_none_or(|setting| {
-                matches!(
-                    setting,
-                    crate::session_setting_machine::SessionSetting::Current { .. }
-                )
-            })
+        self.publish_accepted_catalogue(run, Arc::new(catalogue), None)
     }
 
     pub(super) fn resolve_previous_turn_interactions(&mut self, run: SessionGeneration) {
@@ -307,14 +366,9 @@ impl OwnerTransition {
                 projection.capabilities = Some(capabilities.clone());
             }
             SessionEvent::SettingsChanged { settings } => {
-                // Its setting moves can fail part way; keep the owner as it was if they do.
-                let (before, effects) = (self.next.clone(), self.effects.len());
-                if let Err(rejection) = self.observe_catalogue_values(settings) {
-                    self.next = before;
-                    self.effects.truncate(effects);
-                    return Err(rejection);
-                }
-                self.next.ports.projection.settings = Some(settings.clone());
+                // Historical session events contain raw config, not a live
+                // catalogue with sender positions or setting categories.
+                projection.settings = Some(settings.clone());
             }
             SessionEvent::TurnStarted { .. }
             | SessionEvent::InputAccepted { .. }
@@ -322,43 +376,6 @@ impl OwnerTransition {
             | SessionEvent::StateChanged { .. }
             | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => return Err(OwnerRejection::IgnoredLate),
-        }
-        Ok(())
-    }
-
-    pub(super) fn observe_catalogue_values(&mut self, settings: &SessionSettings) -> OwnerResult {
-        use crate::{
-            ProviderSettingKind,
-            session_cell_machine::SessionCellEvent,
-            session_owner::{ObservedSetting, SettingEvidence},
-            session_setting_machine::{SessionSettingEvent, SettingValueId},
-        };
-        for (kind, value) in [
-            (ProviderSettingKind::Mode, settings.mode.as_ref()),
-            (ProviderSettingKind::Model, settings.model.as_ref()),
-            (ProviderSettingKind::Effort, settings.effort.as_ref()),
-        ] {
-            if !self.accepts_stream_setting(kind) {
-                continue;
-            }
-            if let Some(value) = value {
-                let value = SettingValueId(value.clone());
-                self.cell_move(SessionCellEvent::Setting {
-                    kind,
-                    event: SessionSettingEvent::Observed {
-                        value: value.clone(),
-                    },
-                })?;
-                self.next.ports.observed.insert(
-                    kind,
-                    SettingEvidence {
-                        value: ObservedSetting::Confirmed(value),
-                        cause: None,
-                    },
-                );
-            } else {
-                self.next.ports.observed.remove(&kind);
-            }
         }
         Ok(())
     }

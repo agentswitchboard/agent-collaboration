@@ -310,17 +310,12 @@ async fn a_discard_follows_who_may_give_up_on_the_delivery() {
     let wake_id = fired_wake(&mut connection, &mut ids).await;
     let creator = as_session("creator");
     let lost = seed_delivery(&mut connection, &wake_id, 1, uncertain(1), false).await;
-    let retired = seed_delivery(
-        &mut connection,
-        &wake_id,
-        2,
-        DeliveryState::Retired {
-            attempt: 2,
-            reason: TemporaryFailure::MachineNotConnected,
-        },
-        true,
-    )
-    .await;
+    let retired_state = DeliveryState::Retired {
+        attempt: 2,
+        reason: TemporaryFailure::MachineNotConnected,
+    };
+    let earlier = seed_delivery(&mut connection, &wake_id, 2, retired_state.clone(), false).await;
+    let retired = seed_delivery(&mut connection, &wake_id, 4, retired_state, true).await;
     let WakeAnswer::DeliveryDiscarded {
         possibly_delivered, ..
     } = answer(
@@ -340,18 +335,59 @@ async fn a_discard_follows_who_may_give_up_on_the_delivery() {
         possibly_delivered,
         "a lost hand-off may already be with the session"
     );
-    let by_session = run(
+    let by_target = run(
         &mut connection,
         &mut ids,
-        &creator,
-        discard(22, &retired),
+        &as_session("target"),
+        discard(22, &earlier),
         at(8),
     )
     .await;
     assert_eq!(
-        refused(&by_session),
+        refused(&by_target),
         WakeErrorCode::NotAuthorized,
-        "a retired delivery is the owner's"
+        "the target alone cannot discard a retired delivery"
+    );
+    let by_creator = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        discard(26, &earlier),
+        at(8),
+    )
+    .await;
+    assert_eq!(
+        by_creator,
+        run(
+            &mut connection,
+            &mut ids,
+            &creator,
+            discard(26, &earlier),
+            at(8)
+        )
+        .await
+    );
+    assert!(matches!(
+        answer(by_creator),
+        WakeAnswer::DeliveryDiscarded {
+            possibly_delivered: false,
+            ..
+        }
+    ));
+    let shown = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        operation(json!({"kind": "deliveryShow", "deliveryId": earlier})),
+        at(8),
+    )
+    .await;
+    let WakeAnswer::DeliveryShown { delivery } = answer(shown) else {
+        panic!("expected the stored delivery");
+    };
+    assert_eq!(
+        delivery.failure_reason,
+        Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::Discarded)
     );
     let WakeAnswer::DeliveryDiscarded {
         possibly_delivered, ..
@@ -399,6 +435,51 @@ async fn a_discard_follows_who_may_give_up_on_the_delivery() {
     )
     .await;
     assert_eq!(refused(&missing), WakeErrorCode::DeliveryNotFound);
+}
+
+#[tokio::test]
+async fn retired_recovery_cannot_redispatch_superseded_or_uncertain_deliveries() {
+    let mut connection = store().await;
+    let mut ids = Ids(0);
+    let wake_id = fired_wake(&mut connection, &mut ids).await;
+    let retired = DeliveryState::Retired {
+        attempt: 2,
+        reason: TemporaryFailure::MachineNotConnected,
+    };
+    let old = seed_delivery(&mut connection, &wake_id, 1, retired, false).await;
+    let lost = seed_delivery(&mut connection, &wake_id, 2, uncertain(2), true).await;
+    let creator = as_session("creator");
+    for (id, kind, delivery, expected) in [
+        (2, "retryDelivery", &old, WakeErrorCode::DeliverySuperseded),
+        (3, "retryDelivery", &lost, WakeErrorCode::InvalidState),
+        (4, "discardDelivery", &lost, WakeErrorCode::InvalidState),
+    ] {
+        let request = operation(json!({
+            "kind": kind, "operationId": op_id(id), "deliveryId": delivery,
+        }));
+        let result = run(&mut connection, &mut ids, &creator, request.clone(), at(10)).await;
+        assert_eq!(refused(&result), expected);
+        assert_eq!(
+            result,
+            run(&mut connection, &mut ids, &creator, request, at(11)).await
+        );
+    }
+    // The distinct uncertain-delivery command still works, with its original warning.
+    let reply = run(
+        &mut connection,
+        &mut ids,
+        &creator,
+        discard(5, &lost),
+        at(12),
+    )
+    .await;
+    assert!(matches!(
+        answer(reply),
+        WakeAnswer::DeliveryDiscarded {
+            possibly_delivered: true,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

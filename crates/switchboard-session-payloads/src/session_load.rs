@@ -7,6 +7,8 @@ use crate::object_reader::{wire_object, wire_string_enum};
 wire_object! {
     /// The caller's request to start a session load under an operation ID it already holds.
     pub struct LoadRequest {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub operation_id: SessionOperationId,
     }
@@ -15,6 +17,8 @@ wire_object! {
 wire_object! {
     /// The caller's read-only query for a load identified by its address and operation ID.
     pub struct LoadQuery {
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        pub side_lease_id: Option<workspace_ids::SideLeaseId>,
         pub address: SessionReadAddress,
         pub operation_id: SessionOperationId,
     }

@@ -10,7 +10,7 @@ use collaboration_protocol::{
 };
 use provider_session_machines::{
     InvalidSettingSessionDisposition,
-    harness_lifecycle::{FastRequest, OpenSetup, RequestedProviderSettings},
+    harness_lifecycle::{AUTO_PERMISSION_MODE, FastRequest, OpenSetup, RequestedProviderSettings},
 };
 
 use super::{
@@ -25,7 +25,7 @@ use crate::session_owner_door::OwnerCreateFailure;
 impl ExternalProviderSupervisor {
     pub(super) fn create_provider(
         &self,
-        request: ConversationCreateRequest,
+        mut request: ConversationCreateRequest,
         registration: Option<Box<dyn super::controller_ports::PreparedStart>>,
     ) -> ProviderConversationFuture<'static, ConversationOperationSubmission> {
         let operation_id = request.operation_id.clone();
@@ -33,19 +33,14 @@ impl ExternalProviderSupervisor {
         self.retain_operation(operation_id, None, async move {
             let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
             let binding = entry.identity.clone();
-            // Owner, 2026-11-15: "default shodu lbe -> error force agent to ask
-            // -- mode auto". A Claude or Cursor start names its mode (D1 R1).
-            if request
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.mode.as_deref())
-                .is_none()
-            {
+            let mode = request.settings.get_or_insert_with(Default::default)
+                .mode.get_or_insert_with(|| AUTO_PERMISSION_MODE.to_owned());
+            if mode.trim().is_empty() {
                 return Err(failure(
                     ConversationOperationFailureKind::InvalidSetting,
                     ConversationOperationFailureStage::Validation,
                     ProviderOperationEffect::None,
-                    "a mode is required: use --mode auto, or a mode this agent offers",
+                    "mode must be nonempty: omit it for auto or use --mode auto",
                     request.operation_id.clone(),
                     None,
                 ));
@@ -135,7 +130,7 @@ impl ExternalProviderSupervisor {
                     let requested_settings = request.settings.unwrap_or_default();
                     // A session started in auto works in the Router's work
                     // roots (D1 R18); a named mode keeps only its own folders.
-                    let auto = requested_settings.mode.as_deref() == Some("auto");
+                    let auto = requested_settings.mode.as_deref() == Some(AUTO_PERMISSION_MODE);
                     let configured_roots = if auto {
                         backend.work_roots_for(&endpoint)
                     } else {

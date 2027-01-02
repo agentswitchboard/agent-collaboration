@@ -106,6 +106,8 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             clock
                 .monotonic_now()

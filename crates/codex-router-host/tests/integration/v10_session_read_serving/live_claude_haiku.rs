@@ -326,6 +326,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     let session_id = String::from(target.session_id.clone());
     let address = stack.address_of(&session_id);
     let page_request = json!(PageRequest {
+        side_lease_id: None,
         address: address.clone(),
         read_version: ReadContractVersion::SERVED,
         selector: PageSelector::Newest,
@@ -354,6 +355,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     let mut initial = page().await;
     if !initial.items.iter().any(|item| answers(item, FIRST)) {
         let drain = json!(FollowRequest {
+            side_lease_id: None,
             address: address.clone(),
             read_version: ReadContractVersion::SERVED,
             start: FollowStart::AfterPage {
@@ -386,6 +388,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     }
     let first = one_reply(&initial.items, FIRST);
     let follow = json!(FollowRequest {
+        side_lease_id: None,
         address,
         read_version: ReadContractVersion::SERVED,
         start: FollowStart::BaselineAsOf { as_of: None },

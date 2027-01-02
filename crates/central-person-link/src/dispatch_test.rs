@@ -48,6 +48,63 @@ fn approval_calls() -> [String; 3] {
     ]
 }
 
+#[test]
+fn approval_lease_management_is_web_only_and_organization_bound() {
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let web = attachment(PersonClientType::Web);
+    let cli = attachment(PersonClientType::Cli);
+    let mut pinned = serde_json::to_value(attachment(PersonClientType::TuiGateway)).unwrap();
+    pinned["targetMachineId"] = json!("019f0000-0000-7000-8000-00000000e002");
+    let gateway = serde_json::from_value(pinned).unwrap();
+    let workspace = "019f0000-0000-7000-8000-00000000f007";
+    let operation = "019f0000-0000-7000-8000-00000000f008";
+    let lease = "019f0000-0000-7000-8000-00000000f009";
+    for text in [
+        call(
+            15,
+            "grantApprovalLease",
+            json!({"target":{"kind":"workspaceRoot","workspaceId":workspace},"durationPreset":"1h","operationId":operation}),
+        ),
+        call(
+            16,
+            "revokeApprovalLease",
+            json!({"approvalGrantLeaseId":lease,"operationId":operation}),
+        ),
+        call(
+            17,
+            "listApprovalLeases",
+            json!({"workspaceId":workspace,"includeEnded":false,"cursor":null,"limit":10}),
+        ),
+    ] {
+        assert!(matches!(
+            dispatch(&web, &text),
+            PersonFrame::Approval {
+                operation: fleet_signin::approval_person_commands::ApprovalPersonOperation::Lease(
+                    _
+                ),
+                ..
+            }
+        ));
+        for (connection, frame, expected) in [
+            (&cli, text.clone(), LinkCallRefusal::NotPermitted),
+            (&gateway, text.clone(), LinkCallRefusal::NotPermitted),
+            (
+                &web,
+                text.replace(ORGANIZATION, workspace),
+                LinkCallRefusal::WrongTarget,
+            ),
+        ] {
+            let PersonFrame::Reply(reply) = dispatch(connection, &frame) else {
+                panic!("expected refusal")
+            };
+            assert!(
+                matches!(reply.as_slice(), [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                if matches!(result.as_ref(), TypedCallResult::Refused { reason } if reason == &expected))
+            );
+        }
+    }
+}
+
 fn admin_call() -> String {
     call(
         3,
@@ -584,15 +641,23 @@ fn read_mcp_tool_arguments_respects_organization_gateway_and_approval_client_gat
 
 #[test]
 fn live_subscriptions_are_web_only_and_filtered_before_acknowledgement() {
-    use central_link_protocol::LiveTopic::{Approvals, Machines};
-    let subscribe = r#"{"kind":"subscribeChanges","topics":["machines","approvals","machines"]}"#;
+    use central_link_protocol::LiveTopic::{Approvals, Boards, Inbox, Machines, Workspaces};
+    let subscribe = r#"{"kind":"subscribeChanges","topics":["workspaces","inbox","machines","boards","approvals","machines"]}"#;
     let web = attachment(PersonClientType::Web);
     let PersonFrame::SubscribeChanges { topics } = dispatch(&web, subscribe) else {
         panic!("subscription refused")
     };
     assert_eq!(
         super::granted_live_topics(&web, topics.clone()).topics(),
-        [Approvals, Machines]
+        [Approvals, Machines, Boards, Inbox, Workspaces]
+    );
+    let mut discover_only_value = serde_json::to_value(&web).unwrap();
+    discover_only_value["permissions"] = json!(["workspace:discover"]);
+    let discover_only: PersonSocketAttachment =
+        serde_json::from_value(discover_only_value).unwrap();
+    assert_eq!(
+        super::granted_live_topics(&discover_only, topics.clone()).topics(),
+        [Approvals, Workspaces]
     );
     let mut value = serde_json::to_value(&web).unwrap();
     value["permissions"] = json!([]);

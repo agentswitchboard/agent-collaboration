@@ -533,3 +533,131 @@ impl SessionCommandService {
 #[cfg(test)]
 #[path = "session_client_test.rs"]
 mod tests;
+
+impl SessionCommandService {
+    /// Side operations authorize even a terminal child against its original workspace.
+    /// The session owner checks the private lease before returning any child data.
+    pub async fn side_session(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        operation: crate::SideOperation,
+    ) -> GuardedReply<ClientReply<crate::SideAnswer>> {
+        let (address, version, _) = operation.target();
+        let core = &self.core;
+        if version != ReadContractVersion::V2 || address.machine_id != core.machine_id {
+            return denied(NotAdmitted::Refused);
+        }
+        if !core.agent.owns_machine(principal.person_id()) {
+            use switchboard_session_payloads::side_fork::{
+                SideDisposeRefusalReason, SideDisposeReply, SideForkRefusalReason, SideForkReply,
+                SideKeepRefusalReason, SideKeepReply, SideStatusReply,
+            };
+            let reply = match operation {
+                crate::SideOperation::Status(_) => {
+                    crate::SideAnswer::Status(SideStatusReply::Unknown {})
+                }
+                crate::SideOperation::Fork(_) => crate::SideAnswer::Fork(SideForkReply::Refused {
+                    reason: SideForkRefusalReason::NotPermitted,
+                }),
+                crate::SideOperation::Keep(_) => crate::SideAnswer::Keep(SideKeepReply::Refused {
+                    reason: SideKeepRefusalReason::NotFound,
+                }),
+                crate::SideOperation::Dispose(_) => {
+                    crate::SideAnswer::Dispose(SideDisposeReply::Refused {
+                        reason: SideDisposeRefusalReason::NotFound,
+                    })
+                }
+            };
+            return GuardedReply::unfenced(ClientReply::Answer(reply));
+        }
+        let Some(entry) = core.directory.history(&address.session_id).await else {
+            return denied(NotAdmitted::Refused);
+        };
+        let Some(fence) = authorize_session_for(
+            principal,
+            entry.workspace_id.as_ref(),
+            &core.gate,
+            crate::command_core::READ_AND_DRIVE,
+        ) else {
+            return denied(NotAdmitted::Refused);
+        };
+        if entry.attachment_generation != address.attachment_generation || !core.gate.holds(&fence)
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let worker = core.clone();
+        let person = principal.person_id().clone();
+        let authorized = fence.clone();
+        let service = self.clone();
+        let task = core.fork_tasks.spawn(async move {
+            let lane = worker.owner(&entry.log_key);
+            let _guard = lane.lock().await;
+            if !worker.gate.holds(&authorized) {
+                return None;
+            }
+            let answer = tokio::select! {
+                ()=worker.fork_stop.cancelled()=>None,
+                answer=worker.agent.side_session(&entry.log_key,&person,operation)=>answer,
+            };
+            let parent_log = entry.log_key;
+            if let Some(crate::SideAnswer::Fork(
+                switchboard_session_payloads::side_fork::SideForkReply::Opened {
+                    child,
+                    workspace_id,
+                    ..
+                },
+            )) = &answer
+                && !service
+                    .bind_side_log(&parent_log, child, workspace_id.clone())
+                    .await
+            {
+                return None;
+            }
+            answer
+        });
+        self.client_reply(fence, task.await.ok().flatten())
+    }
+    async fn bind_side_log(
+        &self,
+        parent: &switchboard_session_log::SessionLogKey,
+        address: &workspace_ids::SessionReadAddress,
+        workspace: Option<workspace_ids::WorkspaceId>,
+    ) -> bool {
+        use switchboard_session_log::{SessionLogKey, SessionLogSessionInput};
+        let Some((service, endpoint, _)) = parent.hub_session() else {
+            return false;
+        };
+        let key = SessionLogKey::for_hub_session(service, endpoint, address.session_id.as_str());
+        let child = crate::ForkedChild {
+            parent: parent.clone(),
+            child: key.clone(),
+            child_session_id: address.session_id.clone(),
+            workspace_id: workspace.clone(),
+        };
+        let Ok(Some(central)) = self.core.central.fork_binding(&child).await else {
+            return false;
+        };
+        let Ok(head) = self
+            .core
+            .writer
+            .ensure_session(&SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: Some(address.session_id.to_string()),
+            })
+            .await
+        else {
+            return false;
+        };
+        if let Some(current) = head.central_session_id {
+            return current == central && head.workspace_id == workspace;
+        }
+        matches!(
+            self.core
+                .writer
+                .bind_registration(&key, &central, workspace.as_ref())
+                .await,
+            Ok(true)
+        )
+    }
+}

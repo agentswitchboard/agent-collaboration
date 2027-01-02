@@ -263,6 +263,8 @@ impl InteractiveSessionCredentials {
                     },
                     mode,
                     title: None,
+                    working_folder: None,
+                    summary: None,
                 },
                 self.clock.monotonic_now().after(CALL_BUDGET),
             )

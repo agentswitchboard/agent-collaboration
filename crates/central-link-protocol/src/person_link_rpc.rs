@@ -1,5 +1,20 @@
 //! Read organization data over an admitted person link.
 
+#[path = "person_link_rpc/approvals/approval_decoding.rs"]
+mod approval_decoding;
+#[path = "person_link_rpc/person/person_automation.rs"]
+mod person_automation;
+#[path = "person_link_rpc/person/work_log_deletion.rs"]
+mod work_log_deletion;
+pub use person_automation::{
+    PersonDisableScheduleRpc, PersonDiscardWakeDeliveryRpc, PersonEnableScheduleRpc,
+    PersonListRetiredWakes, PersonListRetiredWakesRpc, PersonListSchedules, PersonListSchedulesRpc,
+    PersonManageScheduleRpc, PersonRetiredWakesPage, PersonRetryWakeDeliveryRpc,
+    PersonScheduleChange, PersonScheduleManagement, PersonWakeDeliveryChange,
+};
+pub use work_log_deletion::{
+    PersonDeleteWorkLogText, PersonDeleteWorkLogTextReply, PersonDeleteWorkLogTextRpc,
+};
 mod change_records;
 #[cfg(test)]
 mod closed_wire_test_support;
@@ -14,6 +29,11 @@ mod person_approvals_typescript_tests;
 #[cfg(test)]
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
 mod person_link_wire_export_test;
+#[path = "person_link_rpc/person/person_session_control.rs"]
+mod person_session_control;
+pub use person_session_control::{
+    PersonCloseSessionRpc, PersonReopenSessionRpc, PersonSessionControlReply, PersonSessionTarget,
+};
 mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;
@@ -454,6 +474,74 @@ impl Default for PersonApprovalPageLimit {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+pub struct ListApprovalLeases {
+    pub workspace_id: Option<WorkspaceId>,
+    pub include_ended: bool,
+    pub cursor: Option<workspace_ids::ApprovalGrantLeaseId>,
+    pub limit: PersonApprovalPageLimit,
+}
+
+impl<'de> Deserialize<'de> for ListApprovalLeases {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            workspace_id: Option<WorkspaceId>,
+            include_ended: bool,
+            cursor: Option<workspace_ids::ApprovalGrantLeaseId>,
+            limit: PersonApprovalPageLimit,
+        }
+        let Fields {
+            workspace_id,
+            include_ended,
+            cursor,
+            limit,
+        } = approval_request_protocol::decode_named_map(input)?;
+        Ok(Self {
+            workspace_id,
+            include_ended,
+            cursor,
+            limit,
+        })
+    }
+}
+
+pub struct GrantApprovalLeaseRpc;
+
+impl IndependentReplyRpc for GrantApprovalLeaseRpc {}
+
+impl Rpc for GrantApprovalLeaseRpc {
+    type Target = OrganizationId;
+    type Request = approval_request_protocol::GrantApprovalLeaseRequest;
+    type Reply = approval_request_protocol::GrantApprovalLeaseReply;
+}
+
+pub struct RevokeApprovalLeaseRpc;
+
+impl IndependentReplyRpc for RevokeApprovalLeaseRpc {}
+
+impl Rpc for RevokeApprovalLeaseRpc {
+    type Target = OrganizationId;
+    type Request = approval_request_protocol::RevokeApprovalLeaseRequest;
+    type Reply = approval_request_protocol::RevokeApprovalLeaseReply;
+}
+
+pub struct ListApprovalLeasesRpc;
+
+impl IndependentReplyRpc for ListApprovalLeasesRpc {}
+
+impl Rpc for ListApprovalLeasesRpc {
+    type Target = OrganizationId;
+    type Request = ListApprovalLeases;
+    type Reply = approval_request_protocol::ListApprovalLeasesReply;
+}
+
 pub struct ListPersonApprovalsRpc;
 
 impl IndependentReplyRpc for ListPersonApprovalsRpc {}
@@ -533,60 +621,4 @@ pub struct DecidePersonApproval {
     pub request_id: ApprovalRequestId,
     pub operation_id: RequestId,
     pub answer: approval_request_protocol::Answer,
-}
-
-// The bodies use the same strict named-map decoding as the approval records.
-impl<'de> Deserialize<'de> for ListPersonApprovals {
-    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Fields {
-            filter: approval_request_protocol::ApprovalListFilter,
-            cursor: Option<ApprovalRequestId>,
-            session_id: Option<CentralSessionId>,
-            #[serde(default)]
-            limit: PersonApprovalPageLimit,
-        }
-        let fields: Fields = approval_request_protocol::decode_named_map(input)?;
-        Ok(Self {
-            filter: fields.filter,
-            cursor: fields.cursor,
-            session_id: fields.session_id,
-            limit: fields.limit,
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for ReadPersonApproval {
-    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Fields {
-            request_id: ApprovalRequestId,
-        }
-        let Fields { request_id } = approval_request_protocol::decode_named_map(input)?;
-        Ok(Self { request_id })
-    }
-}
-
-impl<'de> Deserialize<'de> for DecidePersonApproval {
-    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Fields {
-            request_id: ApprovalRequestId,
-            operation_id: RequestId,
-            answer: approval_request_protocol::Answer,
-        }
-        let Fields {
-            request_id,
-            operation_id,
-            answer,
-        } = approval_request_protocol::decode_named_map(input)?;
-        Ok(Self {
-            request_id,
-            operation_id,
-            answer,
-        })
-    }
 }

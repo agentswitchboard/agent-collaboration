@@ -382,6 +382,8 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             stack.clock.monotonic_now().after(Duration::from_secs(5)),
         )

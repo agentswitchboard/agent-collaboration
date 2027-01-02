@@ -246,7 +246,7 @@ async fn corrupt_machine_rows_are_refused_rather_than_coerced() {
 
         // Assert
         assert!(
-            matches!(result, Err(StoreFailure::Corrupt { .. })),
+            matches!(&result, Ok(page) if page.machines.is_empty() && page.skipped.count()==1),
             "{row:?} decoded as {result:?}"
         );
     }

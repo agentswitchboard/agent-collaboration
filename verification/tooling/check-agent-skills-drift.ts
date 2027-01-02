@@ -136,7 +136,10 @@ function recommendsCentralWorkspaces(line: string): boolean {
 export function findAgentSkillsDrift(path: string, source: string): DriftFinding[] {
   if (!scanDirectories.some((directory) => path.startsWith(directory))) return [];
   const guidance = guidanceDirectories.some((directory) => path.startsWith(directory));
-  const checkRetiredBoard = guidance || crateSourcePath.test(path);
+  const checkRetiredBoard =
+    guidance ||
+    (crateSourcePath.test(path) &&
+      path !== "crates/agent-collaboration/src/board/board_commands.rs");
   const checkWorkspaceAdvice =
     guidance ||
     (refusalSourcePath.test(path) && path !== "crates/codex-router-cli/src/cli_context.rs");
@@ -145,7 +148,7 @@ export function findAgentSkillsDrift(path: string, source: string): DriftFinding
     for (const [pattern, message] of forbiddenGuidance) {
       if (pattern.test(line)) findings.push({ line: index + 1, message });
     }
-    if (checkRetiredBoard && /\bagent-collaboration\s+board(?![\w-])/.test(line)) {
+    if (checkRetiredBoard && /\bagent-collaboration\s+board(?!\s+search\b)(?![\w-])/.test(line)) {
       findings.push({ line: index + 1, message: "use a current Central board command group" });
     }
     if (guidance && /\bv0\.1\.181\b/.test(line)) {

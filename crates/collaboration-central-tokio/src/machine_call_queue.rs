@@ -290,6 +290,18 @@ impl MacCallSender {
         update(&mut self.calls.state().delivery)
     }
 
+    pub(crate) fn lease_run(&self) -> Option<RouterRunId> {
+        let state = self.calls.state();
+        if self.calls.ended.is_cancelled()
+            || !state.delivery.handles(MacCallKind::DeliverEnding)
+            || !state.delivery.handles(MacCallKind::ActivateApprovalLease)
+            || !state.delivery.handles(MacCallKind::ClearApprovalLease)
+        {
+            return None;
+        }
+        state.bound_run.clone()
+    }
+
     pub(crate) fn supports_schedule_start(&self) -> bool {
         !self.calls.ended.is_cancelled()
             && self
@@ -589,3 +601,6 @@ impl Drop for PendingMacCall {
 #[cfg(test)]
 #[path = "machine_call_queue_test.rs"]
 mod tests;
+
+#[path = "schedules/schedule_call_queue.rs"]
+mod schedule_call_queue;

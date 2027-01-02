@@ -69,7 +69,7 @@ pub(super) fn call_reply(id: &str, call: &str, target: Value, body: Value) -> Li
     }))
 }
 
-fn mac_call(id: &str, call: &str, target: Value, body: Value) -> LinkFrame {
+pub(super) fn mac_call(id: &str, call: &str, target: Value, body: Value) -> LinkFrame {
     decode_frame(json!({
         "kind": "callMac",
         "correlationId": id,

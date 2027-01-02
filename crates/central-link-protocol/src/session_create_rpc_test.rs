@@ -154,6 +154,35 @@ fn execute_create_session_rpc_roundtrip_redacts_grant_and_checks_mac_capability(
 }
 
 #[test]
+fn remote_create_defaults_only_an_omitted_mode() {
+    for program in [
+        HarnessKind::Claude,
+        HarnessKind::Codex,
+        HarnessKind::Cursor,
+        HarnessKind::Antigravity,
+    ] {
+        let mut wire = serde_json::json!({
+            "operationId": "op-1", "targetMachineId": sample_machine(),
+            "agentProgram": program, "workingDirectory": "/tmp/repo",
+            "access": RemoteSessionAccess::WorkspaceWrite, "delegate": false,
+        });
+        let request: CreateRemoteSessionRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(request.mode, "auto");
+        for mode in ["", "  "] {
+            wire["mode"] = serde_json::json!(mode);
+            assert!(serde_json::from_value::<CreateRemoteSessionRequest>(wire.clone()).is_err());
+        }
+        // Central must receive the explicit value to answer FullAccessForbidden.
+        for mode in ["bypassPermissions", "danger-full-access"] {
+            wire["mode"] = serde_json::json!(mode);
+            let request: CreateRemoteSessionRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(request.mode, mode);
+            assert!(is_forbidden_remote_mode(&request.mode));
+        }
+    }
+}
+
+#[test]
 fn rejects_empty_fields_excessive_work_roots_and_identifies_forbidden_modes() {
     assert!(is_forbidden_remote_mode("bypassPermissions"));
     assert!(is_forbidden_remote_mode("BYPASS_PERMISSIONS"));

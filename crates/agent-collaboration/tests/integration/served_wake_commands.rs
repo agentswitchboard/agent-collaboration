@@ -29,6 +29,26 @@ impl WakeCoordinationPort for WakeFixture {
     ) -> WakeOperationFuture<'call, WakeAnswer> {
         assert_eq!(caller.address().session_id.as_str(), READER);
         assert_eq!(caller.address().machine_id.as_str(), MACHINE);
+        if let WakeOperation::RetryDelivery {
+            operation_id,
+            delivery_id,
+        } = operation
+        {
+            return Box::pin(ready(Ok(WakeAnswer::DeliveryRetryScheduled {
+                operation_id,
+                delivery_id,
+            })));
+        }
+        if let WakeOperation::DiscardDelivery {
+            operation_id,
+            delivery_id,
+        } = operation
+        {
+            return Box::pin(ready(Ok(WakeAnswer::RetiredDeliveryDiscarded {
+                operation_id,
+                delivery_id,
+            })));
+        }
         let WakeOperation::Pause {
             operation_id,
             wake_id,
@@ -62,7 +82,7 @@ impl WakeCoordinationPort for WakeFixture {
 }
 
 #[tokio::test]
-async fn pause_and_wait_reach_the_coordination_socket_with_the_harness_caller() {
+async fn pause_wait_and_retired_delivery_commands_reach_coordination_with_the_harness_caller() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let application = ApplicationFixture::new(
@@ -124,5 +144,27 @@ async fn pause_and_wait_reach_the_coordination_socket_with_the_harness_caller() 
         output,
         serde_json::json!({"kind":"refused","value":{"kind":"caller","reason":"unknownSession"}})
     );
+    for (verb, expected) in [
+        ("retry-delivery", "deliveryRetryScheduled"),
+        ("discard-delivery", "retiredDeliveryDiscarded"),
+    ] {
+        let delivery_id = "019a0000-0000-7000-8000-000000000505";
+        let command = [
+            "wake",
+            verb,
+            "--delivery-id",
+            delivery_id,
+            "--operation-id",
+            OPERATION,
+            "--json",
+        ];
+        let (exit, output) = run_cli(directory.path(), READER, &command).await;
+        assert_eq!(exit, Some(0), "{verb}");
+        let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({"kind":"returned","value":{"kind":expected,"operationId":OPERATION,"deliveryId":delivery_id}})
+        );
+    }
     api.stop().await.unwrap();
 }

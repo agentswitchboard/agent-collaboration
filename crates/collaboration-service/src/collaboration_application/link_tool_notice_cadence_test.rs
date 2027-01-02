@@ -25,7 +25,7 @@ use crate::FakeCentralToolPort;
 use crate::collaboration_application::message_operations::V0MessageAdmission;
 
 fn draw_cadence(case: &hegel::TestCase) -> NoticeCadence {
-    [NoticeCadence::M15, NoticeCadence::M25, NoticeCadence::M55]
+    [NoticeCadence::M10, NoticeCadence::M25, NoticeCadence::M55]
         [case.draw(gs::integers::<usize>().min_value(0).max_value(2))]
 }
 
@@ -100,7 +100,7 @@ fn notice_cadence_set_submits_one_set_notice_cadence_under_the_right_id(case: he
     assert_eq!(output.result.succeeded(), success, "{output:?}");
     if success {
         let words = match cadence {
-            NoticeCadence::M15 => "m15. Central writes your board notices every 15 minutes.",
+            NoticeCadence::M10 => "m10. Central writes your board notices every 10 minutes.",
             NoticeCadence::M25 => "m25. Central writes your board notices every 25 minutes.",
             NoticeCadence::M55 => "m55. Central writes your board notices every 55 minutes.",
         };

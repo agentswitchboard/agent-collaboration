@@ -52,7 +52,7 @@ pub(super) fn retained_only_attachment(
     socket_attachment(fixture, holder, "web", &[])
 }
 
-fn socket_attachment(
+pub(super) fn socket_attachment(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
     client_type: &str,

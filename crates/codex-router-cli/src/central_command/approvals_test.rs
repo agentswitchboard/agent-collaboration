@@ -41,6 +41,8 @@ use crate::central_command::CentralCommand;
 
 #[path = "approval_outcome_test.rs"]
 mod outcomes;
+#[path = "approvals/approval_questions_test.rs"]
+mod questions;
 #[path = "approval_tool_request_test.rs"]
 mod tool_request_tests;
 

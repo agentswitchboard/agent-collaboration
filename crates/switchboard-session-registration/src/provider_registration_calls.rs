@@ -41,7 +41,13 @@ impl ProviderSessionRegistration {
         creator: SessionCreator,
         attempt: RegistrationAttempt<'_>,
     ) -> Result<workspace_ids::CentralSessionId, RegisterFailure> {
-        let initial = matches!(attempt, RegistrationAttempt::Initial(_));
+        let initial = matches!(attempt, RegistrationAttempt::Initial(..));
+        let working_folder = match attempt {
+            // A directory containing control characters is still a valid local
+            // path. Leave its display label absent instead of refusing launch.
+            RegistrationAttempt::Initial(_, cwd) => String::from(cwd.clone()).try_into().ok(),
+            RegistrationAttempt::CrashRecovery => None,
+        };
         let agent_session_id: workspace_ids::SessionId = String::from(target.session_id.clone())
             .try_into()
             .map_err(|_| RegistrationFailure::UnsupportedProgram)?;
@@ -71,16 +77,32 @@ impl ProviderSessionRegistration {
                 StoredSessionKind::Delegate { parent } => SessionKind::Delegate { parent },
             },
             creator,
-            mode: if initial {
+            mode: if self
+                .store
+                .lock()
+                .await
+                .side_session(target)
+                .await
+                .map_err(|_| RegistrationFailure::Store)?
+                .is_some_and(|s| {
+                    !matches!(
+                        s.lifetime,
+                        switchboard_session_store::side_session_records::LeaseLifetime::Kept
+                    )
+                }) {
+                RegisterMode::Ephemeral { recovery: !initial }
+            } else if initial {
                 RegisterMode::Initial {}
             } else {
                 RegisterMode::CrashRecovery {}
             },
             title: None,
+            working_folder,
+            summary: None,
         };
         let mut sending_link = link.clone();
         let reply = loop {
-            if let RegistrationAttempt::Initial(stopped) = attempt
+            if let RegistrationAttempt::Initial(stopped, _) = attempt
                 && stopped.is_cancelled()
             {
                 return Err(RegistrationFailure::LinkChanged.into());
@@ -103,7 +125,7 @@ impl ProviderSessionRegistration {
                 }
                 (
                     CentralWorkOutcome::NotReached(_) | CentralWorkOutcome::RefusedByLink(_),
-                    RegistrationAttempt::Initial(stopped),
+                    RegistrationAttempt::Initial(stopped, _),
                 ) => {
                     sending_link = self
                         .await_unsent_initial(&sending_link, attachment, target, stopped)
@@ -155,7 +177,7 @@ impl ProviderSessionRegistration {
             }
         };
         // Shutdown while Central was deciding can leave an uncommitted binding.
-        if matches!(attempt,RegistrationAttempt::Initial(token) if token.is_cancelled()) {
+        if matches!(attempt,RegistrationAttempt::Initial(token, _) if token.is_cancelled()) {
             return Err(RegisterFailure::EndPending(
                 RegistrationEndDuty::UncommittedBinding(central_id),
             ));
@@ -220,7 +242,7 @@ impl ProviderSessionRegistration {
             }
         }
         let mut store = self.store.lock().await;
-        if matches!(attempt,RegistrationAttempt::Initial(token) if token.is_cancelled()) {
+        if matches!(attempt,RegistrationAttempt::Initial(token, _) if token.is_cancelled()) {
             drop(store);
             self.delete_credential_for(target, Some(&central_id)).await;
             return Err(RegisterFailure::EndPending(
@@ -375,6 +397,9 @@ impl ProviderSessionRegistration {
         use switchboard_session_store_contracts::ProviderRegistrationState;
         #[cfg(any(test, feature = "test-support"))]
         self.before_archive.reached().await;
+        if self.private_side(target).await? {
+            return Err(RegistrationFailure::Authority);
+        }
         let _lease = self.session_controls.explicit(target).await;
         let link = self
             .registered_link()

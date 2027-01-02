@@ -1,5 +1,4 @@
-//! SQLITE-COST-01 for saved session state. Vary history, keeping the target
-//! enrollment, requested page size and number of changed rows fixed.
+//! Saved session query costs with fixed target, page and write sizes.
 use super::central_migrator;
 use sqlx::{Connection, Row, SqliteConnection};
 use std::{
@@ -9,7 +8,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-
 const MACHINE: &str = "019f0000-0000-7000-8010-000000000010";
 const OTHER_MAC: &str = "019f0000-0000-7000-8010-000000000011";
 const ENROLLMENT: &str = "019f0000-0000-7000-8010-000000000012";
@@ -30,7 +28,17 @@ const AGENT_HASH: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 async fn seeded_store(rows: i64, history_machine: &str) -> SqliteConnection {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    central_migrator().run(&mut db).await.unwrap();
+    let history = central_migrator();
+    sqlx::migrate::Migrator::with_migrations(
+        history
+            .iter()
+            .filter(|m| m.version <= 20270102010002)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&mut db)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at)
         VALUES (?1,'Workspace','active',?2,?2)",
@@ -132,6 +140,14 @@ async fn seeded_store(rows: i64, history_machine: &str) -> SqliteConnection {
     .await
     .unwrap();
     assert_eq!(closed, rows);
+    history.run(&mut db).await.unwrap();
+    let visible = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM actor_machine_sessions WHERE is_ephemeral=0",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(visible, 3 * rows + 4);
     db
 }
 
@@ -167,7 +183,8 @@ macro_rules! statement {
         Statement {
             name: $name,
             sql: include_str!(concat!(
-                "../../fleet-actor-identity/src/queries/",
+                env!("CARGO_MANIFEST_DIR"),
+                "/../fleet-actor-identity/src/queries/",
                 $name,
                 ".sql"
             )),
@@ -536,6 +553,9 @@ impl Workload {
     }
 }
 
+#[path = "sessions/session_metadata_cost_test.rs"]
+mod session_metadata;
+
 async fn measure_work(rows: i64, history_machine: &str) -> Counts {
     eprintln!("history_machine={history_machine} rows_per_state={rows}");
     let mut work = Workload {
@@ -543,6 +563,7 @@ async fn measure_work(rows: i64, history_machine: &str) -> Counts {
         counts: Counts::new(),
     };
     work.read_sessions().await;
+    session_metadata::measure(&mut work).await;
     work.close_and_reopen(history_machine == MACHINE).await;
     work.detach_move_and_settle().await;
     work.counts
@@ -553,11 +574,11 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
     for history_machine in [OTHER_MAC, MACHINE] {
         let small = measure_work(100, history_machine).await;
         let large = measure_work(5_000, history_machine).await;
-        // 37 individual cases, the two-statement detach, and, when only
+        // 39 individual cases, the two-statement detach, and, when only
         // unrelated history grows, the continuation and whole walk.
         assert_eq!(
             small.len(),
-            if history_machine == MACHINE { 38 } else { 40 }
+            if history_machine == MACHINE { 40 } else { 42 }
         );
         assert_eq!(small.len(), large.len());
         for (label, before) in small {
@@ -574,3 +595,9 @@ async fn saved_session_queries_seek_bounded_rows_as_history_grows() {
         }
     }
 }
+
+#[path = "upgrades/ephemeral_visibility_test.rs"]
+mod ephemeral_visibility;
+
+#[path = "sessions/parity_cost_test.rs"]
+mod parity_cost;

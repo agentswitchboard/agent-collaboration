@@ -155,6 +155,16 @@ impl CentralObject {
             let _ = self.close_machine_link(&pair.server, 1011, Some("Welcome write failed"));
             return Err(error);
         }
+        if let Err(error) = runtime
+            .trigger_reconnect_catch_up(connection.machine_id())
+            .await
+        {
+            tracing::warn!(
+                machine_id = connection.machine_id().as_str(),
+                %error,
+                message = "schedule catch-up failed during Welcome"
+            );
+        }
         self.mail_offers.forget(&physical_tag);
         #[cfg(feature = "test-support")]
         super::workspace_machine_link_io::hold_welcome(

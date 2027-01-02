@@ -71,7 +71,7 @@ async fn v3_r7_a_command_while_central_is_down_is_refused_at_once_and_never_sent
     let answered_while_up = custody
         .submit(
             caller.clone(),
-            set_cadence(request(0xd172), NoticeCadence::M15),
+            set_cadence(request(0xd172), NoticeCadence::M10),
         )
         .await;
     let mut status = running.system.status();
@@ -88,7 +88,7 @@ async fn v3_r7_a_command_while_central_is_down_is_refused_at_once_and_never_sent
     let refused = custody
         .submit(
             caller.clone(),
-            set_cadence(request(0xd173), NoticeCadence::M15),
+            set_cadence(request(0xd173), NoticeCadence::M10),
         )
         .await;
     let answered_at = clock.monotonic_now();

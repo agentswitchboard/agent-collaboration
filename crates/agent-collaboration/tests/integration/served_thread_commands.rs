@@ -157,8 +157,7 @@ async fn cli_thread_show_prints_the_tool_s_output_and_exits_non_zero_unless_cent
         String::from_utf8(text.1).unwrap(),
         format!(
             "Thread: A stored topic\nState: open\nThread ID: {THREAD}\nArea ID: \
-             019a0000-0000-7000-8000-000000000084\nCreated by: \
-             019a0000-0000-7000-8000-000000000085\n"
+             019a0000-0000-7000-8000-000000000084\nCreated by: Unknown actor\n"
         ),
         "plain mode prints the thread's title, state and ids"
     );

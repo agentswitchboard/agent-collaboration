@@ -556,7 +556,8 @@ mod inbox_wake_handoff;
 #[path = "inbox_board_notice_handoff.rs"]
 mod inbox_board_notice_handoff;
 pub use inbox_board_notice_handoff::{
-    BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
+    BOARD_NOTICE_EXPIRY_MILLIS, BoardNoticeHandoff, BoardNoticeHandoffChange,
+    BoardNoticeHandoffRow, BoardNoticeSettlement, BoardNoticeTargetRow,
 };
 
 #[cfg(test)]

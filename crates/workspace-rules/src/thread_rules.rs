@@ -19,6 +19,9 @@ pub struct ThreadReads<'a> {
     pub area: Option<&'a Area>,
     pub thread: Option<&'a Thread>,
     pub caller_member: Option<&'a ThreadMember>,
+    /// Central establishes these from live identity and membership reads.
+    pub creator_missing: bool,
+    pub can_manage_workspace: bool,
     pub target_member: Option<&'a ThreadMember>,
     pub project_roles: &'a [ProjectRoleAssignment],
     pub deliverable_roles: &'a [DeliverableRoleAssignment],
@@ -86,13 +89,16 @@ pub fn change_thread(
         | ThreadCommand::LeaveThread { thread_id }
         | ThreadCommand::SetNotifications { thread_id, .. }
         | ThreadCommand::ThreadPost { thread_id, .. }
+        | ThreadCommand::ReopenThread { thread_id }
         | ThreadCommand::ResolveThread { thread_id, .. } => thread_id,
     };
     let thread = reads
         .thread
         .filter(|row| row.thread_id == *thread_id)
         .ok_or_else(|| not_found(ItemRef::Thread(thread_id.clone())))?;
-    if thread.state == ThreadState::Resolved {
+    if thread.state == ThreadState::Resolved
+        && !matches!(command, ThreadCommand::ReopenThread { .. })
+    {
         return Err(RefusalReason::ThreadResolved {
             thread_id: thread_id.clone(),
         });
@@ -102,18 +108,42 @@ pub fn change_thread(
             && row.actor_identity_id == context.actor
             && row.state == MembershipState::Joined
     });
+    let may_replace_creator = reads.creator_missing
+        && ((reads.can_manage_workspace && context.caller == crate::CallerKind::Person)
+            || current.is_some_and(|member| member.role == MemberRole::Participant));
+    if matches!(
+        command,
+        ThreadCommand::ResolveThread { .. }
+            | ThreadCommand::ReopenThread { .. }
+            | ThreadCommand::AddThreadMember { .. }
+    ) && thread.creator != context.actor
+        && !may_replace_creator
+    {
+        return Err(RefusalReason::NotCreator {
+            creator: thread.creator.clone(),
+        });
+    }
     let (item, event, subject, statements) = match command {
         ThreadCommand::CreateThread { .. } => {
             return Err(RefusalReason::InvalidInput {
                 field: "createThread".to_owned(),
             });
         }
-        ThreadCommand::ResolveThread { closing_post, .. } => {
-            if thread.creator != context.actor {
-                return Err(RefusalReason::NotCreator {
-                    creator: thread.creator.clone(),
-                });
+        ThreadCommand::ReopenThread { .. } => {
+            if thread.state == ThreadState::Open {
+                return Ok(unchanged());
             }
+            (
+                ItemRef::Thread(thread_id.clone()),
+                "stateChanged",
+                None,
+                vec![exact(
+                    "UPDATE workspace_threads SET state='open',updated_at=? WHERE thread_id=? AND creator=? AND state='resolved'",
+                    vec![now(), text(thread_id), text(&thread.creator)],
+                )],
+            )
+        }
+        ThreadCommand::ResolveThread { closing_post, .. } => {
             // The closing post lands while the thread is still open, in the same batch.
             let mut statements = match closing_post {
                 Some(post) => {
@@ -125,7 +155,7 @@ pub fn change_thread(
             };
             statements.push(exact(
                 "UPDATE workspace_threads SET state='resolved',updated_at=? WHERE thread_id=? AND creator=? AND state='open'",
-                vec![now(), text(thread_id), text(&context.actor)],
+                vec![now(), text(thread_id), text(&thread.creator)],
             ));
             (
                 ItemRef::Thread(thread_id.clone()),
@@ -172,11 +202,6 @@ pub fn change_thread(
             role,
             ..
         } => {
-            if thread.creator != context.actor {
-                return Err(RefusalReason::NotCreator {
-                    creator: thread.creator.clone(),
-                });
-            }
             let target = reads.target_member.filter(|row| {
                 row.thread_id == *thread_id
                     && row.actor_identity_id == *actor
@@ -462,3 +487,7 @@ const fn member_role_name(role: MemberRole) -> &'static str {
 #[cfg(test)]
 #[path = "thread_rules_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "board/thread_authority_test.rs"]
+mod authority_tests;

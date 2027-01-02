@@ -82,6 +82,26 @@ pub(in crate::session_owner) enum DeliveryEvidenceState {
     Recorded(DeliveryPlacementKind),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::session_owner) enum RouterAutoRequest {
+    Requested,
+    NotRequested,
+}
+impl From<bool> for RouterAutoRequest {
+    fn from(requested: bool) -> Self {
+        if requested {
+            Self::Requested
+        } else {
+            Self::NotRequested
+        }
+    }
+}
+impl RouterAutoRequest {
+    pub(in crate::session_owner) fn is_requested(self) -> bool {
+        self == Self::Requested
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct PendingPorts {
     pub address: OwnerAddress,
@@ -103,7 +123,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,
-    pub router_auto_requested: bool,
+    pub last_confirmed_catalogue: Option<Arc<ProviderSettingsCatalog>>,
+    pub router_auto: RouterAutoRequest,
     pub mode_reason: Option<PermissionModeReason>,
     pub last_live_turn: Option<LastLiveTurn>,
     pub projection: OwnerProjection,
@@ -114,7 +135,11 @@ pub(in crate::session_owner) struct PendingPorts {
     pub latest_setting: BTreeMap<ProviderSettingKind, OwnerSetting>,
     pub queued_settings: VecDeque<QueuedSetting>,
     // The companion fast correction follows the model's ordered save.
-    pub model_fast_readback: Option<(OwnerSetting, super::FastReadback)>,
+    pub model_fast_readback: Option<(
+        OwnerSetting,
+        crate::FastObserved,
+        Option<super::FastFollowUp>,
+    )>,
     pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
@@ -158,7 +183,8 @@ impl PendingPorts {
             replay_completeness: None,
             observed: BTreeMap::new(),
             settings_catalogue: None,
-            router_auto_requested: false,
+            last_confirmed_catalogue: None,
+            router_auto: RouterAutoRequest::NotRequested,
             mode_reason: None,
             last_live_turn: None,
             projection: OwnerProjection::default(),

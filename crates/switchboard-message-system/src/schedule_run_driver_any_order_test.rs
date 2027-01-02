@@ -94,7 +94,7 @@ async fn run_history(moves: Vec<(Move, bool)>, works: WorksAtTheStop, reach: &mu
         let saved = stopped.saved(start).await;
         assert_ne!(
             known.first(),
-            Some(&ScheduleRunOutcome::TurnFinished {}),
+            Some(&ScheduleRunOutcome::finished()),
             "an end before its start: {moves:?}"
         );
         for (_, outcome) in reported
@@ -111,7 +111,7 @@ async fn run_history(moves: Vec<(Move, bool)>, works: WorksAtTheStop, reach: &mu
                 (false, _) => "saved for the next Router",
             });
         }
-        if known.len() == 1 && saved == [ScheduleRunOutcome::TurnFinished {}] {
+        if known.len() == 1 && saved == [ScheduleRunOutcome::finished()] {
             reach.mark("Central knows the start, the disk has the end");
         }
     }

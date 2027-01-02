@@ -90,6 +90,8 @@ async fn a_damaged_owner_membership_fails_the_grant_registration_loudly() {
                     },
                     mode: RegisterMode::Initial {},
                     title: None,
+                    working_folder: None,
+                    summary: None,
                 },
                 2_000,
                 grants.as_ref(),

@@ -223,3 +223,16 @@ where
 #[cfg(test)]
 #[path = "rpc_exchange_test.rs"]
 mod tests;
+
+/// Schedule offers distinguish local saturation from a disconnected machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduleCallFailure {
+    UnsupportedVocabulary,
+    CentralBusy,
+    Transport(CallFailure),
+}
+impl From<CallFailure> for ScheduleCallFailure {
+    fn from(failure: CallFailure) -> Self {
+        Self::Transport(failure)
+    }
+}

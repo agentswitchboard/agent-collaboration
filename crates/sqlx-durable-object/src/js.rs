@@ -75,7 +75,11 @@ pub(crate) fn fetch(
 
     #[cfg(feature = "test-support")]
     if let Some(observe) = fetch_observer {
-        observe(sql, whole_number_u64(cursor.rows_read()));
+        observe(
+            sql,
+            whole_number_u64(cursor.rows_read()),
+            whole_number_u64(cursor.rows_written()),
+        );
     }
     Ok((
         DoRow::from_result(names, rows)?,
@@ -88,8 +92,17 @@ pub(crate) fn run(
     storage: &worker::SqlStorage,
     sql: &str,
     arguments: &[DoArgumentValue],
+    #[cfg(feature = "test-support")] observer: Option<&crate::database::FetchObserver>,
 ) -> Result<QueryResult, Error> {
-    execute(storage, sql, arguments, Some(0)).map(|(_, result)| result)
+    execute(
+        storage,
+        sql,
+        arguments,
+        Some(0),
+        #[cfg(feature = "test-support")]
+        observer,
+    )
+    .map(|(_, result)| result)
 }
 
 /// Runs `sql`, and returns its rows -- at most `limit` of them -- and what it
@@ -105,6 +118,7 @@ pub(crate) fn execute(
     sql: &str,
     arguments: &[DoArgumentValue],
     limit: Option<usize>,
+    #[cfg(feature = "test-support")] observer: Option<&crate::database::FetchObserver>,
 ) -> Result<(Vec<DoRow>, QueryResult), Error> {
     let (rows, rows_written) = fetch(
         storage,
@@ -112,7 +126,7 @@ pub(crate) fn execute(
         arguments,
         limit,
         #[cfg(feature = "test-support")]
-        None,
+        observer,
     )?;
 
     if rows_written == 0 {
@@ -125,7 +139,7 @@ pub(crate) fn execute(
         &[],
         None,
         #[cfg(feature = "test-support")]
-        None,
+        observer,
     )?;
     let counts = counts.first().ok_or_else(|| {
         Error::Protocol("`SELECT changes(), last_insert_rowid()` returned no row".into())

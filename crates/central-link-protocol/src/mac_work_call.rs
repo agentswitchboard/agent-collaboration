@@ -8,8 +8,9 @@ use fleet_rpc::{CorrelatedRpc, Envelope, IndependentReplyRpc};
 use crate::{
     CentralCall, CentralCallReply, CentralLinkRpc,
     approval_rpc::{
-        DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
-        RaiseApprovalRpc, ReadApprovalForSessionRpc, StopApprovalRpc,
+        ActivateApprovalLeaseAckRpc, DecideApprovalAsSessionRpc, ExpireApprovalLeaseRpc,
+        ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
+        ReadApprovalForSessionRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
@@ -20,7 +21,8 @@ use crate::{
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
         CloseSessionRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ListClosedMachineSessionsRpc,
-        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        PromoteEphemeralSessionRpc, ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc,
+        UpdateSessionTitleRpc,
     },
     session_remote_ops_rpc::{
         ControlRemoteSessionRpc, ListWorkspaceSessionsRpc, PromptRemoteSessionRpc,
@@ -203,6 +205,8 @@ macro_rules! mac_work_calls {
 }
 
 mac_work_calls! {
+    ActivateApprovalLeaseAck(ActivateApprovalLeaseAckRpc, IndependentCheck),
+    ExpireApprovalLease(ExpireApprovalLeaseRpc, IndependentCheck),
     Raise(RaiseApprovalRpc, IndependentCheck),
     Stop(StopApprovalRpc, IndependentCheck),
     ListApprovalsForSession(ListApprovalsForSessionRpc, IndependentCheck),
@@ -216,6 +220,7 @@ mac_work_calls! {
     ReopenSession(ReopenSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
+    PromoteEphemeralSession(PromoteEphemeralSessionRpc, IndependentCheck),
     ListWorkspaceSessions(ListWorkspaceSessionsRpc, IndependentCheck),
     ControlRemoteSession(ControlRemoteSessionRpc, IndependentCheck),
     StageRemotePromptPart(StageRemotePromptPartRpc, IndependentCheck),
@@ -242,6 +247,12 @@ impl MacReplyExpectation {
         use WorkReplyCheck as Check;
 
         let check = match call {
+            CentralCall::ActivateApprovalLeaseAck(request) => {
+                Check::ActivateApprovalLeaseAck(IndependentCheck::from_request(request))
+            }
+            CentralCall::ExpireApprovalLease(request) => {
+                Check::ExpireApprovalLease(IndependentCheck::from_request(request))
+            }
             CentralCall::Raise(request) => Check::Raise(IndependentCheck::from_request(request)),
             CentralCall::Stop(request) => Check::Stop(IndependentCheck::from_request(request)),
             CentralCall::ListApprovalsForSession(request) => {
@@ -282,6 +293,9 @@ impl MacReplyExpectation {
             }
             CentralCall::UpdateSessionTitle(request) => {
                 Check::UpdateSessionTitle(IndependentCheck::from_request(request))
+            }
+            CentralCall::PromoteEphemeralSession(request) => {
+                Check::PromoteEphemeralSession(IndependentCheck::from_request(request))
             }
             CentralCall::ListWorkspaceSessions(request) => {
                 Check::ListWorkspaceSessions(IndependentCheck::from_request(request))
@@ -340,6 +354,9 @@ impl MacReplyExpectation {
             | CentralCall::LookupOrganizationWorkspace(_)
             | CentralCall::OrganizationTicketSigningKeys(_)
             | CentralCall::ReadOrganizationChangeRecords(_)
+            | CentralCall::GrantApprovalLease(_)
+            | CentralCall::RevokeApprovalLease(_)
+            | CentralCall::ListApprovalLeases(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)
@@ -354,6 +371,16 @@ impl MacReplyExpectation {
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonListSchedules(_)
+            | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonManageSchedule(_)
+            | CentralCall::PersonEnableSchedule(_)
+            | CentralCall::PersonListRetiredWakes(_)
+            | CentralCall::PersonRetryWakeDelivery(_)
+            | CentralCall::PersonDiscardWakeDelivery(_)
+            | CentralCall::PersonDeleteWorkLogText(_)
+            | CentralCall::PersonCloseSession(_)
+            | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::ListWorkspaceThreads(_)

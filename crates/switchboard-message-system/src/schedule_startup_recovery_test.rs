@@ -18,6 +18,7 @@ impl ScheduleRunExecutionPort for ScheduledPeer {
             reporter.observe_target("codex-local".to_owned(), Some("matching-turn".to_owned()));
             reporter
                 .report(ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: None,
                     accepted_at: start.due_at,
                 })
                 .await;
@@ -30,7 +31,7 @@ impl ScheduleRunExecutionPort for ScheduledPeer {
     ) -> ScheduleRunFuture<'a> {
         assert!(attempt.acknowledged);
         assert_eq!(attempt.turn_id.as_deref(), Some("matching-turn"));
-        reporter.report(ScheduleRunOutcome::TurnFinished {})
+        reporter.report(ScheduleRunOutcome::finished())
     }
 }
 
@@ -55,6 +56,7 @@ async fn restart_of_acknowledged_attempt_reports_only_the_missing_terminal() {
         assert_eq!(
             received.try_recv().unwrap(),
             ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
                 accepted_at: start.due_at
             }
         );
@@ -79,10 +81,7 @@ async fn restart_of_acknowledged_attempt_reports_only_the_missing_terminal() {
     assert_eq!(rows[0].endpoint_id.as_deref(), Some("codex-local"));
     driver.recover(rows);
     drain_driver(&mut driver, &report).await;
-    assert_eq!(
-        received.try_recv().unwrap(),
-        ScheduleRunOutcome::TurnFinished {}
-    );
+    assert_eq!(received.try_recv().unwrap(), ScheduleRunOutcome::finished());
     assert!(received.try_recv().is_err());
     assert!(
         driver

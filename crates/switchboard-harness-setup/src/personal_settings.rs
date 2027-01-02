@@ -22,4 +22,17 @@ impl PersonalSettings {
     pub(crate) fn claude_servers(&self) -> PathBuf {
         self.home.join(".claude.json")
     }
+
+    pub(crate) fn claude_permissions(&self) -> PathBuf {
+        self.home.join(".claude/settings.json")
+    }
+    pub(crate) fn codex_config(&self) -> PathBuf {
+        self.home.join(".codex/config.toml")
+    }
+    pub(crate) fn antigravity_servers(&self) -> PathBuf {
+        self.home.join(".gemini/config/mcp_config.json")
+    }
+    pub(crate) fn antigravity_permissions(&self) -> PathBuf {
+        self.home.join(".gemini/antigravity-cli/settings.json")
+    }
 }

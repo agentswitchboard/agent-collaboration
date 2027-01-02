@@ -11,6 +11,7 @@ use workspace_ids::{AutomationId, PersonId, SessionRef};
 use workspace_model::PostText;
 use workspace_model::automation_timing::TimingRule;
 use workspace_model::central_mail::TimingRequirement;
+use workspace_model::s4b_schedule_wire::{FreshSessionLaunchConfig, InstructionId, RunSessionMode};
 
 /// The UTC grid every schedule time sits on.
 pub const GRID_SECONDS: u32 = 300;
@@ -170,6 +171,11 @@ pub struct ScheduleDefinition {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "ScheduleRecordFields")]
 pub struct ScheduleRecord {
+    pub catch_up_on_reconnect: bool,
+    pub run_session_mode: RunSessionMode,
+    pub fresh_launch: Option<FreshSessionLaunchConfig>,
+    pub instruction_template_id: Option<InstructionId>,
+    pub instruction_revision: Option<u32>,
     pub schedule_id: AutomationId,
     pub target: SessionRef,
     pub ownership: ThreadOwnership,
@@ -179,7 +185,7 @@ pub struct ScheduleRecord {
     pub state: ScheduleLifecycleState,
     pub creator: ScheduleCreator,
     pub created_at: EngineTime,
-    /// The first five-minute mark at or after creation; every occurrence counts from it.
+    /// The first five-minute mark at or after creation or a timing edit; every occurrence counts from it.
     pub anchor_at: EngineTime,
     /// The next occurrence to fire; only an active schedule has one.
     pub next_due_at: Option<EngineTime>,
@@ -193,6 +199,11 @@ pub struct ScheduleRecord {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ScheduleRecordFields {
+    catch_up_on_reconnect: bool,
+    run_session_mode: RunSessionMode,
+    fresh_launch: Option<FreshSessionLaunchConfig>,
+    instruction_template_id: Option<InstructionId>,
+    instruction_revision: Option<u32>,
     schedule_id: AutomationId,
     target: SessionRef,
     ownership: ThreadOwnership,
@@ -213,6 +224,11 @@ impl TryFrom<ScheduleRecordFields> for ScheduleRecord {
     type Error = ScheduleRefusal;
     fn try_from(fields: ScheduleRecordFields) -> Result<Self, Self::Error> {
         let record = Self {
+            catch_up_on_reconnect: fields.catch_up_on_reconnect,
+            run_session_mode: fields.run_session_mode,
+            fresh_launch: fields.fresh_launch,
+            instruction_template_id: fields.instruction_template_id,
+            instruction_revision: fields.instruction_revision,
             schedule_id: fields.schedule_id,
             target: fields.target,
             ownership: fields.ownership,
@@ -236,6 +252,21 @@ impl TryFrom<ScheduleRecordFields> for ScheduleRecord {
 impl ScheduleRecord {
     /// The rules every stored schedule keeps; the machine never writes a record that breaks one.
     pub(crate) fn check(&self) -> Result<(), ScheduleRefusal> {
+        let valid_mode = match (self.run_session_mode, &self.fresh_launch) {
+            (RunSessionMode::OwnThread, None) => self.ownership == ThreadOwnership::OwnThread,
+            (RunSessionMode::ExistingSession, None) => {
+                self.ownership == ThreadOwnership::ExistingSession
+            }
+            (RunSessionMode::FreshSessionPerRun, Some(config)) => config.valid(),
+            _ => false,
+        };
+        if !valid_mode
+            || self
+                .instruction_revision
+                .is_some_and(|r| r == 0 || self.instruction_template_id.is_none())
+        {
+            return Err(ScheduleRefusal::invalid("instruction"));
+        }
         for (field, time) in [
             ("createdAt", Some(self.created_at)),
             ("anchorAt", Some(self.anchor_at)),
@@ -247,7 +278,11 @@ impl ScheduleRecord {
                 return Err(ScheduleRefusal::out_of_range(field));
             }
         }
-        if aligned_at_or_after(self.created_at, GRID_SECONDS) != Some(self.anchor_at) {
+        if !on_five_minute_grid(self.anchor_at)
+            || self.anchor_at < self.created_at
+            || aligned_at_or_after(self.updated_at, GRID_SECONDS)
+                .is_none_or(|last| self.anchor_at > last)
+        {
             return Err(ScheduleRefusal::invalid("anchorAt"));
         }
         if self.updated_at < self.created_at {
@@ -293,7 +328,7 @@ impl ScheduleRecord {
         Ok(match &self.timing {
             TimingRule::At { at } => due == *at && *at > self.created_at,
             TimingRule::After { .. } => {
-                crate::timing::first_due(&self.timing, self.created_at).map_err(timing_invalid)?
+                crate::timing::first_due(&self.timing, self.anchor_at).map_err(timing_invalid)?
                     == Some(due)
             }
             TimingRule::Interval { seconds } => {

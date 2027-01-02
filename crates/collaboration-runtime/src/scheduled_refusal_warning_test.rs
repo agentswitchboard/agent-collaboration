@@ -51,7 +51,7 @@ async fn check_single_refusal(oversized: bool) {
     server.unanswered(reason).await;
     assert!(peer.asks.try_recv().is_err());
     server.send(super::completion("completed")).await;
-    fixture.terminal(task, Outcome::TurnFinished {}).await;
+    fixture.terminal(task, Outcome::finished()).await;
 
     let mut reader = output.as_ref();
     reader.rewind().unwrap();

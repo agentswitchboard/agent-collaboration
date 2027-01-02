@@ -25,8 +25,8 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_central_link::DialAddress;
 use switchboard_coordination_ports::wake_tools::{
-    OperationId, WakeAnswer, WakeDeliveryListArguments, WakeDeliveryShowArguments, WakeId,
-    WakeSendArguments, WakeToolResult,
+    AdmittedLocalSession, OperationId, WakeAnswer, WakeDeliveryListArguments,
+    WakeDeliveryShowArguments, WakeId, WakeOperationFuture, WakeSendArguments, WakeToolResult,
 };
 use switchboard_machine_core_store::{
     InboxDecision, InboxOfferExpiry, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore,
@@ -45,7 +45,8 @@ use switchboard_message_system::{
     CloseReport, MessageSystemStatus,
     test_support::{EnrolledFixtureMac, RunningFixtureMac},
     wake_tool_port::{
-        LocalSessionProofProvider, UnregisteredSessionProofProvider, WakeCoordinator,
+        LocalSessionCentralProof, LocalSessionProofProvider, UnregisteredSessionProofProvider,
+        WakeCoordinator,
     },
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -142,6 +143,25 @@ impl RuntimeClock for ObservedClock {
     }
 }
 
+/// Resolve each caller to the distinct proof issued by this Central instance.
+struct WakeSessionProofs([IssuedProof; 2]);
+
+impl LocalSessionProofProvider for WakeSessionProofs {
+    fn proof_for<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        match self
+            .0
+            .iter()
+            .find(|proof| &proof.caller == caller.address())
+        {
+            Some(proof) => proof.proof_for(caller),
+            None => Box::pin(std::future::ready(Ok(None))),
+        }
+    }
+}
+
 pub(super) struct JoinedWakeStack {
     pub(super) clock: Arc<ManualClock>,
     pub(super) client: CollaborationClient,
@@ -219,16 +239,24 @@ impl JoinedWakeStack {
         let recipient = CallerSession::register(&central, &mac, &enrolled.address, RECIPIENT)
             .await
             .target();
-        let other_recipient =
-            CallerSession::register(&central, &mac, &enrolled.address, OTHER_RECIPIENT)
-                .await
-                .target();
+        let other =
+            CallerSession::register(&central, &mac, &enrolled.address, OTHER_RECIPIENT).await;
+        let other_recipient = Target {
+            address: other.address.clone(),
+            central_id: other.proof.central_session_id.clone(),
+        };
         let caller_id = caller.address.session_id.clone();
         let proof: Arc<dyn LocalSessionProofProvider> = if use_issued_proof {
-            Arc::new(IssuedProof {
-                caller: caller.address,
-                proof: caller.proof,
-            })
+            Arc::new(WakeSessionProofs([
+                IssuedProof {
+                    caller: caller.address,
+                    proof: caller.proof,
+                },
+                IssuedProof {
+                    caller: other.address,
+                    proof: other.proof,
+                },
+            ]))
         } else {
             Arc::new(UnregisteredSessionProofProvider)
         };

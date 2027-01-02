@@ -107,6 +107,14 @@ pub enum WorkspaceOperation {
         project_id: ProjectId,
         title: ResourceName,
     },
+    UpdateDeliverable {
+        deliverable_id: DeliverableId,
+        title: ResourceName,
+    },
+    SetInitiativeProjects {
+        initiative_id: InitiativeId,
+        project_ids: Vec<ProjectId>,
+    },
     CreateIssue {
         deliverable_id: DeliverableId,
         title: IssueTitle,
@@ -166,6 +174,9 @@ pub enum WorkspaceOperation {
         thread_id: ThreadId,
         closing_post: Option<PostText>,
     },
+    ReopenThread {
+        thread_id: ThreadId,
+    },
     AddDependency {
         blocking: DeliverableId,
         blocked: DeliverableId,
@@ -175,6 +186,10 @@ pub enum WorkspaceOperation {
     },
     SetIssueStatus {
         issue_id: IssueId,
+        status: WorkStatus,
+    },
+    SetDeliverableStatus {
+        deliverable_id: DeliverableId,
         status: WorkStatus,
     },
     SetProjectStatus {

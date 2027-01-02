@@ -11,7 +11,7 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         .await;
     let mut recipients = Vec::new();
     for (index, (cadence, seconds)) in [
-        (m::NoticeCadence::M15, 900_i64),
+        (m::NoticeCadence::M10, 600_i64),
         (m::NoticeCadence::M25, 1500),
         (m::NoticeCadence::M55, 3300),
     ]
@@ -279,7 +279,7 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
     f.reopen().await;
     for (recipient_index, (_, address, _, _)) in recipients.iter().enumerate() {
         let due: m::Timestamp = [
-            "2030-01-01T00:15:00Z",
+            "2030-01-01T00:10:00Z",
             "2030-01-01T00:25:00Z",
             "2030-01-01T00:25:00Z",
         ][recipient_index]
@@ -315,7 +315,7 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
         }
         assert_eq!(batch.messages[0].created_at, due);
     }
-    // Change M15 to M55 while a second complete cohort is pending, then reopen.
+    // Change M10 to M55 while a second complete cohort is pending, then reopen.
     advance_to(f, now(f) + chrono::Duration::seconds(1)).await;
     let mut second_posts = Vec::new();
     for (index, (workspace, thread)) in threads.iter().enumerate() {
@@ -350,19 +350,19 @@ pub(super) async fn exercise_notice_cadences(f: &mut Fixture) {
             cadence: m::NoticeCadence::M55
         })
     ));
-    // Replay the earlier M15 request while the newer M55 window is pending.
+    // Replay the earlier M10 request while the newer M55 window is pending.
     assert_eq!(
         request(
             f,
             &recipients[0].0,
             41000,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,
         Result::Done(Answer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         })
     );
     let read_policy = || Statement {

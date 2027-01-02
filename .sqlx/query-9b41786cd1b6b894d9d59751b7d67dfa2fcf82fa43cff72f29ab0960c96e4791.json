@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "-- Literal predicates let SQLite seek the partial unique index for each target.\nSELECT approval_grant_lease_id\nFROM approval_grant_leases INDEXED BY approval_grant_leases_one_live_top_session\nWHERE organization_id=?1 AND workspace_id=?2 AND ?3='top_session'\n  AND target_kind='top_session' AND target_session_id=?4\n  AND state IN ('pending_activation','active')\nUNION ALL\nSELECT approval_grant_lease_id\nFROM approval_grant_leases INDEXED BY approval_grant_leases_one_live_workspace_root\nWHERE organization_id=?1 AND workspace_id=?2 AND ?3='workspace_root'\n  AND target_kind='workspace_root' AND target_session_id IS NULL AND ?4 IS NULL\n  AND state IN ('pending_activation','active')\nLIMIT 1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_grant_lease_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "approval_grant_lease_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9b41786cd1b6b894d9d59751b7d67dfa2fcf82fa43cff72f29ab0960c96e4791"
+}

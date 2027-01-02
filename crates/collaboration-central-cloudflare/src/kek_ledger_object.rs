@@ -337,9 +337,9 @@ impl KekLedgerObject {
         Ok(connection)
     }
 }
-
 impl DurableObject for KekLedgerObject {
     fn new(state: State, env: Env) -> Self {
+        crate::worker_tracing::install();
         let clock = WorkspaceClock::default();
         let ids = ClockIds::new(clock.clone());
         Self {

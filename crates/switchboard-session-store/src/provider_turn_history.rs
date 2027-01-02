@@ -58,6 +58,7 @@ impl ProviderOperationStore {
         let service = String::from(target.endpoint.service_id.clone());
         let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let session = String::from(target.session_id.clone());
+        self.note_binding_write(&session);
         sqlx::query_file!(
             "src/queries/record_pending_restart_turn.sql",
             turn_id,
@@ -75,6 +76,7 @@ impl ProviderOperationStore {
     pub async fn take_pending_restart_turns(
         &mut self,
     ) -> Result<Vec<PendingRestartTurn>, ProviderOperationStoreError> {
+        let _ = self.binding_writes.send(None);
         let mut tx = self
             .transaction(sqlite_storage_maintenance::TransactionStart::Immediate)
             .await?;
@@ -144,6 +146,7 @@ impl ProviderOperationStore {
         let service = String::from(target.endpoint.service_id.clone());
         let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let session = String::from(target.session_id.clone());
+        self.note_binding_write(&session);
         let result = sqlx::query_file!(
             "src/queries/record_last_real_turn_ended_at.sql",
             ended_at_ms,
@@ -168,6 +171,7 @@ impl ProviderOperationStore {
         let service = String::from(target.endpoint.service_id.clone());
         let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let session = String::from(target.session_id.clone());
+        self.note_binding_write(&session);
         let result = sqlx::query_file!(
             "src/queries/record_last_warm_input_id.sql",
             input_id,

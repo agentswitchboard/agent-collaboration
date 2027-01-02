@@ -28,7 +28,7 @@ async fn an_hour_without_traffic_wakes_only_when_work_is_due_and_each_time_once(
     open_notice_window(&fixture, 33000).await;
     assert_eq!(
         window_due(&runtime).await,
-        vec![vec![stamp(at(start, 15, 0, 0))]]
+        vec![vec![stamp(at(start, 10, 0, 0))]]
     );
     let windows = count(
         &runtime,
@@ -73,7 +73,6 @@ async fn an_hour_without_traffic_wakes_only_when_work_is_due_and_each_time_once(
         at(start, 2, 15, 0),
         at(start, 5, 0, 0),
         at(start, 10, 0, 0),
-        at(start, 15, 0, 0),
         at(start, 20, 0, 0),
     ];
     let mut probes: Vec<Time> = (0..=240)
@@ -112,8 +111,8 @@ async fn an_hour_without_traffic_wakes_only_when_work_is_due_and_each_time_once(
     assert_eq!(fired_at, expected);
     assert_eq!(
         callbacks(&runtime).await,
-        before + 5,
-        "exactly five callbacks"
+        before + 4,
+        "exactly four callbacks"
     );
     assert_eq!(wake_state(&runtime, &early).await, text("done"));
     assert_eq!(wake_state(&runtime, &late).await, text("done"));

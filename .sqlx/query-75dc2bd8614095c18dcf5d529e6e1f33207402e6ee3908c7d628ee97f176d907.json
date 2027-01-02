@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT delivery_id, wake_id, occurrence_id, covered_through_at, attempt_count, state_json\nFROM automation_wake_deliveries INDEXED BY wake_deliveries_retired_idx\nWHERE state = 'retired' AND delivery_id > ?1\nORDER BY delivery_id\nLIMIT ?2;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "delivery_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      },
+      {
+        "name": "wake_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "wake_id"
+          }
+        }
+      },
+      {
+        "name": "occurrence_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "occurrence_id"
+          }
+        }
+      },
+      {
+        "name": "covered_through_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "covered_through_at"
+          }
+        }
+      },
+      {
+        "name": "attempt_count",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "attempt_count"
+          }
+        }
+      },
+      {
+        "name": "state_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_wake_deliveries",
+            "name": "state_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "75dc2bd8614095c18dcf5d529e6e1f33207402e6ee3908c7d628ee97f176d907"
+}

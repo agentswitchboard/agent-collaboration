@@ -11,6 +11,7 @@ use crate::read_ticket_fixture::{OTHER_PERSON, OWNER, ReadTicketFixture};
 
 fn load_arguments(rig: &ReadRig) -> Value {
     serde_json::to_value(switchboard_session_payloads::LoadRequest {
+        side_lease_id: None,
         address: rig.session.address().clone(),
         operation_id: "019abcde-f001-7a23-8b45-6789abcdef99"
             .parse()

@@ -114,12 +114,12 @@ fn queue_has_no_time_cutoff_and_ready_is_not_a_message_state() {
 
 #[test]
 fn notice_cadence_request_is_closed_and_round_trips_each_allowed_value() {
-    for cadence in ["m15", "m25", "m55"] {
+    for cadence in ["m10", "m25", "m55"] {
         let wire = json!({"requestId":"01890f3e-7b8c-7cc0-8000-000000000001","operation":{"kind":"setNoticeCadence","cadence":cadence}});
         let parsed: CentralMailRequest = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
     }
-    for cadence in ["m20", "15", "", "M15"] {
+    for cadence in ["m20", "15", "", "M10"] {
         let wire = json!({"requestId":"01890f3e-7b8c-7cc0-8000-000000000001","operation":{"kind":"setNoticeCadence","cadence":cadence}});
         assert!(serde_json::from_value::<CentralMailRequest>(wire).is_err());
     }

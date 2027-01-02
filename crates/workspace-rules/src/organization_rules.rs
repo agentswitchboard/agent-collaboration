@@ -13,6 +13,8 @@ pub struct OrganizationReads<'a> {
     pub project: Option<&'a Project>,
     pub deliverable: Option<&'a Deliverable>,
     pub initiative: Option<&'a Initiative>,
+    pub projects: &'a [Project],
+    pub initiative_project_ids: &'a [workspace_model::InitiativeProjectId],
     pub issue: Option<&'a Issue>,
 }
 pub fn organize_work(
@@ -111,6 +113,47 @@ pub fn organize_work(
                     "UPDATE workspace_issues SET title=?,updated_at=? WHERE issue_id=?",
                     vec![text(title.as_str()), now(), text(issue_id)],
                 )],
+                false,
+            )
+        }
+        OrganizationCommand::UpdateDeliverable {
+            deliverable_id,
+            title,
+        } => {
+            reads
+                .deliverable
+                .filter(|row| row.deliverable_id == *deliverable_id)
+                .ok_or_else(|| not_found(ItemRef::Deliverable(deliverable_id.clone())))?;
+            (
+                ItemRef::Deliverable(deliverable_id.clone()),
+                vec![exact(
+                    "UPDATE workspace_deliverables SET title=?,updated_at=? WHERE deliverable_id=?",
+                    vec![text(title.as_str()), now(), text(deliverable_id)],
+                )],
+                false,
+            )
+        }
+        OrganizationCommand::SetInitiativeProjects {
+            initiative_id,
+            project_ids,
+        } => {
+            let initiative = reads
+                .initiative
+                .filter(|row| row.initiative_id == *initiative_id)
+                .ok_or_else(|| not_found(ItemRef::Initiative(initiative_id.clone())))?;
+            let statements = initiative_order::replace_projects(
+                context,
+                initiative,
+                project_ids,
+                reads.projects,
+                reads.initiative_project_ids,
+            )?;
+            if statements.is_empty() {
+                return Ok(crate::statement_plans::unchanged());
+            }
+            (
+                ItemRef::Initiative(initiative_id.clone()),
+                statements,
                 false,
             )
         }
@@ -232,6 +275,7 @@ pub fn organize_work(
                 .filter(|row| row.project_id == deliverable.project_id)
                 .ok_or_else(|| not_found(ItemRef::Project(deliverable.project_id.clone())))?;
             crate::status_rules::require_open_project(project)?;
+            crate::status_rules::require_open_deliverable(deliverable)?;
             (
                 ItemRef::Issue(issue_id.clone()),
                 vec![exact(
@@ -257,13 +301,16 @@ pub fn organize_work(
         OrganizationCommand::CreateProject { project_id, .. }
         | OrganizationCommand::CreateDeliverable { project_id, .. } => Some(project_id),
         OrganizationCommand::UpdateProject { project_id, .. } => Some(project_id),
-        OrganizationCommand::CreateIssue { .. } | OrganizationCommand::UpdateIssue { .. } => {
+        OrganizationCommand::CreateIssue { .. }
+        | OrganizationCommand::UpdateIssue { .. }
+        | OrganizationCommand::UpdateDeliverable { .. } => {
             reads.deliverable.map(|row| &row.project_id)
         }
         OrganizationCommand::CreateArea { .. }
         | OrganizationCommand::ArchiveArea { .. }
         | OrganizationCommand::UpdateArea { .. }
         | OrganizationCommand::CreateInitiative { .. }
+        | OrganizationCommand::SetInitiativeProjects { .. }
         | OrganizationCommand::UpdateInitiative { .. } => None,
     };
     Ok(change_metadata(
@@ -293,3 +340,6 @@ pub(crate) fn require_area(
 #[cfg(test)]
 #[path = "organization_rules_test.rs"]
 mod tests;
+
+#[path = "board/initiative_order.rs"]
+mod initiative_order;

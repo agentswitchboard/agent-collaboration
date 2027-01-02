@@ -96,6 +96,22 @@ impl CollaborationClient {
             .await
     }
 
+    pub async fn wake_retry_delivery(
+        &self,
+        arguments: WakeDeliveryWriteArguments,
+    ) -> Result<WakeToolResult<WakeAnswer>, ClientError> {
+        self.wake_call("wake_retry_delivery", &arguments, DEFAULT_CALL_TIMEOUT)
+            .await
+    }
+
+    pub async fn wake_discard_delivery(
+        &self,
+        arguments: WakeDeliveryWriteArguments,
+    ) -> Result<WakeToolResult<WakeAnswer>, ClientError> {
+        self.wake_call("wake_discard_delivery", &arguments, DEFAULT_CALL_TIMEOUT)
+            .await
+    }
+
     pub async fn wake_operation_show(
         &self,
         arguments: WakeOperationShowArguments,

@@ -45,11 +45,70 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         "dueAt": ts,
         "startedAt": null,
         "finishedAt": ts,
-        "missedReason": if variant>=77 {"internalFault"} else {"sessionClosed"},
+        "missedReason": if matches!(variant, 105 | 107) {"centralBusy"} else if variant>=77 {"internalFault"} else {"sessionClosed"},
         "failureSummary": null,
         "updatedAt": ts
     });
     match variant {
+        104 => (
+            "reply:promoteEphemeralSession",
+            call_reply(
+                id,
+                "promoteEphemeralSession",
+                json!(org),
+                json!({"result":"promoted"}),
+            ),
+        ),
+        94..=103 => super::schedule_samples::sample(ids, variant),
+        90..=93 => {
+            let (label, kind, answer) = match variant {
+                90 => ("v8:retry", "retryDelivery", "deliveryRetryScheduled"),
+                91 => ("v8:discard", "discardDelivery", "retiredDeliveryDiscarded"),
+                92 => ("v8:readRetry", "operationShow", "deliveryRetryScheduled"),
+                _ => (
+                    "v8:readDiscard",
+                    "operationShow",
+                    "retiredDeliveryDiscarded",
+                ),
+            };
+            let mut value = json!({"kind":answer,"operationId":other,"deliveryId":id});
+            if variant >= 92 {
+                value = json!({"kind":"operationShown","operationId":other,
+                    "status":{"status":"applied","answer":value}});
+            }
+            (
+                label,
+                call_reply(
+                    id,
+                    "wakeCommand",
+                    json!(org),
+                    json!({
+                        "subject":{"kind":kind,"operationId":other,"wakeId":null,
+                            "deliveryId":(variant<92).then_some(id),"listFilter":null,"page":null},
+                        "result":{"kind":"answered","value":value}
+                    }),
+                ),
+            )
+        }
+        89 => (
+            "downgrade:board_status_and_order",
+            decode_frame(json!({
+                "kind":"reply","correlationId":id,
+                "result":{"kind":"workspace","reply":{"actors":[],"result":{
+                    "kind":"done","answer":{"kind":"page","nextCursor":null,"items":[
+                        {"kind":"initiative","item":{
+                            "initiativeId":id,"name":"Roadmap","description":"Plan",
+                            "status":"open","projectIds":[other]
+                        }},
+                        {"kind":"deliverable","item":{"blocked_by":[],"view":{
+                            "status":"open","deliverable":{
+                                "deliverableId":id,"projectId":other,"title":"Ship","status":"onHold"
+                            }
+                        }}}
+                    ]}
+                }}}
+            })),
+        ),
         40 => (
             "downgrade:mail_refusal_in_reply",
             decode_frame(json!({
@@ -240,8 +299,10 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        51 | 77 => (
-            if variant == 77 {
+        51 | 77 | 107 => (
+            if variant == 107 {
+                "v8:central_busy_listed"
+            } else if variant == 77 {
                 "v5:internal_fault_listed"
             } else {
                 "downgrade:missed_reason_in_runs_listed"
@@ -266,8 +327,10 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
-        52 | 78 => (
-            if variant == 78 {
+        52 | 78 | 105 => (
+            if variant == 105 {
+                "v8:central_busy"
+            } else if variant == 78 {
                 "v5:internal_fault_shown"
             } else {
                 "downgrade:missed_reason_in_run_shown"
@@ -502,6 +565,40 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                     "body":{"topic":{"kind":"wakeChanged","wakeId":id}}
                 }}
             })),
+        ),
+        106 => (
+            "v8:cadence",
+            decode_frame(
+                json!({"kind":"reply","correlationId":id,"result":{"kind":"mail","reply":{"kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}}}}),
+            ),
+        ),
+
+        108 => (
+            "v8:retained_cadence",
+            decode_frame(json!({
+                "kind":"requestStatusReply", "correlationId":id,
+                "result":{"kind":"answered","value":{"kind":"mail","reply":{
+                    "kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}
+                }}}
+            })),
+        ),
+        109 => (
+            "fresh:runsList",
+            call_reply(
+                id,
+                "scheduleCommand",
+                json!(org),
+                json!({
+                    "subject":{"kind":"runsList","scheduleId":id,
+                        "page":{"of":"runs","limit":10,"afterRunId":null}},
+                    "result":{"kind":"answered","value":{
+                        "kind":"runsListed","limit":10,"afterRunId":null,"nextAfterRunId":null,
+                        "runs":[{"runId":other,"scheduleId":id,"machineId":machine,"sessionId":"anchor",
+                            "state":"finished","retryCount":0,"dueAt":ts,"startedAt":ts,"finishedAt":ts,
+                            "updatedAt":ts,"runSessionId":"child","runSummary":"done"}]
+                    }}
+                }),
+            ),
         ),
         other => panic!("unexpected downgrade variant index {other}"),
     }

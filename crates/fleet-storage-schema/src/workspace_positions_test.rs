@@ -26,7 +26,7 @@ async fn workspace_positions_backfill_empty_and_populated_all_14_tables() {
             .fetch_all(&mut empty)
             .await
             .unwrap(),
-        [1, 2, 3, 4]
+        [1, 2, 3, 4, 20261229164400, 20261229164401, 20261230020000]
     );
 
     let mut db = before_positions().await;
@@ -42,6 +42,55 @@ async fn workspace_positions_backfill_empty_and_populated_all_14_tables() {
         assert_eq!(rows, table.expected_positions(), "{}", table.table);
         assert!(rows.iter().all(|(_, position)| *position > 0));
     }
+}
+
+#[tokio::test]
+async fn filled_workspace_preserves_deliverables_and_log_bodies_across_both_upgrades() {
+    let mut db = before_positions().await;
+    for row in populated_workspace() {
+        insert_fixture(&mut db, row).await;
+    }
+    for version in [4, 20261229164400, 20261229164401, 20261230020000] {
+        sqlx::migrate::Migrator::with_migrations(
+            workspace_migrator()
+                .iter()
+                .filter(|m| m.version <= version)
+                .cloned()
+                .collect(),
+        )
+        .run(&mut db)
+        .await
+        .unwrap();
+        if version >= 20261229164400 {
+            let rows = sqlx::query_as::<_,(String,String,String)>(
+                "SELECT deliverable_id,title,status FROM workspace_deliverables ORDER BY deliverable_id"
+            ).fetch_all(&mut db).await.unwrap();
+            assert_eq!(
+                rows,
+                [
+                    (TABLES[3].id(0), "Release".into(), "open".into()),
+                    (TABLES[3].id(1), "Release".into(), "open".into()),
+                ]
+            );
+        }
+    }
+    let log = sqlx::query_as::<_,(String,String,Option<String>,Option<String>)>(
+        "SELECT entry_id,body,text_deleted_at,text_deleted_by_person_id FROM workspace_work_log_entries ORDER BY entry_id"
+    ).fetch_all(&mut db).await.unwrap();
+    assert_eq!(
+        log,
+        [
+            (TABLES[7].id(0), "Notes".into(), None, None),
+            (TABLES[7].id(1), "Notes".into(), None, None),
+        ]
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workspace_initiative_projects")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        0
+    );
 }
 
 #[tokio::test]

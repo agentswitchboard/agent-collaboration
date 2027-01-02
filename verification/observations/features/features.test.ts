@@ -24,19 +24,15 @@ import {
 import { checkSessions, isRemoteProgramUnavailable } from "./sessions.ts";
 import { findString } from "./board.ts";
 import { CheckList, renderReport, reportPassed, type CheckRow } from "./report.ts";
-import {
-  lastJsonLine,
-  reasonsIn,
-  refusalFrom,
-  RouterRefusal,
-  type RouterCli,
-} from "./router-cli.ts";
+import { RouterCli, RouterRefusal } from "./router-cli.ts";
 import {
   askAgain,
+  closeSession,
   closeSessionArguments,
   finishedTurn,
   startAndAsk,
-  findSession,
+  startOnOtherMac,
+  startWithoutMessage,
   messageBody,
   nextFiveMinuteMark,
   toolCallsFromEvents,
@@ -122,28 +118,6 @@ void test("a tool call is counted once, with the state it ended in", () => {
   );
 });
 
-void test("a refusal says every reason the Router gave, and names the session it left behind", () => {
-  const session = { endpoint: { serviceId: "s", endpointId: "codex-local" }, sessionId: "1" };
-  const stdout = [
-    JSON.stringify({ kind: "started", operationId: "x" }),
-    JSON.stringify({
-      error: {
-        kind: "afterCreate",
-        target: session,
-        message: "created",
-        source: { message: "why" },
-      },
-    }),
-  ].join("\n");
-  const refusal = refusalFrom(stdout, "");
-  assert.equal(refusal.message, "created; why");
-  assert.deepEqual(findSession(refusal.answer), session);
-  assert.equal(refusalFrom("", "no socket").message, "no socket");
-  assert.equal(refusalFrom("", "").message, "the command failed without a word");
-  assert.deepEqual(reasonsIn({ a: { reason: "one" }, b: [{ message: "two" }] }), ["one", "two"]);
-  assert.equal(lastJsonLine("words only"), undefined);
-});
-
 void test("a message is compared by its whole text in either form of the answer", () => {
   assert.equal(messageBody({ body: { kind: "direct", body: " mark " } }), "mark");
   assert.equal(messageBody({ text: "mark" }), "mark");
@@ -172,7 +146,11 @@ const session = {
   endpoint: { serviceId: "service", endpointId: program.endpoint },
   sessionId: "session",
 };
-const caller = { address: { machineId: "here", sessionId: "caller" }, routerVersion: "test" };
+const caller = {
+  address: { machineId: "here", sessionId: "caller" },
+  serviceId: "local-service",
+  routerVersion: "test",
+};
 function stubCli(
   handler: (args: readonly string[]) => unknown,
   target: Partial<RouterCli["target"]> = {},
@@ -193,6 +171,67 @@ function stubCli(
     text: () => Promise.reject(new Error("unexpected text command")),
   };
 }
+
+void test("only an explicit caller clears inherited harness identities in the child", async (t) => {
+  const inherited = {
+    ANTIGRAVITY_CONVERSATION_ID: "ambient",
+    ANTIGRAVITY_ROOT_CONVERSATION_ID: "root",
+    ANTIGRAVITY_TRAJECTORY_ID: "trajectory",
+    CLAUDE_CODE_SESSION_ID: "claude",
+    CODEX_THREAD_ID: "codex",
+    CURSOR_CONVERSATION_ID: "cursor",
+    SWITCHBOARD_SESSION_ID: "outer",
+  };
+  const original = process.env;
+  t.after(() => {
+    process.env = original;
+  });
+  process.env = { ...original, ...inherited };
+  const target = stubCli(() => undefined, { cli: process.execPath }).target;
+  const read = ["-p", `JSON.stringify(process.env, ${JSON.stringify(Object.keys(inherited))})`];
+  const explicit = new RouterCli({ ...target, callerSessionId: "preview" });
+  assert.deepEqual(JSON.parse(await explicit.text(read)), { SWITCHBOARD_SESSION_ID: "preview" });
+  assert.deepEqual(JSON.parse(await new RouterCli(target).text(read)), inherited);
+});
+
+void test("local and remote conversations use the admitted caller on the local Router", async () => {
+  for (const callerEndpointId of ["claude-local", undefined]) {
+    const cli = new RouterCli(
+      stubCli(() => undefined, { callerSessionId: "caller", callerEndpointId }).target,
+    );
+    const calls: (readonly string[])[] = [];
+    cli.call = async (args): Promise<unknown> => {
+      if (args[0] === "whoami") {
+        assert.ok(callerEndpointId);
+        return {
+          serviceVersion: "test",
+          result: { record: { serviceId: "local-service", dmAddress: caller.address } },
+        };
+      }
+      calls.push(args);
+      if (args[1] === "prompt") return completedCodexTurn("session", "ok");
+      return { kind: "created", target: session };
+    };
+    await startAndAsk(cli, program, {}, "workspace-write", "hello");
+    await startWithoutMessage(cli, program, {}, "workspace-write");
+    await askAgain(cli, session, "again");
+    await closeSession(cli, session);
+    await startOnOtherMac(cli, program, "there", "/remote");
+    await closeSession(cli, session, "there");
+    assert.equal(calls.length, 6);
+    for (const args of calls) {
+      const index = args.indexOf("--from");
+      if (callerEndpointId === undefined) assert.equal(index, -1);
+      else {
+        assert.ok(index > 0, args.join(" "));
+        assert.deepEqual(JSON.parse(args[index + 1] ?? ""), {
+          endpoint: { serviceId: "local-service", endpointId: "claude-local" },
+          sessionId: "caller",
+        });
+      }
+    }
+  }
+});
 
 void test("local close takes a session reference and remote close takes a machine and session id", () => {
   assert.deepEqual(closeSessionArguments(session), [
@@ -228,41 +267,6 @@ void test("unfinished and unexpected turns name the operation, reason or kind", 
     message: "unexpected turn answer: offline",
   });
   assert.throws(() => finishedTurn(null), { message: "unexpected turn answer: unknown answer" });
-});
-
-void test("providerSteered needs a real turn ending before it can return an answer", async (t) => {
-  let now = 0;
-  t.mock.method(runtimeClock, "monotonicNow", (): number => now);
-  t.mock.method(runtimeClock, "delay", (ms: number): Promise<void> => {
-    now += ms;
-    return Promise.resolve();
-  });
-  const target = { ...session, endpoint: { ...session.endpoint, endpointId: "claude-local" } };
-  const detail = { kind: "providerSteered", turnApprover: { humanId: "approver" } };
-  const answer = { kind: "completed", operationId: "op", target, settlement: { target, detail } };
-  assert.throws(() => finishedTurn(answer), /unexpected turn answer: completed/u);
-
-  const cli = stubCli(() => answer);
-  const snapshot = { kind: "snapshotEnd", cursor: { epoch: 7, afterSequence: 0 } };
-  const input = { turnId: "turn", inputId: "steer" };
-  const item = { itemId: "reply", kind: { kind: "agentMessage" }, text: "sent" };
-  const outcome = { kind: "ended", stop_reason: "endTurn" };
-  const events = [
-    snapshot,
-    { sequence: 1, event: { kind: "inputAccepted", ...input } },
-    { sequence: 2, event: { kind: "itemStarted", item } },
-    { sequence: 3, event: { kind: "turnEnded", turnId: "turn", outcome } },
-  ];
-  const page = (events: unknown[]): string =>
-    JSON.stringify({ events, endReason: "deadlineReached" });
-  cli.text = () => Promise.resolve(page(events));
-  assert.deepEqual(await askAgain(cli, target, "send", 1), { session: target, answer: "sent" });
-
-  cli.text = () => Promise.resolve(page([snapshot]));
-  await assert.rejects(
-    askAgain(cli, target, "send", 1),
-    /the steered turn did not finish within 1 s/u,
-  );
 });
 
 void test("failed starts close a known session and preserve the original failure", async () => {

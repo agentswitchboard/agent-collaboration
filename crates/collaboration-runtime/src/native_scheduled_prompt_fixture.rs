@@ -57,6 +57,7 @@ impl Reports {
 
 pub(super) fn failed(message: &str) -> Outcome {
     Outcome::TurnFailed {
+        run_session_id: None,
         summary: message.to_owned().try_into().unwrap(),
     }
 }

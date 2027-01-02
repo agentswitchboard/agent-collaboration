@@ -72,7 +72,10 @@ fn accepted() -> Outcome {
     let accepted_at = "2030-01-01T10:00:00Z"
         .parse()
         .unwrap_or_else(|error| panic!("fixture: {error:?}"));
-    Outcome::TurnAccepted { accepted_at }
+    Outcome::TurnAccepted {
+        run_session_id: None,
+        accepted_at,
+    }
 }
 
 fn thread(status: &str) -> Value {
@@ -233,7 +236,7 @@ async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers(
     server.reply(&resume, thread("idle")).await;
     server.accept_turn(&fixture.reports).await;
     server.send(completion("completed")).await;
-    fixture.terminal(task, Outcome::TurnFinished {}).await;
+    fixture.terminal(task, Outcome::finished()).await;
 }
 
 /// "Busy" says that a later try can succeed, so it is not said of a Host without the bridge or
@@ -516,7 +519,7 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
                     .insert("id".into(), Value::Null);
                 server.send(done).await;
                 if status == "completed" {
-                    Outcome::TurnFinished {}
+                    Outcome::finished()
                 } else {
                     failed("The scheduled turn stopped before completing.")
                 }
@@ -538,7 +541,7 @@ async fn loaded_client_resolution_withdraws_the_wait_without_a_late_reply() {
     assert_eq!(&ended, ask.waiting_request());
     peer.decide(&ask, 1);
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
     assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
 }
 
@@ -566,7 +569,7 @@ async fn resolution_of_one_typed_id_never_withdraws_the_other_and_replays_do_not
         json!({"id":"0","result":{"decision":"decline"}})
     );
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
 }
 
 #[tokio::test]
@@ -587,162 +590,11 @@ async fn loaded_wait_survives_the_old_grace_deadline_until_custody_expires_it() 
     peer.expire(&ask);
     server.unanswered("Approval request timed out").await;
     server.send(completion("completed")).await;
-    f.terminal(task, Outcome::TurnFinished {}).await;
+    f.terminal(task, Outcome::finished()).await;
 }
 
 #[path = "native_held_prompt_test.rs"]
 mod held_prompts;
 
-impl Fixture {
-    fn with_thread_owner(managed: bool) -> Self {
-        let mut fixture = Self::new();
-        if managed {
-            Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
-                UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
-            );
-        }
-        fixture
-    }
-
-    fn message_route(&self) -> crate::CodexAppServerDeliveryRoute {
-        let backend = self.runner.backend.clone();
-        let service = backend.endpoint.service_id.clone();
-        let directory = crate::EndpointDirectory::new(service.clone());
-        let admission = backend.gate.acquire().unwrap();
-        directory.publish(serde_json::from_value(json!({
-            "endpoint":backend.endpoint,"label":"fixture",
-            "availability":{"state":"available","observedAt":"2026-10-11T00:00:00Z"},
-            "channels":[{"kind":"nativeCodex","transport":"unixWebSocket","path":"n",
-                "schemaDigest":admission.schemas().unwrap().schema_digest(),"generation":admission.generation()}]
-        })).unwrap()).unwrap();
-        crate::CodexAppServerDeliveryRoute::new(
-            service,
-            directory,
-            backend,
-            self.runner.holder.clone(),
-        )
-    }
-}
-
-/// A saved thread from the old Router starts with "user". A loaded Codex
-/// ignores the resume override until the next turn.
-async fn check_reviewer_on_input(
-    fixture: &Fixture,
-    managed: bool,
-    held: Option<Server>,
-    loaded: bool,
-) {
-    let mut reviewer = json!("user");
-    let mut server = if let Some(server) = held {
-        server
-    } else {
-        let mut server = fixture.server().await;
-        let read = server.read().await;
-        server
-            .reply(&read, thread(if loaded { "idle" } else { "notLoaded" }))
-            .await;
-        let resume = server.request("thread/resume").await;
-        let field = resume["params"].get("approvalsReviewer");
-        assert_eq!(field, managed.then_some(&json!("auto_review")), "resume");
-        if !loaded && let Some(value) = field {
-            reviewer = value.clone();
-        }
-        let mut response = thread("idle");
-        response["approvalsReviewer"] = reviewer.clone();
-        server.reply(&resume, response).await;
-        server
-    };
-    let start = server.request("turn/start").await;
-    assert_eq!(start["params"]["threadId"], THREAD);
-    let field = start["params"].get("approvalsReviewer");
-    assert_eq!(
-        field,
-        managed.then_some(&json!("auto_review")),
-        "turn/start"
-    );
-    if let Some(value) = field {
-        reviewer = value.clone();
-    }
-    assert_eq!(reviewer, if managed { "auto_review" } else { "user" });
-    server.reply(&start, json!({"turn":{"id":TURN}})).await;
-    server.send(completion("completed")).await;
-}
-
-#[tokio::test]
-async fn scheduled_input_upgrades_only_router_threads_including_held_and_loaded() {
-    for (managed, held, loaded) in [
-        (false, false, false),
-        (false, false, true),
-        (true, false, false),
-        (true, false, true),
-        (true, true, true),
-    ] {
-        let fixture = Fixture::with_thread_owner(managed);
-        let existing = if held {
-            Some(fixture.held().await)
-        } else {
-            None
-        };
-        let task = fixture.spawn();
-        check_reviewer_on_input(&fixture, managed, existing, loaded).await;
-        fixture.terminal(task, Outcome::TurnFinished {}).await;
-    }
-}
-
-#[tokio::test]
-async fn message_input_upgrades_only_router_threads_including_held_and_loaded() {
-    for (managed, held) in [(false, false), (true, false), (true, true)] {
-        let fixture = Fixture::with_thread_owner(managed);
-        let existing = if held {
-            Some(fixture.held().await)
-        } else {
-            None
-        };
-        let route = fixture.message_route();
-        let delivery = route.deliver_host_text(
-            collaboration_protocol::SessionRef {
-                endpoint: fixture.runner.backend.endpoint.clone(),
-                session_id: THREAD.to_owned().try_into().unwrap(),
-            },
-            TEXT.to_owned().try_into().unwrap(),
-            collaboration_protocol::MessageDelivery::Auto,
-            OTHER.to_owned().try_into().unwrap(),
-            agent_automation::AttemptId::generate(),
-        );
-        let (result, ()) = tokio::join!(
-            delivery,
-            check_reviewer_on_input(&fixture, managed, existing, true)
-        );
-        assert!(matches!(
-            result.unwrap().receipt().outcome,
-            collaboration_protocol::DeliveryOutcome::Started
-                | collaboration_protocol::DeliveryOutcome::StartedOrSteered
-        ));
-        fixture.runner.holder.drain_host_tasks().await;
-    }
-}
-
-#[tokio::test]
-async fn recovery_resumes_only_router_threads_with_auto_review_without_new_input() {
-    for managed in [false, true] {
-        let fixture = Fixture::with_thread_owner(managed);
-        let recovery = fixture
-            .runner
-            .recover_codex(THREAD, TURN, None, fixture.reports.as_ref());
-        let peer = async {
-            let mut server = fixture.server().await;
-            let read = server.request("thread/read").await;
-            server.reply(&read, json!({"thread":{"id":THREAD,"turns":[{"id":TURN,"status":"inProgress"}]},"approvalsReviewer":"user"})).await;
-            let resume = server.request("thread/resume").await;
-            assert_eq!(resume["params"]["threadId"], THREAD);
-            let field = resume["params"].get("approvalsReviewer");
-            assert_eq!(field, managed.then_some(&json!("auto_review")));
-            let reviewer = field.cloned().unwrap_or_else(|| json!("user"));
-            server.reply(&resume, json!({"thread":{"id":THREAD,"turns":[{"id":TURN,"status":"completed"}]},"approvalsReviewer":reviewer})).await;
-            server
-        };
-        let (_, mut server) = tokio::join!(recovery, peer);
-        fixture.reports.check(0, &[Outcome::TurnFinished {}]);
-        assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
-    }
-}
+#[path = "scheduled_prompts/reviewer_test.rs"]
+mod reviewer_test;

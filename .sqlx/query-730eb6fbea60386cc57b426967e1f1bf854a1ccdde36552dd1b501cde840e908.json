@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT side_session_id, request_id, lease_id, owner_person_id, parent_workspace_id,\n       parent_session_id, state, keep_request_id, unfollowed_since_ms, expires_at_ms\nFROM ephemeral_side_sessions\nWHERE service_id = ? AND endpoint_id = ? AND child_session_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "side_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "side_session_id"
+          }
+        }
+      },
+      {
+        "name": "request_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "name": "lease_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "lease_id"
+          }
+        }
+      },
+      {
+        "name": "owner_person_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "owner_person_id"
+          }
+        }
+      },
+      {
+        "name": "parent_workspace_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "parent_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "parent_session_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "parent_session_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "keep_request_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "keep_request_id"
+          }
+        }
+      },
+      {
+        "name": "unfollowed_since_ms",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "unfollowed_since_ms"
+          }
+        }
+      },
+      {
+        "name": "expires_at_ms",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ephemeral_side_sessions",
+            "name": "expires_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "730eb6fbea60386cc57b426967e1f1bf854a1ccdde36552dd1b501cde840e908"
+}

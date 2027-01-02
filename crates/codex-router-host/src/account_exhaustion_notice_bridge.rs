@@ -131,6 +131,20 @@ impl ProviderSessionAccountPinStore {
     }
 }
 
+async fn deliver_to_terminals(
+    codex: Answer,
+    claude: impl Future<Output = Answer>,
+) -> LocalDelivery {
+    if codex == Answer::Received {
+        return LocalDelivery::Delivered;
+    }
+    match claude.await {
+        Answer::Received => LocalDelivery::Delivered,
+        Answer::NotHere if codex == Answer::NotHere => LocalDelivery::NotHere,
+        Answer::NotHere | Answer::Failed | Answer::Kept | Answer::NotKnown => LocalDelivery::Failed,
+    }
+}
+
 impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
     async fn parent_of(&self, delegate: &SessionRef) -> Result<DelegateParent, Error> {
         self.pins
@@ -168,23 +182,14 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
                 Ok(None) => {}
             }
         }
-        match self
-            .codex
-            .approval(parent, notice.summary_text.clone())
-            .await
-        {
-            Answer::Received => LocalDelivery::Delivered,
-            Answer::Failed | Answer::Kept | Answer::NotKnown => LocalDelivery::Failed,
-            Answer::NotHere => match self
-                .claude
-                .write_exhaustion_notice(parent, &notice.summary_text)
-                .await
-            {
-                Answer::Received => LocalDelivery::Delivered,
-                Answer::Failed | Answer::Kept | Answer::NotKnown => LocalDelivery::Failed,
-                Answer::NotHere => LocalDelivery::NotHere,
-            },
-        }
+        deliver_to_terminals(
+            self.codex
+                .approval(parent, notice.summary_text.clone())
+                .await,
+            self.claude
+                .write_exhaustion_notice(parent, &notice.summary_text),
+        )
+        .await
     }
     async fn remote(
         &self,

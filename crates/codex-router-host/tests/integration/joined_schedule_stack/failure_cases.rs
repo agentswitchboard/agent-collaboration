@@ -29,7 +29,13 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
     let offer = stack.start_run(due, schedule.schedule_id()).await;
     let accepted_at = stack.clock.utc_now();
     stack
-        .report_until_applying(&offer, ScheduleRunOutcome::TurnAccepted { accepted_at })
+        .report_until_applying(
+            &offer,
+            ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
+                accepted_at,
+            },
+        )
         .await;
     let (running, _) =
         run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
@@ -44,6 +50,7 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
         .report_until_applying(
             &offer,
             ScheduleRunOutcome::TurnFailed {
+                run_session_id: None,
                 summary: summary.clone(),
             },
         )
@@ -78,7 +85,13 @@ async fn overlapping_firing_is_missed_and_timeout_releases_the_mac_observer() {
     let offer = stack.start_run(due, id).await;
     let accepted_at = stack.clock.utc_now();
     stack
-        .report_until_applying(&offer, ScheduleRunOutcome::TurnAccepted { accepted_at })
+        .report_until_applying(
+            &offer,
+            ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
+                accepted_at,
+            },
+        )
         .await;
 
     run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;

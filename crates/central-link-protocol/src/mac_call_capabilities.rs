@@ -13,6 +13,8 @@ use std::collections::BTreeSet;
     derive(specta::Type)
 )]
 pub enum MacCallKind {
+    ActivateApprovalLease,
+    ClearApprovalLease,
     DeliverEnding,
     ApprovalNotice,
     StartScheduleRun,
@@ -48,6 +50,10 @@ impl HandledMacCalls {
         let mut announced = self.clone();
         if vocabulary.is_none_or(|v| v < crate::MacVocabulary::V6) {
             announced.0.remove(&MacCallKind::MachineChangeNotice);
+        }
+        if vocabulary.is_none_or(|v| v < crate::MacVocabulary::V7) {
+            announced.0.remove(&MacCallKind::ActivateApprovalLease);
+            announced.0.remove(&MacCallKind::ClearApprovalLease);
         }
         announced
     }

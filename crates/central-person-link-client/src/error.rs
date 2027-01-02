@@ -262,6 +262,23 @@ pub enum PersonLinkError {
     EngineRepairAnswerLost {
         operation_id: workspace_ids::RequestId,
     },
+    #[error(
+        "session control outcome unknown for {session_id:?}. Read the session state before changing it again"
+    )]
+    SessionControlAnswerLost {
+        session_id: workspace_ids::CentralSessionId,
+    },
+    #[error("automation outcome unknown for operation {}", .operation_id.as_str())]
+    AutomationAnswerLost {
+        operation_id: crate::automation::OperationId,
+    },
+    #[error(
+        "permanent text deletion outcome unknown for entry {entry_id} in workspace {workspace_id}"
+    )]
+    WorkLogDeletionAnswerLost {
+        workspace_id: workspace_ids::WorkspaceId,
+        entry_id: workspace_ids::WorkLogEntryId,
+    },
     #[error("the person call reached its deadline")]
     Deadline,
     #[error("could not allocate a workspace request ID")]

@@ -112,6 +112,9 @@ impl PersonLinkError {
             | Self::AllowanceAnswerLost
             | Self::MachineRevocationAnswerLost { .. }
             | Self::EngineRepairAnswerLost { .. }
+            | Self::SessionControlAnswerLost { .. }
+            | Self::AutomationAnswerLost { .. }
+            | Self::WorkLogDeletionAnswerLost { .. }
             | Self::RequestId => "person_link_error",
         }
     }

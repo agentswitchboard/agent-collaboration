@@ -34,7 +34,16 @@ pub fn admit_schedule<'stored>(
     let (anchor_at, first_due_at) =
         admit_timing(&definition.timing, definition.ends_at, created_at)?;
     check_thread_ownership(&definition.target, definition.ownership, existing)?;
+    use workspace_model::s4b_schedule_wire::RunSessionMode;
     let schedule = ScheduleRecord {
+        catch_up_on_reconnect: false,
+        instruction_template_id: None,
+        instruction_revision: None,
+        fresh_launch: None,
+        run_session_mode: match definition.ownership {
+            ThreadOwnership::OwnThread => RunSessionMode::OwnThread,
+            ThreadOwnership::ExistingSession => RunSessionMode::ExistingSession,
+        },
         schedule_id: mint(context.ids)?,
         target: definition.target,
         ownership: definition.ownership,

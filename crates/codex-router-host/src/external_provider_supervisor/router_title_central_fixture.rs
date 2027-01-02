@@ -274,6 +274,8 @@ impl TitleCentral {
                     creator: SessionCreator::RouterOperator {},
                     mode: RegisterMode::Initial {},
                     title: None,
+                    working_folder: None,
+                    summary: None,
                 },
                 self.clock.monotonic_now().after(Duration::from_secs(5)),
             )

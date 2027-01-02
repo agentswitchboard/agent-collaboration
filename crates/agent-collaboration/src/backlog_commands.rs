@@ -11,9 +11,15 @@ use collaboration_client::switchboard_workspace_ports::workspace_tools::Workspac
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::ListPageArguments;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::BacklogListArguments;
 
 /// The backlog commands this build carries.
 pub(crate) const BACKLOG_COMMANDS: &[LinkCommand] = &[
+    LinkCommand {
+        verb: "list",
+        removed_inputs: BacklogListArguments::REMOVED_INPUTS,
+    },
     LinkCommand {
         verb: "add",
         removed_inputs: BacklogAddArguments::REMOVED_INPUTS,
@@ -47,6 +53,15 @@ struct BacklogArguments {
 
 #[derive(Subcommand)]
 enum BacklogCommand {
+    /// List backlog items in an area.
+    List {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        #[arg(long)]
+        area_id: AreaId,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Add one open backlog item to an area.
     Add(AddArguments),
     /// Update one open backlog item's title and description.
@@ -124,6 +139,21 @@ pub(crate) fn run_backlog_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        BacklogCommand::List {
+            workspace_id,
+            area_id,
+            page,
+        } => run_link_call(
+            args.options,
+            |caller_session_id| BacklogListArguments {
+                caller_session_id,
+                workspace_id,
+                area_id,
+                cursor: page.cursor(),
+                limit: page.limit(),
+            },
+            |client, input| async move { client.backlog_list(input).await },
+        ),
         BacklogCommand::Add(add) => run_link_call(
             args.options,
             |caller_session_id| BacklogAddArguments {

@@ -33,7 +33,7 @@ pub(crate) fn contains_item(rows: &WorkspaceRows, item: &m::ItemRef) -> bool {
     }
 }
 /// Every loaded row as the reader sees it; threads carry the reader's standing.
-fn current_items(rows: &WorkspaceRows, reader: &m::ActorIdentityId) -> Vec<m::ItemView> {
+pub(crate) fn current_items(rows: &WorkspaceRows, reader: &m::ActorIdentityId) -> Vec<m::ItemView> {
     rows.areas
         .iter()
         .cloned()

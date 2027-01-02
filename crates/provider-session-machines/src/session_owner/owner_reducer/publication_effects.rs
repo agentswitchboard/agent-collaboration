@@ -366,7 +366,7 @@ impl OwnerTransition {
                     .as_ref()
                     .map(|catalogue| crate::session_owner::AcceptedRunSettings {
                         catalogue: std::sync::Arc::clone(catalogue),
-                        router_auto_requested: self.next.ports.router_auto_requested,
+                        router_auto_requested: self.next.ports.router_auto.is_requested(),
                     }),
             });
         }

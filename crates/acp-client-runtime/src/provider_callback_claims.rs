@@ -17,6 +17,7 @@ pub(crate) struct ProviderCallbackClaims {
     clock: Arc<dyn RuntimeClock>,
     active: Mutex<ActiveCallbacks>,
     wire: std::sync::Weak<crate::owner_wire::OwnerAcpWire>,
+    pub(crate) settings: Arc<Mutex<crate::provider_settings_ingress::SettingsIngress>>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +58,7 @@ impl ProviderCallbackClaims {
             clock,
             active: Mutex::new(ActiveCallbacks::default()),
             wire: std::sync::Weak::new(),
+            settings: Arc::default(),
         }
     }
 
@@ -119,6 +121,12 @@ impl ProviderCallbackClaims {
             return Some(frame);
         };
         let mut changed = crate::provider_usage::preserve_cost(&frame, &mut value);
+        let settings_changed = self
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(&mut value, request_id);
+        changed |= settings_changed;
         let mut active = self.active();
         if let Some(entries) = value.as_array_mut() {
             if entries.is_empty() {

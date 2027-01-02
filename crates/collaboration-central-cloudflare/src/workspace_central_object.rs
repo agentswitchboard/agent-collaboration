@@ -153,7 +153,16 @@ impl CentralObject {
             let observations = self.controls.workspace_page_reads.clone();
             let retired_observations = self.controls.retired_page_reads.clone();
             let mark_guard_observations = self.controls.direct_mark_guard_reads.clone();
-            connection.with_fetch_observer(move |sql, rows_read| {
+            let costs = self.controls.lease_cost.clone();
+            connection.with_cursor_observer(move |sql, rows_read, rows_written| {
+                if let Some([reads, writes]) = costs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_mut()
+                {
+                    *reads += rows_read;
+                    *writes += rows_written;
+                }
                 if sql
                     == include_str!(
                         "../../fleet-workspace-directory/src/queries/read_workspace_page.sql"
@@ -284,6 +293,7 @@ impl CentralObject {
 }
 impl DurableObject for CentralObject {
     fn new(state: State, env: Env) -> Self {
+        crate::worker_tracing::install();
         if let Ok(heartbeat) = worker::WebSocketRequestResponsePair::new("ping", "pong") {
             state.set_websocket_auto_response(&heartbeat);
         }

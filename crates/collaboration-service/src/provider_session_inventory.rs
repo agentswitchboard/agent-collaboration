@@ -225,13 +225,16 @@ impl ProviderSessionInventory {
                 Some(cursor)
             }
         };
-        let inventory = if matches!(params.source, NativeSessionSource::Interactive) {
-            Vec::new()
+        let (inventory, unreadable) = if matches!(params.source, NativeSessionSource::Interactive) {
+            (Vec::new(), 0)
         } else {
             let Some(store) = self.store.as_ref() else {
                 return Err(failure(ProviderInventoryFailureKind::Unavailable));
             };
-            match store.list_sessions(&params.endpoint).await {
+            match store
+                .list_sessions_with_unreadable_count(&params.endpoint)
+                .await
+            {
                 Ok(inventory) => inventory,
                 Err(_) => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
             }
@@ -406,6 +409,7 @@ impl ProviderSessionInventory {
             sessions: rows.into_iter().map(|row| row.summary).collect(),
             native_coverage,
             skipped_records,
+            unreadable_records: (unreadable > 0).then_some(unreadable),
             next_cursor,
         };
         if budget.admits(&result) {

@@ -158,7 +158,6 @@ impl OwnerTransition {
         ) {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.release_restore_fence(run, setting, kind)?;
         let via = match (self.next.restore, kind) {
             (Some(PendingRestore::Model { run: pending, via }), ProviderSettingKind::Model)
             | (Some(PendingRestore::Effort { run: pending, via }), ProviderSettingKind::Effort)
@@ -167,22 +166,46 @@ impl OwnerTransition {
                 via
             }
             _ => {
-                return match outcome {
-                    RestoreSettingOutcome::Confirmed(value)
-                    | RestoreSettingOutcome::ReportedOther(value) => {
-                        self.observe_late_restore_setting(run, setting, value, catalogue)
-                    }
-                    _ => Ok(()),
-                };
+                // Keep the timed-out selection fenced while publishing its
+                // last known value. It did not confirm the opening in time.
+                if let RestoreSettingOutcome::Confirmed(value)
+                | RestoreSettingOutcome::ReportedOther(value) = outcome
+                {
+                    self.observe_late_restore_setting(run, setting, value, catalogue)?;
+                }
+                return self.release_restore_fence(run, setting, kind);
             }
         };
+        self.release_restore_fence(run, setting, kind)?;
         let requested = self.take_selection(kind)?;
-        if let Some(catalogue) = catalogue {
-            self.install_restore_readback(run, catalogue);
+        let has_catalogue = catalogue.is_some();
+        if let Some(reply) = catalogue {
+            self.install_restore_readback(run, reply, None)?;
         }
         match outcome {
             RestoreSettingOutcome::Disconnected => {
                 self.fail_restore(run, RestoreFailure::Disconnected, RemoteEffect::Applied)
+            }
+            RestoreSettingOutcome::Confirmed(_) if has_catalogue => {
+                // The setter can confirm its request while a newer report
+                // changes the active model. Effort belongs to that model.
+                match self.restore_catalogue()?.setting_value(kind) {
+                    Some(value) if value == requested => self.after_selection(run, via, kind),
+                    Some(value) => self.selection_failed(
+                        run,
+                        via,
+                        kind,
+                        requested,
+                        SelectionFailure::ReportedOther(value),
+                    ),
+                    None => self.selection_failed(
+                        run,
+                        via,
+                        kind,
+                        requested,
+                        SelectionFailure::Unconfirmed,
+                    ),
+                }
             }
             RestoreSettingOutcome::Confirmed(value) => {
                 self.next.ports.observed.insert(
@@ -217,8 +240,10 @@ impl OwnerTransition {
     pub(super) fn install_restore_readback(
         &mut self,
         run: RestoreRun,
-        catalogue: Arc<ProviderSettingsCatalog>,
-    ) {
+        reply: Arc<ProviderSettingsCatalog>,
+        reason: Option<(ProviderSettingKind, ObservationCause)>,
+    ) -> OwnerResult {
+        let catalogue = self.merged_readback(reply);
         let ports = &mut self.next.ports;
         if let Some(application) = ports.restore_fast_fallback {
             ports.fast_reapply =
@@ -233,7 +258,7 @@ impl OwnerTransition {
         if let Some(RestoredMode::NotOffered { current }) = &mut ports.restore_mode {
             *current = catalogue.effective_settings().mode.map(SettingValueId);
         }
-        ports.settings_catalogue = Some(catalogue);
+        self.accept_catalogue(catalogue, reason)
     }
 
     pub(super) fn restore_selection_timeout(

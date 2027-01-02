@@ -23,11 +23,11 @@ use super::{
 };
 use crate::{ConformanceResult as Result, approval_link_scenarios::receive_frame};
 
-const FIFTEEN_MINUTES: i64 = 900;
+const TEN_MINUTES: i64 = 600;
 const LARGE_BACKLOG_COUNT: usize = 125;
 
-fn next_fifteen_minute_mark(now_seconds: i64) -> i64 {
-    (now_seconds.div_euclid(FIFTEEN_MINUTES) + 1) * FIFTEEN_MINUTES
+fn next_ten_minute_mark(now_seconds: i64) -> i64 {
+    (now_seconds.div_euclid(TEN_MINUTES) + 1) * TEN_MINUTES
 }
 
 async fn open_fresh_owner(
@@ -145,7 +145,7 @@ pub async fn run_large_backlog_reattach_on_already_connected_b(
         0xd619,
     )
     .await?;
-    let n_due_1 = next_fifteen_minute_mark(fixture.now_seconds());
+    let n_due_1 = next_ten_minute_mark(fixture.now_seconds());
     let post_1 = thread_post(
         &mut sock_c,
         &ws,
@@ -211,7 +211,7 @@ pub async fn run_large_backlog_reattach_on_already_connected_b(
         0xd621,
     )
     .await?;
-    let n_due_2 = next_fifteen_minute_mark(fixture.now_seconds());
+    let n_due_2 = next_ten_minute_mark(fixture.now_seconds());
     let post_2 = thread_post(
         &mut sock_c,
         &ws,

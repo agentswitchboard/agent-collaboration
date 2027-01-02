@@ -605,3 +605,9 @@ async fn credential_without_registered_provider_never_admits() {
 
 #[path = "session_binding_changes_test.rs"]
 mod binding_changes;
+
+#[path = "bindings/session_binding_cost_test.rs"]
+mod binding_cost;
+
+#[path = "side_sessions/side_binding_test.rs"]
+mod side_binding;

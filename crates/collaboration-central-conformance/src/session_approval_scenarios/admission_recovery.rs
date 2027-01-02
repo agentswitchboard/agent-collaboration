@@ -137,6 +137,8 @@ pub async fn check_session_admission_crash_recovery(
         },
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     };
     registered(register(socket, organization, delegate).await?)?;
     assert_eq!(

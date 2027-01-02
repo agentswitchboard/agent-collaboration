@@ -82,14 +82,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let (proposer, proposal) = self
             .read_owner_decision_proposal(request.body.entry_id())
             .await?
-            .filter(|(_, proposal)| proposal.workspace_id == workspace)
+            .filter(|(_, stored)| stored.proposal.workspace_id == workspace)
             .ok_or_else(|| {
                 fleet_runtime_ports::workspace_decode_error::corrupt(
                     "owner decision workspace routing",
                 )
             })?;
         #[cfg(feature = "test-support")]
-        let retained_entry = proposal.entry_id.clone();
+        let retained_entry = proposal.proposal.entry_id.clone();
         let result = self
             .apply_owner_decision_held(proposer, proposal, &request.body, connection.person())
             .await;

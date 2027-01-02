@@ -28,12 +28,13 @@ pub use tool_port::{
 pub use central_link_protocol::{ReplyPayload, RequestScope};
 pub use workspace_ids::{AdmittedLocalSession, RequestId};
 pub use workspace_model::{
-    ActorRef, Addressee, Area, AreaState, ChangeEvent, ChangePosition, DeliverableRole,
-    Description, InboxEntry, ItemRef, ItemView, ListCursor, ListQuery, MemberRole,
-    NotificationSetting, Post, Project, ProjectRole, ReadScope, RefusalReason, RequiredDescription,
-    ResourceName, Thread, ThreadReaderView, ThreadState, Timestamp, WorkLogCategory, WorkLogEntry,
-    WorkLogStanding, WorkStatus, Workspace, WorkspaceAnswer, WorkspaceOperation, WorkspaceReply,
-    WorkspaceRequest, WorkspaceResult, WorkspaceState,
+    ActorRef, ActorView, Addressee, Area, AreaState, AssignmentState, BacklogStatus, ChangeEvent,
+    ChangePosition, DeliverableRole, DeliverableStatus, Description, ExternalLink, Identity,
+    InboxEntry, ItemRef, ItemView, ListCursor, ListQuery, MemberRole, MembershipState,
+    NotificationSetting, Post, Project, ProjectRole, ReadScope, Reference, RefusalReason,
+    RequiredDescription, ResourceName, Thread, ThreadReaderView, ThreadState, Timestamp,
+    WorkLogCategory, WorkLogEntry, WorkLogStanding, WorkStatus, Workspace, WorkspaceAnswer,
+    WorkspaceOperation, WorkspaceReply, WorkspaceRequest, WorkspaceResult, WorkspaceState,
     central_mail::{
         CentralMailAnswer, CentralMailOperation, CentralMailRefusal, CentralMailRequest,
         CentralMailResult, NoticeCadence, SendMessageRequest, TimingRequirement,

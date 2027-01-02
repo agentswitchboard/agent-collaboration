@@ -183,15 +183,17 @@ impl WakeDeliveryShowArguments {
     }
 }
 
-/// Which delivery write a `wake_delivery_reconcile` or `wake_delivery_discard` call makes.
+/// Delivery writes keep the older discard of uncertain deliveries distinct.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WakeDeliveryChange {
     /// Settle from evidence Central reads; never a manual mark of delivery.
     Reconcile,
     Discard,
+    RetryDelivery,
+    DiscardDelivery,
 }
 
-/// `wake_delivery_reconcile` and `wake_delivery_discard`: one write on one delivery.
+/// One write on one delivery.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WakeDeliveryWriteArguments {
@@ -215,6 +217,14 @@ impl WakeDeliveryWriteArguments {
                 delivery_id,
             },
             WakeDeliveryChange::Discard => WakeOperation::DeliveryDiscard {
+                operation_id,
+                delivery_id,
+            },
+            WakeDeliveryChange::RetryDelivery => WakeOperation::RetryDelivery {
+                operation_id,
+                delivery_id,
+            },
+            WakeDeliveryChange::DiscardDelivery => WakeOperation::DiscardDelivery {
                 operation_id,
                 delivery_id,
             },

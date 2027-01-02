@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at)\nVALUES (?1, 'workspace_bot', 'm10', ?2, ?3)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "082338975d5d34f355f6532437f22ee562eeea40d01e2c5bcb2270b6571c2b4b"
+}

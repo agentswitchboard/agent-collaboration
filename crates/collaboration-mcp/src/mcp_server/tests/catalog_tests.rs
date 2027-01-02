@@ -27,9 +27,8 @@ fn retired_cancel_tools_and_cli_commands_are_absent() {
     assert!(tools.iter().any(|tool| tool.name == "conversation_cancel"));
 }
 
-/// The old board's tools. `project_update` left this list when the Central-backed tool of that
-/// name took it (board-tools DEL-05); its old inputs are refused as invalid arguments.
-const RETIRED_BOARD_TOOLS: [&str; 78] = [
+/// The old board's tools, excluding names now served with Central's inputs.
+const RETIRED_BOARD_TOOLS: [&str; 76] = [
     "request_effects",
     "workstream_create",
     "workstream_rename",
@@ -65,7 +64,6 @@ const RETIRED_BOARD_TOOLS: [&str; 78] = [
     "subtask_show",
     "subtask_list",
     "role_show",
-    "role_list",
     "fact_show",
     "fact_list",
     "intent_show",
@@ -95,7 +93,6 @@ const RETIRED_BOARD_TOOLS: [&str; 78] = [
     "board_close",
     "board_archive",
     "project_claim",
-    "project_list",
     "thread_unresolve",
     "thread_watch",
     "thread_unwatch",
@@ -140,13 +137,11 @@ fn thread_show_advertises_only_the_current_read_inputs() {
 }
 
 /// The legacy automation tools this build no longer carries.
-const RETIRED_AUTOMATION_TOOLS: [&str; 25] = [
+const RETIRED_AUTOMATION_TOOLS: [&str; 23] = [
     "instruction_create",
     "instruction_update",
     "instruction_show",
     "delivery_show",
-    "schedule_import",
-    "schedule_export",
     "schedule_update",
     "schedule_prepare",
     "run_show",
@@ -257,14 +252,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(tools.len(), 124);
+    assert_eq!(tools.len(), 155);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 124);
+    assert_eq!(names.len(), 155);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -278,12 +273,31 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
         assert_eq!(tool.description.as_deref(), Some(description));
     }
     assert!(names.contains(&"notice_cadence_set"));
-    for board_write in [
+    assert!(names.contains(&"schedule_import"));
+    assert!(names.contains(&"schedule_export"));
+    for board_tool in [
+        "project_list",
+        "deliverable_list",
+        "issue_list",
+        "role_list",
+        "backlog_list",
+        "thread_members_list",
+        "reference_list",
+        "board_search",
+        "initiative_list",
+        "initiative_show",
         "area_update",
         "area_archive",
         "project_update",
         "project_set_status",
         "deliverable_create",
+        "deliverable_update",
+        "deliverable_set_status",
+        "thread_reopen",
+        "initiative_create",
+        "initiative_update",
+        "initiative_set_status",
+        "initiative_set_projects",
         "issue_create",
         "issue_update",
         "issue_set_status",
@@ -302,7 +316,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
         "reference_link_add",
         "reference_link_remove",
     ] {
-        assert!(names.contains(&board_write), "{board_write}");
+        assert!(names.contains(&board_tool), "{board_tool}");
     }
     assert!(names.contains(&"message_send"));
     assert!(names.contains(&"message_status"));
@@ -418,7 +432,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
         output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
-    assert_eq!(tools.len(), 124);
+    assert_eq!(tools.len(), 155);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

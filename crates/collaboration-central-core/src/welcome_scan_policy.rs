@@ -35,11 +35,11 @@ impl WelcomeScan {
             Ok(true) => page.deliveries.push(entry.delivery),
             Ok(false) => {}
             Err(MailAdmissionFailure::Corrupt(reason)) => {
-                tracing::warn!(?reason, "skipping corrupt mail admission");
+                tracing::warn!(?reason, message = "skipping corrupt mail admission");
                 page.skipped_corrupt += 1;
             }
             Err(MailAdmissionFailure::RemoteWorkspaceUnavailable) => {
-                tracing::warn!("remote mail source unavailable");
+                tracing::warn!(message = "remote mail source unavailable");
                 if page.remote_unavailable_ids.len() < MAX_REMOTE_WORKSPACE_RETRY_ITEMS {
                     page.remote_unavailable_ids
                         .push(entry.delivery.message.message_id);

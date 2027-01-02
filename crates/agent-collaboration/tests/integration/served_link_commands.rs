@@ -206,7 +206,7 @@ async fn cli_project_show_prints_the_project_and_exits_three_unless_central_answ
         &["project", "show", "--workspace-id", WORKSPACE, ITEM],
         &done,
         &format!(
-            "Project: Router release\nStatus: closed\nProject ID: {ITEM}\nArea ID: {OTHER}\nLead: {OTHER}\nDescription: Ship it"
+            "Project: Router release\nStatus: closed\nProject ID: {ITEM}\nArea ID: {OTHER}\nLead: Unknown actor\nDescription: Ship it"
         ),
         show(ItemRef::Project(ITEM.parse().unwrap())),
         &[("--protocol-version", RemovedField::ProtocolVersion)]
@@ -221,7 +221,7 @@ async fn cli_post_show_prints_the_post_and_exits_three_unless_central_answered()
     assert_command_contract(
         &["post", "show", "--workspace-id", WORKSPACE, ITEM],
         &done,
-        &format!("Post ID: {ITEM}\nThread ID: {OTHER}\nAuthor: {OTHER}\nText: Merged"),
+        &format!("Post ID: {ITEM}\nThread ID: {OTHER}\nAuthor: Unknown actor\nText: Merged"),
         show(ItemRef::Post(ITEM.parse().unwrap())),
         &[("--protocol-version", RemovedField::ProtocolVersion)],
     )
@@ -508,3 +508,6 @@ async fn cli_workspace_list_sends_the_directory_list_with_no_workspace() {
     )
     .await;
 }
+
+#[path = "board/served_board_reads.rs"]
+mod board_reads;

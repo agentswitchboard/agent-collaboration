@@ -190,7 +190,7 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                 // R3: write-restricted is an explicit narrower access, not auto.
                 assert_eq!(
                     session.new_session_result()["_meta"]["codexRouter"]["permissionMode"],
-                    json!({"access":"write-restricted","actual":"write-restricted","reason":"autoNotRealized"})
+                    json!({"access":"write-restricted","requestedMode":"auto","actual":"write-restricted","reason":"autoNotRealized"})
                 );
             }
             assert_eq!(
@@ -496,7 +496,7 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
         // rather than auto, and why.
         assert_eq!(
             session.new_session_result()["_meta"]["codexRouter"]["permissionMode"],
-            json!({"access":"workspace-write","actual":"workspace-write","reason":"autoNotApplied"})
+            json!({"access":"workspace-write","requestedMode":"auto","actual":"workspace-write","reason":"autoNotApplied"})
         );
         use crate::recording_scratch_scopes::ScratchScopeEvent::{Closed, Opened};
         let scope = scratch.clone();

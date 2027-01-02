@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ephemeral_side_requests\n(request_id, owner_person_id, side_session_id, action, outcome_json, created_at, updated_at)\nVALUES (?,?,?,?,?,?,?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "c9d13315e6f66e2f210cad639e13bc2b7e072a15d550d6523db53415ff8a7107"
+}

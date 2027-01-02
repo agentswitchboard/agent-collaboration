@@ -10,6 +10,10 @@ use switchboard_workspace_ports::dependency_write_tools::{
     DependencyAddArguments, DependencyRemoveArguments,
 };
 use switchboard_workspace_ports::inbox_tools::{InboxAcknowledgeArguments, InboxFetchArguments};
+use switchboard_workspace_ports::initiative_write_tools::{
+    InitiativeCreateArguments, InitiativeSetProjectsArguments, InitiativeSetStatusArguments,
+    InitiativeUpdateArguments,
+};
 use switchboard_workspace_ports::link_tool_result::LinkToolOutput;
 use switchboard_workspace_ports::outgoing_write_tools::RequestStatusArguments;
 use switchboard_workspace_ports::reference_write_tools::{
@@ -22,17 +26,21 @@ use switchboard_workspace_ports::role_write_tools::{
 };
 use switchboard_workspace_ports::thread_write_tools::{
     ThreadCreateArguments, ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments,
-    ThreadResolveArguments,
+    ThreadReopenArguments, ThreadResolveArguments,
 };
 use switchboard_workspace_ports::work_item_write_tools::{
-    DeliverableCreateArguments, IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
+    DeliverableCreateArguments, DeliverableSetStatusArguments, DeliverableUpdateArguments,
+    IssueCreateArguments, IssueSetStatusArguments, IssueUpdateArguments,
 };
 use switchboard_workspace_ports::work_trail_write_tools::{
     ProposeOwnerDecisionArguments, WorkTrailAddArguments,
 };
 use switchboard_workspace_ports::workspace_list_tools::{
-    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
-    WorkTrailShowArguments, WorkspaceListArguments,
+    AreaListArguments, BacklogListArguments, BoardSearchArguments, DeliverableListArguments,
+    InitiativeListArguments, InitiativeShowArguments, IssueListArguments, PostListArguments,
+    PostSearchArguments, ProjectListArguments, ReferenceListArguments, RoleListArguments,
+    ThreadListArguments, ThreadMembersListArguments, WorkTrailShowArguments,
+    WorkspaceListArguments,
 };
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -46,6 +54,125 @@ use super::{ClientError, CollaborationClient};
 use crate::api_connection::{DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure};
 
 impl CollaborationClient {
+    pub async fn project_list(
+        &self,
+        arguments: ProjectListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_list", &arguments).await
+    }
+
+    pub async fn deliverable_list(
+        &self,
+        arguments: DeliverableListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("deliverable_list", &arguments).await
+    }
+
+    pub async fn issue_list(
+        &self,
+        arguments: IssueListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("issue_list", &arguments).await
+    }
+
+    pub async fn role_list(
+        &self,
+        arguments: RoleListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("role_list", &arguments).await
+    }
+
+    pub async fn backlog_list(
+        &self,
+        arguments: BacklogListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("backlog_list", &arguments).await
+    }
+
+    pub async fn thread_members_list(
+        &self,
+        arguments: ThreadMembersListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_members_list", &arguments).await
+    }
+
+    pub async fn reference_list(
+        &self,
+        arguments: ReferenceListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("reference_list", &arguments).await
+    }
+
+    pub async fn board_search(
+        &self,
+        arguments: BoardSearchArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("board_search", &arguments).await
+    }
+
+    pub async fn initiative_list(
+        &self,
+        arguments: InitiativeListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_list", &arguments).await
+    }
+
+    pub async fn initiative_show(
+        &self,
+        arguments: InitiativeShowArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_show", &arguments).await
+    }
+
+    pub async fn deliverable_update(
+        &self,
+        arguments: DeliverableUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("deliverable_update", &arguments).await
+    }
+
+    pub async fn deliverable_set_status(
+        &self,
+        arguments: DeliverableSetStatusArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("deliverable_set_status", &arguments).await
+    }
+
+    pub async fn thread_reopen(
+        &self,
+        arguments: ThreadReopenArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("thread_reopen", &arguments).await
+    }
+
+    pub async fn initiative_create(
+        &self,
+        arguments: InitiativeCreateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_create", &arguments).await
+    }
+
+    pub async fn initiative_update(
+        &self,
+        arguments: InitiativeUpdateArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_update", &arguments).await
+    }
+
+    pub async fn initiative_set_status(
+        &self,
+        arguments: InitiativeSetStatusArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_set_status", &arguments).await
+    }
+
+    pub async fn initiative_set_projects(
+        &self,
+        arguments: InitiativeSetProjectsArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("initiative_set_projects", &arguments).await
+    }
+
     /// Reads one thread from Central; a refusal arrives as the same typed output.
     pub async fn thread_show(
         &self,

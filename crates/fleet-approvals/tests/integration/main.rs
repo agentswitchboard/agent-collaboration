@@ -34,6 +34,18 @@ mod approval_crash_cuts;
 #[cfg(test)]
 mod approval_decision_log_cases;
 #[cfg(test)]
+#[path = "approval_leases/cost.rs"]
+mod approval_lease_cost;
+#[cfg(test)]
+#[path = "approval_leases/guards.rs"]
+mod approval_lease_guards;
+#[cfg(test)]
+#[path = "approval_leases/history.rs"]
+mod approval_lease_history;
+#[cfg(test)]
+#[path = "approval_leases/upgrade.rs"]
+mod approval_lease_upgrade;
+#[cfg(test)]
 mod approval_retention_boundary;
 #[cfg(test)]
 mod approval_store_atomicity;

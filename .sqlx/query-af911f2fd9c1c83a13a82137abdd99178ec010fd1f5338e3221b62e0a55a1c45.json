@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ephemeral_side_sessions SET unfollowed_since_ms = ?, expires_at_ms = ?, updated_at = ?\nWHERE state = 'active' AND unfollowed_since_ms IS NULL AND expires_at_ms IS NULL\n  AND lease_id NOT IN (SELECT value FROM json_each(?) AS item)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "af911f2fd9c1c83a13a82137abdd99178ec010fd1f5338e3221b62e0a55a1c45"
+}

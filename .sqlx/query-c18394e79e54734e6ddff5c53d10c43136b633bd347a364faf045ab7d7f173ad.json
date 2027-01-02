@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT organization_id,machine_id,enrollment_id,router_run_id\nFROM approval_grant_lease_activations\nWHERE approval_grant_lease_id=? AND activation_state IN ('pending_arm','armed')\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "organization_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "enrollment_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "enrollment_id"
+          }
+        }
+      },
+      {
+        "name": "router_run_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_lease_activations",
+            "name": "router_run_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c18394e79e54734e6ddff5c53d10c43136b633bd347a364faf045ab7d7f173ad"
+}

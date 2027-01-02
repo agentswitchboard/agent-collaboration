@@ -56,6 +56,14 @@ pub enum OrganizationCommand {
         project_id: ProjectId,
         title: ResourceName,
     },
+    UpdateDeliverable {
+        deliverable_id: DeliverableId,
+        title: ResourceName,
+    },
+    SetInitiativeProjects {
+        initiative_id: InitiativeId,
+        project_ids: Vec<ProjectId>,
+    },
     CreateIssue {
         issue_id: IssueId,
         deliverable_id: DeliverableId,
@@ -139,6 +147,9 @@ pub enum ThreadCommand {
     ResolveThread {
         thread_id: ThreadId,
         closing_post: Option<ThreadPostDraft>,
+    },
+    ReopenThread {
+        thread_id: ThreadId,
     },
 }
 
@@ -228,6 +239,10 @@ pub enum DependencyCommand {
 pub enum StatusCommand {
     SetIssue {
         issue_id: IssueId,
+        status: WorkStatus,
+    },
+    SetDeliverable {
+        deliverable_id: DeliverableId,
         status: WorkStatus,
     },
     SetProject {

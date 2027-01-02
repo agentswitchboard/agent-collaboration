@@ -9,7 +9,7 @@ use super::notice_due_with_cadence;
 /// using Euclidean integer division without importing production grid helpers.
 fn oracle_due_epoch_seconds(secs: i64, _nanos: u32, cadence: NoticeCadence) -> i64 {
     let step: i64 = match cadence {
-        NoticeCadence::M15 => 15 * 60,
+        NoticeCadence::M10 => 10 * 60,
         NoticeCadence::M25 => 25 * 60,
         NoticeCadence::M55 => 55 * 60,
     };
@@ -23,11 +23,15 @@ fn oracle_five_minute_mark_seconds(secs: i64) -> i64 {
 
 #[test]
 fn notice_due_matches_independent_epoch_grid_oracle_across_boundaries_and_cadence_switches() {
-    let cadences = [NoticeCadence::M15, NoticeCadence::M25, NoticeCadence::M55];
+    let cadences = [NoticeCadence::M10, NoticeCadence::M25, NoticeCadence::M55];
     let sample_instants: &[(i64, u32)] = &[
         (0, 0),
         (0, 1),
         (0, 999_999_999),
+        (599, 999_999_999),
+        (600, 0),
+        (600, 1),
+        (-600, 0),
         (899, 999_999_999),
         (900, 0),
         (900, 1),
@@ -92,7 +96,7 @@ fn notice_due_matches_independent_epoch_grid_oracle_across_boundaries_and_cadenc
 
 #[test]
 fn randomized_cadence_and_retry_grid_sweep_matches_independent_oracle() {
-    let cadences = [NoticeCadence::M15, NoticeCadence::M25, NoticeCadence::M55];
+    let cadences = [NoticeCadence::M10, NoticeCadence::M25, NoticeCadence::M55];
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next_u64 = || {
         state = state

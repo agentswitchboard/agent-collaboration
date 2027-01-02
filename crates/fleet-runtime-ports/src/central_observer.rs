@@ -21,6 +21,22 @@ pub struct SkippedStoredRows {
 }
 
 impl SkippedStoredRows {
+    /// Decode display rows independently. Query failures stay with the caller.
+    pub fn display_rows<T>(
+        &mut self,
+        rows: &central_storage::ReadOutcome,
+        key: &str,
+        mut decode: impl FnMut(&[central_storage::SqlValue]) -> Result<T, StoreFailure>,
+    ) -> Result<Vec<T>, StoreFailure> {
+        let mut items = Vec::with_capacity(rows.rows.len());
+        for row in &rows.rows {
+            let id = crate::stored_values::string(rows, row, key).unwrap_or("-");
+            if let Some(item) = self.readable(id, decode(row))? {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
     pub fn count(&self) -> usize {
         self.count
     }

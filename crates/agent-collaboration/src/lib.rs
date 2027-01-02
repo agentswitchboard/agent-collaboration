@@ -67,9 +67,13 @@ mod message_commands;
 pub use message_commands::{is_message_command, run_message_command};
 mod area_commands;
 mod backlog_commands;
+#[path = "board/board_commands.rs"]
+mod board_commands;
 mod deliverable_commands;
 mod dependency_commands;
 mod inbox_commands;
+#[path = "board/initiative_commands.rs"]
+mod initiative_commands;
 mod issue_commands;
 mod link_command;
 mod link_command_groups;

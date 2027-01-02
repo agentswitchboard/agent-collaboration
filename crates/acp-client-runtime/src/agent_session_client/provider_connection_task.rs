@@ -152,10 +152,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let stderr_task = stderr.map(|stderr| {
                 tokio::spawn(crate::provider_transport_diagnostics::drain_provider_stderr(stderr))
             });
-            let callback_claims = Arc::new(
+            let mut claims =
                 crate::provider_callback_claims::ProviderCallbackClaims::new(Arc::clone(&clock))
-                    .with_wire(permission_wire),
-            );
+                    .with_wire(permission_wire);
+            claims.settings = Arc::clone(&owner_output.settings);
+            let callback_claims = Arc::new(claims);
             let transport_ending = CancellationToken::new();
             let outgoing = crate::provider_transport_diagnostics::ObservedProviderSink::new(
                 futures_util::SinkExt::<String>::sink_map_err(
@@ -220,11 +221,13 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let (start_writer, writer_ready) = tokio::sync::oneshot::channel();
             let writer_shutdown = connection_retirement.child_token();
             let writer_transport_ending = transport_ending.clone();
+
             // A forced outer-task abort still asks the independently owned
             // writer to drain. Normal exits also join it below.
             let _stop_writer_on_drop = writer_shutdown.clone().drop_guard();
             let writer = tokio::spawn(async move {
                 let mut owner_output = owner_output;
+
                 match writer_ready.await {
                     Ok((connection, configuration)) => {
                         owner_output

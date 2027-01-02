@@ -70,6 +70,7 @@ pub struct MachineWorkspaceAllowanceRecord {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrganizationMachineRecordPage {
+    pub skipped: fleet_runtime_ports::SkippedStoredRows,
     pub machines: Vec<OrganizationMachineRecord>,
     /// The cursor for the next page, when more machines follow.
     pub next: Option<MachineId>,
@@ -126,11 +127,10 @@ pub async fn read_organization_machine_page(
         }
     };
     let rows = host.read(statement).await?;
-    let mut machines = rows
-        .rows
-        .iter()
-        .map(|row| decode_machine(StoredMachinePageRow::from_store(&rows, row)?))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+    let mut machines = skipped.display_rows(&rows, "machine_id", |row| {
+        decode_machine(StoredMachinePageRow::from_store(&rows, row)?)
+    })?;
     let next = if machines.len() > usize::from(limit) {
         machines.truncate(usize::from(limit));
         machines.last().map(|machine| machine.machine_id.clone())
@@ -138,7 +138,11 @@ pub async fn read_organization_machine_page(
         None
     };
     attach_allowances(host, &mut machines, scope).await?;
-    Ok(OrganizationMachineRecordPage { machines, next })
+    Ok(OrganizationMachineRecordPage {
+        machines,
+        next,
+        skipped,
+    })
 }
 
 /// A workspace set as the JSON array the scoped queries read with `json_each`.

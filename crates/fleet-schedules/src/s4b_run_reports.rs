@@ -26,10 +26,24 @@ use crate::{
     deny_unknown_fields
 )]
 pub enum RunOutcome {
-    Accepted { accepted_at: EngineTime },
-    StartFailed { reason: StartFailureReason },
+    Accepted {
+        accepted_at: EngineTime,
+    },
+    StartFailed {
+        reason: StartFailureReason,
+    },
     Finished {},
-    Failed { reason: RunFailureSummary },
+    FinishedWithDetails {
+        run_session_id: Option<workspace_ids::SessionId>,
+        run_summary: Option<workspace_model::s4b_schedule_wire::RunSummaryText>,
+    },
+    ChildFailed {
+        run_session_id: workspace_ids::SessionId,
+        reason: RunFailureSummary,
+    },
+    Failed {
+        reason: RunFailureSummary,
+    },
 }
 
 impl RunOutcome {
@@ -37,8 +51,8 @@ impl RunOutcome {
         let kind = match self {
             Self::Accepted { .. } => "accepted",
             Self::StartFailed { .. } => "start_failed",
-            Self::Finished {} => "finished",
-            Self::Failed { .. } => "failed",
+            Self::FinishedWithDetails { .. } | Self::Finished {} => "finished",
+            Self::ChildFailed { .. } | Self::Failed { .. } => "failed",
         };
         format!("{kind}_{}", attempt.get())
     }
@@ -53,10 +67,12 @@ impl RunOutcome {
                 attempt,
                 reason: *reason,
             },
-            Self::Finished {} => ScheduleRunEvent::TurnFinished,
-            Self::Failed { reason } => ScheduleRunEvent::TurnFailed {
-                reason: reason.clone(),
-            },
+            Self::FinishedWithDetails { .. } | Self::Finished {} => ScheduleRunEvent::TurnFinished,
+            Self::ChildFailed { reason, .. } | Self::Failed { reason } => {
+                ScheduleRunEvent::TurnFailed {
+                    reason: reason.clone(),
+                }
+            }
         }
     }
 }
@@ -133,7 +149,7 @@ where
         return Ok(RunReportResult::StaleAttempt);
     }
     let run = entry.record;
-    let Some((next, _)) = checked(ScheduleRunMachine::transition(
+    let Some((mut next, _)) = checked(ScheduleRunMachine::transition(
         &run,
         outcome.event(attempt),
         context,
@@ -141,6 +157,38 @@ where
     else {
         return Ok(RunReportResult::StaleAttempt);
     };
+    if matches!(
+        next.state,
+        crate::ScheduleRunState::Finished { .. } | crate::ScheduleRunState::Failed { .. }
+    ) {
+        let (child, summary) = match &outcome {
+            RunOutcome::FinishedWithDetails {
+                run_session_id,
+                run_summary,
+            } => (run_session_id.clone(), run_summary.clone()),
+            RunOutcome::ChildFailed { run_session_id, .. } => (Some(run_session_id.clone()), None),
+            RunOutcome::Finished {}
+            | RunOutcome::Failed { .. }
+            | RunOutcome::Accepted { .. }
+            | RunOutcome::StartFailed { .. } => (None, None),
+        };
+        let schedule = repository
+            .schedule(&run.schedule_id)
+            .await?
+            .ok_or(StoreFailure::Unavailable)?;
+        if schedule.fresh_launch.is_some() != child.is_some()
+            || child
+                .as_ref()
+                .is_some_and(|id| id == &run.target.session_id)
+            || (child.is_some()
+                && matches!(next.state, crate::ScheduleRunState::Finished { .. })
+                && summary.is_none())
+        {
+            return Ok(RunReportResult::StaleAttempt);
+        }
+        next.run_session_id = child;
+        next.run_summary = summary;
+    }
     let event_id: ChangeId = mint(context.ids).map_err(|_| StoreFailure::Unavailable)?;
     let payload = json(&outcome, "run report")?;
     repository

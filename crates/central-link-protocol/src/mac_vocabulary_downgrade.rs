@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "vocabulary/mac_vocabulary_downgrade_v8.rs"]
+mod below_eight;
 #[path = "mac_vocabulary_downgrade_v5.rs"]
 mod below_five;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
@@ -22,10 +24,7 @@ use workspace_model::{
         FirstFireReply, FirstFireResult, WakeAnswer, WakeCommandReply, WakeErrorCode,
         WakeOperationError, WakeOperationStatus, WakeResult,
     },
-    s4b_schedule_wire::{
-        MissedReason, ScheduleAnswer, ScheduleCommandReply, ScheduleErrorCode,
-        ScheduleOperationError, ScheduleResult,
-    },
+    s4b_schedule_wire::ScheduleCommandReply,
 };
 
 use super::MacVocabulary;
@@ -51,6 +50,9 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
+    if vocabulary < 8 {
+        adapted = below_eight::adapt(frame).or_else(|| below_five::adapt(frame, vocabulary));
+    }
     if vocabulary < 6
         && let DataFrame::Welcome {
             machine_id,
@@ -65,9 +67,6 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
             effective_expires_at: *effective_expires_at,
             central_vocabulary: None,
         });
-    }
-    if vocabulary < 5 {
-        adapted = below_five::adapt(frame);
     }
     if vocabulary < below_still_waiting::STILL_WAITING_VOCABULARY {
         let current = adapted.as_ref().unwrap_or(frame);
@@ -351,6 +350,7 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::RegisterFleetSession(_)
             | CentralCallReply::EndFleetSession(_)
             | CentralCallReply::EndedSessionsSince(_)
+            | CentralCallReply::PromoteEphemeralSession(_)
             | CentralCallReply::UpdateSessionTitle(_)
             | CentralCallReply::ListWorkspaceSessions(_)
             | CentralCallReply::ControlRemoteSession(_)
@@ -374,6 +374,11 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::EngineRepair(_)
             | CentralCallReply::ListOrganizationMachines(_)
             | CentralCallReply::SetMachineWorkspaceAllowance(_)
+            | CentralCallReply::ActivateApprovalLeaseAck(_)
+            | CentralCallReply::ExpireApprovalLease(_)
+            | CentralCallReply::GrantApprovalLease(_)
+            | CentralCallReply::RevokeApprovalLease(_)
+            | CentralCallReply::ListApprovalLeases(_)
             | CentralCallReply::ListPersonApprovals(_)
             | CentralCallReply::ReadPersonApproval(_)
             | CentralCallReply::DecidePersonApproval(_)
@@ -384,6 +389,16 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::WorkspaceJoinRequest(_)
             | CentralCallReply::UpdateOrgWorkspaceSettings(_)
             | CentralCallReply::PersonSessionApproval(_)
+            | CentralCallReply::PersonListSchedules(_)
+            | CentralCallReply::PersonDisableSchedule(_)
+            | CentralCallReply::PersonManageSchedule(_)
+            | CentralCallReply::PersonEnableSchedule(_)
+            | CentralCallReply::PersonListRetiredWakes(_)
+            | CentralCallReply::PersonRetryWakeDelivery(_)
+            | CentralCallReply::PersonDiscardWakeDelivery(_)
+            | CentralCallReply::PersonDeleteWorkLogText(_)
+            | CentralCallReply::PersonCloseSession(_)
+            | CentralCallReply::PersonReopenSession(_)
             | CentralCallReply::ListPersonSessions(_)
             | CentralCallReply::IssueMachineCapabilityTicket(_)
             | CentralCallReply::ListWorkspaceThreads(_)
@@ -423,6 +438,8 @@ fn downgrade_wake_answer_v0(answer: &WakeAnswer) -> Option<WakeAnswer> {
         | WakeAnswer::DeliveriesListed { .. }
         | WakeAnswer::DeliveryShown { .. }
         | WakeAnswer::DeliveryReconciled(_)
+        | WakeAnswer::DeliveryRetryScheduled { .. }
+        | WakeAnswer::RetiredDeliveryDiscarded { .. }
         | WakeAnswer::DeliveryDiscarded { .. } => None,
     }
 }
@@ -492,105 +509,6 @@ fn downgrade_wake_error_code_v0(code: WakeErrorCode) -> Option<WakeErrorCode> {
     }
 }
 
-fn downgrade_schedule_result_v0(result: &ScheduleResult) -> Option<ScheduleResult> {
-    match result {
-        ScheduleResult::Failed(error) => {
-            downgrade_schedule_error_v0(error).map(ScheduleResult::Failed)
-        }
-        ScheduleResult::Answered(answer) => {
-            downgrade_schedule_answer_v0(answer).map(ScheduleResult::Answered)
-        }
-    }
-}
-
-fn downgrade_schedule_error_v0(error: &ScheduleOperationError) -> Option<ScheduleOperationError> {
-    let code = downgrade_schedule_error_code_v0(error.code)?;
-    let mut updated = error.clone();
-    updated.code = code;
-    Some(updated)
-}
-
-fn downgrade_schedule_error_code_v0(code: ScheduleErrorCode) -> Option<ScheduleErrorCode> {
-    match code {
-        ScheduleErrorCode::RecipientSessionClosed => Some(ScheduleErrorCode::InvalidField),
-        ScheduleErrorCode::InvalidField
-        | ScheduleErrorCode::InvalidTiming
-        | ScheduleErrorCode::TimeOutOfRange
-        | ScheduleErrorCode::NoOccurrence
-        | ScheduleErrorCode::ThreadOwnedByAnotherSchedule
-        | ScheduleErrorCode::ThreadAlreadyScheduled
-        | ScheduleErrorCode::UnauthorizedActor
-        | ScheduleErrorCode::ScheduleNotFound
-        | ScheduleErrorCode::RunNotFound
-        | ScheduleErrorCode::ScheduleFinished
-        | ScheduleErrorCode::OperationIdReused
-        | ScheduleErrorCode::CentralUnavailable
-        | ScheduleErrorCode::PartlyApplied
-        | ScheduleErrorCode::OutcomeUnknown => None,
-    }
-}
-
-fn downgrade_schedule_answer_v0(answer: &ScheduleAnswer) -> Option<ScheduleAnswer> {
-    match answer {
-        ScheduleAnswer::RunsListed {
-            limit,
-            after_run_id,
-            runs,
-            next_after_run_id,
-        } => {
-            let needs_downgrade = runs.iter().any(|run| {
-                run.missed_reason()
-                    .and_then(downgrade_missed_reason_v0)
-                    .is_some()
-            });
-            if !needs_downgrade {
-                return None;
-            }
-            let runs = runs
-                .iter()
-                .cloned()
-                .map(|run| {
-                    run.map_missed_reason(|reason| {
-                        downgrade_missed_reason_v0(reason).unwrap_or(reason)
-                    })
-                })
-                .collect();
-            Some(ScheduleAnswer::RunsListed {
-                limit: *limit,
-                after_run_id: after_run_id.clone(),
-                runs,
-                next_after_run_id: next_after_run_id.clone(),
-            })
-        }
-        ScheduleAnswer::RunShown {
-            run,
-            frozen_instruction,
-        } => {
-            let downgraded = downgrade_missed_reason_v0(run.missed_reason()?)?;
-            Some(ScheduleAnswer::RunShown {
-                run: Box::new(run.as_ref().clone().map_missed_reason(|_| downgraded)),
-                frozen_instruction: frozen_instruction.clone(),
-            })
-        }
-        ScheduleAnswer::Created { .. }
-        | ScheduleAnswer::Listed { .. }
-        | ScheduleAnswer::Shown { .. }
-        | ScheduleAnswer::InstructionUpdated { .. }
-        | ScheduleAnswer::TimeoutUpdated { .. }
-        | ScheduleAnswer::Disabled { .. }
-        | ScheduleAnswer::Enabled { .. } => None,
-    }
-}
-
-fn downgrade_missed_reason_v0(reason: MissedReason) -> Option<MissedReason> {
-    match reason {
-        MissedReason::SessionClosed => Some(MissedReason::SessionGone),
-        MissedReason::MacOffline
-        | MissedReason::InternalFault
-        | MissedReason::SessionBusy
-        | MissedReason::SessionBlocked
-        | MissedReason::SessionGone
-        | MissedReason::PreviousRunStillRunning
-        | MissedReason::RetryWindowExpired => None,
-    }
-}
+#[path = "vocabulary/mac_vocabulary_schedule_v0.rs"]
+mod schedule_v0;
+use schedule_v0::downgrade_schedule_result_v0;

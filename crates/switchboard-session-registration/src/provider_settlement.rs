@@ -81,6 +81,23 @@ impl ProviderSessionRegistration {
         if changed {
             self.forget_registration(target);
             self.read_custody.checked(target);
+            if matches!(
+                ending,
+                ProviderSessionEnding::Settled {
+                    settlement:
+                        switchboard_session_store_contracts::StoredSessionSettlement::Ended {
+                            cause:
+                                switchboard_session_store_contracts::StoredEndCause::EndedForGood {},
+                            ..
+                        },
+                    ..
+                }
+            ) {
+                store
+                    .dispose_side_children(target, self.now_ms())
+                    .await
+                    .map_err(|_| RegistrationFailure::Store)?;
+            }
         }
         Ok(changed)
     }

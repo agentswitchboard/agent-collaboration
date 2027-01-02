@@ -17,6 +17,7 @@ use super::support::{
 /// The helper's newest items, as a reader gets them.
 async fn newest_items(stack: &V10Stack, ticket: &str, helper_id: &str) -> Vec<Value> {
     let request = serde_json::to_value(PageRequest {
+        side_lease_id: None,
         address: stack.address_of(helper_id),
         selector: PageSelector::Newest,
         limit: std::num::NonZeroU32::new(50).expect("positive"),

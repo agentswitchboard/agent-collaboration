@@ -63,6 +63,120 @@ enum WorkerWriteStart<Written> {
 }
 
 impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
+    fn lease_runs(&self) -> Vec<ApprovalHolderTarget> {
+        self.state
+            .get_websockets()
+            .into_iter()
+            .filter(socket_open)
+            .filter_map(|socket| {
+                let attachment = SocketAttachment::read(&socket).ok()??;
+                let machine = attachment.authority.machine_id();
+                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V7
+                    || !attachment
+                        .mac_calls
+                        .handles(MacCallKind::ActivateApprovalLease)
+                    || !attachment
+                        .mac_calls
+                        .handles(MacCallKind::ClearApprovalLease)
+                    || !attachment.mac_calls.handles(MacCallKind::DeliverEnding)
+                    || !is_current_socket(&self.state, &socket, machine)
+                {
+                    return None;
+                }
+                Some(ApprovalHolderTarget {
+                    organization_id: attachment.authority.organization_id().clone(),
+                    machine_id: machine.clone(),
+                    enrollment_id: attachment.authority.enrollment_id().clone(),
+                    router_run: attachment.registered_run?,
+                })
+            })
+            .collect()
+    }
+
+    fn schedule_lease(&self, address: &MacCallAddress, task: LinkCallCompletion) {
+        if let Some(socket) = self
+            .state
+            .get_websockets_with_tag(address.machine_id().as_str())
+            .into_iter()
+            .find(socket_open)
+        {
+            self.pending
+                .run_socket_completion(&self.state, &socket, task);
+        } else {
+            worker::console_warn!("lease socket unavailable during scheduling");
+        }
+    }
+
+    fn wait_for_activation_retry(&self, delay: std::time::Duration) -> LinkCallCompletion {
+        let clock = self.clock.clone();
+        let due = clock.now().after(delay);
+        Box::pin(SendFuture::new(async move { clock.wait_until(due).await }))
+    }
+
+    fn send_lease(&self, call: MacCall) -> LinkCallCompletion {
+        let state = self.state.clone();
+        let runtime = self.runtime.get().and_then(Weak::upgrade);
+        let pending = self.pending.clone();
+        let clock = self.clock.clone();
+        Box::pin(SendFuture::new(async move {
+            let Some(runtime) = runtime else {
+                worker::console_warn!("lease runtime unavailable");
+                return;
+            };
+            let address = MacCallAddress::from(&call);
+            let Some(org) = address.organization_id().cloned() else {
+                worker::console_warn!("approval lease socket or authority unavailable");
+                return;
+            };
+            let Some(socket) = state
+                .get_websockets_with_tag(address.machine_id().as_str())
+                .into_iter()
+                .find(socket_open)
+            else {
+                worker::console_warn!("approval lease socket or authority unavailable");
+                return;
+            };
+            let deadline = clock.now().after(TYPED_LINK_CALL_TIMEOUT);
+            let written = {
+                let _turn = runtime.runtime().take_central_turn_for_admission().await;
+                if !is_current_socket(&state, &socket, address.machine_id()) {
+                    worker::console_warn!("approval lease socket or authority unavailable");
+                    return;
+                }
+                let Ok(attachment) = matching_attachment(&socket, &address, &org) else {
+                    worker::console_warn!("approval lease socket or authority unavailable");
+                    return;
+                };
+                if attachment.mac_vocabulary < central_link_protocol::MacVocabulary::V7
+                    || attachment.mac_calls.check_request(&call).is_err()
+                    || restore_before_write(&runtime, &pending, &state, &socket, &attachment)
+                        .await
+                        .is_err()
+                {
+                    worker::console_warn!("approval lease socket or authority unavailable");
+                    return;
+                }
+                let Some(tag) = socket_tag(&state, &socket) else {
+                    worker::console_warn!("approval lease socket or authority unavailable");
+                    return;
+                };
+                pending.begin_mac_call(&clock, &socket, tag, Box::new(call), address, deadline)
+            };
+            let answer = match written {
+                Ok(attempt) => attempt.wait_for_authorized_reply(&clock).await,
+                Err(_) => {
+                    worker::console_warn!("could not enqueue approval lease call");
+                    return;
+                }
+            };
+            let accepted = matches!(&answer, Ok(TypedCallResult::Answered {reply:central_link_protocol::MacCallReply::ActivateApprovalLease(envelope)}) if envelope.body == central_link_protocol::approval_rpc::ActivateApprovalLeaseReply::Accepted {})
+                || matches!(&answer, Ok(TypedCallResult::Answered {reply:central_link_protocol::MacCallReply::ClearApprovalLease(envelope)}) if envelope.body == central_link_protocol::approval_rpc::ClearApprovalLeaseReply::Cleared {});
+            if !accepted {
+                worker::console_warn!("approval lease call was lost, refused or holder not ready");
+            }
+        }))
+    }
+
     fn rounds_for(
         &self,
         address: &MacCallAddress,

@@ -28,6 +28,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 struct Fixture {
     root: tempfile::TempDir,
+    profiles_root: tempfile::TempDir,
 }
 impl Fixture {
     fn new() -> Self {
@@ -36,19 +37,27 @@ impl Fixture {
             .tempdir_in("/tmp")
             .unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let profiles_root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
         node_test_fixture::write_node_fixture(
             &root.path().join("agy"),
             acp_provider_adapters::ANTIGRAVITY_FIXTURE,
             &serde_json::Value::Null,
         )
         .unwrap();
-        Self { root }
+        Self {
+            root,
+            profiles_root,
+        }
     }
     fn root(&self) -> &Path {
         self.root.path()
     }
     fn profile(&self, label: &str) -> PathBuf {
-        self.root().join(label)
+        self.profiles_root.path().join(label)
     }
     fn command(&self, verb: &str) -> Command {
         let path = std::env::join_paths(

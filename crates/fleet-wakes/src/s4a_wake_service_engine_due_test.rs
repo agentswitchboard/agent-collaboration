@@ -223,6 +223,161 @@ async fn a_disconnected_router_is_retried_once_at_the_next_mark_then_retired_wit
 }
 
 #[tokio::test]
+async fn only_creator_or_owner_can_recover_a_retired_delivery_once_per_operation() {
+    for caller in [as_session("creator"), owner()] {
+        let mut ids = Ids(0);
+        let (mut connection, wake_id) = fired_store(&mut ids).await;
+        fire_with(&mut connection, &mut ids, &wake_id, at(5), disconnected).await;
+        let (delivery, ..) = delivery_row(&mut connection, &wake_id).await;
+        handle(&mut connection, &mut ids, &delivery, at(10), disconnected)
+            .await
+            .unwrap();
+        let command = |kind: &str, id| {
+            operation(json!({
+                "kind": kind, "operationId": op_id(id), "deliveryId": delivery,
+            }))
+        };
+
+        for (actor, kind, id) in [
+            ("other", "retryDelivery", 40),
+            ("target", "retryDelivery", 41),
+            ("other", "discardDelivery", 42),
+            ("target", "discardDelivery", 43),
+        ] {
+            let denied = run(
+                &mut connection,
+                &mut ids,
+                &as_session(actor),
+                command(kind, id),
+                at(11),
+            )
+            .await;
+            assert_eq!(refused(&denied), WakeErrorCode::NotAuthorized);
+        }
+        let retry = command("retryDelivery", 44);
+        let scheduled = run(&mut connection, &mut ids, &caller, retry.clone(), at(11)).await;
+        assert!(matches!(
+            answer(scheduled.clone()),
+            WakeAnswer::DeliveryRetryScheduled { .. }
+        ));
+        assert_eq!(
+            due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await,
+            Some(ms(at(11)))
+        );
+        let repeat = run(
+            &mut connection,
+            &mut ids,
+            &caller,
+            command("retryDelivery", 45),
+            at(11),
+        )
+        .await;
+        assert_eq!(refused(&repeat), WakeErrorCode::InvalidState);
+        let conflict = run(
+            &mut connection,
+            &mut ids,
+            &caller,
+            command("discardDelivery", 44),
+            at(11),
+        )
+        .await;
+        assert_eq!(refused(&conflict), WakeErrorCode::OperationIdReused);
+
+        // The engine can actually offer the third attempt. Refusal retires it again.
+        let message = offered(
+            handle(&mut connection, &mut ids, &delivery, at(11), connected)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(delivery_row(&mut connection, &wake_id).await.2, 3);
+        assert_eq!(wake_offers(&mut connection, &wake_id).await, 1);
+        let outcome = WakeMailOutcome::Refused(MessageRefusal::CannotSteer);
+        assert_eq!(
+            settle(&mut connection, &mut ids, &message, outcome, at(12)).await,
+            WakeMailSettlement::Advanced
+        );
+        assert_eq!(delivery_row(&mut connection, &wake_id).await.1, "retired");
+        assert_eq!(
+            run(&mut connection, &mut ids, &caller, retry, at(12)).await,
+            scheduled
+        );
+        assert_eq!(
+            due(&mut connection, "s4a_wake_delivery", delivery.as_str()).await,
+            None
+        );
+
+        let discard = command("discardDelivery", 46);
+        let discarded = run(&mut connection, &mut ids, &caller, discard.clone(), at(12)).await;
+        assert!(matches!(
+            answer(discarded.clone()),
+            WakeAnswer::RetiredDeliveryDiscarded { .. }
+        ));
+        assert_eq!(
+            run(&mut connection, &mut ids, &caller, discard, at(13)).await,
+            discarded
+        );
+        assert_eq!(delivery_row(&mut connection, &wake_id).await.1, "discarded");
+        let retry = run(
+            &mut connection,
+            &mut ids,
+            &caller,
+            command("retryDelivery", 47),
+            at(13),
+        )
+        .await;
+        assert_eq!(refused(&retry), WakeErrorCode::InvalidState);
+        assert_eq!(wake_offers(&mut connection, &wake_id).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn retired_delivery_retry_cannot_extend_a_completed_one_shot() {
+    let mut ids = Ids(0);
+    let (mut connection, _) = fired_store(&mut ids).await;
+    let wake = wake_with(
+        &mut connection,
+        &mut ids,
+        51,
+        json!({"kind":"at","at":at(5)}),
+        json!({"kind":"at","at":at(15)}),
+        None,
+    )
+    .await;
+    fire_with(&mut connection, &mut ids, &wake, at(5), disconnected).await;
+    let (delivery, ..) = delivery_row(&mut connection, &wake).await;
+    handle(&mut connection, &mut ids, &delivery, at(10), disconnected)
+        .await
+        .unwrap();
+    let retry =
+        operation(json!({"kind":"retryDelivery","operationId":op_id(52),"deliveryId":delivery}));
+    let reply = run(&mut connection, &mut ids, &owner(), retry, at(14)).await;
+    assert!(matches!(
+        answer(reply),
+        WakeAnswer::DeliveryRetryScheduled { .. }
+    ));
+
+    let late = handle_late(
+        &mut connection,
+        &mut ids,
+        &delivery,
+        at(14),
+        at(15),
+        connected,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        late,
+        S4aDueResult::Applied {
+            offered: None,
+            fired: false
+        }
+    );
+    assert_eq!(delivery_row(&mut connection, &wake).await.1, "discarded");
+    assert_eq!(wake_offers(&mut connection, &wake).await, 0);
+}
+
+#[tokio::test]
 async fn a_retry_due_after_its_wake_ended_finishes_the_wake_and_discards_the_retry() {
     // Arrange: a repeating wake ending at 10:15 whose attempt 1 is refused at 10:06, so its
     // retry is due at 10:10. The wake's own 10:10 row has not run (it is backing off), so the

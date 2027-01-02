@@ -82,6 +82,39 @@ pub enum MembershipState {
     Left { at: Timestamp },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Initiative {
+    pub initiative_id: InitiativeId,
+    pub name: ResourceName,
+    pub description: Description,
+    pub status: WorkStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_ids: Vec<ProjectId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Deliverable {
+    pub deliverable_id: DeliverableId,
+    pub project_id: ProjectId,
+    pub title: ResourceName,
+    /// Saved work status. The view also reports closure derived from child issues.
+    #[serde(
+        default = "initial_deliverable_status",
+        skip_serializing_if = "is_initial_deliverable_status"
+    )]
+    pub status: WorkStatus,
+}
+
+const fn initial_deliverable_status() -> WorkStatus {
+    WorkStatus::Open
+}
+
+fn is_initial_deliverable_status(status: impl std::borrow::Borrow<WorkStatus>) -> bool {
+    *status.borrow() == initial_deliverable_status()
+}
+
 macro_rules! records {
     ($($name:ident { $($field:ident: $value:ty),* $(,)? }),+ $(,)?) => {$ (
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -93,10 +126,8 @@ records! {
     Workspace { workspace_id: WorkspaceId, name: ResourceName, description: Description, state: WorkspaceState },
     Area { area_id: AreaId, workspace_id: WorkspaceId, name: ResourceName, description: RequiredDescription, state: AreaState },
     Project { project_id: ProjectId, area_id: AreaId, title: ResourceName, description: RequiredDescription, status: WorkStatus, lead: ActorIdentityId },
-    Initiative { initiative_id: InitiativeId, name: ResourceName, description: Description, status: WorkStatus },
     ActorIdentity { actor_identity_id: ActorIdentityId, identity: Identity },
     ProjectRoleAssignment { project_role_id: ProjectRoleId, project_id: ProjectId, role: ProjectRole, holder: ActorIdentityId, granted_at: Timestamp, state: AssignmentState },
-    Deliverable { deliverable_id: DeliverableId, project_id: ProjectId, title: ResourceName },
     DeliverableRoleAssignment { deliverable_role_id: DeliverableRoleId, deliverable_id: DeliverableId, role: DeliverableRole, holder: ActorIdentityId, granted_at: Timestamp, state: AssignmentState },
     DeliverableDependency { dependency_id: DependencyId, blocking: DeliverableId, blocked: DeliverableId },
     Issue { issue_id: IssueId, deliverable_id: DeliverableId, title: IssueTitle, status: WorkStatus },

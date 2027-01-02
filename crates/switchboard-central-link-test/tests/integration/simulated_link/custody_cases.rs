@@ -413,7 +413,7 @@ fn cadence_request(request: u8) -> SubmissionPayload {
     SubmissionPayload::Mail(CentralMailRequest {
         request_id: request_id(request),
         operation: CentralMailOperation::SetNoticeCadence {
-            cadence: NoticeCadence::M15,
+            cadence: NoticeCadence::M10,
         },
     })
 }

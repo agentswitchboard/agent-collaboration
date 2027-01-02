@@ -42,6 +42,38 @@ impl Machine for ApprovalLifecycle {
                 routing,
                 admission,
             } => apply_raise(state, key, *raise, routing, admission, now),
+            ApprovalEvent::LeaseDecided {
+                key,
+                approval_grant_lease_id,
+                issuer_person_id,
+                target_kind,
+                option_id,
+            } => {
+                let ApprovalState::Waiting { saved } = state else {
+                    return Err(TransitionError::Stale);
+                };
+                if saved.key != key
+                    || !matches!(
+                        saved.destinations,
+                        crate::ApprovalDestinations::People { .. }
+                    )
+                    || now >= saved.window.deadline()
+                    || crate::approval_lease_lifecycle::select_unique_allow_once_option(
+                        &saved.raise,
+                    ) != Some(option_id.clone())
+                {
+                    return Err(TransitionError::Stale);
+                }
+                let ending = Ending::Decided {
+                    answer: approval_request_protocol::ProviderAnswer::Approval { option_id },
+                    by: approval_request_protocol::DecidedBy::ApprovalLease {
+                        approval_grant_lease_id,
+                        issuer_person_id,
+                        target_kind,
+                    },
+                };
+                finish(saved, ending, Delivery::Owed {}, now)
+            }
             ApprovalEvent::Decide {
                 key,
                 actor,

@@ -81,6 +81,8 @@ async fn crash_window_with_committed_credential_and_launched_registration_rotate
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             clock.monotonic_now().after(Duration::from_secs(5)),
         )

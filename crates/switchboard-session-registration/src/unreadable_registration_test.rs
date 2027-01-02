@@ -7,6 +7,7 @@ use crate::{
 use central_link_protocol::{CentralCall, CentralCallReply};
 use fleet_identity_protocol::EndedSessionsPage;
 use fleet_rpc::Envelope;
+use router_clock::ClockNow as _;
 use sqlx::Connection as _;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
@@ -115,7 +116,7 @@ fn capture(path: &std::path::Path) -> tracing::subscriber::DefaultGuard {
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
-            .with_max_level(tracing::Level::ERROR)
+            .with_max_level(tracing::Level::WARN)
             .with_writer(std::fs::File::create(path).unwrap())
             .finish(),
     )
@@ -266,4 +267,128 @@ async fn sweeps_report_changes_to_the_bad_id_set_and_one_recovery() {
     assert_report(&lines[1], vec![&damaged, &parent]);
     assert_report(&lines[2], vec![&parent]);
     assert_report(&lines[3], vec![]);
+}
+
+async fn seed_side_row(fixture: &RegistrationFixture, child: &str, owner: &str) {
+    let service = String::from(parent().endpoint.service_id);
+    sqlx::query(
+        "INSERT INTO ephemeral_side_sessions VALUES (
+        '019f0000-0000-7000-8001-000000000001','019f0000-0000-7000-8002-000000000001',
+        '019f0000-0000-7000-8003-000000000001',?,NULL,?,'claude-local','lead',?,'active',
+        NULL,NULL,'2026-12-01','2026-12-01',NULL)",
+    )
+    .bind(owner)
+    .bind(service)
+    .bind(child)
+    .execute(&mut fixture.provider_connection().await)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn damaged_registered_side_does_not_withhold_healthy_reads() {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    fixture.record_registered_parent(&registrar).await;
+    fixture
+        .save_parent_credential(&registrar, None, "claude-local", false)
+        .await;
+    let other = session_ref("side-child");
+    fixture
+        .record_launch(
+            &registrar,
+            &other,
+            ProviderRegistrationCreator::RouterOperator,
+            StoredSessionKind::Ordinary {},
+        )
+        .await;
+    registrar
+        .store
+        .lock()
+        .await
+        .save_provider_registration(
+            &other,
+            &fixture.attachment,
+            &ProviderSessionBinding::new(CHILD_ID.parse().unwrap()),
+            registrar.now_ms(),
+        )
+        .await
+        .unwrap();
+    fixture
+        .save_fixture_credential(
+            &registrar,
+            ("side-child", CHILD_ID),
+            None,
+            "claude-local",
+            false,
+        )
+        .await;
+    seed_side_row(&fixture, "side-child", "invalid").await;
+    drop(registrar);
+    let registrar = fixture.open_registrar().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("side.log");
+    let _capture = capture(&path);
+    let run = ReconciliationRun::new();
+    run.start(&registrar).await.unwrap();
+    completed_sweep(&fixture, &registrar).await;
+    assert_parent_binding(&registrar.saved_read_directory_for_test(), &fixture, true).await;
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("unreadable side session")
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn failed_side_restart_still_restricts_reads_and_runs_registration_watcher() {
+    let mut fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    fixture.record_registered_parent(&registrar).await;
+    fixture
+        .save_parent_credential(&registrar, None, "claude-local", false)
+        .await;
+    seed_side_row(&fixture, "side-child", CHILD_ID).await;
+    sqlx::query("CREATE TRIGGER fail_restart BEFORE UPDATE ON ephemeral_side_sessions BEGIN SELECT RAISE(ABORT,'offline'); END")
+        .execute(&mut fixture.provider_connection().await).await.unwrap();
+    fixture.disconnect();
+    let directory = registrar.saved_read_directory_for_test();
+    assert_parent_binding(&directory, &fixture, true).await;
+    let run = ReconciliationRun::new();
+    run.start(&registrar).await.unwrap();
+    assert_parent_binding(&directory, &fixture, false).await;
+    // Side cleanup retries on its own clock while registration waits for reconnect.
+    let now = fixture.clock.monotonic_now();
+    fixture
+        .clock
+        .not_due_check_now(now.after(std::time::Duration::from_secs(1)))
+        .await;
+    sqlx::query("DROP TRIGGER fail_restart")
+        .execute(&mut fixture.provider_connection().await)
+        .await
+        .unwrap();
+    fixture
+        .clock
+        .advance(std::time::Duration::from_secs(1))
+        .unwrap();
+    fixture.connect();
+    completed_sweep(&fixture, &registrar).await;
+    let expiry = fixture
+        .clock
+        .monotonic_now()
+        .after(std::time::Duration::from_secs(600));
+    fixture.clock.not_due_check_now(expiry).await;
+    assert!(
+        registrar
+            .store
+            .lock()
+            .await
+            .next_side_expiry_ms()
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_parent_binding(&directory, &fixture, true).await;
+    run.stop().await;
 }

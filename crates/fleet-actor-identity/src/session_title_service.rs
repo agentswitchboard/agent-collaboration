@@ -32,6 +32,51 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
+    pub async fn promote_ephemeral_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        request: fleet_identity_protocol::PromoteEphemeralSession,
+        now: EngineTime,
+    ) -> Result<
+        SessionCallOutcome<fleet_identity_protocol::PromoteEphemeralSessionReply>,
+        SessionServiceError,
+    > {
+        use fleet_identity_protocol::PromoteEphemeralSessionReply as Reply;
+        let caller = SessionLookupScope {
+            machine_id: connection.machine_id().clone(),
+            enrollment_id: connection.enrollment_id().clone(),
+        };
+        if self.repository.tx.organization_id() != connection.organization_id()
+            || !self.is_current(&caller).await?
+        {
+            return Ok(SessionCallOutcome::Revoked);
+        }
+        let stored = self
+            .repository
+            .by_id(&caller.machine_id, &request.session_id)
+            .await?;
+        let end = self.enrollment_end_of(&stored).await?;
+        let SessionState::Active(live) = stored.read_at(end) else {
+            return Ok(SessionCallOutcome::Answered(Reply::NotFound {}));
+        };
+        if live.attachment.enrollment_id != caller.enrollment_id
+            || live.attachment.generation != request.attachment_generation
+            || live.attachment.agent_session_id != request.agent_session_id
+            || !self.may_use_workspace(&live).await?
+        {
+            return Ok(SessionCallOutcome::Answered(Reply::NotPermitted {}));
+        }
+        let changed = self
+            .repository
+            .promote_side_session(connection, &request, now)
+            .await?;
+        Ok(SessionCallOutcome::Answered(if changed {
+            Reply::Promoted {}
+        } else {
+            Reply::AlreadyPromoted {}
+        }))
+    }
+
     /// The machine's own session only: a session attached to another machine
     /// reads as one that does not exist, and nothing is written.
     pub async fn update_title(

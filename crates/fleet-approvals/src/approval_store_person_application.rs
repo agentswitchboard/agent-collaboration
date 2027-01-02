@@ -15,7 +15,11 @@ use crate::{
     ApprovalReplyAddress, PendingApprovalEffects, PendingApprovalReply,
 };
 
+use super::lease_commands::LeaseAnswer;
+use fleet_signin::approval_person_commands::ApprovalLeaseCommand;
+
 pub enum PersonApprovalStoreReply {
+    Lease(PendingApprovalReply<LeaseAnswer>),
     List(PendingApprovalReply<ApprovalListReply>),
     Read(Box<PendingApprovalReply<ApprovalReadReply>>),
     Decide(PendingApprovalReply<ApprovalDecideReply>),
@@ -28,6 +32,7 @@ pub struct PersonApprovalStoreOutput {
 }
 
 enum PersonApprovalAction<'loan> {
+    Lease(AdmittedApprovalFacts<'loan, ApprovalLeaseCommand>),
     List(AdmittedApprovalFacts<'loan, ApprovalListRequest>),
     Read(AdmittedApprovalFacts<'loan, ApprovalReadRequest>),
     Decide(AdmittedApprovalFacts<'loan, ApprovalDecideRequest>),
@@ -40,7 +45,20 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
     commit: &ApprovalCommitScope,
     row_ids: &mut dyn IdSource,
 ) -> Result<Option<PersonApprovalStoreOutput>, ApprovalApplyFailure> {
+    apply_person_with_capabilities(command, commit, row_ids, None).await
+}
+
+pub async fn apply_person_with_capabilities<Transaction: ApprovalPersonStoreTransaction>(
+    command: AdmittedApprovalPersonOperation<'_, Transaction>,
+    commit: &ApprovalCommitScope,
+    row_ids: &mut dyn IdSource,
+    capabilities: Option<&dyn crate::ApprovalRunCapabilities>,
+) -> Result<Option<PersonApprovalStoreOutput>, ApprovalApplyFailure> {
     let (transaction, action) = match command {
+        AdmittedApprovalPersonOperation::Lease(command) => {
+            let (loan, admitted) = command.into_application();
+            (loan, PersonApprovalAction::Lease(admitted))
+        }
         AdmittedApprovalPersonOperation::List(command) => {
             let (loan, admitted) = command.into_application();
             (loan, PersonApprovalAction::List(admitted))
@@ -59,6 +77,7 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
         }
     };
     let sampled = match &action {
+        PersonApprovalAction::Lease(admitted) => admitted.sampled(),
         PersonApprovalAction::List(admitted) => admitted.sampled(),
         PersonApprovalAction::Read(admitted) => admitted.sampled(),
         PersonApprovalAction::Decide(admitted) => admitted.sampled(),
@@ -68,7 +87,21 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
     let retained_at = EngineTime::from_timestamp_millis(sampled.unix_millis())
         .ok_or_else(|| corrupt("approval_store.applying_time"))?;
     let mut store = ApprovalApplyingStore::new(commit, transaction, &(), &time, row_ids);
+    store.capabilities = capabilities;
+    let mut lease_written = false;
     let (reply, address) = match action {
+        PersonApprovalAction::Lease(admitted) => {
+            let (answer, changed) = store
+                .apply_lease_command(admitted.identity(), admitted.request(), retained_at)
+                .await?;
+            lease_written = changed;
+            let address = reply_address(admitted.identity());
+            let pending = store.stage_reply(
+                address.clone(),
+                super::ApprovalTransitionOutput::with_reply(answer),
+            );
+            (PersonApprovalStoreReply::Lease(pending), address)
+        }
         PersonApprovalAction::List(admitted) => {
             let request = admitted.request();
             let reply = store
@@ -122,7 +155,7 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
     };
     let settled_approval = !store.holder_offers.is_empty();
     let effects = store.finish_effects();
-    if settled_approval {
+    if settled_approval || lease_written {
         time.persist(transaction).await?;
     }
     Ok(Some(PersonApprovalStoreOutput {

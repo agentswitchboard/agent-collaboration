@@ -30,16 +30,22 @@ use crate::{
     refresh_coordinator::RefreshCoordinator,
 };
 
+#[path = "person_link_client/person/automation_calls.rs"]
+mod automation_calls;
 mod bot_calls;
 mod collaboration_calls;
 mod engine_calls;
 mod machine_calls;
 mod membership_calls;
 mod owner_decision_calls;
+#[path = "person_link_client/sessions/session_control_calls.rs"]
+mod session_control_calls;
 mod session_create_calls;
 mod session_list_calls;
 mod socket_opening;
 mod ticket_authority_subscription;
+#[path = "person_link_client/person/work_log_calls.rs"]
+mod work_log_calls;
 
 pub use bot_calls::WorkspaceBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;
@@ -346,6 +352,18 @@ impl PersonLinkClient {
     /// The reply together with how many times the call was written: a reply
     /// to a replay answers only that replay, not the attempt before it.
     async fn call_with_progress(&self, body: PersonCall) -> Result<Answered, CallFailure> {
+        // A lost mutation needs reconciliation. Replaying Close could undo a later Reopen.
+        let reconcile_on_disconnect = matches!(
+            &body,
+            PersonCall::CloseSession(_)
+                | PersonCall::ReopenSession(_)
+                | PersonCall::DeleteWorkLogText(_)
+                | PersonCall::DisableSchedule(_)
+                | PersonCall::ManageSchedule(central_link_protocol::person_link_rpc::PersonScheduleManagement::UpdateTiming{..}|central_link_protocol::person_link_rpc::PersonScheduleManagement::Import{..})
+                | PersonCall::EnableSchedule(_)
+                | PersonCall::RetryWakeDelivery(_)
+                | PersonCall::DiscardWakeDelivery(_)
+        );
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
         let call = Envelope {
             target: self.target.organization().clone(),
@@ -413,6 +431,12 @@ impl PersonLinkClient {
                         .map_err(|error| CallFailure::from_progress(error, write_progress));
                 }
             };
+            if reconcile_on_disconnect && matches!(&event, ConnectionEvent::LifetimeClosed) {
+                return Err(CallFailure::from_progress(
+                    PersonLinkError::Socket,
+                    write_progress,
+                ));
+            }
             match ConnectionMachine::transition(&state, event) {
                 Ok(transition) => {
                     (state, effect) = take_effect(transition)

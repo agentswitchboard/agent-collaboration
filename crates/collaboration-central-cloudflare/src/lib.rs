@@ -45,6 +45,9 @@ mod worker_clock;
 #[cfg(not(feature = "link"))]
 mod worker_ticket_custody;
 #[cfg(not(feature = "link"))]
+#[path = "observability/worker_tracing.rs"]
+mod worker_tracing;
+#[cfg(not(feature = "link"))]
 mod workspace_approval_transactions;
 #[cfg(not(feature = "link"))]
 mod workspace_central_object;
@@ -78,6 +81,7 @@ pub async fn main(
     env: worker::Env,
     _context: worker::Context,
 ) -> worker::Result<worker::Response> {
+    worker_tracing::install();
     #[cfg(feature = "test-support")]
     if let Some(response) = workspace_link_entry::front_door_probe::route(&request.path()) {
         return response;

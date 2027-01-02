@@ -44,6 +44,14 @@ pub(crate) fn read_statement(
             text(issue_id),
             SqlValue::Null,
         ),
+        Op::SetInitiativeProjects {
+            initiative_id,
+            project_ids,
+        } => (
+            include_str!("workspace_sql/initiative_projects.sql"),
+            text(initiative_id),
+            text(serde_json::to_string(project_ids).map_err(|_| corrupt("project_ids"))?),
+        ),
         Op::UpdateInitiative { initiative_id, .. } => (
             include_str!("workspace_sql/organization.sql"),
             text(initiative_id),
@@ -58,6 +66,12 @@ pub(crate) fn read_statement(
                 include_str!("workspace_sql/roles.sql")
             },
             text(project_id),
+            SqlValue::Null,
+        ),
+        Op::UpdateDeliverable { deliverable_id, .. }
+        | Op::SetDeliverableStatus { deliverable_id, .. } => (
+            include_str!("workspace_sql/deliverable.sql"),
+            text(deliverable_id),
             SqlValue::Null,
         ),
         Op::CreateIssue { deliverable_id, .. }
@@ -76,6 +90,7 @@ pub(crate) fn read_statement(
         | Op::LeaveThread { thread_id }
         | Op::SetNotifications { thread_id, .. }
         | Op::ThreadPost { thread_id, .. }
+        | Op::ReopenThread { thread_id }
         | Op::ResolveThread { thread_id, .. } => (
             include_str!("workspace_sql/threads.sql"),
             text(thread_id),

@@ -267,6 +267,15 @@ pub enum SessionFolder {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn side_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _owner: &'a PersonId,
+        _operation: crate::SideOperation,
+    ) -> PortCall<'a, Option<crate::SideAnswer>> {
+        Box::pin(async { None })
+    }
+
     fn session_quota(
         &self,
         _key: &SessionLogKey,

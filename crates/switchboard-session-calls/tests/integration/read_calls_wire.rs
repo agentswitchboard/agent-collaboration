@@ -33,6 +33,7 @@ fn inspect_names_the_address_and_reports_live_or_saved() {
     assert_literal(
         &request,
         &InspectRequest {
+            side_lease_id: None,
             address: address(),
             read_version: ReadContractVersion::SERVED,
         },
@@ -108,6 +109,7 @@ fn page_selectors_are_closed_and_cursors_are_places() {
         assert_literal(
             &request,
             &PageRequest {
+                side_lease_id: None,
                 address: address(),
                 selector: expected,
                 limit: 64.try_into().unwrap(),
@@ -292,6 +294,7 @@ fn search_spans_one_machine_and_ends_without_naming_a_session() {
     assert_literal(
         &first,
         &SearchRequest {
+            side_lease_id: None,
             machine_id: MACHINE_ID.parse().unwrap(),
             selector: SearchSelector::Words {
                 words: "deploy failed".parse().unwrap(),
@@ -422,6 +425,7 @@ fn a_search_hit_names_its_revision_and_matched_field_with_or_without_a_snippet()
 #[test]
 fn page_around_carries_the_exact_revision_of_the_chosen_hit() {
     let around = |revision: u64| PageRequest {
+        side_lease_id: None,
         address: address(),
         selector: PageSelector::Around {
             target: SearchHitRef {
@@ -463,6 +467,7 @@ fn waiting_approvals_keep_the_log_apart_from_the_authority() {
     assert_literal(
         &request,
         &WaitingApprovalsRequest {
+            side_lease_id: None,
             address: address(),
             pin_id: PIN_ID.parse().unwrap(),
             read_version: ReadContractVersion::SERVED,

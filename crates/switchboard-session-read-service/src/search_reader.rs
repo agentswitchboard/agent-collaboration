@@ -53,11 +53,17 @@ pub(crate) async fn wire_hits(
     logged: Vec<LoggedHit>,
     machine_id: &MachineId,
     directory: &dyn ReadSessionDirectory,
+    person: &workspace_ids::PersonId,
+    lease: Option<&workspace_ids::SideLeaseId>,
+    clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
 ) -> Vec<SearchHit> {
     let mut hits = Vec::with_capacity(logged.len());
     for hit in logged {
         let log_key = SessionLogKey::new(hit.session_key.clone());
-        if let Some(address) = directory.address_of(&log_key).await {
+        if let Some(address) = directory
+            .search_address(&log_key, person, lease, clock.clone())
+            .await
+        {
             hits.extend(wire_hit(hit, machine_id, address));
         }
     }

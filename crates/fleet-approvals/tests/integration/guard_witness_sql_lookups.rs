@@ -79,8 +79,6 @@ async fn mark_read(destination: SeededDestination) -> Result<u64, String> {
                 Text(READ_AT),
                 Text(&row_one),
                 Text(ORGANIZATION),
-                Text(MACHINE),
-                Text(ENROLLMENT),
                 Text(SESSION),
             ],
         )
@@ -304,6 +302,34 @@ async fn first_read_leaves_a_people_destination_unread() {
     );
 }
 
+async fn mark_after_parent_lookup(destination: SeededDestination) -> Result<u64, String> {
+    let database = SeededApprovalDatabase::open().await;
+    database.insert_request(SeededRequest::waiting(1)).await;
+    database.insert_destination(destination).await;
+    let ids = database
+        .read_first_column(
+            PARENT_LOOKUP,
+            &[
+                Text(ORGANIZATION),
+                Text(&request_id(1)),
+                Text(MACHINE),
+                Text(ENROLLMENT),
+                Text(SESSION),
+            ],
+        )
+        .await?;
+    if let Some(id) = ids.first() {
+        database
+            .execute(
+                MARK_READ,
+                &[Text(READ_AT), Text(id), Text(ORGANIZATION), Text(SESSION)],
+            )
+            .await
+    } else {
+        Ok(0)
+    }
+}
+
 #[tokio::test]
 async fn first_read_leaves_a_destination_on_another_machine_unread() {
     // Arrange
@@ -313,7 +339,8 @@ async fn first_read_leaves_a_destination_on_another_machine_unread() {
     };
 
     // Act
-    let marked = mark_read(destination).await;
+    // The portable session address is checked by the parent lookup before marking by session ID.
+    let marked = mark_after_parent_lookup(destination).await;
 
     // Assert
     assert_eq!(
@@ -332,7 +359,8 @@ async fn first_read_leaves_a_destination_under_another_enrollment_unread() {
     };
 
     // Act
-    let marked = mark_read(destination).await;
+    // The portable session address is checked by the parent lookup before marking by session ID.
+    let marked = mark_after_parent_lookup(destination).await;
 
     // Assert
     assert_eq!(

@@ -1,0 +1,1 @@
+SELECT body,text_deleted_at,text_deleted_by_person_id FROM workspace_work_log_entries WHERE entry_id=?1

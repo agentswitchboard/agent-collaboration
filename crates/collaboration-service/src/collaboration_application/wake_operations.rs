@@ -181,6 +181,32 @@ impl WakeOperations {
         .await
     }
 
+    pub async fn retry_delivery(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: WakeDeliveryWriteArguments,
+    ) -> Result<WakeAnswer, WakeToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(
+            caller,
+            arguments.into_operation(WakeDeliveryChange::RetryDelivery, || operation_id),
+        )
+        .await
+    }
+
+    pub async fn discard_delivery(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: WakeDeliveryWriteArguments,
+    ) -> Result<WakeAnswer, WakeToolRefusal> {
+        let operation_id = self.operation_id(arguments.operation_id.as_ref())?;
+        self.run(
+            caller,
+            arguments.into_operation(WakeDeliveryChange::DiscardDelivery, || operation_id),
+        )
+        .await
+    }
+
     pub async fn operation_show(
         &self,
         caller: &AdmittedLocalSession,

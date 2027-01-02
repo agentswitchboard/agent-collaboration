@@ -422,18 +422,32 @@ fn decode_ending(
         .stored_optional_text()?
         .map(|operation| parse_identifier(operation, "approval_requests.decided_operation_id"))
         .transpose()?;
+    // check_bound_raise above binds the unique single-use allow. A lease has no Decide caller.
     let deciding_actor = match &ended {
-        Ending::Decided { by, .. } => Some(match by {
-            DecidedBy::Person { person_id } => ApprovalActor::Person(person_id.clone()),
-            DecidedBy::Session { session } => ApprovalActor::Session(
-                saved
-                    .destinations
-                    .sessions()
-                    .find(|member| &member.session_id == session)
-                    .cloned()
-                    .ok_or_else(|| corrupt("approval_requests.decided_by"))?,
-            ),
-        }),
+        Ending::Decided {
+            by: DecidedBy::ApprovalLease { .. },
+            ..
+        } => {
+            if !matches!(saved.destinations, ApprovalDestinations::People { .. }) {
+                return Err(corrupt("approval_requests.decided_by"));
+            }
+            None
+        }
+        Ending::Decided {
+            by: DecidedBy::Person { person_id },
+            ..
+        } => Some(ApprovalActor::Person(person_id.clone())),
+        Ending::Decided {
+            by: DecidedBy::Session { session },
+            ..
+        } => Some(ApprovalActor::Session(
+            saved
+                .destinations
+                .sessions()
+                .find(|member| &member.session_id == session)
+                .cloned()
+                .ok_or_else(|| corrupt("approval_requests.decided_by"))?,
+        )),
         Ending::Cancelled { .. } | Ending::TimedOut {} => None,
     };
     if deciding_actor.is_some() != decided_operation_id.is_some() {

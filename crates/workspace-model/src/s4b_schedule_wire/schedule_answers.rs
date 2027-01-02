@@ -24,6 +24,33 @@ use workspace_ids::AutomationId;
     deny_unknown_fields
 )]
 pub enum ScheduleAnswer {
+    InstructionCreated {
+        operation_id: OperationId,
+        instruction: super::InstructionView,
+    },
+    InstructionRevised {
+        operation_id: OperationId,
+        instruction: super::InstructionView,
+    },
+    InstructionShown {
+        instruction: super::InstructionView,
+    },
+    InstructionsListed {
+        instructions: Vec<super::InstructionView>,
+        next_after_instruction_id: Option<super::InstructionId>,
+    },
+    RevisionsListed {
+        revisions: Vec<super::InstructionView>,
+        next_after_revision: Option<u32>,
+    },
+    Exported {
+        schedule_id: AutomationId,
+        jsonl: String,
+    },
+    Imported {
+        operation_id: OperationId,
+        schedule_ids: Vec<AutomationId>,
+    },
     /// The schedule is stored and will fire at its next due mark.
     Created {
         operation_id: OperationId,
@@ -46,6 +73,10 @@ pub enum ScheduleAnswer {
         instruction: PostText,
     },
     InstructionUpdated {
+        operation_id: OperationId,
+        schedule: Box<ScheduleSummaryView>,
+    },
+    TimingUpdated {
         operation_id: OperationId,
         schedule: Box<ScheduleSummaryView>,
     },
@@ -95,6 +126,38 @@ impl ScheduleAnswer {
         };
         let within = |limit: &SchedulePageLimit, count: usize| count <= usize::from(limit.get());
         match self {
+            Self::InstructionCreated {
+                operation_id,
+                instruction,
+            } => {
+                kind(ScheduleOperationKind::CreateInstruction)
+                    && operation(operation_id)
+                    && instruction.revision == 1
+            }
+            Self::InstructionRevised {
+                operation_id,
+                instruction,
+            } => {
+                kind(ScheduleOperationKind::UpdateInstructionTemplate)
+                    && operation(operation_id)
+                    && instruction.revision > 1
+            }
+            Self::InstructionShown { instruction } => {
+                kind(ScheduleOperationKind::ShowInstruction) && instruction.revision > 0
+            }
+            Self::InstructionsListed { .. } => kind(ScheduleOperationKind::ListInstructions),
+            Self::RevisionsListed { .. } => kind(ScheduleOperationKind::ListInstructionRevisions),
+            Self::Exported { schedule_id, .. } => {
+                kind(ScheduleOperationKind::Export) && schedule(schedule_id)
+            }
+            Self::Imported {
+                operation_id,
+                schedule_ids,
+            } => {
+                kind(ScheduleOperationKind::Import)
+                    && operation(operation_id)
+                    && !schedule_ids.is_empty()
+            }
             // A new schedule is active; a disable leaves it disabled; an enable leaves it active,
             // or finished when it was enabled past its last occurrence.
             Self::Created {
@@ -144,6 +207,10 @@ impl ScheduleAnswer {
                 operation_id,
                 schedule,
             ),
+            Self::TimingUpdated {
+                operation_id,
+                schedule,
+            } => changed(ScheduleOperationKind::UpdateTiming, operation_id, schedule),
             Self::TimeoutUpdated {
                 operation_id,
                 schedule,

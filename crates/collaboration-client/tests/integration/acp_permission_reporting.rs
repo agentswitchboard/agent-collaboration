@@ -190,22 +190,14 @@ async fn codex_create_reports_requested_and_actual_permission_mode() {
         // Assert
         let settings = &result["effectiveSettings"];
         assert_eq!(settings["mode"], expected_mode, "{result}");
-        assert_eq!(
-            settings
-                .get("requestedMode")
-                .cloned()
-                .unwrap_or(Value::Null),
-            requested.map_or(Value::Null, |mode| json!(mode)),
-            "{result}"
-        );
+        assert_eq!(settings["requestedMode"], "auto", "{result}");
         assert_eq!(
             settings.get("modeReason").cloned().unwrap_or(Value::Null),
             expected_reason,
             "{result}"
         );
         assert_eq!(settings["requestedPolicy"]["access"], "workspace-write");
-        // Assert: the requested mode is sent to the adapter only when given.
-        assert_eq!(peer.await.unwrap(), requested.map(|mode| json!(mode)));
+        assert_eq!(peer.await.unwrap(), Some(json!("auto")));
         api.stop().await.unwrap();
     }
 }

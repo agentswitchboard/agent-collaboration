@@ -1,9 +1,20 @@
 //! What stands in the person's settings of ours.
 
 use crate::personal_settings::PersonalSettings;
+use serde::Serialize;
 use serde_json::Value;
+use std::path::PathBuf;
+
 use std::io::ErrorKind;
 use switchboard_harness_baseline::{RouterTools, is_router_address_of_this_mac, json_server_url};
+
+#[derive(Serialize)]
+pub struct SetupReport {
+    pub path: PathBuf,
+    pub status: &'static str,
+    pub changes: Vec<String>,
+    pub conflicts: Vec<String>,
+}
 
 /// The plain servers of the Router that Claude finds in this home. A session with a set of its
 /// own switches them off. A server that the person has under our name is none of them.

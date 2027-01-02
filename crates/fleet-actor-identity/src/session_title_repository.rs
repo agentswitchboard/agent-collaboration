@@ -3,7 +3,9 @@
 //! update fenced on the session's current attachment.
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
-use fleet_identity_protocol::{SessionTitle, TitleSequence, UpdateSessionTitle};
+use fleet_identity_protocol::{
+    SessionSummaryText, SessionTitle, SessionWorkingFolder, TitleSequence, UpdateSessionTitle,
+};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -77,18 +79,75 @@ where
             .transpose()
     }
 
-    /// Store the title a registration named with the session it just wrote,
-    /// at sequence 0 on its first attachment.
-    pub(crate) async fn record_registered_title(
+    pub(crate) async fn hide_side_session(
         &mut self,
-        session: &CentralSessionId,
-        title: &SessionTitle,
-        now: EngineTime,
+        id: &CentralSessionId,
     ) -> Result<(), StoreFailure> {
         change_one!(
             self.tx,
+            "src/queries/side_sessions/hide_side_session.sql",
+            id.as_str().to_owned()
+        )
+    }
+
+    pub(crate) async fn promote_side_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        request: &fleet_identity_protocol::PromoteEphemeralSession,
+        now: EngineTime,
+    ) -> Result<bool, StoreFailure> {
+        let at = format_utc_millis(now);
+        let id = request.session_id.as_str().to_owned();
+        let machine = connection.machine_id().as_str().to_owned();
+        let enrollment = connection.enrollment_id().as_str().to_owned();
+        let agent = request.agent_session_id.as_str().to_owned();
+        let generation = request.attachment_generation.as_i64();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file!(
+            "src/queries/side_sessions/promote_side_session.sql",
+            at,
+            id,
+            machine,
+            enrollment,
+            agent,
+            generation
+        );
+        let result = query(include_str!(
+            "queries/side_sessions/promote_side_session.sql"
+        ))
+        .bind(at)
+        .bind(id)
+        .bind(machine)
+        .bind(enrollment)
+        .bind(agent)
+        .bind(generation)
+        .execute(self.tx.executor())
+        .await
+        .map_err(store_error)?;
+        Ok(Transaction::rows_affected(result) == 1)
+    }
+
+    /// Seed the first attachment's metadata at sequence zero.
+    pub(crate) async fn record_registration_metadata(
+        &mut self,
+        session: &CentralSessionId,
+        title: Option<SessionTitle>,
+        working_folder: Option<SessionWorkingFolder>,
+        summary: Option<SessionSummaryText>,
+        now: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        if title.is_none() && working_folder.is_none() && summary.is_none() {
+            return Ok(());
+        }
+        let title = title.map(String::from);
+        let working_folder = working_folder.map(String::from);
+        let summary = summary.map(String::from);
+        change_one!(
+            self.tx,
             "src/queries/record_registered_session_title.sql",
-            title.as_str().to_owned(),
+            title,
+            working_folder,
+            summary,
             format_utc_millis(now),
             session.as_str().to_owned()
         )
@@ -109,6 +168,14 @@ where
             "src/queries/update_session_title.sql",
             update.title.as_str().to_owned(),
             update.title_seq.as_i64(),
+            update
+                .working_folder
+                .as_ref()
+                .map(|field| field.as_str().to_owned()),
+            update
+                .summary
+                .as_ref()
+                .map(|field| field.as_str().to_owned()),
             format_utc_millis(now),
             update.session_id.as_str().to_owned(),
             connection.machine_id().as_str().to_owned(),

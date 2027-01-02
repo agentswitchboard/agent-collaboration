@@ -10,6 +10,8 @@ pub(super) const SESSION_STORE: (&str, &[&str]) = (
     &[
         "collaboration-protocol",
         "sqlite-storage-maintenance",
+        // The store applies the D232 lease machine before persisting a transition.
+        "state-machine-core",
         "switchboard-credentials-store",
         SESSION_STORE_CONTRACTS.0,
         "switchboard-session-account-switch",

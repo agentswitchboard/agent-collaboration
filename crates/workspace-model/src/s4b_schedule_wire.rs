@@ -15,12 +15,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use workspace_ids::{AutomationId, PersonId, SessionRef};
 
+mod schedule_options;
+pub use agent_automation::{InstructionId, RevisionId};
+pub use schedule_options::InstructionView;
+pub use schedule_options::{FreshSessionLaunchConfig, RunSessionMode};
 mod schedule_answers;
 mod schedule_errors;
 mod schedule_run_outcome;
 mod schedule_values;
 mod schedule_views;
-pub use schedule_run_outcome::{ScheduleRunOutcome, ScheduleRunReportKind};
+pub use schedule_run_outcome::{RunSummaryText, ScheduleRunOutcome, ScheduleRunReportKind};
 
 pub use agent_automation::{OperationId, RunId as ScheduleRunId};
 pub use schedule_answers::{ScheduleAnswer, ScheduleCommandReply, ScheduleResult};
@@ -115,7 +119,7 @@ pub struct ScheduleCommand {
     pub operation: ScheduleOperation,
 }
 
-/// The nine schedule and run-log operations. Every write names the caller's UUIDv7
+/// The schedule and run-log operations. Every write names the caller's UUIDv7
 /// `operationId`, so a repeat is recognised and answered once.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -125,10 +129,49 @@ pub struct ScheduleCommand {
     deny_unknown_fields
 )]
 pub enum ScheduleOperation {
+    CreateInstruction {
+        operation_id: OperationId,
+        name: PostText,
+        body: PostText,
+    },
+    UpdateInstructionTemplate {
+        operation_id: OperationId,
+        instruction_id: InstructionId,
+        body: PostText,
+    },
+    ShowInstruction {
+        instruction_id: InstructionId,
+        revision: Option<u32>,
+    },
+    ListInstructions {
+        after_instruction_id: Option<InstructionId>,
+        #[serde(default)]
+        limit: SchedulePageLimit,
+    },
+    ListInstructionRevisions {
+        instruction_id: InstructionId,
+        after_revision: Option<u32>,
+        #[serde(default)]
+        limit: SchedulePageLimit,
+    },
+    Export {
+        schedule_id: AutomationId,
+    },
+    Import {
+        operation_id: OperationId,
+        target: SessionRef,
+        jsonl: String,
+    },
     Create {
         operation_id: OperationId,
         target: SessionRef,
         thread_ownership: ThreadOwnership,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        catch_up_on_reconnect: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_session_mode: Option<RunSessionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fresh_launch: Option<Box<FreshSessionLaunchConfig>>,
         /// On the UTC 5-minute grid (300 seconds): `at` is a 5-minute mark, `seconds` a positive
         /// multiple of 300, cron selects only 5-minute marks. Off-grid is refused, never rounded.
         #[schemars(extend("x-gridSeconds" = 300))]
@@ -136,6 +179,10 @@ pub enum ScheduleOperation {
         /// Required: `{"kind":"none"}` for a schedule that never ends, or the last mark it fires.
         ends_at: ScheduleEnd,
         instruction: PostText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_template_id: Option<InstructionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_revision: Option<u32>,
         #[serde(default)]
         run_timeout_seconds: RunTimeoutSeconds,
     },
@@ -159,6 +206,16 @@ pub enum ScheduleOperation {
         operation_id: OperationId,
         schedule_id: AutomationId,
         instruction: PostText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_template_id: Option<InstructionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instruction_revision: Option<u32>,
+    },
+    UpdateTiming {
+        operation_id: OperationId,
+        schedule_id: AutomationId,
+        timing: TimingRule,
+        ends_at: ScheduleEnd,
     },
     UpdateTimeout {
         operation_id: OperationId,
@@ -194,10 +251,18 @@ pub enum ScheduleOperation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleOperationKind {
+    CreateInstruction,
+    UpdateInstructionTemplate,
+    ShowInstruction,
+    ListInstructions,
+    ListInstructionRevisions,
+    Export,
+    Import,
     Create,
     List,
     Show,
     UpdateInstruction,
+    UpdateTiming,
     UpdateTimeout,
     Disable,
     Enable,
@@ -290,10 +355,22 @@ impl ScheduleOperation {
     #[must_use]
     pub fn kind(&self) -> ScheduleOperationKind {
         match self {
+            Self::CreateInstruction { .. } => ScheduleOperationKind::CreateInstruction,
+            Self::UpdateInstructionTemplate { .. } => {
+                ScheduleOperationKind::UpdateInstructionTemplate
+            }
+            Self::ShowInstruction { .. } => ScheduleOperationKind::ShowInstruction,
+            Self::ListInstructions { .. } => ScheduleOperationKind::ListInstructions,
+            Self::ListInstructionRevisions { .. } => {
+                ScheduleOperationKind::ListInstructionRevisions
+            }
+            Self::Export { .. } => ScheduleOperationKind::Export,
+            Self::Import { .. } => ScheduleOperationKind::Import,
             Self::Create { .. } => ScheduleOperationKind::Create,
             Self::List { .. } => ScheduleOperationKind::List,
             Self::Show { .. } => ScheduleOperationKind::Show,
             Self::UpdateInstruction { .. } => ScheduleOperationKind::UpdateInstruction,
+            Self::UpdateTiming { .. } => ScheduleOperationKind::UpdateTiming,
             Self::UpdateTimeout { .. } => ScheduleOperationKind::UpdateTimeout,
             Self::Disable { .. } => ScheduleOperationKind::Disable,
             Self::Enable { .. } => ScheduleOperationKind::Enable,
@@ -306,8 +383,16 @@ impl ScheduleOperation {
     #[must_use]
     pub fn operation_id(&self) -> Option<&OperationId> {
         match self {
-            Self::Create { operation_id, .. }
+            Self::ShowInstruction { .. }
+            | Self::ListInstructions { .. }
+            | Self::ListInstructionRevisions { .. }
+            | Self::Export { .. } => None,
+            Self::CreateInstruction { operation_id, .. }
+            | Self::UpdateInstructionTemplate { operation_id, .. }
+            | Self::Import { operation_id, .. }
+            | Self::Create { operation_id, .. }
             | Self::UpdateInstruction { operation_id, .. }
+            | Self::UpdateTiming { operation_id, .. }
             | Self::UpdateTimeout { operation_id, .. }
             | Self::Disable { operation_id, .. }
             | Self::Enable { operation_id, .. } => Some(operation_id),
@@ -322,13 +407,23 @@ impl ScheduleOperation {
     #[must_use]
     pub fn schedule_id(&self) -> Option<&AutomationId> {
         match self {
-            Self::Show { schedule_id }
+            Self::Export { schedule_id }
+            | Self::Show { schedule_id }
             | Self::UpdateInstruction { schedule_id, .. }
+            | Self::UpdateTiming { schedule_id, .. }
             | Self::UpdateTimeout { schedule_id, .. }
             | Self::Disable { schedule_id, .. }
             | Self::Enable { schedule_id, .. } => Some(schedule_id),
             Self::RunsList { schedule_id, .. } => schedule_id.as_ref(),
-            Self::Create { .. } | Self::List { .. } | Self::RunShow { .. } => None,
+            Self::CreateInstruction { .. }
+            | Self::UpdateInstructionTemplate { .. }
+            | Self::ShowInstruction { .. }
+            | Self::ListInstructions { .. }
+            | Self::ListInstructionRevisions { .. }
+            | Self::Import { .. }
+            | Self::Create { .. }
+            | Self::List { .. }
+            | Self::RunShow { .. } => None,
         }
     }
 
@@ -337,10 +432,18 @@ impl ScheduleOperation {
     pub fn run_id(&self) -> Option<&ScheduleRunId> {
         match self {
             Self::RunShow { run_id } => Some(run_id),
+            Self::CreateInstruction { .. }
+            | Self::UpdateInstructionTemplate { .. }
+            | Self::ShowInstruction { .. }
+            | Self::ListInstructions { .. }
+            | Self::ListInstructionRevisions { .. }
+            | Self::Export { .. }
+            | Self::Import { .. } => None,
             Self::Create { .. }
             | Self::List { .. }
             | Self::Show { .. }
             | Self::UpdateInstruction { .. }
+            | Self::UpdateTiming { .. }
             | Self::UpdateTimeout { .. }
             | Self::Disable { .. }
             | Self::Enable { .. }
@@ -357,6 +460,13 @@ impl ScheduleOperation {
     #[must_use]
     pub fn subject(&self) -> ScheduleRequestSubject {
         let (list_filter, run_filter, page) = match self {
+            Self::CreateInstruction { .. }
+            | Self::UpdateInstructionTemplate { .. }
+            | Self::ShowInstruction { .. }
+            | Self::ListInstructions { .. }
+            | Self::ListInstructionRevisions { .. }
+            | Self::Export { .. }
+            | Self::Import { .. } => (None, None, None),
             Self::List {
                 state,
                 target,
@@ -391,6 +501,7 @@ impl ScheduleOperation {
             Self::Create { .. }
             | Self::Show { .. }
             | Self::UpdateInstruction { .. }
+            | Self::UpdateTiming { .. }
             | Self::UpdateTimeout { .. }
             | Self::Disable { .. }
             | Self::Enable { .. }

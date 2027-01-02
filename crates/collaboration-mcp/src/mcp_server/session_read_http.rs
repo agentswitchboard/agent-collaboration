@@ -97,7 +97,7 @@ pub(crate) async fn serve_session_reads(
         &call,
         InterceptedCall::Command { call, .. } if matches!(
             call.tool,
-            SessionCommandTool::SideQuestion
+            SessionCommandTool::SideFork | SessionCommandTool::SideKeep | SessionCommandTool::SideDispose | SessionCommandTool::SideStatus | SessionCommandTool::SideQuestion
                 | SessionCommandTool::SideQuestionCancel
                 | SessionCommandTool::SideQuestionStatus
                 | SessionCommandTool::FilesFind

@@ -88,7 +88,15 @@ async fn populated_workspace_survives_eviction_and_continues_positions() {
         .unwrap();
     assert_eq!(
         history.rows,
-        [[number(1)], [number(2)], [number(3)], [number(4)]]
+        [
+            [number(1)],
+            [number(2)],
+            [number(3)],
+            [number(4)],
+            [number(20261229164400)],
+            [number(20261229164401)],
+            [number(20261230020000)]
+        ]
     );
     for table in TABLES {
         let rows = runtime

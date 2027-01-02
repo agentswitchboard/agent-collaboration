@@ -22,7 +22,7 @@ async fn start_at(
     start_at_with_admission(fixture, socket, at, StartScheduleRunAdmission::Accepted).await
 }
 
-async fn start_at_with_admission(
+pub(super) async fn start_at_with_admission(
     fixture: &impl ArmedAlarmFixture,
     socket: &mut WebSocket,
     at: i64,
@@ -136,6 +136,7 @@ pub async fn accepted_run_settles(
     let (_, mut other) = fixture.connect_competing_machine().await?;
     let start = single_fire(fixture, &mut socket, &caller, 1).await?;
     let acceptance = ScheduleRunOutcome::TurnAccepted {
+        run_session_id: None,
         accepted_at: utc(fixture.now_seconds())?,
     };
     let spoof = call::<ReportScheduleRunOutcomeRpc>(
@@ -169,7 +170,7 @@ pub async fn accepted_run_settles(
     let expected = match ending {
         RunEnd::Finished => {
             if caller
-                .report(&mut socket, &start, ScheduleRunOutcome::TurnFinished {})
+                .report(&mut socket, &start, ScheduleRunOutcome::finished())
                 .await?
                 != (ScheduleRunReportResult::Recorded {})
             {
@@ -180,11 +181,7 @@ pub async fn accepted_run_settles(
         RunEnd::Failed => {
             let reason = "fixture reported failure".to_owned().try_into()?;
             if caller
-                .report(
-                    &mut socket,
-                    &start,
-                    ScheduleRunOutcome::TurnFailed { summary: reason },
-                )
+                .report(&mut socket, &start, ScheduleRunOutcome::failed(reason))
                 .await?
                 != (ScheduleRunReportResult::Recorded {})
             {
@@ -367,7 +364,10 @@ pub async fn overlapping_running_schedule_records_a_miss(
         .report(
             &mut socket,
             &start,
-            ScheduleRunOutcome::TurnAccepted { accepted_at },
+            ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
+                accepted_at,
+            },
         )
         .await?
         != (ScheduleRunReportResult::Recorded {})
@@ -511,9 +511,10 @@ async fn lost_reply_recovers(
     }
     for report in [
         ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
             accepted_at: utc(at)?,
         },
-        ScheduleRunOutcome::TurnFinished {},
+        ScheduleRunOutcome::finished(),
     ] {
         if caller.report(socket, &recovered, report).await?
             != (ScheduleRunReportResult::Recorded {})

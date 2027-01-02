@@ -52,6 +52,8 @@ pub mod machine_changes;
 pub mod owner_membership_fencing;
 pub mod owner_witness;
 pub mod parent_approval_move;
+#[path = "portable_session_scenarios/person/person_automation.rs"]
+pub mod person_automation;
 mod person_board_calls;
 mod person_board_first_nudge;
 mod person_board_refusals;
@@ -499,42 +501,16 @@ pub async fn register_ordinary(
     agent_session: &str,
     key: u32,
 ) -> Result<BoundSession> {
-    let raw = call_central::<RegisterFleetSessionRpc>(
+    person_session_list::register_titled(
         socket,
-        organization.clone(),
-        RegisterFleetSession {
-            agent_session_id: agent_session.parse()?,
-            workspace_id: Some(workspace.clone()),
-            agent_program: fleet_identity_protocol::HarnessKind::Codex,
-            session_kind: SessionKind::Ordinary {},
-            creator: SessionCreator::RouterOperator {},
-            mode: RegisterMode::Initial {},
-            title: None,
-        },
+        organization,
+        workspace,
+        machine,
+        agent_session,
+        None,
         key,
     )
-    .await?;
-    let TypedCallResult::Answered { reply } = raw else {
-        return Err(format!("expected answered register reply, got {raw:?}").into());
-    };
-    let Some(envelope) = RegisterFleetSessionRpc::take_reply(reply) else {
-        return Err("unexpected register reply variant".into());
-    };
-    let RegisterFleetSessionReply::Registered {
-        central_session_id,
-        address,
-        secret,
-    } = envelope.body
-    else {
-        return Err(format!("register refused: {:?}", envelope.body).into());
-    };
-    Ok(BoundSession {
-        central_session_id,
-        address,
-        enrollment_id: machine.enrollment_id.clone(),
-        generation: AttachmentGeneration::INITIAL,
-        secret,
-    })
+    .await
 }
 
 pub async fn register_delegate(
@@ -564,6 +540,8 @@ pub async fn register_delegate(
             },
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         },
         key,
     )

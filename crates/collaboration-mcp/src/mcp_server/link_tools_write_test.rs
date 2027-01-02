@@ -1,4 +1,4 @@
-//! `thread_resolve` and `thread_leave` over MCP.
+//! Thread resolution, reopening and leaving over MCP.
 use central_tool_port::{CentralToolPayload, WorkspaceOperation, WorkspaceRequest};
 use serde_json::{Value, json};
 use switchboard_workspace_ports::thread_write_tools::PostText;
@@ -26,7 +26,7 @@ fn write(operation: WorkspaceOperation) -> CentralToolPayload {
     })
 }
 
-/// The refusals both thread writes share.
+/// The refusals all three thread writes share.
 fn write_refusals(args: &Value) -> Vec<(Value, Value)> {
     vec![
         (
@@ -61,7 +61,7 @@ fn resolve_args() -> Value {
         "reason":"Shipped in 0.2","requestId":REQUEST})
 }
 
-fn leave_args() -> Value {
+fn thread_target_args() -> Value {
     json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"threadId":THREAD,"requestId":REQUEST})
 }
 
@@ -104,7 +104,7 @@ async fn thread_leave_is_a_success_only_for_central_s_done_answer() {
     let (done, text) = updated_thread();
     assert_success_only_for_done(
         "thread_leave",
-        leave_args(),
+        thread_target_args(),
         &done,
         &text,
         write(WorkspaceOperation::LeaveThread {
@@ -116,7 +116,7 @@ async fn thread_leave_is_a_success_only_for_central_s_done_answer() {
 
 #[tokio::test]
 async fn thread_leave_refuses_after_leave_to_and_resolve_by_name_before_central() {
-    let args = leave_args();
+    let args = thread_target_args();
     let mut cases = write_refusals(&args);
     for (name, value) in [
         ("afterLeave", json!({"kind":"resolve"})),
@@ -129,4 +129,37 @@ async fn thread_leave_refuses_after_leave_to_and_resolve_by_name_before_central(
         ));
     }
     assert_refused_before_central("thread_leave", cases).await;
+}
+
+#[tokio::test]
+async fn thread_reopen_refuses_qualifiers_and_unadmitted_callers_before_central() {
+    let args = thread_target_args();
+    let mut cases = write_refusals(&args);
+    cases.push((
+        with(&args, "actingFor", json!("owner")),
+        json!({"kind":"removedInput","field":"actingFor"}),
+    ));
+    assert_refused_before_central("thread_reopen", cases).await;
+}
+
+#[tokio::test]
+async fn initiative_project_order_must_be_explicit_and_well_formed() {
+    let args = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"initiativeId":THREAD,"requestId":REQUEST});
+    let invalid = json!({"kind":"invalidArguments"});
+    assert_refused_before_central(
+        "initiative_set_projects",
+        vec![
+            (args.clone(), invalid.clone()),
+            (with(&args, "projectIds", json!(["invalid"])), invalid),
+            (
+                with(
+                    &with(&args, "projectIds", json!([])),
+                    "actingFor",
+                    json!("owner"),
+                ),
+                json!({"kind":"removedInput","field":"actingFor"}),
+            ),
+        ],
+    )
+    .await;
 }

@@ -1743,6 +1743,7 @@ dependencies = [
  "opentelemetry",
  "outbound-tls-peer-test-support",
  "reqwest 0.12.28",
+ "router-clock",
  "rustls",
  "serde",
  "serde_json",
@@ -1993,6 +1994,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tower-service",
+ "tracing",
  "uuid",
  "web-sys",
  "worker",
@@ -3428,9 +3430,11 @@ dependencies = [
  "hegeltest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
  "workspace-ids",
  "workspace-model",
@@ -3484,9 +3488,11 @@ dependencies = [
 name = "fleet-storage-schema"
 version = "0.1.296"
 dependencies = [
+ "serde_json",
  "sqlx",
  "sqlx-core",
  "tokio",
+ "workspace-model",
 ]
 
 [[package]]
@@ -6912,6 +6918,7 @@ version = "0.1.296"
 dependencies = [
  "codex-router-test-support",
  "router-clock",
+ "serde",
  "serde_json",
  "switchboard-harness-baseline",
  "tempfile",
@@ -7394,6 +7401,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlite-storage-maintenance",
  "sqlx",
+ "state-machine-core",
  "switchboard-credentials-store",
  "switchboard-session-account-switch",
  "switchboard-session-payloads",

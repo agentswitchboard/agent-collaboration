@@ -292,7 +292,7 @@ fn another_mail_operations_success_does_not_settle_a_direct_send() {
     let write = direct_write();
     for answer in [
         CentralMailAnswer::NoticeCadenceSet {
-            cadence: NoticeCadence::M15,
+            cadence: NoticeCadence::M10,
         },
         CentralMailAnswer::WakeSet {
             wake_id: RETURNED.parse().unwrap(),

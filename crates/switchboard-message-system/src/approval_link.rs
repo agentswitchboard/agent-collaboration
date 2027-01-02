@@ -243,6 +243,8 @@ impl ApprovalLinkBridge {
         schedule_feeder: Option<MacCallFeeder>,
         mut shutdown: watch::Receiver<bool>,
     ) {
+        use futures_util::StreamExt;
+        let mut leases = lease_link::LeaseLink::default();
         let mut active: Option<(u64, WorkLinkEnrollment, ConnectionAttempt)> = None;
         let mut last_enrollment: Option<WorkLinkEnrollment> = None;
         let mut pending_reservation: Option<(u64, PendingPlaceReservation)> = None;
@@ -294,6 +296,14 @@ impl ApprovalLinkBridge {
                     std::future::pending::<()>().await;
                 }
             };
+            let lease_deadline = leases.next_deadline();
+            let lease_timer = async {
+                if let Some(deadline) = lease_deadline {
+                    self.clock.sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             let has_pending = pending_reservation.is_some();
             tokio::select! {
                 biased;
@@ -326,6 +336,9 @@ impl ApprovalLinkBridge {
                         &mut active,
                         &mut last_enrollment,
                     );
+                    if let Some(current) = &self.lock().current {
+                        leases.retain_run(&current.router_run);
+                    }
                     // Drop the awaited reservation only if `sync_registered` actually replaced or
                     // cleared its connection; early returns keep both `active` and `Awaiting(id)`.
                     if pending_reservation.as_ref().is_some_and(|(res_conn, _)| {
@@ -364,6 +377,10 @@ impl ApprovalLinkBridge {
                         drop(unused_held);
                     }
                 }
+                () = lease_timer => {
+                    leases.expire_due(self);
+                }
+                Some(result) = leases.pending.next(), if !leases.pending.is_empty() => leases.settled(result),
                 () = self.retry_changed.notified() => {}
                 () = retry, if active.is_some() => self.notify_capacity_available(),
                 incoming = mac_calls.next_call() => {
@@ -372,7 +389,9 @@ impl ApprovalLinkBridge {
                         self.end_generation(&mut active, &mut last_enrollment, schedule_feeder.as_ref());
                         return;
                     };
-                    if matches!(call.request.as_ref(), MacCall::DeliverEnding(_)) {
+                    if matches!(call.request.as_ref(), MacCall::ActivateApprovalLease(_) | MacCall::ClearApprovalLease(_)) {
+                        leases.receive(self, call);
+                    } else if matches!(call.request.as_ref(), MacCall::DeliverEnding(_)) {
                         self.handle_incoming_deliver_ending(call);
                     } else if matches!(call.request.as_ref(), MacCall::StartScheduleRun(_)) {
                         if let Some(feeder) = &schedule_feeder {
@@ -567,6 +586,9 @@ impl ApprovalLinkBridge {
         }
     }
 }
+
+#[path = "approval_leases/link.rs"]
+mod lease_link;
 
 #[path = "approval_link_submission.rs"]
 mod submission;

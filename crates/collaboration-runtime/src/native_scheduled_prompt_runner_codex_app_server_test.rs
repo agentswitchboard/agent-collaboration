@@ -24,17 +24,9 @@ const APPROVAL: &str = "item/commandExecution/requestApproval";
 const RESOLVED: &str = "serverRequest/resolved";
 const GRACE: Duration = Duration::from_secs(60);
 
-struct AlwaysNotOwned;
-impl ScheduledPromptTier for AlwaysNotOwned {
-    fn try_execute<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: &'a dyn ScheduledPromptOutcomes,
-    ) -> BoxFuture<'a, ScheduledPromptTierOutcome> {
-        Box::pin(std::future::ready(ScheduledPromptTierOutcome::NotOwned))
-    }
-}
+#[path = "scheduled_prompts/unowned_tier.rs"]
+mod unowned_tier;
+use unowned_tier::AlwaysNotOwned;
 
 #[derive(Default)]
 struct Mock {
@@ -362,6 +354,7 @@ async fn notification(client: &mut Connection, id: &str, method: &str) -> Value 
 
 fn accepted(clock: &ManualClock) -> Outcome {
     Outcome::TurnAccepted {
+        run_session_id: None,
         accepted_at: clock.utc_now(),
     }
 }
@@ -395,7 +388,7 @@ impl Fixture {
         let trace = app
             .trace(composite.execute(id, "schedule-a", &reports))
             .await;
-        reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
+        reports.check(1, &[accepted(&app.clock), Outcome::finished()]);
         let raw = trace.incoming("turn/completed", id);
         assert!(raw.get("id").is_none());
         assert_eq!(raw["params"]["turn"]["status"], "completed");
@@ -415,7 +408,7 @@ impl Fixture {
             .find(|m| m["method"] == "thread/resume")
             .unwrap();
         assert_eq!(resume["params"], json!({"threadId":id}));
-        reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
+        reports.check(1, &[accepted(&app.clock), Outcome::finished()]);
         let resumed = client
             .request("thread/resume", json!({"threadId":id}))
             .await
@@ -448,7 +441,7 @@ impl Fixture {
         };
         let waits = app.clock.wait_registrations_since(0);
         assert!(waits.iter().all(|wait| wait.deadline != deadline));
-        reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
+        reports.check(1, &[accepted(&app.clock), Outcome::finished()]);
         trace.check_error(id, "Approval turn is not bound");
         let mut client = Connection::connect(&app.path).await.unwrap();
         let turn = &trace.incoming(APPROVAL, id)["params"]["turnId"];
@@ -514,7 +507,7 @@ impl Fixture {
                     && msg["method"] != "turn/interrupt"
             );
         }
-        reports.check(1, &[accepted(&app.clock), Outcome::TurnFinished {}]);
+        reports.check(1, &[accepted(&app.clock), Outcome::finished()]);
         eprintln!("(e1) second client resolved approval and withdrew the exact wait");
     }
 
@@ -540,7 +533,7 @@ impl Fixture {
         let (trace, ()) = tokio::join!(app.trace(run), expire);
         trace.check_error(id, "Approval request timed out");
         let turn = &trace.incoming(APPROVAL, id)["params"]["turnId"];
-        reports.check(1, &[accepted, Outcome::TurnFinished {}]);
+        reports.check(1, &[accepted, Outcome::finished()]);
         let mut client = Connection::connect(&app.path).await.unwrap();
         settled(&mut client, id, "completed", turn).await;
         eprintln!(

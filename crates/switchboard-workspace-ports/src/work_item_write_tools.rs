@@ -1,5 +1,4 @@
-//! Arguments of the Central-backed tools that create deliverables in a project, and create,
-//! retitle and set the status of issues in a deliverable.
+//! Arguments for immediate deliverable and issue writes on Central.
 //!
 //! Each is an immediate write: the caller may send its own request ID for a safe resend within
 //! 24 hours (R11); without one, the Router mints a fresh UUIDv7 from the injected clock.
@@ -14,10 +13,10 @@ use crate::workspace_tools::{ProjectId, SessionId, WorkspaceId};
 use crate::workspace_write_tools::WORKSPACE_WRITE_REMOVED_INPUTS;
 use central_tool_port::RemovedField;
 
-pub const DELIVERABLE_CREATE_DESCRIPTION: &str = "Create one deliverable in Central, in a project of a workspace by workspaceId and projectId, with a title. The project must not be closed. A deliverable has no status of its own: it is closed once it has issues and all of them are closed. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
-pub const ISSUE_CREATE_DESCRIPTION: &str = "Create one issue in Central, in a deliverable of a workspace by workspaceId and deliverableId, with a title; it starts in backlog. The deliverable's project must not be closed. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+pub const DELIVERABLE_CREATE_DESCRIPTION: &str = "Create one deliverable in Central, in a project of a workspace by workspaceId and projectId, with a title. The project must not be closed. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+pub const ISSUE_CREATE_DESCRIPTION: &str = "Create one issue in Central, in a deliverable of a workspace by workspaceId and deliverableId, with a title; it starts in backlog. Both the deliverable and project must be open to new issues. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 pub const ISSUE_UPDATE_DESCRIPTION: &str = "Retitle one issue in Central by workspaceId and issueId. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
-pub const ISSUE_SET_STATUS_DESCRIPTION: &str = "Set one issue's status in Central by workspaceId and issueId: backlog, open, onHold or closed. In a closed project an issue can only be closed. Setting the status it already has changes nothing. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
+pub const ISSUE_SET_STATUS_DESCRIPTION: &str = "Set one issue's status in Central by workspaceId and issueId: backlog, open, onHold or closed. In a closed project or explicitly closed deliverable an issue can only be closed. Setting the status it already has changes nothing. It applies at once. Pass your own requestId to resend safely; without one the Router makes a fresh one. Report your current callerSessionId.";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -82,5 +81,39 @@ pub struct IssueSetStatusArguments {
 }
 
 impl LinkToolArguments for IssueSetStatusArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = WORKSPACE_WRITE_REMOVED_INPUTS;
+}
+
+pub const DELIVERABLE_UPDATE_DESCRIPTION: &str = "Rename one deliverable by workspaceId and deliverableId. Pass your own requestId to resend safely. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableUpdateArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub deliverable_id: DeliverableId,
+    pub title: ResourceName,
+    #[serde(default)]
+    pub request_id: Option<RequestId>,
+}
+
+impl LinkToolArguments for DeliverableUpdateArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = WORKSPACE_WRITE_REMOVED_INPUTS;
+}
+
+pub const DELIVERABLE_SET_STATUS_DESCRIPTION: &str = "Set a deliverable's status to backlog, open, onHold or closed. Close any open issues first when closing a deliverable. Pass your own requestId to resend safely. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableSetStatusArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub deliverable_id: DeliverableId,
+    pub status: WorkStatus,
+    #[serde(default)]
+    pub request_id: Option<RequestId>,
+}
+
+impl LinkToolArguments for DeliverableSetStatusArguments {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = WORKSPACE_WRITE_REMOVED_INPUTS;
 }

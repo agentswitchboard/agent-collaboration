@@ -1,6 +1,6 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// Production migrations are contiguous through 0044. Only test-support
+/// Production migrations are contiguous through 0044, then UTC-stamped. Only test-support
 /// appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -13,7 +13,15 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=44).collect::<Vec<_>>(),
+        (1..=44)
+            .chain([
+                20261230064000,
+                20270102010000,
+                20270102010001,
+                20270102010002,
+                20270102010003
+            ])
+            .collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -71,6 +79,11 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[41].1, "late schedule run recovery due");
     assert_eq!(production[42].1, "actor machine sessions by workspace");
     assert_eq!(production[43].1, "direct message still waiting");
+    assert_eq!(production[45].1, "notice cadence m10");
+    assert_eq!(production[47].1, "schedule 0125 parity");
+    assert_eq!(production[48].1, "ephemeral hidden sessions");
+    assert_eq!(production[46].1, "session working folder and summary");
+    assert_eq!(production[44].1, "approval grant leases");
     assert!(
         production
             .iter()
@@ -88,7 +101,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(45, "engine probe fixture".to_owned())])
+            .chain([(20270102010004, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
@@ -134,7 +147,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4]
+        [1, 2, 3, 4, 20261229164400, 20261229164401, 20261230020000]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();

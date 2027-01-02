@@ -1,0 +1,261 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.*, (SELECT count(*) FROM approval_grant_lease_activations live\n    WHERE live.approval_grant_lease_id=l.approval_grant_lease_id AND live.activation_state='armed') AS armed_run_count\nFROM approval_grant_leases l INDEXED BY approval_grant_leases_by_session\nWHERE organization_id=? AND state IN ('pending_activation','active') AND target_kind='top_session' AND target_session_id=?\nLIMIT 2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_grant_lease_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "approval_grant_lease_id"
+          }
+        }
+      },
+      {
+        "name": "organization_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "issuer_person_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_person_id"
+          }
+        }
+      },
+      {
+        "name": "issuer_org_revision",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_org_revision"
+          }
+        }
+      },
+      {
+        "name": "issuer_person_revision",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_person_revision"
+          }
+        }
+      },
+      {
+        "name": "issuer_membership_generation",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_membership_generation"
+          }
+        }
+      },
+      {
+        "name": "issuer_workspace_auth_epoch",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "issuer_workspace_auth_epoch"
+          }
+        }
+      },
+      {
+        "name": "target_kind",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "target_kind"
+          }
+        }
+      },
+      {
+        "name": "target_session_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "target_session_id"
+          }
+        }
+      },
+      {
+        "name": "duration_preset",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "duration_preset"
+          }
+        }
+      },
+      {
+        "name": "duration_ms",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "granted_at_ms",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "granted_at_ms"
+          }
+        }
+      },
+      {
+        "name": "hard_expires_at_ms",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "hard_expires_at_ms"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "ended_at_ms",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "ended_at_ms"
+          }
+        }
+      },
+      {
+        "name": "ended_reason",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "ended_reason"
+          }
+        }
+      },
+      {
+        "name": "erase_after_ms",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "erase_after_ms"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_grant_leases",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "armed_run_count",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fab40ff0d0084bda15f737baa15910e23cc1fe93e8cd76bb3aacc7aa046dd5fc"
+}

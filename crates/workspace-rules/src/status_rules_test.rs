@@ -148,6 +148,7 @@ fn r33_c_initiative_close_and_both_closed_parent_reopens_are_refused() {
     let row = issue(11, 10, WorkStatus::Closed);
     let initiative = Initiative {
         initiative_id: id(20),
+        project_ids: vec![id(5)],
         name: name("Initiative A"),
         description: description("Goal"),
         status: WorkStatus::Open,
@@ -166,4 +167,134 @@ fn r33_c_initiative_close_and_both_closed_parent_reopens_are_refused() {
     assert!(
         matches!(set_work_status(&context,&StatusCommand::SetProject {project_id:id(5),status:WorkStatus::Open},StatusReads {project:Some(&project),project_initiatives:&[closed],..Default::default()}),Err(RefusalReason::ParentClosed {parent}) if parent.title == "Initiative A")
     );
+}
+
+#[test]
+fn deliverable_status_transitions_guard_project_and_issues() {
+    let mut deliverable = deliverable(10);
+    let mut project = project();
+    let states = [
+        (WorkStatus::Backlog, "backlog"),
+        (WorkStatus::Open, "open"),
+        (WorkStatus::OnHold, "onHold"),
+        (WorkStatus::Closed, "closed"),
+    ];
+    let mut cases = 0;
+    for (original, before) in states {
+        deliverable.status = original;
+        for (status, after) in states {
+            let plan = set_work_status(
+                &context(),
+                &StatusCommand::SetDeliverable {
+                    deliverable_id: id(10),
+                    status,
+                },
+                StatusReads {
+                    project: Some(&project),
+                    deliverables: std::slice::from_ref(&deliverable),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if status == original {
+                assert_eq!(plan.answer, workspace_model::RuleAnswer::Unchanged);
+                assert!(plan.batch.statements.is_empty());
+            } else {
+                let mutation = &plan.batch.statements[0].statement;
+                assert_eq!(
+                    mutation.sql,
+                    "UPDATE workspace_deliverables SET status=?,updated_at=? WHERE deliverable_id=? AND status=?"
+                );
+                assert_eq!(mutation.args[0], SqlValue::Text(after.into()));
+                assert_eq!(
+                    mutation.args[2],
+                    SqlValue::Text(deliverable.deliverable_id.to_string())
+                );
+                assert_eq!(mutation.args[3], SqlValue::Text(before.into()));
+                assert_eq!(
+                    plan.batch.statements[1].statement.args[5],
+                    SqlValue::Text(project.project_id.to_string())
+                );
+            }
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 16);
+    assert_eq!(
+        deliverable_status(&deliverable, &[]),
+        DeliverableStatus::Closed
+    );
+    project.status = WorkStatus::Closed;
+    let reopen = set_work_status(
+        &context(),
+        &StatusCommand::SetDeliverable {
+            deliverable_id: id(10),
+            status: WorkStatus::Open,
+        },
+        StatusReads {
+            project: Some(&project),
+            deliverables: std::slice::from_ref(&deliverable),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(reopen, Err(RefusalReason::ParentClosed {parent}) if parent.item == ItemRef::Project(id(5)))
+    );
+    project.status = WorkStatus::Open;
+    deliverable.status = WorkStatus::Open;
+    let close = set_work_status(
+        &context(),
+        &StatusCommand::SetDeliverable {
+            deliverable_id: id(10),
+            status: WorkStatus::Closed,
+        },
+        StatusReads {
+            project: Some(&project),
+            deliverables: &[deliverable],
+            issues: &[issue(11, 10, WorkStatus::OnHold)],
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(close, Err(RefusalReason::ChildrenNotClosed {blockers}) if blockers[0].item == ItemRef::Issue(id(11)))
+    );
+}
+
+#[test]
+fn saved_closed_deliverable_blocks_new_and_reopened_issues_until_it_is_reopened() {
+    let mut delivery = deliverable(10);
+    delivery.status = WorkStatus::Closed;
+    let parent = project();
+    let closed_issue = issue(11, 10, WorkStatus::Closed);
+    let create = crate::organize_work(
+        &context(),
+        &workspace_model::OrganizationCommand::CreateIssue {
+            issue_id: id(12),
+            deliverable_id: id(10),
+            title: closed_issue.title.clone(),
+        },
+        crate::OrganizationReads {
+            project: Some(&parent),
+            deliverable: Some(&delivery),
+            ..Default::default()
+        },
+    );
+    let reopen = set_work_status(
+        &context(),
+        &StatusCommand::SetIssue {
+            issue_id: id(11),
+            status: WorkStatus::Open,
+        },
+        StatusReads {
+            project: Some(&parent),
+            deliverables: &[delivery],
+            issue: Some(&closed_issue),
+            ..Default::default()
+        },
+    );
+    for refusal in [create, reopen] {
+        assert!(
+            matches!(refusal, Err(RefusalReason::ParentClosed {parent}) if parent.item == ItemRef::Deliverable(id(10)))
+        );
+    }
 }

@@ -107,7 +107,11 @@ pub(super) async fn load(
     principal: &VerifiedReadPrincipal,
     request: LoadRequest,
 ) -> GuardedReply<LoadResponse> {
-    let admitted = match context.reader.admit_load(principal, &request.address).await {
+    let admitted = match context
+        .reader
+        .admit_leased_load(principal, &request.address, request.side_lease_id.as_ref())
+        .await
+    {
         LoadAdmission::Ended(reply) => return reply,
         LoadAdmission::Admitted(admitted) => admitted,
     };
@@ -144,7 +148,11 @@ pub(super) async fn load_query(
     principal: &VerifiedReadPrincipal,
     query: LoadQuery,
 ) -> GuardedReply<LoadResponse> {
-    let admitted = match context.reader.admit_load(principal, &query.address).await {
+    let admitted = match context
+        .reader
+        .admit_leased_load(principal, &query.address, query.side_lease_id.as_ref())
+        .await
+    {
         LoadAdmission::Ended(reply) => return reply,
         LoadAdmission::Admitted(admitted) => admitted,
     };

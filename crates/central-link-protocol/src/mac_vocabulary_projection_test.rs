@@ -12,9 +12,10 @@ use crate::{
     CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, MacCall, ReceiptResult,
     ReplyPayload, RequestStatusAnswer, TimeLeft, TokenRenewalResult, TypedCallResult,
     approval_rpc::{
-        ApprovalNoticeRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
-        ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc, RaiseApprovalRpc,
-        ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
+        ActivateApprovalLeaseAckRpc, ActivateApprovalLeaseRpc, ApprovalNoticeRpc,
+        ClearApprovalLeaseRpc, DecideApprovalAsSessionRpc, DeliverEndingRpc,
+        ExpireApprovalLeaseRpc, ListApprovalsForSessionRpc, PassOnApprovalForSessionRpc,
+        RaiseApprovalRpc, ReadApprovalForSessionRpc, RegisterRunRpc, StopApprovalRpc,
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
@@ -26,8 +27,8 @@ use crate::{
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::{
         CheckSessionStartEligibilityRpc, CloseSessionRpc, EndFleetSessionRpc,
-        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
-        RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
+        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, PromoteEphemeralSessionRpc,
+        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     session_remote_ops_rpc::{
         ControlRemoteSessionRpc, ControlSessionRpc, DeliverRemotePromptOutcomeRpc,
@@ -142,6 +143,17 @@ pub(super) enum MacCentralCallReply {
             <ReportRemotePromptOutcomeRpc as Rpc>::Reply,
         >,
     ),
+    #[serde(rename = "activateApprovalLeaseAck")]
+    ActivateApprovalLeaseAck(
+        Envelope<
+            <ActivateApprovalLeaseAckRpc as Rpc>::Target,
+            <ActivateApprovalLeaseAckRpc as Rpc>::Reply,
+        >,
+    ),
+    #[serde(rename = "expireApprovalLease")]
+    ExpireApprovalLease(
+        Envelope<<ExpireApprovalLeaseRpc as Rpc>::Target, <ExpireApprovalLeaseRpc as Rpc>::Reply>,
+    ),
     #[serde(rename = "registerRun")]
     RegisterRun(Envelope<<RegisterRunRpc as Rpc>::Target, <RegisterRunRpc as Rpc>::Reply>),
     #[serde(rename = "raise")]
@@ -217,6 +229,13 @@ pub(super) enum MacCentralCallReply {
     UpdateSessionTitle(
         Envelope<<UpdateSessionTitleRpc as Rpc>::Target, <UpdateSessionTitleRpc as Rpc>::Reply>,
     ),
+    #[serde(rename = "promoteEphemeralSession")]
+    PromoteEphemeralSession(
+        Envelope<
+            <PromoteEphemeralSessionRpc as Rpc>::Target,
+            <PromoteEphemeralSessionRpc as Rpc>::Reply,
+        >,
+    ),
     #[serde(rename = "createSession")]
     CreateSession(Envelope<<CreateSessionRpc as Rpc>::Target, <CreateSessionRpc as Rpc>::Reply>),
     #[serde(rename = "reattachSession")]
@@ -288,6 +307,17 @@ pub(super) enum MacProductionCall {
             <DeliverRemotePromptOutcomeRpc as Rpc>::Target,
             <DeliverRemotePromptOutcomeRpc as Rpc>::Request,
         >,
+    ),
+    #[serde(rename = "activateApprovalLease")]
+    ActivateApprovalLease(
+        Envelope<
+            <ActivateApprovalLeaseRpc as Rpc>::Target,
+            <ActivateApprovalLeaseRpc as Rpc>::Request,
+        >,
+    ),
+    #[serde(rename = "clearApprovalLease")]
+    ClearApprovalLease(
+        Envelope<<ClearApprovalLeaseRpc as Rpc>::Target, <ClearApprovalLeaseRpc as Rpc>::Request>,
     ),
     #[serde(rename = "deliverEnding")]
     DeliverEnding(Envelope<<DeliverEndingRpc as Rpc>::Target, <DeliverEndingRpc as Rpc>::Request>),
@@ -421,6 +451,12 @@ fn project_data_frame_exhaustive(frame: DataFrame) -> Option<MacToRouterFrame> {
 
 fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacCentralCallReply> {
     match reply {
+        CentralCallReply::ActivateApprovalLeaseAck(e) => {
+            Some(MacCentralCallReply::ActivateApprovalLeaseAck(e))
+        }
+        CentralCallReply::ExpireApprovalLease(e) => {
+            Some(MacCentralCallReply::ExpireApprovalLease(e))
+        }
         CentralCallReply::RegisterRun(e) => Some(MacCentralCallReply::RegisterRun(e)),
         CentralCallReply::Raise(e) => Some(MacCentralCallReply::Raise(e)),
         CentralCallReply::Stop(e) => Some(MacCentralCallReply::Stop(e)),
@@ -451,6 +487,9 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         CentralCallReply::EndFleetSession(e) => Some(MacCentralCallReply::EndFleetSession(e)),
         CentralCallReply::EndedSessionsSince(e) => Some(MacCentralCallReply::EndedSessionsSince(e)),
         CentralCallReply::UpdateSessionTitle(e) => Some(MacCentralCallReply::UpdateSessionTitle(e)),
+        CentralCallReply::PromoteEphemeralSession(e) => {
+            Some(MacCentralCallReply::PromoteEphemeralSession(e))
+        }
         CentralCallReply::ListWorkspaceSessions(e) => {
             Some(MacCentralCallReply::ListWorkspaceSessions(e))
         }
@@ -498,6 +537,9 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         | CentralCallReply::EngineRepair(_)
         | CentralCallReply::ListOrganizationMachines(_)
         | CentralCallReply::SetMachineWorkspaceAllowance(_)
+        | CentralCallReply::GrantApprovalLease(_)
+        | CentralCallReply::RevokeApprovalLease(_)
+        | CentralCallReply::ListApprovalLeases(_)
         | CentralCallReply::ListPersonApprovals(_)
         | CentralCallReply::ReadPersonApproval(_)
         | CentralCallReply::DecidePersonApproval(_)
@@ -508,6 +550,16 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         | CentralCallReply::WorkspaceJoinRequest(_)
         | CentralCallReply::UpdateOrgWorkspaceSettings(_)
         | CentralCallReply::PersonSessionApproval(_)
+        | CentralCallReply::PersonListSchedules(_)
+        | CentralCallReply::PersonDisableSchedule(_)
+        | CentralCallReply::PersonManageSchedule(_)
+        | CentralCallReply::PersonEnableSchedule(_)
+        | CentralCallReply::PersonListRetiredWakes(_)
+        | CentralCallReply::PersonRetryWakeDelivery(_)
+        | CentralCallReply::PersonDiscardWakeDelivery(_)
+        | CentralCallReply::PersonDeleteWorkLogText(_)
+        | CentralCallReply::PersonCloseSession(_)
+        | CentralCallReply::PersonReopenSession(_)
         | CentralCallReply::ListPersonSessions(_)
         | CentralCallReply::IssueMachineCapabilityTicket(_)
         | CentralCallReply::ListWorkspaceThreads(_)
@@ -522,6 +574,8 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
 
 fn project_mac_call_exhaustive(call: MacCall) -> Option<MacProductionCall> {
     match call {
+        MacCall::ActivateApprovalLease(e) => Some(MacProductionCall::ActivateApprovalLease(e)),
+        MacCall::ClearApprovalLease(e) => Some(MacProductionCall::ClearApprovalLease(e)),
         MacCall::DeliverEnding(e) => Some(MacProductionCall::DeliverEnding(e)),
         MacCall::ApprovalNotice(e) => Some(MacProductionCall::ApprovalNotice(e)),
         MacCall::StartScheduleRun(e) => Some(MacProductionCall::StartScheduleRun(e)),

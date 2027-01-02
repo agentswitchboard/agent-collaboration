@@ -36,6 +36,7 @@ async fn request(
         .page(
             &local_owner(person(1)),
             PageRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 selector,
                 max_bytes: NonZeroU32::new(bytes).expect("budget"),
@@ -308,6 +309,7 @@ async fn a_recording_wait_refreshes_only_drivers_without_moving_the_saved_head()
         CommandEnding::Queued { .. }
     ));
     let page_request = |read_version| PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector: PageSelector::Newest,
         read_version,
@@ -326,6 +328,7 @@ async fn a_recording_wait_refreshes_only_drivers_without_moving_the_saved_head()
     };
     assert_eq!(waiting_prompts[0].reason, Some(WaitingReason::TurnRunning));
     let watch = |read_version| FollowRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         read_version,
         max_bytes: NonZeroU32::new(CAP).unwrap(),
@@ -515,6 +518,7 @@ async fn ten_mib_attachment_uses_linear_stage_memory_and_only_its_label_travels_
             .page(
                 &sender,
                 PageRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     selector: PageSelector::Newest,
                     read_version: ReadContractVersion::V2,

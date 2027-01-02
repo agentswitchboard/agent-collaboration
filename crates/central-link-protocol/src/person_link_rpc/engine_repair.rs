@@ -50,6 +50,8 @@ impl From<PersonEngineRetiredPageLimit> for u16 {
     derive(specta::Type)
 )]
 pub enum EngineRepairKind {
+    S4aWake,
+    S4aWakeDelivery,
     WakeTimer,
     AutomationTimer,
     DirectMessage,
@@ -135,6 +137,8 @@ pub enum OrganizationEngineRepairReply {
         kinds: Vec<EngineRepairKindHealth>,
         alarm_at_millis: Option<UnixMillis>,
         alarm_missing: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_retired_wake_deliveries: bool,
     },
     Retired {
         items: Vec<EngineRepairRetiredItem>,

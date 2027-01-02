@@ -72,6 +72,7 @@ async fn read_other_session(rig: &Rig, session: &TestSession, request: &str) {
         .search(
             &reader,
             SearchRequest {
+                side_lease_id: None,
                 machine_id: rig.machine_id(),
                 selector: SearchSelector::Words {
                     words: "heron".parse().expect("words"),

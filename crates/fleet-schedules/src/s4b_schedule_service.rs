@@ -114,7 +114,9 @@ where
                 )?,
                 None => {
                     let target_central_session_id =
-                        if let ScheduleOperation::Create { target, .. } = operation {
+                        if let ScheduleOperation::Create { target, .. }
+                        | ScheduleOperation::Import { target, .. } = operation
+                        {
                             match admit_recipient(self.repository.tx, target).await? {
                                 AdmittedScheduleRecipient::Closed => {
                                     let result = failure(
@@ -160,7 +162,7 @@ where
                 }
             }
         } else {
-            self.read(actor, operation).await?
+            self.read(context.now, actor, operation).await?
         };
         let fits = match &result {
             ScheduleResult::Answered(answer) => answer.answers(&subject),
@@ -180,10 +182,26 @@ where
         target_central_session_id: Option<&CentralSessionId>,
     ) -> Result<ScheduleResult, StoreFailure> {
         use ScheduleOperation as Op;
+        if matches!(
+            operation,
+            Op::CreateInstruction { .. } | Op::UpdateInstructionTemplate { .. }
+        ) {
+            return self.revise_template(actor, operation, context).await;
+        }
+        if let Op::Import { .. } = operation {
+            return self
+                .import_schedules(actor, operation, context, target_central_session_id)
+                .await;
+        }
         if let Op::Create {
             operation_id,
             target,
             thread_ownership,
+            catch_up_on_reconnect,
+            run_session_mode,
+            fresh_launch,
+            instruction_template_id,
+            instruction_revision,
             timing,
             ends_at,
             instruction,
@@ -209,10 +227,28 @@ where
                     wire::ScheduleEnd::At { at } => ScheduleEnd::At { at },
                 },
             };
-            let record = match admit_schedule(definition, &existing, context) {
+            let mut record = match admit_schedule(definition, &existing, context) {
                 Ok(record) => record,
                 Err(error) => return refusal(operation, error),
             };
+            record.catch_up_on_reconnect = *catch_up_on_reconnect;
+            record.run_session_mode = run_session_mode.unwrap_or(record.run_session_mode);
+            record.fresh_launch = fresh_launch.as_deref().cloned();
+            record.instruction_template_id = instruction_template_id.clone();
+            record.instruction_revision = *instruction_revision;
+            if let Err(error) = record.check() {
+                return refusal(operation, error);
+            }
+            if record.fresh_launch.is_some()
+                && !self
+                    .may_launch_child(actor, target, target_central_session_id)
+                    .await?
+            {
+                return refusal(operation, crate::ScheduleRefusal::NotAuthorized {});
+            }
+            if let Some(error) = self.bind_instruction(&mut record, actor, operation).await? {
+                return Ok(error);
+            }
             let schedule = Box::new(schedule_summary(&record)?);
             self.repository
                 .save_schedule(None, &record, target_central_session_id)
@@ -255,6 +291,16 @@ where
                 by: effective_actor,
                 instruction: instruction.clone(),
             },
+            Op::UpdateTiming {
+                timing, ends_at, ..
+            } => ScheduleEvent::UpdateTiming {
+                by: effective_actor,
+                timing: timing.clone(),
+                ends_at: match *ends_at {
+                    wire::ScheduleEnd::None {} => ScheduleEnd::None {},
+                    wire::ScheduleEnd::At { at } => ScheduleEnd::At { at },
+                },
+            },
             Op::UpdateTimeout {
                 run_timeout_seconds,
                 ..
@@ -268,7 +314,14 @@ where
             Op::Enable { .. } => ScheduleEvent::Enable {
                 by: effective_actor,
             },
-            Op::Create { .. }
+            Op::CreateInstruction { .. }
+            | Op::UpdateInstructionTemplate { .. }
+            | Op::ShowInstruction { .. }
+            | Op::ListInstructions { .. }
+            | Op::ListInstructionRevisions { .. }
+            | Op::Export { .. }
+            | Op::Import { .. }
+            | Op::Create { .. }
             | Op::List { .. }
             | Op::Show { .. }
             | Op::RunsList { .. }
@@ -277,12 +330,25 @@ where
             }
         };
         let record = entry.record;
-        let (next, _) = match ScheduleMachine::transition(&record, event, context) {
+        let (mut next, _) = match ScheduleMachine::transition(&record, event, context) {
             Ok(transition) => transition,
             Err(TransitionError::Domain(error)) => return refusal(operation, error),
             Err(TransitionError::NotAllowed { .. }) => return finished(operation),
             Err(TransitionError::Stale) => return Err(StoreFailure::Unavailable),
         };
+        if let Op::UpdateInstruction {
+            instruction_template_id,
+            instruction_revision,
+            ..
+        } = operation
+        {
+            next.instruction_template_id = instruction_template_id.clone();
+            next.instruction_revision = *instruction_revision;
+            if let Some(error) = self.bind_instruction(&mut next, actor, operation).await? {
+                return Ok(error);
+            }
+            next.updated_at = next.updated_at.max(context.now);
+        }
         let schedule = Box::new(schedule_summary(&next)?);
         if next != record {
             self.repository
@@ -298,6 +364,10 @@ where
                 operation_id,
                 schedule,
             },
+            Op::UpdateTiming { .. } => ScheduleAnswer::TimingUpdated {
+                operation_id,
+                schedule,
+            },
             Op::UpdateTimeout { .. } => ScheduleAnswer::TimeoutUpdated {
                 operation_id,
                 schedule,
@@ -310,7 +380,14 @@ where
                 operation_id,
                 schedule,
             },
-            Op::Create { .. }
+            Op::CreateInstruction { .. }
+            | Op::UpdateInstructionTemplate { .. }
+            | Op::ShowInstruction { .. }
+            | Op::ListInstructions { .. }
+            | Op::ListInstructionRevisions { .. }
+            | Op::Export { .. }
+            | Op::Import { .. }
+            | Op::Create { .. }
             | Op::Show { .. }
             | Op::List { .. }
             | Op::RunShow { .. }

@@ -280,6 +280,8 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             };
             let reply = call::<RegisterFleetSessionRpc>(&mut socket, org, bad).await?;
             assert_eq!(
@@ -315,6 +317,8 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
         )
         .await?;
@@ -344,6 +348,8 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
         )
         .await?;

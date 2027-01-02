@@ -154,215 +154,8 @@ async fn quota_exhaustion_enqueue_is_non_blocking_for_socket_signal_class() {
     actor.shutdown().await;
 }
 
-#[tokio::test]
-async fn active_mirror_queue_pressure_does_not_consume_provider_exhaustion_capacity() {
-    let repository = Arc::new(BlockingDbWriteRepository::default());
-    let actor = DbWriteActor::start(repository.clone(), 1);
-    let account_id = account_id("acct_actor_quota_reserved_capacity");
-    let active_reservation_id = ReservationId::new("reservation_active_pressure");
-
-    let active_in_flight_result = actor.try_enqueue(DbWriteCommand::active_client_acquired(
-        RouteBand::Responses,
-        "process-runtime".to_owned(),
-        active_reservation_id.clone(),
-        account_id.clone(),
-        1_000,
-        2,
-    ));
-    assert_eq!(active_in_flight_result, DbWriteEnqueueResult::Enqueued);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        repository.entered.notified(),
-    )
-    .await
-    .unwrap_or_else(|_elapsed| panic!("actor should enter blocked active mirror write"));
-
-    let active_queued_result = actor.try_enqueue(DbWriteCommand::active_client_released(
-        RouteBand::Responses,
-        "process-runtime".to_owned(),
-        active_reservation_id,
-        1_001,
-    ));
-    assert_eq!(active_queued_result, DbWriteEnqueueResult::Enqueued);
-
-    let provider_result = actor.try_enqueue(DbWriteCommand::provider_quota_exhausted(
-        account_id,
-        RouteBand::Responses,
-        ProviderErrorClassification::AccountQuotaExhausted,
-        1_002,
-    ));
-
-    assert_eq!(provider_result, DbWriteEnqueueResult::Enqueued);
-
-    repository.release.notify_waiters();
-    actor.shutdown().await;
-}
-
-#[tokio::test]
-async fn active_mirror_queue_pressure_does_not_consume_affinity_owner_capacity() {
-    let repository = Arc::new(BlockingDbWriteRepository::default());
-    let queue_health = RouteBandQueueHealth::default();
-    let actor = DbWriteActor::start_on_handle(
-        &tokio::runtime::Handle::current(),
-        repository.clone(),
-        queue_health.clone(),
-        1,
-    );
-    let account_id = account_id("acct_affinity_reserved_capacity");
-    let active_reservation_id = ReservationId::new("reservation_active_affinity_pressure");
-
-    let active_in_flight_result = actor.try_enqueue(DbWriteCommand::active_client_acquired(
-        RouteBand::Responses,
-        "process-runtime".to_owned(),
-        active_reservation_id.clone(),
-        account_id.clone(),
-        1_000,
-        2,
-    ));
-    assert_eq!(active_in_flight_result, DbWriteEnqueueResult::Enqueued);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        repository.entered.notified(),
-    )
-    .await
-    .unwrap_or_else(|_elapsed| panic!("actor should enter blocked active mirror write"));
-
-    let active_queued_result = actor.try_enqueue(DbWriteCommand::active_client_released(
-        RouteBand::Responses,
-        "process-runtime".to_owned(),
-        active_reservation_id,
-        1_001,
-    ));
-    assert_eq!(active_queued_result, DbWriteEnqueueResult::Enqueued);
-
-    let affinity_owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("b".repeat(64))
-            .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
-        account_id,
-        7,
-        RouteBand::Responses,
-        AffinitySourceTransport::HttpSse,
-        1_002,
-    );
-    let affinity_result = actor.try_enqueue(DbWriteCommand::previous_response_affinity_owner(
-        affinity_owner,
-    ));
-
-    assert_eq!(affinity_result, DbWriteEnqueueResult::Enqueued);
-    route_band_queue_health_allows_selection(&queue_health, RouteBand::Responses).unwrap_or_else(
-        |error| {
-            panic!("best-effort active mirror pressure must not degrade affinity routing: {error}")
-        },
-    );
-
-    repository.release.notify_waiters();
-    actor.shutdown().await;
-}
-
-#[tokio::test]
-async fn session_affinity_queue_pressure_does_not_consume_affinity_owner_capacity() {
-    let repository = Arc::new(BlockingDbWriteRepository::default());
-    let actor = DbWriteActor::start(repository.clone(), 1);
-
-    assert_eq!(
-        actor.try_enqueue(DbWriteCommand::session_account_affinity(
-            RouteBand::Responses,
-            SessionAccountAffinity::new(
-                codex_router_core::provider::Provider::Openai,
-                "session-blocking",
-                account_id("acct_session_blocking"),
-                1_000,
-            ),
-        )),
-        DbWriteEnqueueResult::Enqueued
-    );
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        repository.entered.notified(),
-    )
-    .await
-    .unwrap_or_else(|_elapsed| panic!("session affinity write should block the actor"));
-    assert_eq!(
-        actor.try_enqueue(DbWriteCommand::session_account_affinity(
-            RouteBand::Responses,
-            SessionAccountAffinity::new(
-                codex_router_core::provider::Provider::Openai,
-                "session-queued",
-                account_id("acct_session_queued"),
-                1_001,
-            ),
-        )),
-        DbWriteEnqueueResult::Enqueued
-    );
-    let owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("b".repeat(64))
-            .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
-        account_id("acct_affinity_separate_capacity"),
-        1,
-        RouteBand::Responses,
-        AffinitySourceTransport::HttpSse,
-        1_002,
-    );
-
-    assert_eq!(
-        actor.try_enqueue(DbWriteCommand::previous_response_affinity_owner(owner)),
-        DbWriteEnqueueResult::Enqueued,
-        "session refresh pressure must not consume critical affinity-owner capacity"
-    );
-
-    repository.release.notify_waiters();
-    actor.shutdown().await;
-}
-
-#[tokio::test]
-async fn closed_session_affinity_queue_does_not_close_critical_affinity_queue() {
-    let repository = Arc::new(RecordingDbWriteRepository::default());
-    let actor = DbWriteActor::start(repository, 1);
-    let session_task = actor
-        .session_affinity_task
-        .lock()
-        .unwrap_or_else(|error| panic!("session task lock should hold: {error}"))
-        .take()
-        .unwrap_or_else(|| panic!("session scheduler task should exist"));
-    session_task.abort();
-    let _join_result = session_task.await;
-
-    assert_eq!(
-        actor.try_enqueue(DbWriteCommand::session_account_affinity(
-            RouteBand::Responses,
-            SessionAccountAffinity::new(
-                codex_router_core::provider::Provider::Openai,
-                "session-closed-optional-queue",
-                account_id("acct_session_closed"),
-                1_000,
-            ),
-        )),
-        DbWriteEnqueueResult::ClosedDegraded
-    );
-    let owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("c".repeat(64))
-            .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
-        account_id("acct_critical_still_open"),
-        1,
-        RouteBand::Responses,
-        AffinitySourceTransport::HttpSse,
-        1_001,
-    );
-
-    assert_eq!(
-        actor.try_enqueue(DbWriteCommand::previous_response_affinity_owner(owner)),
-        DbWriteEnqueueResult::Enqueued
-    );
-    assert!(
-        route_band_queue_health_allows_selection(
-            &actor.route_band_queue_health,
-            RouteBand::Responses,
-        )
-        .is_ok()
-    );
-
-    actor.shutdown().await;
-}
+#[path = "queue_pressure_test.rs"]
+mod pressure;
 
 #[test]
 fn db_write_actor_commands_do_not_accept_raw_provider_body() {
@@ -380,84 +173,8 @@ fn db_write_actor_commands_do_not_accept_raw_provider_body() {
     assert!(command_debug.contains("AccountQuotaExhausted"));
 }
 
-#[tokio::test]
-async fn enqueue_after_shutdown_returns_closed_degraded() {
-    let repository = Arc::new(BlockingDbWriteRepository::default());
-    let actor = DbWriteActor::start(repository, 1);
-    actor.shutdown().await;
-
-    let enqueue_result = actor.try_enqueue(DbWriteCommand::provider_quota_exhausted(
-        account_id("acct_closed"),
-        RouteBand::Responses,
-        ProviderErrorClassification::AccountQuotaExhausted,
-        1_000,
-    ));
-
-    assert_eq!(enqueue_result, DbWriteEnqueueResult::ClosedDegraded);
-}
-
-#[tokio::test]
-async fn shutdown_cancels_blocked_repository_write_within_threshold() {
-    let repository = Arc::new(BlockingDbWriteRepository::default());
-    let actor = DbWriteActor::start(repository.clone(), 1);
-
-    let enqueue_result = actor.try_enqueue(DbWriteCommand::provider_quota_exhausted(
-        account_id("acct_shutdown_blocked"),
-        RouteBand::Responses,
-        ProviderErrorClassification::AccountQuotaExhausted,
-        1_000,
-    ));
-    assert_eq!(enqueue_result, DbWriteEnqueueResult::Enqueued);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        repository.entered.notified(),
-    )
-    .await
-    .unwrap_or_else(|_elapsed| panic!("actor should enter blocking repository write"));
-
-    tokio::time::timeout(std::time::Duration::from_millis(300), actor.shutdown())
-        .await
-        .unwrap_or_else(|_elapsed| {
-            panic!("db write actor shutdown must cancel blocked repository writes")
-        });
-
-    let enqueue_after_shutdown = actor.try_enqueue(DbWriteCommand::provider_quota_exhausted(
-        account_id("acct_after_shutdown"),
-        RouteBand::Responses,
-        ProviderErrorClassification::AccountQuotaExhausted,
-        1_001,
-    ));
-    assert_eq!(enqueue_after_shutdown, DbWriteEnqueueResult::ClosedDegraded);
-}
-
-#[tokio::test]
-async fn shutdown_drains_finite_provider_quota_write_before_closing() {
-    let repository = Arc::new(SlowRecordingDbWriteRepository::new(
-        std::time::Duration::from_millis(30),
-    ));
-    let actor = DbWriteActor::start(repository.clone(), 1);
-    let account_id = account_id("acct_shutdown_drain");
-
-    let enqueue_result = actor.try_enqueue(DbWriteCommand::provider_quota_exhausted(
-        account_id.clone(),
-        RouteBand::Responses,
-        ProviderErrorClassification::AccountQuotaExhausted,
-        1_000,
-    ));
-    assert_eq!(enqueue_result, DbWriteEnqueueResult::Enqueued);
-
-    actor.shutdown().await;
-
-    assert_eq!(
-        repository.records(),
-        vec![RecordedDbWrite::ProviderQuotaExhausted {
-            account_id,
-            route_band: RouteBand::Responses,
-            classification: ProviderErrorClassification::AccountQuotaExhausted,
-            observed_unix_seconds: 1_000,
-        }]
-    );
-}
+#[path = "queue_shutdown_test.rs"]
+mod shutdown;
 
 #[tokio::test]
 async fn quota_observation_queue_overflow_records_degraded_without_sensitive_labels() {
@@ -512,7 +229,7 @@ async fn quota_observation_queue_overflow_records_degraded_without_sensitive_lab
     actor.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn queued_provider_quota_write_records_nonzero_queue_lag_before_processing() {
     let repository = Arc::new(BlockingDbWriteRepository::default());
     let actor = DbWriteActor::start(repository.clone(), 2);
@@ -542,28 +259,17 @@ async fn queued_provider_quota_write_records_nonzero_queue_lag_before_processing
         )),
         DbWriteEnqueueResult::Enqueued
     );
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    tokio::time::advance(std::time::Duration::from_millis(2)).await;
     repository.release.notify_waiters();
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if actor
-                .last_queue_lag_event()
-                .is_some_and(|event| event.lag_millis() >= 1)
-            {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_elapsed| panic!("queued write should emit non-zero queue lag"));
+    actor.quota_barrier_for_test().await.unwrap();
 
     let event = actor
         .last_queue_lag_event()
         .unwrap_or_else(|| panic!("queue lag event should be recorded"));
     assert_eq!(event.queue_name(), "provider_quota_exhaustion");
     assert_eq!(event.route_band(), "responses");
+    assert_eq!(event.lag_millis(), 2);
 
     actor.shutdown().await;
 }

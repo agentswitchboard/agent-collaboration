@@ -82,8 +82,8 @@ pub fn read_output_with_own_posts(
 fn link_tool_text(result: &LinkToolResult) -> String {
     match result {
         LinkToolResult::Answered { reply } => match reply {
-            ReplyPayload::Workspace(WorkspaceReply { result, .. }) => match result {
-                WorkspaceResult::Done(answer) => workspace_answer_text(answer),
+            ReplyPayload::Workspace(WorkspaceReply { result, actors }) => match result {
+                WorkspaceResult::Done(answer) => workspace_answer_text(answer, actors),
                 undecided => workspace_result_wording(undecided)
                     .map_or_else(done, |wording| wording.sentence()),
             },
@@ -120,15 +120,22 @@ fn done() -> String {
 
 /// The text of a done workspace answer. Every variant is listed, so a new one fails to compile
 /// until it is worded; answers whose tools have not landed keep the generic line.
-fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
+fn workspace_answer_text(
+    answer: &WorkspaceAnswer,
+    actors: &[central_tool_port::ActorView],
+) -> String {
     match answer {
         WorkspaceAnswer::OwnerDecisionProposed { entry_id } => {
             format!(
                 "Proposed owner decision {entry_id}. A signed-in person can review and record it."
             )
         }
-        WorkspaceAnswer::Item { item } => item_view_text(item),
-        WorkspaceAnswer::Page { items, next_cursor } => page_text(items, next_cursor.as_ref()),
+        WorkspaceAnswer::Item { item } => item_view_text(item, actors),
+        WorkspaceAnswer::Page { items, next_cursor } => {
+            page_text(items, next_cursor.as_ref(), |item| {
+                item_view_text(item, actors)
+            })
+        }
         WorkspaceAnswer::Created { item, position } => changed_text("Created", item, *position),
         WorkspaceAnswer::Updated { item, position } => changed_text("Updated", item, *position),
         WorkspaceAnswer::Removed { item, position } => changed_text("Removed", item, *position),
@@ -140,13 +147,17 @@ fn workspace_answer_text(answer: &WorkspaceAnswer) -> String {
             entries,
             next_after_position,
             read_through,
-        } => inbox_text(entries, *next_after_position, *read_through),
+        } => inbox_text(actors, entries, *next_after_position, *read_through),
         WorkspaceAnswer::Marked { scope, through } => marked_text(scope, *through),
         WorkspaceAnswer::MessageStatus { .. }
         | WorkspaceAnswer::WorkspaceCreated { .. }
-        | WorkspaceAnswer::WorkspaceUpdated { .. }
-        | WorkspaceAnswer::References { .. }
-        | WorkspaceAnswer::Links { .. } => done(),
+        | WorkspaceAnswer::WorkspaceUpdated { .. } => done(),
+        WorkspaceAnswer::References { items, next_cursor } => {
+            page_text(items, next_cursor.as_ref(), item_wording::reference_text)
+        }
+        WorkspaceAnswer::Links { items, next_cursor } => {
+            page_text(items, next_cursor.as_ref(), item_wording::link_text)
+        }
     }
 }
 

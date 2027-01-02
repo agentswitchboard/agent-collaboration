@@ -38,8 +38,8 @@ enum NoticeCommand {
 
 #[derive(Args)]
 struct CadenceSetArguments {
-    /// m15 (every 15 minutes, the default), m25 or m55.
-    #[arg(long, value_parser = parse_cadence, value_name = "m15|m25|m55")]
+    /// m10 (every 10 minutes, the default), m25 or m55.
+    #[arg(long, value_parser = parse_cadence, value_name = "m10|m25|m55")]
     cadence: NoticeCadence,
     /// Your own write ID, for a safe resend within 24 hours.
     #[arg(long)]
@@ -68,8 +68,12 @@ pub(crate) fn run_notice_command(arguments: Vec<OsString>) -> i32 {
 
 /// The tool's own cadence names, and only those.
 fn parse_cadence(value: &str) -> Result<NoticeCadence, String> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .map_err(|_| format!("unknown cadence {value:?}: use m15, m25 or m55"))
+    match value {
+        "m10" => Ok(NoticeCadence::M10),
+        "m25" => Ok(NoticeCadence::M25),
+        "m55" => Ok(NoticeCadence::M55),
+        _ => Err(format!("unknown cadence {value:?}: use m10, m25 or m55")),
+    }
 }
 
 #[cfg(test)]

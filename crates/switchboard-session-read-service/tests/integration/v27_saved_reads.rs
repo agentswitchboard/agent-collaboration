@@ -17,6 +17,7 @@ async fn all_five_calls_answer_a_saved_session_that_no_agent_runs() {
         .waiting_approvals(
             &reader,
             WaitingApprovalsRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 pin_id: page.pin_id.clone(),
                 read_version: ReadContractVersion::SERVED,
@@ -27,6 +28,7 @@ async fn all_five_calls_answer_a_saved_session_that_no_agent_runs() {
         .search(
             &reader,
             SearchRequest {
+                side_lease_id: None,
                 machine_id: rig.machine_id(),
                 selector: SearchSelector::Words {
                     words: "kingfisher".parse().expect("words"),
@@ -40,6 +42,7 @@ async fn all_five_calls_answer_a_saved_session_that_no_agent_runs() {
         .follow(
             &reader,
             FollowRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 start: FollowStart::AfterPage {
                     history_id: page.history_id.clone(),
@@ -84,6 +87,7 @@ async fn a_dropped_attempt_resumes_from_what_was_applied_and_a_late_reply_is_ign
         .follow(
             &reader,
             FollowRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 start: FollowStart::AfterPage {
                     history_id: body_of(newest_page(&connection, &reader, &session, 1).await)
@@ -117,6 +121,7 @@ async fn a_dropped_attempt_resumes_from_what_was_applied_and_a_late_reply_is_ign
         .follow(
             &reader,
             FollowRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 start: FollowStart::AfterPosition { position },
                 max_bytes: limit(1 << 20),

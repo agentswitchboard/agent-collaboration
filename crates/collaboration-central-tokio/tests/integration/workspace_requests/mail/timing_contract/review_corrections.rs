@@ -53,13 +53,13 @@ pub(super) async fn exercise_shorter_cadence(f: &Fixture) {
             &recipient,
             46005,
             Op::SetNoticeCadence {
-                cadence: m::NoticeCadence::M15
+                cadence: m::NoticeCadence::M10
             }
         )
         .await,
         Result::Done(_)
     ));
-    let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(900) + 1) * 900, 0)
+    let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(600) + 1) * 600, 0)
         .unwrap();
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
     let row = r
@@ -91,7 +91,7 @@ pub(super) async fn exercise_shorter_cadence(f: &Fixture) {
     dispatch_to(f, due).await;
     advance_to(f, due + chrono::Duration::minutes(1)).await;
     created(f.call(46006, post()).await);
-    let next = due + chrono::Duration::minutes(15);
+    let next = due + chrono::Duration::minutes(10);
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
     assert_eq!(
         r.runtime()
@@ -124,7 +124,7 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
         &caller,
         46200,
         Op::SetNoticeCadence {
-            cadence: m::NoticeCadence::M15,
+            cadence: m::NoticeCadence::M10,
         },
     )
     .await;
@@ -225,7 +225,7 @@ pub(super) async fn exercise_late_drain(f: &Fixture) {
     drop(r);
     dispatch_to(f, retry).await;
     let r = f.host.central(f.caller.organization_id()).await.unwrap();
-    let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(900) + 1) * 900, 0)
+    let due = chrono::DateTime::from_timestamp((now(f).timestamp().div_euclid(600) + 1) * 600, 0)
         .unwrap();
     assert_eq!(
         r.runtime()
@@ -358,7 +358,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     };
     assert!(matches!(r.runtime().statement_host().run_batch(write("CREATE TRIGGER reject_cadence_deadline BEFORE UPDATE OF due_at ON mail_notification_windows BEGIN SELECT RAISE(IGNORE); END")).await.unwrap(),BatchOutcome::Applied{..}));
     let change = Op::SetNoticeCadence {
-        cadence: m::NoticeCadence::M15,
+        cadence: m::NoticeCadence::M10,
     };
     assert_eq!(
         request(f, &caller, 46304, change.clone()).await,
@@ -401,12 +401,12 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     assert_eq!(
         request(f, &caller, 46304, change.clone()).await,
         Result::Done(Answer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         })
     );
     let mut expected = before;
-    expected[0][0] = text("m15");
-    expected[0][3] = text("2030-01-09T11:45:00.000Z");
+    expected[0][0] = text("m10");
+    expected[0][3] = text("2030-01-09T11:40:00.000Z");
     expected[0][5] = central_storage::SqlValue::Integer(1.try_into().unwrap());
     expected[0][7] = text("2030-01-09T11:30:00.000Z");
     expected[0][9] = text("2030-01-09T11:30:00.000Z");
@@ -422,7 +422,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     assert_eq!(
         request(f, &caller, 46304, change).await,
         Result::Done(Answer::NoticeCadenceSet {
-            cadence: m::NoticeCadence::M15
+            cadence: m::NoticeCadence::M10
         })
     );
     assert_eq!(
@@ -453,7 +453,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
             .rows,
         expected
     );
-    let due: m::Timestamp = "2030-01-09T11:45:00Z".parse().unwrap();
+    let due: m::Timestamp = "2030-01-09T11:40:00Z".parse().unwrap();
     assert!(due > rewind && due < activity);
     assert_eq!(
         r.runtime()

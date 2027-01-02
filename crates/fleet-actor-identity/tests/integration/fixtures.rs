@@ -1,6 +1,8 @@
 pub use super::session_requests::{answered_register, delegate, presented, register, registered};
 use super::statement_observer::{ObservedRead, ObservedReads, StatementObserver};
 
+#[path = "fixtures/session_store_template.rs"]
+mod session_store_template;
 #[path = "fixture_transaction_calls.rs"]
 mod transaction_calls;
 use std::{
@@ -134,28 +136,31 @@ impl SessionStoreFixture {
     }
 
     pub async fn for_organization(organization: OrganizationId) -> Self {
-        Self::with_schema(
-            organization,
-            fleet_storage_schema::workspace_migrations::central_migrator(),
-        )
-        .await
+        let (root, path) = session_store_template::fresh_store_path(&organization);
+        session_store_template::copy_migrated_store(&path).await;
+        Self::seed_organization(organization, root, path).await
     }
 
     pub async fn with_schema(
         organization: OrganizationId,
         schema: sqlx::migrate::Migrator,
     ) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let path = root
-            .path()
-            .join(format!("{}.sqlite", organization.as_str()));
+        let (root, path) = session_store_template::fresh_store_path(&organization);
         let mut connection = Self::open_path(&path).await;
         schema.run(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+        Self::seed_organization(organization, root, path).await
+    }
+
+    async fn seed_organization(
+        organization: OrganizationId,
+        root: tempfile::TempDir,
+        path: PathBuf,
+    ) -> Self {
         let caller = SessionLookupScope {
             machine_id: id(1).parse().unwrap(),
             enrollment_id: EnrollmentId::try_from(id(2)).unwrap(),
         };
-        connection.close().await.unwrap();
         let fixture = Self {
             _root: root,
             path,

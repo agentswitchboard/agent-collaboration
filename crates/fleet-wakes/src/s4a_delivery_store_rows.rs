@@ -10,6 +10,57 @@ use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
 use serde::{Deserialize, Serialize};
+use workspace_model::s4a_wake_wire::{WakeDeliveryState, WakeDeliveryView};
+
+/// The owner list needs neither a wake's text nor the full saved hand-off.
+#[derive(sqlx::FromRow)]
+pub(crate) struct StoredRetiredDelivery {
+    pub(crate) delivery_id: String,
+    pub(crate) wake_id: String,
+    pub(crate) occurrence_id: String,
+    pub(crate) covered_through_at: String,
+    pub(crate) attempt_count: i64,
+    pub(crate) state_json: String,
+}
+
+impl StoredRetiredDelivery {
+    pub(crate) fn view(&self) -> Result<WakeDeliveryView, StoreFailure> {
+        let damaged = || corrupt("automation_wake_deliveries.state_json");
+        let state = decode_json::<StoredDeliveryState>(
+            &self.state_json,
+            "automation_wake_deliveries.state_json",
+        )?
+        .into_state();
+        let DeliveryState::Retired { attempt, .. } = state else {
+            return Err(damaged());
+        };
+        if i64::from(attempt) != self.attempt_count {
+            return Err(corrupt("automation_wake_deliveries.attempt_count"));
+        }
+        Ok(WakeDeliveryView {
+            delivery_id: self
+                .delivery_id
+                .clone()
+                .try_into()
+                .map_err(|_| corrupt("automation_wake_deliveries.delivery_id"))?,
+            wake_id: self
+                .wake_id
+                .parse()
+                .map_err(|_| corrupt("automation_wake_deliveries.wake_id"))?,
+            occurrence_id: self
+                .occurrence_id
+                .clone()
+                .try_into()
+                .map_err(|_| corrupt("automation_wake_deliveries.occurrence_id"))?,
+            covered_through_at: time(
+                &self.covered_through_at,
+                "automation_wake_deliveries.covered_through_at",
+            )?,
+            state: WakeDeliveryState::NotDelivered,
+            failure_reason: state.wake_view().failure_reason(),
+        })
+    }
+}
 
 /// One delivery row as SQLite returns it.
 #[derive(Clone, Debug, sqlx::FromRow)]

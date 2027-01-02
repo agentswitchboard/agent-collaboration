@@ -152,6 +152,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::WorkspaceBot { .. }
             | PersonFrame::Approval { .. }
             | PersonFrame::OwnerDecision { .. }
+            | PersonFrame::Automation { .. }
+            | PersonFrame::DeleteWorkLogText { .. }
+            | PersonFrame::SessionControl { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::AuthorizeSessionReattachment { .. }
             | PersonFrame::ListSessions { .. }

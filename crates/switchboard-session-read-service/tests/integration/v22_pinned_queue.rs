@@ -81,6 +81,7 @@ async fn claim_first(rig: &Rig, session: &TestSession) {
 
 fn page_request(session: &TestSession, selector: PageSelector) -> PageRequest {
     PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector,
         limit: limit(1),
@@ -106,6 +107,7 @@ pub(crate) async fn pinned_reads(
         after: 2.into(),
     };
     let approvals = WaitingApprovalsRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         pin_id: pin.pin_id.clone(),
         read_version: ReadContractVersion::SERVED,
@@ -246,6 +248,7 @@ async fn newest_and_around_keep_their_queue_while_fresh_reads_see_changes() {
         .inspect(
             &reader,
             InspectRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 read_version: ReadContractVersion::SERVED,
             },
@@ -542,6 +545,7 @@ async fn a_driver_pin_does_not_lend_its_version_or_rights_to_a_continuation() {
             .waiting_approvals(
                 principal,
                 WaitingApprovalsRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     pin_id: pin.pin_id.clone(),
                     read_version: version,
@@ -558,6 +562,7 @@ async fn a_driver_pin_does_not_lend_its_version_or_rights_to_a_continuation() {
             .inspect(
                 principal,
                 InspectRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     read_version: version,
                 },

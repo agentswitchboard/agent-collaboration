@@ -101,6 +101,7 @@ async fn older_than(
         .page(
             reader,
             PageRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 selector: PageSelector::OlderThan {
                     pin_id: pin_id.clone(),
@@ -312,6 +313,7 @@ async fn a_history_replaced_at_the_same_number_starts_pages_and_follows_again() 
             .page(
                 &reader,
                 PageRequest {
+                    side_lease_id: None,
                     address: session.address.clone(),
                     selector: PageSelector::OlderThan {
                         pin_id: page.pin_id.clone(),
@@ -427,6 +429,7 @@ async fn failed_fresh_pages_hold_no_pin_and_the_negotiated_retry_gets_a_working_
         .await;
     let connection = rig.connect();
     let request = |max_bytes| PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector: PageSelector::Newest,
         limit: limit(5),
@@ -486,6 +489,7 @@ async fn a_page_never_cuts_an_item_and_names_the_bytes_the_first_one_needs() {
         .await;
     let connection = rig.connect();
     let request = |max_bytes| PageRequest {
+        side_lease_id: None,
         address: session.address.clone(),
         selector: PageSelector::Newest,
         limit: limit(5),

@@ -60,7 +60,7 @@ async fn a_window_crossing_the_last_pass_runs_without_an_alarm_or_another_clock_
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
     // Straddle the real cadence boundary. An arbitrary millisecond
     // deadline in the window itself would be rejected as corrupt.
-    let due = at(fixture.clock.utc_now(), 15, 0, 0);
+    let due = at(fixture.clock.utc_now(), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(due)]]);
     let windows = open_windows(&runtime).await;
     assert!(windows > 0);
@@ -103,7 +103,7 @@ async fn closing_a_pass_does_not_retry_its_failed_window() {
         .runtime()
         .pause_points()
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
-    let start = at(fixture.clock.utc_now(), 15, 0, 0);
+    let start = at(fixture.clock.utc_now(), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
     // The poster and the observer each have a window, both due at `start`.
     let windows = open_windows(&runtime).await;
@@ -243,7 +243,7 @@ async fn windows_and_drains_due_together_run_once_in_one_pass() {
         .runtime()
         .pause_points()
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
-    let start = at(fixture.clock.utc_now(), 15, 0, 0);
+    let start = at(fixture.clock.utc_now(), 10, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
     let windows = open_windows(&runtime).await;
     assert!(windows > 0);

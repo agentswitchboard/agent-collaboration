@@ -166,6 +166,7 @@ pub(crate) const HELP_TEXT: &str = "\
 codex-router
 
 commands:
+  setup show|apply|undo          Configure plain HTTP Router tools and allow rules
   serve                         Run the local Codex account router
   account disable --account <name>  Stop routing to an account
   account enable --account <name>   Resume routing to an account
@@ -188,6 +189,9 @@ commands:
   central workspaces [--target FILE]   List an organization’s workspaces through Sign-in
   central workspace create [--target FILE] --name <NAME> [--description <DESC>] [--json]  Create an organization workspace
   central approvals             List, read or answer Central approvals
+  central schedules list|disable|enable  Manage an organization's schedules
+  central wakes retired|retry|discard    Manage retired wake deliveries
+  central work-log delete-text WORKSPACE_ID ENTRY_ID --confirm-permanent-delete  Permanently erase entry text
   enroll --organization <uuid> --sign-in <https-origin>  Enroll this Mac
   enrollment status             Show this Mac's stored enrollment
   doctor                        Diagnose local router setup
@@ -195,3 +199,19 @@ commands:
 
 Collaboration: run agent-collaboration --help.
 ";
+
+#[cfg(test)]
+pub(crate) fn default_router_root_from_environment(
+    home: Option<OsString>,
+    debug_router_root: Option<OsString>,
+    use_home_default: Option<OsString>,
+    use_debug_defaults: bool,
+) -> Result<PathBuf, super::CliError> {
+    default_router_root_from_environment_option(
+        home,
+        debug_router_root,
+        use_home_default,
+        use_debug_defaults,
+    )
+    .ok_or(super::CliError::HomeDirectoryUnavailable)
+}

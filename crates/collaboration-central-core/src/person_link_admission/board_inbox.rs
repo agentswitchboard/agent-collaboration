@@ -116,17 +116,26 @@ fn stored_integer(rows: &ReadOutcome, row: &[SqlValue], name: &str) -> Result<i6
 }
 
 fn decode_inbox_rows(
+    skipped: &mut fleet_runtime_ports::SkippedStoredRows,
     workspace_id: &WorkspaceId,
     rows: &ReadOutcome,
 ) -> Result<Vec<StoredInboxPost>, StoreFailure> {
-    rows.rows
-        .iter()
-        .map(|row| match string(rows, row, "row_kind")? {
-            "post" => decode_inbox_post(workspace_id, rows, row),
-            "malformedMark" => Err(corrupt("workspace_read_marks.scope")),
-            _ => Err(corrupt("row_kind")),
-        })
-        .collect()
+    let mut posts = Vec::new();
+    for row in &rows.rows {
+        match string(rows, row, "row_kind")? {
+            "post" => {
+                if let Some(post) = skipped.readable(
+                    string(rows, row, "post_id").unwrap_or("-"),
+                    decode_inbox_post(workspace_id, rows, row),
+                )? {
+                    posts.push(post);
+                }
+            }
+            "malformedMark" => return Err(corrupt("workspace_read_marks.scope")),
+            _ => return Err(corrupt("row_kind")),
+        }
+    }
+    Ok(posts)
 }
 
 fn decode_inbox_post(
@@ -195,6 +204,7 @@ pub(super) async fn read_person_inbox_page<Host: CentralStore, Stores: Workspace
     };
     let mut walks = Vec::with_capacity(workspaces.len());
     let fetch = integer(i64::from(limit) + 1)?;
+    let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
     for workspace in &workspaces {
         let statement = match &after {
             None => Statement {
@@ -207,7 +217,13 @@ pub(super) async fn read_person_inbox_page<Host: CentralStore, Stores: Workspace
             },
         };
         let rows = execution.read_workspace(workspace, statement).await?;
-        walks.push(decode_inbox_rows(workspace, &rows)?);
+        walks.push(decode_inbox_rows(&mut skipped, workspace, &rows)?);
+    }
+    if skipped.count() > 0 {
+        execution.observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+            list: fleet_contracts::StoredList::Inbox,
+            skipped,
+        });
     }
     let (posts, more) = merge_newest_first(walks, |post| &post.post_id, usize::from(limit));
     let author_ids = posts

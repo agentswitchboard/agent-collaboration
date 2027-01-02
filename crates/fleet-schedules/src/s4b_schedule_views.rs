@@ -69,6 +69,7 @@ pub(crate) fn schedule_summary(
 
 fn missed_reason(reason: MissedReason) -> wire::MissedReason {
     match reason {
+        MissedReason::CentralBusy => wire::MissedReason::CentralBusy,
         MissedReason::MacOffline => wire::MissedReason::MacOffline,
         MissedReason::SessionBusy => wire::MissedReason::SessionBusy,
         MissedReason::InternalFault => wire::MissedReason::InternalFault,
@@ -85,6 +86,8 @@ pub(crate) fn run_summary(
 ) -> Result<wire::ScheduleRunSummaryView, StoreFailure> {
     use wire::ScheduleRunStateKind as Kind;
     let mut summary = wire::ScheduleRunSummaryParts {
+        run_session_id: run.run_session_id.clone(),
+        run_summary: run.run_summary.clone(),
         run_id: run
             .run_id
             .as_str()

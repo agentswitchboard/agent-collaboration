@@ -48,6 +48,167 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+#[tokio::test]
+async fn retired_delivery_pages_seek_across_wakes_and_report_damaged_rows() {
+    use super::delivery_cases::delivery_id;
+    use crate::s4a_handoff::TemporaryFailure;
+    let mut connection = store().await;
+    store_wake(&mut connection, 1).await;
+    store_wake(&mut connection, 2).await;
+    for (wake, number) in [(1, 4), (2, 2), (1, 1), (1, 3), (1, 0)] {
+        let state = match number {
+            2 => DeliveryState::Uncertain {
+                attempt: 1,
+                discard_on_failure: false,
+            },
+            _ => DeliveryState::Retired {
+                attempt: 2,
+                reason: TemporaryFailure::MachineNotConnected,
+            },
+        };
+        seed_delivery(&mut connection, &wake_id(wake), number, state, false).await;
+    }
+    let last = seed_delivery(
+        &mut connection,
+        &wake_id(2),
+        5,
+        DeliveryState::Retired {
+            attempt: 2,
+            reason: TemporaryFailure::RetryableRefusal,
+        },
+        false,
+    )
+    .await;
+    sqlx::query("UPDATE automation_wake_deliveries SET state_json='broken' WHERE delivery_id=?")
+        .bind(delivery_id(3).as_str())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE automation_wake_deliveries SET attempt_count='broken' WHERE delivery_id=?")
+        .bind(delivery_id(0).as_str())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    let limit = WakePageLimit::new(2).unwrap();
+    {
+        let mut tx = lent(&mut connection);
+        let mut service = S4aWakeService::in_transaction(&mut tx);
+        assert!(
+            service
+                .list_retired_deliveries(&as_session("creator"), limit, None)
+                .await
+                .is_err()
+        );
+        let (page, next, skipped) = service
+            .list_retired_deliveries(&owner(), limit, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|row| row.delivery_id.clone())
+                .collect::<Vec<_>>(),
+            [delivery_id(1), delivery_id(4)]
+        );
+        assert_eq!(next, Some(delivery_id(4)));
+        assert_eq!(skipped, 2);
+        let (page, next, skipped) = service
+            .list_retired_deliveries(&owner(), limit, next.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].delivery_id, last);
+        assert_eq!(page[0].wake_id, wake_id(2));
+        assert_eq!(
+            page[0].failure_reason,
+            Some(workspace_model::s4a_wake_wire::WakeDeliveryFailureReason::RetryableRefusal)
+        );
+        assert_eq!((next, skipped), (None, 0));
+    }
+}
+
+async fn retired_page_cost(rows: u16, after: Option<DeliveryId>) -> usize {
+    use super::delivery_cases::delivery_id;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let mut connection = store().await;
+    store_wake(&mut connection, 1).await;
+    sqlx::query(
+        r#"WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?1)
+        INSERT INTO automation_wake_deliveries
+        (delivery_id, wake_id, occurrence_id, mail_message_id, covered_through_at, state,
+         attempt_count, state_json, handoff_json, created_at, updated_at)
+        SELECT printf('019f0000-0000-7000-8000-0000000d%04x',n), ?2,
+               printf('019f0000-0000-7000-8000-0000000c%04x',n),
+               printf('019f0000-0000-7000-8000-0000000b%04x',n),
+               ?3,'retired',2,'{"state":"retired","attempt":2,"reason":"machineNotConnected"}','{}',?3,?3
+        FROM ids"#,
+    ).bind(i64::from(rows)).bind(wake_id(1).as_str()).bind("2026-12-02T10:05:00.000Z")
+        .execute(&mut connection).await.unwrap();
+    let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(concat!(
+        "EXPLAIN QUERY PLAN ",
+        include_str!("queries/wakes/s4a_list_retired_deliveries.sql")
+    ))
+    .bind(after.as_ref().map_or("", DeliveryId::as_str))
+    .bind(3_i64)
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(plan.len(), 1, "{plan:?}");
+    assert!(
+        plan[0].3.starts_with(
+            "SEARCH automation_wake_deliveries USING INDEX wake_deliveries_retired_idx"
+        ),
+        "{plan:?}"
+    );
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = steps.clone();
+    connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    let (page, next, skipped) = S4aWakeService::in_transaction(&mut lent(&mut connection))
+        .list_retired_deliveries(&owner(), WakePageLimit::new(2).unwrap(), after.as_ref())
+        .await
+        .unwrap();
+    connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .remove_progress_handler();
+    let cost = steps.load(Ordering::Relaxed);
+    eprintln!("retired rows={rows} after={after:?} steps={cost} plan={plan:?}");
+    let last = if after.is_some() { rows - 1 } else { 2 };
+    assert_eq!(skipped, 0);
+    assert_eq!(
+        page.iter()
+            .map(|view| view.delivery_id.clone())
+            .collect::<Vec<_>>(),
+        [delivery_id(last - 1), delivery_id(last)]
+    );
+    assert_eq!(next, Some(delivery_id(last)));
+    assert!(cost > 0);
+    cost
+}
+
+#[tokio::test]
+async fn retired_delivery_list_cost_depends_on_page_size() {
+    use super::delivery_cases::delivery_id;
+    for continuation in [false, true] {
+        let after = |rows: u16| continuation.then(|| delivery_id(rows - 3));
+        let small = retired_page_cost(100, after(100)).await;
+        let large = retired_page_cost(5000, after(5000)).await;
+        assert!(large < 2 * small, "{small} -> {large}");
+    }
+}
+
 #[hegel::test]
 fn wake_pages_list_every_wake_once_in_ascending_order(case: hegel::TestCase) {
     let count = case.draw(gs::integers::<u16>().min_value(0).max_value(12));

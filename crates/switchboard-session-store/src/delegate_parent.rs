@@ -129,6 +129,7 @@ impl ProviderOperationStore {
         let service = String::from(target.endpoint.service_id.clone());
         let endpoint = String::from(target.endpoint.endpoint_id.clone());
         let session = String::from(target.session_id.clone());
+        self.note_binding_write(&session);
         let parent = parent_central_session_id.as_str();
         let result = sqlx::query!(
             "UPDATE provider_session_records SET parent_central_session_id=?

@@ -5,15 +5,66 @@
 use collaboration_protocol::McpEndpoint;
 use serde::{Deserialize, Serialize};
 use switchboard_coordination_ports::schedule_tools::{
-    ScheduleAnswer, ScheduleChangeArguments, ScheduleCreateArguments, ScheduleListArguments,
-    ScheduleRunShowArguments, ScheduleRunsListArguments, ScheduleShowArguments, ScheduleToolResult,
-    ScheduleUpdateInstructionArguments, ScheduleUpdateTimeoutArguments,
+    ScheduleAnswer, ScheduleChangeArguments, ScheduleCreateArguments,
+    ScheduleCreateInstructionArguments, ScheduleExportArguments, ScheduleImportArguments,
+    ScheduleListArguments, ScheduleListInstructionRevisionsArguments,
+    ScheduleListInstructionsArguments, ScheduleRunShowArguments, ScheduleRunsListArguments,
+    ScheduleShowArguments, ScheduleShowInstructionArguments, ScheduleToolResult,
+    ScheduleUpdateInstructionArguments, ScheduleUpdateInstructionTemplateArguments,
+    ScheduleUpdateTimeoutArguments, ScheduleUpdateTimingArguments,
 };
 
 use super::{ClientError, CollaborationClient};
 use crate::api_connection::{DEFAULT_CALL_TIMEOUT, ToolAnswer, rejection_from_tool_failure};
 
 impl CollaborationClient {
+    pub async fn schedule_create_instruction(
+        &self,
+        arguments: ScheduleCreateInstructionArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_create_instruction", &arguments)
+            .await
+    }
+    pub async fn schedule_update_instruction_template(
+        &self,
+        arguments: ScheduleUpdateInstructionTemplateArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_update_instruction_template", &arguments)
+            .await
+    }
+    pub async fn schedule_show_instruction(
+        &self,
+        arguments: ScheduleShowInstructionArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_show_instruction", &arguments)
+            .await
+    }
+    pub async fn schedule_list_instructions(
+        &self,
+        arguments: ScheduleListInstructionsArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_list_instructions", &arguments)
+            .await
+    }
+    pub async fn schedule_list_instruction_revisions(
+        &self,
+        arguments: ScheduleListInstructionRevisionsArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_list_instruction_revisions", &arguments)
+            .await
+    }
+    pub async fn schedule_export(
+        &self,
+        arguments: ScheduleExportArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_export", &arguments).await
+    }
+    pub async fn schedule_import(
+        &self,
+        arguments: ScheduleImportArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_import", &arguments).await
+    }
     pub async fn schedule_create(
         &self,
         arguments: ScheduleCreateArguments,
@@ -43,6 +94,13 @@ impl CollaborationClient {
             .await
     }
 
+    pub async fn schedule_update_timing(
+        &self,
+        arguments: ScheduleUpdateTimingArguments,
+    ) -> Result<ScheduleToolResult<ScheduleAnswer>, ClientError> {
+        self.schedule_call("schedule_update_timing", &arguments)
+            .await
+    }
     pub async fn schedule_update_timeout(
         &self,
         arguments: ScheduleUpdateTimeoutArguments,

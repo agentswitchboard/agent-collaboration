@@ -59,6 +59,11 @@ pub enum ScheduleEvent {
         by: ScheduleActor,
         instruction: PostText,
     },
+    UpdateTiming {
+        by: ScheduleActor,
+        timing: workspace_model::automation_timing::TimingRule,
+        ends_at: crate::ScheduleEnd,
+    },
     /// Changes the timeout of runs recorded from now on.
     UpdateTimeout {
         by: ScheduleActor,
@@ -73,6 +78,7 @@ impl EventTag for ScheduleEvent {
             Self::Disable { .. } => "disable",
             Self::Enable { .. } => "enable",
             Self::UpdateInstruction { .. } => "update_instruction",
+            Self::UpdateTiming { .. } => "update_timing",
             Self::UpdateTimeout { .. } => "update_timeout",
         }
     }
@@ -132,6 +138,35 @@ impl Machine for ScheduleMachine {
                 let mut next = schedule.clone();
                 next.instruction = instruction;
                 (next, vec![])
+            }
+            ScheduleEvent::UpdateTiming {
+                by,
+                timing,
+                ends_at,
+            } => {
+                can_mutate_schedule(&by, schedule).map_err(domain)?;
+                let (anchor_at, first) =
+                    crate::s4b_schedule_rules::admit_timing(&timing, ends_at, now)
+                        .map_err(domain)?;
+                let mut next = schedule.clone();
+                next.anchor_at = anchor_at;
+                next.timing = timing;
+                next.ends_at = ends_at;
+                if next.state == ScheduleLifecycleState::Disabled {
+                    (next, vec![])
+                } else {
+                    let boundary = next.evaluated_through_at.map_or(now, |mark| mark.max(now));
+                    // Interval admission can return the anchor itself, including the edit mark.
+                    next.next_due_at = if first > boundary {
+                        Some(first)
+                    } else {
+                        occurrence_after(&next, boundary).map_err(domain)?
+                    };
+                    match next.next_due_at {
+                        Some(due) => (next, vec![ScheduleEffect::ScheduleAt(due)]),
+                        None => (finished(&next), vec![ScheduleEffect::ClearSchedule]),
+                    }
+                }
             }
             ScheduleEvent::UpdateTimeout { by, timeout } => {
                 can_mutate_schedule(&by, schedule).map_err(domain)?;
@@ -293,6 +328,9 @@ const TRANSITIONS: &[Transition] = edges! {
     "active" "enable" "active" false;
     "active" "update_instruction" "active" false;
     "disabled" "update_instruction" "disabled" false;
+    "active" "update_timing" "active" false;
+    "active" "update_timing" "finished" true;
+    "disabled" "update_timing" "disabled" false;
     "active" "update_timeout" "active" false;
     "disabled" "update_timeout" "disabled" false;
 };

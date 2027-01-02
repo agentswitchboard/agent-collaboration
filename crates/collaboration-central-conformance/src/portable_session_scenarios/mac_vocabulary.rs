@@ -188,6 +188,8 @@ impl OldMacReader {
                     creator: SessionCreator::RouterOperator {},
                     mode: RegisterMode::Initial {},
                     title: None,
+                    working_folder: None,
+                    summary: None,
                 },
                 key,
             )

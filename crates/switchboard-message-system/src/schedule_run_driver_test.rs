@@ -53,6 +53,7 @@ async fn only_the_addressed_mac_gets_the_start_and_correlated_receipt() {
         machine_id: MACHINE.parse().unwrap(),
     };
     let start = StartScheduleRun {
+        fresh_launch: None,
         run_id: RUN.to_owned().try_into().unwrap(),
         schedule_id: SCHEDULE.parse().unwrap(),
         attempt: 1.try_into().unwrap(),
@@ -136,6 +137,7 @@ fn classifies_settled_retryable_and_deferred_report_outcomes_strictly() {
 
 pub(super) fn scheduled_start(ordinal: u16) -> StartScheduleRun {
     StartScheduleRun {
+        fresh_launch: None,
         run_id: format!("019a0000-0000-7000-8000-00000000{ordinal:04x}")
             .try_into()
             .unwrap(),
@@ -169,6 +171,7 @@ impl ScheduleRunExecutionPort for Executor {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             reporter
                 .report(ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: None,
                     accepted_at: start.due_at,
                 })
                 .await;
@@ -180,7 +183,7 @@ impl ScheduleRunExecutionPort for Executor {
             {
                 let _ = signal.await;
             }
-            reporter.report(ScheduleRunOutcome::TurnFinished {}).await;
+            reporter.report(ScheduleRunOutcome::finished()).await;
             if self.hold_observation {
                 std::future::pending().await
             }
@@ -316,13 +319,11 @@ async fn restart_replays_the_accepted_and_finished_outcomes_without_executing_tw
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
             accepted_at: start.due_at
         }
     );
-    assert_eq!(
-        received.try_recv().unwrap(),
-        ScheduleRunOutcome::TurnFinished {}
-    );
+    assert_eq!(received.try_recv().unwrap(), ScheduleRunOutcome::finished());
     assert_eq!(
         executor
             .invocations
@@ -394,6 +395,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
         assert_eq!(
             received.recv().await,
             Some(ScheduleRunOutcome::TurnAccepted {
+                run_session_id: None,
                 accepted_at: start.due_at
             })
         );
@@ -409,10 +411,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
         clock.advance(Duration::from_millis(1)).unwrap();
         slot.await.unwrap();
         accept_reply.send(()).unwrap();
-        assert_eq!(
-            received.recv().await,
-            Some(ScheduleRunOutcome::TurnFinished {})
-        );
+        assert_eq!(received.recv().await, Some(ScheduleRunOutcome::finished()));
     };
     tokio::join!(drive, scenario);
 }
@@ -517,6 +516,7 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     assert_eq!(
         received.try_recv().unwrap(),
         ScheduleRunOutcome::TurnAccepted {
+            run_session_id: None,
             accepted_at: start.due_at
         }
     );
@@ -531,75 +531,5 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     );
 }
 
-#[tokio::test]
-async fn failed_ack_write_does_not_report_progress() {
-    use switchboard_machine_core_store::{
-        PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage,
-    };
-    struct FailAckStore;
-    impl ScheduleAttemptStorePort for FailAckStore {
-        fn admit<'call>(
-            &'call self,
-            _: &'call StartScheduleRun,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn record<'call>(
-            &'call self,
-            _: &'call ScheduleRunId,
-            _: StartAttempt,
-            _: &'call ScheduleRunOutcome,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn mark_acknowledged<'call>(
-            &'call self,
-            _: &'call ScheduleRunId,
-            _: StartAttempt,
-            _: usize,
-            _: Timestamp,
-        ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn pending_for<'call>(
-            &'call self,
-            _: &'call ScheduleRunId,
-            _: StartAttempt,
-        ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>>
-        {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn unacknowledged<'call>(
-            &'call self,
-            _: usize,
-            _: Option<&'call PendingScheduleCursor>,
-        ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-        fn prune(&self, _: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
-            Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })
-        }
-    }
-    let start = scheduled_start(92);
-    let clock = router_clock::ManualClock::new(start.due_at);
-    let (outbound, _rx) = wire(None);
-    let (sent_all, progressed) = deliver_pending_list(
-        outbound.as_ref(),
-        &FailAckStore,
-        &clock,
-        &start.run_id,
-        start.attempt,
-        0,
-        vec![ScheduleRunOutcome::TurnAccepted {
-            accepted_at: start.due_at,
-        }],
-    )
-    .await;
-    assert!(sent_all);
-    assert!(
-        !progressed,
-        "failed mark_acknowledged must not count as progress"
-    );
-}
+#[path = "schedules/schedule_failed_ack_test.rs"]
+mod failed_ack;

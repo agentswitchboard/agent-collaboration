@@ -59,9 +59,9 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(session.len(), 46, "{session:?}");
-    assert_eq!(coordination.len(), 35, "{coordination:?}");
-    assert_eq!(workspace.len(), 43, "{workspace:?}");
+    assert_eq!(session.len(), 50, "{session:?}");
+    assert_eq!(coordination.len(), 45, "{coordination:?}");
+    assert_eq!(workspace.len(), 60, "{workspace:?}");
     assert_eq!(
         coordination,
         [
@@ -87,6 +87,16 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     assert!(session.is_disjoint(&workspace));
     assert!(coordination.is_disjoint(&workspace));
     for name in [
+        "project_list",
+        "deliverable_list",
+        "issue_list",
+        "role_list",
+        "backlog_list",
+        "thread_members_list",
+        "reference_list",
+        "board_search",
+        "initiative_list",
+        "initiative_show",
         "area_create",
         "area_update",
         "area_archive",
@@ -94,6 +104,13 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "project_update",
         "project_set_status",
         "deliverable_create",
+        "deliverable_update",
+        "deliverable_set_status",
+        "thread_reopen",
+        "initiative_create",
+        "initiative_update",
+        "initiative_set_status",
+        "initiative_set_projects",
         "issue_create",
         "issue_update",
         "issue_set_status",
@@ -132,6 +149,10 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "session_side_question",
         "session_side_question_cancel",
         "session_side_question_status",
+        "session_side_fork",
+        "session_side_keep",
+        "session_side_dispose",
+        "session_side_status",
         "session_start_options",
         "session_settings_change",
     ] {
@@ -144,7 +165,17 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
     // Arrange
     let (_directory, api) = served().await;
-    let board_writes = [
+    let board_tools = [
+        "project_list",
+        "deliverable_list",
+        "issue_list",
+        "role_list",
+        "backlog_list",
+        "thread_members_list",
+        "reference_list",
+        "board_search",
+        "initiative_list",
+        "initiative_show",
         "area_create",
         "area_update",
         "area_archive",
@@ -152,6 +183,13 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
         "project_update",
         "project_set_status",
         "deliverable_create",
+        "deliverable_update",
+        "deliverable_set_status",
+        "thread_reopen",
+        "initiative_create",
+        "initiative_update",
+        "initiative_set_status",
+        "initiative_set_projects",
         "issue_create",
         "issue_update",
         "issue_set_status",
@@ -179,7 +217,7 @@ async fn a_tool_called_on_another_group_s_endpoint_is_an_unknown_tool() {
         (McpEndpoint::Workspace, "notice_cadence_set"),
     ]
     .into_iter()
-    .chain(board_writes.into_iter().flat_map(|tool| {
+    .chain(board_tools.into_iter().flat_map(|tool| {
         [
             (McpEndpoint::Session, tool),
             (McpEndpoint::Coordination, tool),

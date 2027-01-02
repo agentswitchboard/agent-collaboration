@@ -26,6 +26,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
     let address_json = serde_json::to_value(&address).expect("address");
 
     let rename = serde_json::to_value(CommandRequest {
+        side_lease_id: None,
         address: address.clone(),
         read_version: ReadContractVersion::SERVED,
         request_id: RENAME_REQUEST.parse().expect("request id"),
@@ -149,6 +150,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
         .expect("event number");
     let rename_body = |id: &str| {
         json!(CommandRequest {
+            side_lease_id: None,
             address: stack.address(),
             read_version: ReadContractVersion::SERVED,
             request_id: id.parse().expect("request"),

@@ -82,7 +82,7 @@ impl BaseDecisionRows {
                 &self.approval_request_destinations,
             ),
             (
-                "SELECT * FROM actor_identities WHERE actor_kind='person'",
+                "SELECT actor_id,actor_kind,notice_cadence,created_at,updated_at FROM actor_identities WHERE actor_kind='person'",
                 &self.actor_identities,
             ),
             ("SELECT * FROM actor_persons", &self.actor_persons),

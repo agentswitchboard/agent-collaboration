@@ -43,6 +43,7 @@ async fn damaged_schedule_context_and_histories_do_not_block_recovery() {
     let mut db = released_database(&path).await.unwrap();
     let stamp = "2030-01-01T12:00:00.000000000Z";
     let history = serde_json::to_string(&[ScheduleRunOutcome::TurnAccepted {
+        run_session_id: None,
         accepted_at: stamp.parse().unwrap(),
     }])
     .unwrap();

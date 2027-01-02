@@ -25,11 +25,13 @@ pub enum AntigravityCommand {
     Add {
         root: PathBuf,
         label: String,
+        no_browser: bool,
         profile: Option<PathBuf>,
     },
     Login {
         root: PathBuf,
         label: String,
+        no_browser: bool,
     },
     List {
         root: PathBuf,
@@ -46,6 +48,7 @@ pub(super) fn parse(parser: &mut ArgumentParser) -> Result<AccountCommand, CliEr
         return Ok(AccountCommand::Help(super::ACCOUNT_HELP_TEXT));
     }
     let (mut root, mut label, mut profile, mut json) = (None, None, None, false);
+    let mut mode = None;
     while let Some(option) = parser.next_string()? {
         match option.as_str() {
             "--router-root" if root.is_none() => {
@@ -57,6 +60,11 @@ pub(super) fn parse(parser: &mut ArgumentParser) -> Result<AccountCommand, CliEr
             "--profile-home" if profile.is_none() && verb == "add" => {
                 profile = Some(PathBuf::from(parser.next_required_value("--profile-home")?))
             }
+            "--browser" | "--no-browser"
+                if mode.is_none() && matches!(verb.as_str(), "add" | "login") =>
+            {
+                mode = Some(option == "--no-browser")
+            }
             "--json" if !json && verb == "list" => json = true,
             _ => return Err(CliError::UnknownOption { option }),
         }
@@ -67,16 +75,51 @@ pub(super) fn parse(parser: &mut ArgumentParser) -> Result<AccountCommand, CliEr
         "add" => AntigravityCommand::Add {
             root,
             label: label()?,
+            no_browser: no_browser_mode(mode, std::env::vars_os()),
             profile,
         },
         "login" => AntigravityCommand::Login {
             root,
             label: label()?,
+            no_browser: no_browser_mode(mode, std::env::vars_os()),
         },
         "list" => AntigravityCommand::List { root, json },
         _ => return Err(CliError::UnknownOption { option: verb }),
     }))
 }
+fn no_browser_mode(
+    explicit: Option<bool>,
+    mut env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> bool {
+    explicit.unwrap_or_else(|| {
+        env.any(|(key, value)| {
+            let name = key.as_encoded_bytes();
+            !value.is_empty() && (name.starts_with(b"SSH_") || name.starts_with(b"REX_"))
+        })
+    })
+}
+
+fn check_profile_location(home: &Path) -> Result<(), Error> {
+    let reject_temporary = |path: &Path| {
+        if path.starts_with("/private/tmp") || path.starts_with("/tmp") {
+            return Err(Error::Antigravity(
+                "Antigravity profile home cannot be under ephemeral /tmp or /private/tmp".into(),
+            ));
+        }
+        Ok(())
+    };
+    reject_temporary(home)?;
+    AntigravityProfileHome::parse(home)?;
+    for ancestor in home.ancestors() {
+        match ancestor.symlink_metadata() {
+            Ok(_) => return reject_temporary(&ancestor.canonicalize()?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(Error::Antigravity("Cannot resolve profile home".into()))
+}
+
 pub(super) fn run(out: &mut impl Write, action: AntigravityCommand) -> Result<(), Error> {
     let clock = router_clock::SystemRuntimeClock::new();
     let cli = NativeSignIn::new(&clock);
@@ -89,13 +132,18 @@ async fn status(cli: &NativeSignIn<'_>, home: &Path) -> Result<Option<EnrolledPr
         .map_err(|_| Error::Antigravity("Could not verify native Antigravity sign-in".into()))
 }
 
-async fn native_login(cli: &NativeSignIn<'_>, home: &Path, file: &File) -> Result<(), Error> {
+async fn native_login(
+    cli: &NativeSignIn<'_>,
+    home: &Path,
+    file: &File,
+    no_browser: bool,
+) -> Result<(), Error> {
     use rustix::io::{FdFlags, fcntl_setfd};
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let command = cli
-        .login(home)
+        .login_with_mode(home, no_browser)
         .map_err(|_| Error::Antigravity("Invalid native profile".into()))?;
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
@@ -137,6 +185,9 @@ async fn execute(
         | AntigravityCommand::Login { root, .. }
         | AntigravityCommand::List { root, .. } => root.clone(),
     };
+    if let AntigravityCommand::Add { profile, .. } = &action {
+        check_profile_location(&std::path::absolute(profile.as_ref().unwrap_or(&root))?)?;
+    }
     super::create_router_root(&root)?;
     let root = root.canonicalize()?;
     let store = AsyncSqliteStateStore::open(&provider_proxy_database_path(&root)).await?;
@@ -167,7 +218,12 @@ async fn execute(
                 writeln!(out, "{}", serde_json::Value::Array(rows)).map_err(Error::Stdout)?;
             }
         }
-        AntigravityCommand::Add { label, profile, .. } => {
+        AntigravityCommand::Add {
+            label,
+            profile,
+            no_browser,
+            ..
+        } => {
             let name = AntigravityAccountLabel::parse(&label)?;
             let id = AntigravityAccountId::new(clock.utc_now())?;
             let home = profile.unwrap_or_else(|| {
@@ -178,10 +234,12 @@ async fn execute(
             if !home.is_absolute() {
                 return Err(Error::Antigravity("Profile home must be absolute".into()));
             }
+            check_profile_location(&home)?;
             let enrollment = lock_file(&root, id.uuid())?;
             enrollment.try_lock_exclusive()?;
             private_directory(&home)?;
             let home = home.canonicalize()?;
+            check_profile_location(&home)?;
             let profile = AntigravityProfileHome::parse(&home)?;
             let directory = File::open(&home)?;
             directory.try_lock_exclusive()?;
@@ -198,7 +256,7 @@ async fn execute(
             let principal = match status(cli, &home).await? {
                 Some(principal) => principal,
                 None => {
-                    native_login(cli, &home, &directory).await?;
+                    native_login(cli, &home, &directory, no_browser).await?;
                     status(cli, &home)
                         .await?
                         .ok_or_else(|| Error::Antigravity("Antigravity requires sign-in".into()))?
@@ -209,11 +267,14 @@ async fn execute(
                 .await?;
             writeln!(out, "Registered Antigravity account '{label}'").map_err(Error::Stdout)?;
         }
-        AntigravityCommand::Login { label, .. } => {
+        AntigravityCommand::Login {
+            label, no_browser, ..
+        } => {
             let account = accounts
                 .into_iter()
                 .find(|a| a.label.as_str() == label)
                 .ok_or_else(|| Error::Antigravity("Antigravity account not found".into()))?;
+            check_profile_location(account.profile_home.path())?;
             let id = account.account_id;
             let file = lock_file(&root, id.uuid())?;
             if file.try_lock_exclusive().is_err() {
@@ -231,7 +292,7 @@ async fn execute(
                 .begin_reauth(id, attempt, true, clock.utc_now())
                 .await?;
             let home = account.profile_home.path();
-            let outcome = match native_login(cli, home, &file).await {
+            let outcome = match native_login(cli, home, &file, no_browser).await {
                 Ok(()) => match status(cli, home).await {
                     Ok(Some(current)) if current == account.principal => ReauthResult::Valid,
                     Ok(Some(_)) => ReauthResult::PrincipalMismatch,
@@ -253,3 +314,7 @@ async fn execute(
     store.close().await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "antigravity/antigravity_command_test.rs"]
+mod tests;

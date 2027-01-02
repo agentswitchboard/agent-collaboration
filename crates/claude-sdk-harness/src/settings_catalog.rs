@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use session_event_model::{CapabilityReport, SessionSettings};
 use switchboard_harness_contracts::{
-    FastObserved, FastReadback, InputId, ObservedSetting, ProviderConfigOption,
+    FastFollowUp, FastObserved, InputId, ObservedSetting, ProviderConfigOption,
     ProviderConfigValue, ProviderSettingChoice, ProviderSettingKind, ProviderSettingsCatalogRecord,
     SettingApplication, SettingEvidence, SettingObservation, SettingReadback, SettingValueId,
     SetupReport,
@@ -170,14 +170,10 @@ impl Settings {
             return outcome;
         };
         let catalog = self.catalogue();
-        let fast = match catalog.fast_observed() {
-            FastObserved::NoOption => FastReadback::NotOffered,
-            FastObserved::Off => FastReadback::Off,
-            FastObserved::On => FastReadback::On {
-                application: SettingApplication(uuid::Uuid::now_v7()),
-                input: InputId::generate(),
-            },
-        };
+        let fast = (kind == ProviderSettingKind::Model).then(|| FastFollowUp {
+            application: SettingApplication(uuid::Uuid::now_v7()),
+            input: InputId::generate(),
+        });
         SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
             value,
             catalogue: catalog.into_record(),

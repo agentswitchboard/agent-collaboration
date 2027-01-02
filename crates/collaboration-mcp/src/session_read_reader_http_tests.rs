@@ -29,6 +29,7 @@ fn as_reader(token: &str, reader: &str) -> Vec<(&'static str, String)> {
 /// The page under `page`'s pin older than its first item.
 fn continuation(rig: &ReadRig, page: &Value) -> Value {
     serde_json::to_value(PageRequest {
+        side_lease_id: None,
         address: rig.session.address().clone(),
         selector: PageSelector::OlderThan {
             pin_id: serde_json::from_value(page["body"]["pinId"].clone()).expect("pin id"),
@@ -124,6 +125,7 @@ async fn a_follow_the_authority_cannot_check_now_is_unavailable_not_refused() {
         ReadRig::open_configured(ReadTicketFixture::unsynced(), None, ReadLimits::default()).await;
     let token = ReadTicketFixture::ticket(OWNER, 2);
     let follow = serde_json::to_value(FollowRequest {
+        side_lease_id: None,
         address: rig.session.address().clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),

@@ -93,6 +93,8 @@ pub async fn run_title_update_across_same_enrollment_replacement(
                     attachment_generation: session.generation,
                     title_seq: TitleSequence::try_from(SUPERSEDED_SEQ)?,
                     title: SUPERSEDED_TITLE.parse()?,
+                    working_folder: None,
+                    summary: None,
                 },
             })),
         }),

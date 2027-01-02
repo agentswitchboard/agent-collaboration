@@ -224,7 +224,7 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
     open_notice_window(&fixture, 35600).await;
     assert_eq!(
         window_due(&runtime).await,
-        vec![vec![stamp(at(start, 15, 0, 0))]]
+        vec![vec![stamp(at(start, 10, 0, 0))]]
     );
     let windows = count(
         &runtime,
@@ -233,9 +233,9 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
     )
     .await;
     assert!(windows > 0);
-    let wake = set_wake(&fixture, 35610, at(start, 15, 0, 0)).await;
+    let wake = set_wake(&fixture, 35610, at(start, 10, 0, 0)).await;
 
-    due_batch_at(&fixture, &runtime, at(start, 14, 40, 0)).await;
+    due_batch_at(&fixture, &runtime, at(start, 9, 40, 0)).await;
 
     assert_eq!(
         wake_state(&runtime, &wake).await,
@@ -243,17 +243,17 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
         "20 s early"
     );
     assert_eq!(notices(&runtime).await, 0, "the window is not run early");
-    assert_eq!(alarm_ms(&runtime).await, ms(at(start, 15, 0, 0)));
-    set_now(&fixture, at(start, 14, 59, 999));
+    assert_eq!(alarm_ms(&runtime).await, ms(at(start, 10, 0, 0)));
+    set_now(&fixture, at(start, 9, 59, 999));
     assert!(runtime.dispatch_due_alarm().await.unwrap().is_none());
-    set_now(&fixture, at(start, 15, 0, 0));
+    set_now(&fixture, at(start, 10, 0, 0));
     assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
     assert_eq!(
         notices(&runtime).await,
         windows,
         "each window sent its notice"
     );
-    due_batch_at(&fixture, &runtime, at(start, 15, 41, 0)).await;
+    due_batch_at(&fixture, &runtime, at(start, 10, 41, 0)).await;
     assert_eq!(
         notices(&runtime).await,
         windows,

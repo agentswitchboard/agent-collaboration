@@ -431,6 +431,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::PromoteEphemeralSession(_)
                 | CentralCall::UpdateSessionTitle(_)
         ) {
             self.execution
@@ -469,6 +470,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::ReopenSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::PromoteEphemeralSession(_)
                 | CentralCall::UpdateSessionTitle(_)
         );
         // A session mutation checks its socket and commits in one turn, so a

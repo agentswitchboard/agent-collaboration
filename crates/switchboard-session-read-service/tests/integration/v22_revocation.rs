@@ -81,6 +81,7 @@ async fn search(
         .search(
             reader,
             SearchRequest {
+                side_lease_id: None,
                 machine_id,
                 selector: SearchSelector::Words {
                     words: words.parse().expect("words"),

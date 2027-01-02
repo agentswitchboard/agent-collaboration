@@ -21,12 +21,12 @@ const MANAGED_IDS: &str = "SELECT typeof(target_session_id) AS storage_class, CA
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_next_registration_receipt_for_test(&mut self) {
-        self.registration_receipt_fault = true;
+        self.registration_faults.receipt = true;
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next_registration_save_for_test(&mut self) {
-        self.registration_save_fault = true;
+        self.registration_faults.save = true;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -361,6 +361,7 @@ impl ProviderOperationStore {
         let service_id = String::from(record.target.endpoint.service_id.clone());
         let endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let policy = encode_json(&record.requested_policy)?;
         let creator = encode_json(&record.created_by)?;
@@ -485,7 +486,7 @@ impl ProviderOperationStore {
         now_ms: i64,
     ) -> Result<(), ProviderOperationStoreError> {
         #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.registration_save_fault) {
+        if std::mem::take(&mut self.registration_faults.save) {
             return Err(ProviderOperationStoreError::Database(
                 sqlx::Error::Protocol(
                     "fixture refused the registration save before writing".to_owned(),
@@ -498,6 +499,7 @@ impl ProviderOperationStore {
         let service_id = String::from(target.endpoint.service_id.clone());
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let attachment = encode_json(attachment)?;
         let central_id = binding.central_session_id.as_str();
         let updated = sqlx::query!(
@@ -521,7 +523,7 @@ impl ProviderOperationStore {
             return Err(ProviderOperationStoreError::TransitionConflict);
         }
         #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.registration_receipt_fault) {
+        if std::mem::take(&mut self.registration_faults.receipt) {
             return Err(ProviderOperationStoreError::Database(
                 sqlx::Error::Protocol(
                     "fixture discarded the registration commit receipt".to_owned(),
@@ -546,6 +548,7 @@ impl ProviderOperationStore {
         let service_id = String::from(target.endpoint.service_id.clone());
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&agent_session_id);
         let attachment = encode_json(attachment)?;
         let archive = ends_for_good(ending);
         let (central_id, settlement) = match ending {

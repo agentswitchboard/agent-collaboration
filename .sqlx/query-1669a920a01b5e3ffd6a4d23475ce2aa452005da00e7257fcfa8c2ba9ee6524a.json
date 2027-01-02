@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions SET is_ephemeral=1 WHERE central_session_id=? AND is_ephemeral=0 AND session_state='active'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "1669a920a01b5e3ffd6a4d23475ce2aa452005da00e7257fcfa8c2ba9ee6524a"
+}

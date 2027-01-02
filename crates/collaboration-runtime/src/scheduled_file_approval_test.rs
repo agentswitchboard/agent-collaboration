@@ -54,5 +54,5 @@ async fn scheduled_approval_uses_only_the_matching_open_file_item() {
         );
     }
     server.send(completion("completed")).await;
-    fixture.terminal(task, Outcome::TurnFinished {}).await;
+    fixture.terminal(task, Outcome::finished()).await;
 }

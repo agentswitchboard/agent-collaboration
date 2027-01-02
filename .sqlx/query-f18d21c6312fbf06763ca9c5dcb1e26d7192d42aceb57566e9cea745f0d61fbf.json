@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT CAST(item.key AS INTEGER) AS \"position!: i64\"\nFROM json_each(?) AS item\nCROSS JOIN ephemeral_side_sessions AS side\nWHERE side.service_id = json_extract(item.value, '$[0]')\n  AND side.endpoint_id = json_extract(item.value, '$[1]')\n  AND side.child_session_id = json_extract(item.value, '$[2]')\n  AND side.state <> 'kept'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "position!: i64",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f18d21c6312fbf06763ca9c5dcb1e26d7192d42aceb57566e9cea745f0d61fbf"
+}

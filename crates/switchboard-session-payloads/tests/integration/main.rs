@@ -96,6 +96,7 @@ fn load_request_uses_exact_private_wire_shape() {
     );
 
     assert_load_contract(LoadRequest {
+        side_lease_id: None,
         address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     });
@@ -104,6 +105,7 @@ fn load_request_uses_exact_private_wire_shape() {
 #[test]
 fn load_query_uses_exact_private_wire_shape() {
     assert_load_contract(LoadQuery {
+        side_lease_id: None,
         address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     });

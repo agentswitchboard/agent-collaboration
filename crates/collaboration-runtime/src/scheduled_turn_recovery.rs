@@ -9,7 +9,7 @@ use workspace_model::s4b_schedule_wire::RunTimeoutSeconds;
 
 const VERIFY_TIMEOUT: &str = "could not verify scheduled Codex turn before deadline after restart";
 enum Readback {
-    Finished,
+    Finished(workspace_model::s4b_schedule_wire::RunSummaryText),
     Failed(&'static str),
     Running,
 }
@@ -56,7 +56,7 @@ impl NativeScheduledPromptRunner {
             let completed =
                 observer::observe(connection, &schemas, thread, turn, owner, retired.clone())
                     .await?;
-            Self::turn_result(&completed)
+            Self::turn_result(thread, turn, &completed)
         };
         tokio::select! {
             biased;
@@ -81,11 +81,24 @@ impl NativeScheduledPromptRunner {
                 "Scheduled Codex turn missing after restart",
             ));
         };
-        Self::turn_result(entry)
+        Self::turn_result(thread, turn, entry)
     }
-    fn turn_result(entry: &Value) -> Option<Readback> {
+    fn turn_result(thread: &str, turn: &str, entry: &Value) -> Option<Readback> {
         match entry.get("status").and_then(Value::as_str) {
-            Some("completed") => Some(Readback::Finished),
+            Some("completed") => {
+                let mut answer = codex_acp_adapter::FinalReplySelection::default();
+                if let Some(items) = entry.get("items").and_then(Value::as_array) {
+                    for item in items {
+                        answer.observe_completed_item(thread,turn,&json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":item}}));
+                    }
+                }
+                let reply = answer.into_text().ok().flatten();
+                Some(Readback::Finished(
+                    workspace_model::s4b_schedule_wire::RunSummaryText::from_turn(
+                        reply.as_ref().map_or("", |t| t.as_str()),
+                    ),
+                ))
+            }
             Some("failed") => Some(Readback::Failed("Scheduled Codex turn failed")),
             Some("interrupted" | "cancelled" | "canceled") => {
                 Some(Readback::Failed("Scheduled Codex turn interrupted"))
@@ -116,8 +129,13 @@ impl NativeScheduledPromptRunner {
             }
             let budget = Duration::from_millis(remaining.unsigned_abs());
             match router_clock::timeout(clock, budget, self.read_back(thread, turn)).await {
-                Ok(Some(Readback::Finished)) => {
-                    reporter.report(Outcome::TurnFinished {}).await;
+                Ok(Some(Readback::Finished(text))) => {
+                    reporter
+                        .report(Outcome::TurnFinished {
+                            run_session_id: None,
+                            run_summary: reporter.captures_summary().then_some(text),
+                        })
+                        .await;
                     return;
                 }
                 Ok(Some(Readback::Failed(reason))) => {
@@ -141,7 +159,7 @@ impl NativeScheduledPromptRunner {
             clock.sleep_until(clock.monotonic_now().after(pause)).await;
         }
         if let Ok(summary) = failure.to_owned().try_into() {
-            reporter.report(Outcome::TurnFailed { summary }).await;
+            reporter.report(Outcome::failed(summary)).await;
         }
     }
 }

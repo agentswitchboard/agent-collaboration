@@ -4,10 +4,13 @@
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::switchboard_coordination_ports::schedule_tools::{
-    ScheduleChangeArguments, ScheduleCreateArguments, ScheduleListArguments,
+    ScheduleChangeArguments, ScheduleCreateArguments, ScheduleCreateInstructionArguments,
+    ScheduleExportArguments, ScheduleImportArguments, ScheduleListArguments,
+    ScheduleListInstructionRevisionsArguments, ScheduleListInstructionsArguments,
     ScheduleRunShowArguments, ScheduleRunsListArguments, ScheduleShowArguments,
-    ScheduleToolRefusal, ScheduleUpdateInstructionArguments, ScheduleUpdateTimeoutArguments,
-    SessionId,
+    ScheduleShowInstructionArguments, ScheduleToolRefusal, ScheduleUpdateInstructionArguments,
+    ScheduleUpdateInstructionTemplateArguments, ScheduleUpdateTimeoutArguments,
+    ScheduleUpdateTimingArguments, SessionId,
 };
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
@@ -29,10 +32,61 @@ pub(super) struct ScheduleArguments {
 
 #[derive(Subcommand)]
 pub(super) enum ScheduleCommand {
+    CreateInstruction {
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        body: String,
+    },
+    UpdateInstructionTemplate {
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long)]
+        instruction_id: String,
+        #[arg(long)]
+        body: String,
+    },
+    ShowInstruction {
+        #[arg(long)]
+        instruction_id: String,
+        #[arg(long)]
+        revision: Option<u32>,
+    },
+    ListInstructions {
+        #[arg(long)]
+        after_instruction_id: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+    },
+    ListInstructionRevisions {
+        #[arg(long)]
+        instruction_id: String,
+        #[arg(long)]
+        after_revision: Option<u32>,
+        #[arg(long)]
+        limit: Option<u16>,
+    },
+    Export {
+        #[arg(long)]
+        schedule_id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    Import {
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
     Create(CreateArgs),
     List(ListArgs),
     Show(ScheduleKey),
     UpdateInstruction(InstructionArgs),
+    UpdateTiming(TimingArgs),
     UpdateTimeout(TimeoutArgs),
     Disable(ChangeArgs),
     Enable(ChangeArgs),
@@ -55,12 +109,22 @@ pub(super) struct CreateArgs {
     target: String,
     #[arg(long)]
     thread_ownership: String,
+    #[arg(long)]
+    catch_up_on_reconnect: bool,
+    #[arg(long)]
+    run_session_mode: Option<String>,
+    #[arg(long, value_name = "JSON")]
+    fresh_launch: Option<String>,
     #[arg(long, value_name = "JSON")]
     timing: String,
     #[arg(long, value_name = "JSON")]
     ends_at: String,
     #[arg(long, allow_hyphen_values = true)]
     instruction: String,
+    #[arg(long)]
+    instruction_template_id: Option<String>,
+    #[arg(long)]
+    instruction_revision: Option<u32>,
     #[arg(long)]
     run_timeout_seconds: Option<u32>,
     #[arg(long)]
@@ -101,8 +165,21 @@ pub(super) struct InstructionArgs {
     change: ChangeArgs,
     #[arg(long, allow_hyphen_values = true)]
     instruction: String,
+    #[arg(long)]
+    instruction_template_id: Option<String>,
+    #[arg(long)]
+    instruction_revision: Option<u32>,
 }
 
+#[derive(Args)]
+pub(super) struct TimingArgs {
+    #[command(flatten)]
+    change: ChangeArgs,
+    #[arg(long)]
+    timing: String,
+    #[arg(long)]
+    ends_at: String,
+}
 #[derive(Args)]
 pub(super) struct TimeoutArgs {
     #[command(flatten)]
@@ -124,10 +201,18 @@ pub(super) struct RunsListArgs {
 }
 
 pub(super) enum ScheduleCall {
+    CreateInstruction(ScheduleCreateInstructionArguments),
+    UpdateInstructionTemplate(ScheduleUpdateInstructionTemplateArguments),
+    ShowInstruction(ScheduleShowInstructionArguments),
+    ListInstructions(ScheduleListInstructionsArguments),
+    ListInstructionRevisions(ScheduleListInstructionRevisionsArguments),
+    Export(ScheduleExportArguments),
+    Import(ScheduleImportArguments),
     Create(ScheduleCreateArguments),
     List(ScheduleListArguments),
     Show(ScheduleShowArguments),
     UpdateInstruction(ScheduleUpdateInstructionArguments),
+    UpdateTiming(ScheduleUpdateTimingArguments),
     UpdateTimeout(ScheduleUpdateTimeoutArguments),
     Disable(ScheduleChangeArguments),
     Enable(ScheduleChangeArguments),
@@ -141,13 +226,89 @@ impl ScheduleCommand {
         caller_session_id: Option<SessionId>,
     ) -> Result<ScheduleCall, ScheduleToolRefusal> {
         Ok(match self {
+            Self::CreateInstruction {
+                operation_id,
+                name,
+                body,
+                ..
+            } => ScheduleCall::CreateInstruction(ScheduleCreateInstructionArguments {
+                caller_session_id,
+                operation_id: optional_word(operation_id)?,
+                name: word(name)?,
+                body: word(body)?,
+            }),
+            Self::UpdateInstructionTemplate {
+                operation_id,
+                instruction_id,
+                body,
+                ..
+            } => ScheduleCall::UpdateInstructionTemplate(
+                ScheduleUpdateInstructionTemplateArguments {
+                    caller_session_id,
+                    operation_id: optional_word(operation_id)?,
+                    instruction_id: word(instruction_id)?,
+                    body: word(body)?,
+                },
+            ),
+            Self::ShowInstruction {
+                instruction_id,
+                revision,
+                ..
+            } => ScheduleCall::ShowInstruction(ScheduleShowInstructionArguments {
+                caller_session_id,
+                instruction_id: word(instruction_id)?,
+                revision,
+            }),
+            Self::ListInstructions {
+                after_instruction_id,
+                limit,
+                ..
+            } => ScheduleCall::ListInstructions(ScheduleListInstructionsArguments {
+                caller_session_id,
+                after_instruction_id: optional_word(after_instruction_id)?,
+                limit: limit.map(number).transpose()?.unwrap_or_default(),
+            }),
+            Self::ListInstructionRevisions {
+                instruction_id,
+                after_revision,
+                limit,
+                ..
+            } => {
+                ScheduleCall::ListInstructionRevisions(ScheduleListInstructionRevisionsArguments {
+                    caller_session_id,
+                    instruction_id: word(instruction_id)?,
+                    after_revision,
+                    limit: limit.map(number).transpose()?.unwrap_or_default(),
+                })
+            }
+            Self::Export { schedule_id, .. } => ScheduleCall::Export(ScheduleExportArguments {
+                caller_session_id,
+                schedule_id: word(schedule_id)?,
+            }),
+            Self::Import {
+                operation_id,
+                target,
+                file,
+                ..
+            } => ScheduleCall::Import(ScheduleImportArguments {
+                caller_session_id,
+                operation_id: optional_word(operation_id)?,
+                target: parse_json(&target)?,
+                jsonl: std::fs::read_to_string(file)
+                    .map_err(|_| ScheduleToolRefusal::InvalidArguments)?,
+            }),
             Self::Create(args) => ScheduleCall::Create(ScheduleCreateArguments {
+                catch_up_on_reconnect: args.catch_up_on_reconnect,
+                run_session_mode: optional_word(args.run_session_mode)?,
+                fresh_launch: args.fresh_launch.as_deref().map(parse_json).transpose()?,
                 caller_session_id,
                 target: parse_json(&args.target)?,
                 thread_ownership: word(args.thread_ownership)?,
                 timing: parse_json(&args.timing)?,
                 ends_at: parse_json(&args.ends_at)?,
                 instruction: word(args.instruction)?,
+                instruction_template_id: optional_word(args.instruction_template_id)?,
+                instruction_revision: args.instruction_revision,
                 run_timeout_seconds: args.run_timeout_seconds.map(number).transpose()?,
                 operation_id: optional_word(args.operation_id)?,
             }),
@@ -169,8 +330,17 @@ impl ScheduleCommand {
                     schedule_id: word(args.change.schedule.schedule_id)?,
                     operation_id: optional_word(args.change.operation_id)?,
                     instruction: word(args.instruction)?,
+                    instruction_template_id: optional_word(args.instruction_template_id)?,
+                    instruction_revision: args.instruction_revision,
                 })
             }
+            Self::UpdateTiming(args) => ScheduleCall::UpdateTiming(ScheduleUpdateTimingArguments {
+                caller_session_id,
+                schedule_id: word(args.change.schedule.schedule_id)?,
+                operation_id: optional_word(args.change.operation_id)?,
+                timing: parse_json(&args.timing)?,
+                ends_at: parse_json(&args.ends_at)?,
+            }),
             Self::UpdateTimeout(args) => {
                 ScheduleCall::UpdateTimeout(ScheduleUpdateTimeoutArguments {
                     caller_session_id,

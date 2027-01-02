@@ -164,7 +164,7 @@ async fn seed_assignments(db: &mut SqliteConnection, size: u32) {
         let area = key(1);
         seed.push_str(&format!("
             INSERT INTO workspace_projects VALUES ('{project}','{area}','Project','D','open','{STAMP}','{STAMP}',{n});
-            INSERT INTO workspace_deliverables VALUES ('{deliverable}','{project}','Delivery','{STAMP}','{STAMP}',{n});
+            INSERT INTO workspace_deliverables(deliverable_id,project_id,title,created_at,updated_at,created_position) VALUES ('{deliverable}','{project}','Delivery','{STAMP}','{STAMP}',{n});
             INSERT INTO workspace_project_roles VALUES
                 ('{}','{project}','lead','{previous}','{STAMP}','{STAMP}','{STAMP}','{STAMP}',{n}*3-2),
                 ('{}','{project}','lead','{current}','{STAMP}',NULL,'{STAMP}','{STAMP}',{n}*3-1),

@@ -45,6 +45,7 @@ use switchboard_session_calls::{
 
 fn page_request(stack: &V10Stack) -> Value {
     serde_json::to_value(PageRequest {
+        side_lease_id: None,
         address: stack.address(),
         selector: PageSelector::Newest,
         limit: 5.try_into().expect("limit"),
@@ -56,6 +57,7 @@ fn page_request(stack: &V10Stack) -> Value {
 
 fn follow_request(stack: &V10Stack, start: FollowStart) -> Value {
     serde_json::to_value(FollowRequest {
+        side_lease_id: None,
         address: stack.address(),
         start,
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),

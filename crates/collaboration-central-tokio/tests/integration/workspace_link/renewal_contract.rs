@@ -486,6 +486,9 @@ async fn a_batch_after_the_deadline_refuses_every_member_and_then_closes() -> Re
     // Arrange: the connection counts until +600; two writes wait in one batch.
     let fixture = start_fixture().await?;
     let (_client, _attempt, mut socket, _) = connect_client(&fixture, &fixture.token).await?;
+    // Welcome precedes reconnect catch-up and backlog admission. Complete
+    // those reads while the link is live so the batch sees the expiry first.
+    super::fixture::await_welcome_backlog_read(&mut socket).await?;
     let members = [
         (
             "019f0000-0000-7000-8000-00000000c341",

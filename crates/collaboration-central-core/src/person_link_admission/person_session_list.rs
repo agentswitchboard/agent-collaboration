@@ -56,7 +56,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             },
         )
         .await?;
-        if skipped.count() > 0 {
+        let unreadable_records =
+            u32::try_from(skipped.count()).map_err(|_| StoreFailure::Unavailable)?;
+        if unreadable_records > 0 {
             self.execution
                 .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
                     list: fleet_contracts::StoredList::PersonSessions,
@@ -65,7 +67,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         let more = sessions.len() > usize::from(limit);
         sessions.truncate(usize::from(limit));
-        fill_reply_frame(sessions, more, correlation, target).map_err(|_| StoreFailure::Unavailable)
+        // Budget the exact page the reader can decode. Keep the server's
+        // skipped-row observation even when the client cannot accept a count.
+        if !request.include_extended_metadata {
+            for session in &mut sessions {
+                session.working_folder = None;
+                session.summary = None;
+                session.closed_at = None;
+            }
+        }
+        fill_reply_frame(
+            sessions,
+            more,
+            (request.include_extended_metadata && unreadable_records > 0)
+                .then_some(unreadable_records),
+            correlation,
+            target,
+        )
+        .map_err(|_| StoreFailure::Unavailable)
     }
 }
 
@@ -76,10 +95,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
 pub(crate) fn fill_reply_frame(
     fetched: Vec<PersonSessionSummary>,
     more_fetched: bool,
+    unreadable_records: Option<u32>,
     correlation: &CorrelationId,
     target: &OrganizationId,
 ) -> Result<PersonSessionPage, PersonSessionPageBudgetError> {
-    let empty = PersonSessionPage {
+    let mut empty = PersonSessionPage {
+        unreadable_records: None,
         sessions: Vec::new(),
         next: None,
     };
@@ -88,11 +109,13 @@ pub(crate) fn fill_reply_frame(
         .len();
     // The frame embeds the page's JSON verbatim, so everything around the
     // page costs exactly what it costs around an empty page.
+    empty.unreadable_records = unreadable_records;
     let budget_bytes = reply_frame_len(correlation, target, &empty)?
         .checked_sub(empty_page_bytes)
         .and_then(|around_page| LINK_MAX_EGRESS_TEXT_BYTES.checked_sub(around_page))
         .ok_or(PersonSessionPageBudgetError::Unencodable)?;
-    let page = PersonSessionPage::fill_within(fetched, more_fetched, budget_bytes)?;
+    let mut page = PersonSessionPage::fill_within(fetched, more_fetched, budget_bytes)?;
+    page.unreadable_records = unreadable_records;
     if reply_frame_len(correlation, target, &page)? > LINK_MAX_EGRESS_TEXT_BYTES {
         return Err(PersonSessionPageBudgetError::Unencodable);
     }

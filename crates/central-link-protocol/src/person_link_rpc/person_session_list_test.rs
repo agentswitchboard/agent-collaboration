@@ -19,6 +19,9 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
         agent_program: HarnessKind::Codex,
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
+        working_folder: None,
+        summary: None,
+        closed_at: None,
         session_state: PersonSessionState::Active,
         registered_at: "2030-03-17T17:00:00.000Z".to_owned().try_into().unwrap(),
         settled_at: None,
@@ -31,6 +34,16 @@ fn request_reads_strictly_with_defaults_and_bounds() {
     assert_eq!(empty.limit.get(), PERSON_SESSION_PAGE_LIMIT);
     assert_eq!(empty.title_contains, None);
     assert_eq!(empty.after, None);
+    assert!(!empty.include_extended_metadata);
+    let legacy: ListPersonSessions =
+        serde_json::from_value(json!({"includeExtendedMetadata": false})).unwrap();
+    assert_eq!(legacy, empty);
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("includeExtendedMetadata")
+            .is_none()
+    );
 
     let full = json!({
         "titleContains": "50%_done\\",
@@ -39,11 +52,14 @@ fn request_reads_strictly_with_defaults_and_bounds() {
             "centralSessionId": id(0x8000, 7),
         },
         "limit": 7,
+        "includeExtendedMetadata": true,
     });
     let decoded: ListPersonSessions = serde_json::from_value(full.clone()).unwrap();
     assert_eq!(serde_json::to_value(&decoded).unwrap(), full);
 
     for rejected in [
+        json!({"includeExtendedMetadata": null}),
+        json!({"includeExtendedMetadata": "true"}),
         json!({"limit": 0}),
         json!({"limit": 101}),
         json!({"titleContains": ""}),
@@ -63,12 +79,17 @@ fn request_reads_strictly_with_defaults_and_bounds() {
 fn page_and_summary_round_trip_and_name_every_field() {
     let mut ended = session(1, 4096, Some("\u{1}".repeat(1024)));
     ended.session_state = PersonSessionState::Ended;
+    ended.working_folder = Some("/fixture/project".parse().unwrap());
+    ended.summary = Some("Release notes".parse().unwrap());
     ended.settled_at = Some("2030-03-17T17:00:01.000Z".to_owned().try_into().unwrap());
     let page = PersonSessionPage {
+        unreadable_records: None,
         sessions: vec![ended, session(2, 8, None)],
         next: Some(session(2, 8, None).cursor()),
     };
     let encoded = serde_json::to_value(&page).unwrap();
+    assert_eq!(encoded["sessions"][0]["workingFolder"], "/fixture/project");
+    assert_eq!(encoded["sessions"][0]["summary"], "Release notes");
     assert_eq!(
         encoded["sessions"][1],
         json!({
@@ -117,6 +138,7 @@ fn a_page_that_fits_whole_sets_next_only_when_the_store_has_more() {
     assert_eq!(
         empty,
         PersonSessionPage {
+            unreadable_records: None,
             sessions: Vec::new(),
             next: None
         }
@@ -151,5 +173,25 @@ fn a_session_too_large_for_any_page_is_refused_rather_than_skipped() {
             central_session_id: large.central_session_id,
             bytes,
         })
+    );
+}
+
+#[test]
+fn unreadable_count_is_absent_on_clean_pages_and_round_trips_on_partial_pages() {
+    let mut page = PersonSessionPage {
+        sessions: vec![],
+        next: None,
+        unreadable_records: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&page).unwrap(),
+        r#"{"sessions":[],"next":null}"#
+    );
+    page.unreadable_records = Some(1);
+    let value = serde_json::to_value(&page).unwrap();
+    assert_eq!(value["unreadableRecords"], 1);
+    assert_eq!(
+        serde_json::from_value::<PersonSessionPage>(value).unwrap(),
+        page
     );
 }

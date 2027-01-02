@@ -39,14 +39,23 @@ mod schema;
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub(crate) struct RegistrationWriteFaults {
+    pub(crate) save: bool,
+    pub(crate) receipt: bool,
+}
+
 pub struct ProviderOperationStore {
     connection: Option<SqliteConnection>,
     reconnect_options: sqlx::sqlite::SqliteConnectOptions,
 
     #[cfg(any(test, feature = "test-support"))]
     page_limit: Option<u32>,
+    pub(crate) side_follows: crate::side_session_records::SideFollows,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) binding_writes: tokio::sync::broadcast::Sender<Option<workspace_ids::SessionId>>,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
     /// The due read and the prune pass the same unreadable rows; they are logged once.
     reported_invalid_retention_ids: bool,
@@ -61,9 +70,7 @@ pub struct ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     terminal_write_fault: Option<OperationId>,
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) registration_receipt_fault: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) registration_save_fault: bool,
+    pub(crate) registration_faults: RegistrationWriteFaults,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) registration_reopen_fault: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
@@ -143,8 +150,10 @@ impl ProviderOperationStore {
 
             #[cfg(any(test, feature = "test-support"))]
             page_limit: None,
+            side_follows: Default::default(),
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            binding_writes: tokio::sync::broadcast::channel(256).0,
             reported_invalid_retention_ids: false,
             session_row_writes,
             #[cfg(feature = "test-support")]
@@ -155,9 +164,7 @@ impl ProviderOperationStore {
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
             #[cfg(any(test, feature = "test-support"))]
-            registration_receipt_fault: false,
-            #[cfg(any(test, feature = "test-support"))]
-            registration_save_fault: false,
+            registration_faults: RegistrationWriteFaults::default(),
             #[cfg(any(test, feature = "test-support"))]
             registration_reopen_fault: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -228,6 +235,25 @@ impl ProviderOperationStore {
     #[must_use]
     pub fn session_row_writes(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.session_row_writes)
+    }
+
+    /// Hints are consumed only after the commit signal, under the store lock.
+    /// A rollback can add a redundant lookup, never an uncommitted binding.
+    pub fn subscribe_binding_writes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Option<workspace_ids::SessionId>> {
+        self.binding_writes.subscribe()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn binding_cost_connection(
+        &mut self,
+    ) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
+        self.connection_mut().await
+    }
+
+    pub(crate) fn note_binding_write(&self, id: &str) {
+        let _ = self.binding_writes.send(id.parse().ok());
     }
 
     #[cfg(feature = "test-support")]
@@ -423,55 +449,8 @@ impl ProviderOperationStore {
     }
 }
 
-impl ProviderOperationStore {
-    pub async fn account_profile_pin(
-        &mut self,
-        target: &SessionRef,
-    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
-        account_profile_pin::read_pin(self.connection_mut().await?, PinAddress::Provider(target))
-            .await
-    }
-
-    pub async fn account_profile_pin_by_central_session(
-        &mut self,
-        central_session_id: uuid::Uuid,
-    ) -> Result<Option<uuid::Uuid>, ProviderOperationStoreError> {
-        account_profile_pin::read_pin(
-            self.connection_mut().await?,
-            PinAddress::Central(central_session_id),
-        )
-        .await
-    }
-
-    pub async fn pin_account_profile_if_absent(
-        &mut self,
-        target: &SessionRef,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        self.pin_once(PinAddress::Provider(target), profile_id)
-            .await
-    }
-
-    pub async fn pin_account_profile_by_central_session_if_absent(
-        &mut self,
-        central_session_id: uuid::Uuid,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        self.pin_once(PinAddress::Central(central_session_id), profile_id)
-            .await
-    }
-
-    async fn pin_once(
-        &mut self,
-        address: PinAddress<'_>,
-        profile_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, ProviderOperationStoreError> {
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
-        let winner = account_profile_pin::pin_once(&mut transaction, address, profile_id).await?;
-        transaction.commit().await?;
-        Ok(winner)
-    }
-}
+#[path = "profiles/profile_pins.rs"]
+mod profile_pins;
 
 #[path = "provider_operation_transitions.rs"]
 mod transitions;

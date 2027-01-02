@@ -40,6 +40,15 @@ impl ReadConnection {
         principal: &VerifiedReadPrincipal,
         address: &SessionReadAddress,
     ) -> LoadAdmission {
+        self.admit_leased_load(principal, address, None).await
+    }
+
+    pub async fn admit_leased_load(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        address: &SessionReadAddress,
+        lease: Option<&workspace_ids::SideLeaseId>,
+    ) -> LoadAdmission {
         let admitted_under = AdmittedAuthority::new();
         match self
             .core
@@ -47,6 +56,7 @@ impl ReadConnection {
                 principal,
                 address,
                 ReadContractVersion::SERVED,
+                lease,
                 &admitted_under,
             )
             .await

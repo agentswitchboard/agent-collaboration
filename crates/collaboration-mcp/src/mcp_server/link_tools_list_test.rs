@@ -31,7 +31,7 @@ fn post_page() -> (Value, String) {
         json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[{"kind":"post",
             "item":{"postId":ITEM,"threadId":AREA,"author":AREA,"body":"Hi","addressees":[]}}]}}),
         format!(
-            "Items on this page: 1\n\nPost ID: {ITEM}\nThread ID: {AREA}\nAuthor: {AREA}\nText: Hi\n\nNo more items"
+            "Items on this page: 1\n\nPost ID: {ITEM}\nThread ID: {AREA}\nAuthor: Unknown actor\nText: Hi\n\nNo more items"
         ),
     )
 }
@@ -178,4 +178,135 @@ async fn post_search_refuses_the_project_scope_by_name_and_other_bad_input_befor
         json!({"kind":"invalidArguments"}),
     ));
     assert_refused_before_central("post_search", cases).await;
+}
+
+#[tokio::test]
+async fn board_reads_submit_the_requested_scope_and_page() {
+    use central_tool_port::ItemRef;
+    const OTHER: &str = AREA;
+    let project = || ITEM.parse().unwrap();
+    let deliverable = || OTHER.parse().unwrap();
+    let item = || ItemRef::Deliverable(deliverable());
+    let done = json!({"kind":"done","answer":{"kind":"page","nextCursor":null,"items":[]}});
+    let cases = [
+        (
+            "project_list",
+            json!({"areaId":OTHER}),
+            ListQuery::Projects {
+                area_id: OTHER.parse().unwrap(),
+            },
+        ),
+        (
+            "backlog_list",
+            json!({"areaId":OTHER}),
+            ListQuery::Backlog {
+                area_id: OTHER.parse().unwrap(),
+            },
+        ),
+        (
+            "deliverable_list",
+            json!({"projectId":ITEM}),
+            ListQuery::Deliverables {
+                project_id: project(),
+            },
+        ),
+        (
+            "thread_members_list",
+            json!({"threadId":ITEM,"includeLeft":true}),
+            ListQuery::ThreadMembers {
+                thread_id: ITEM.parse().unwrap(),
+                include_left: true,
+            },
+        ),
+        (
+            "issue_list",
+            json!({"scope":{"kind":"project","projectId":ITEM}}),
+            ListQuery::ProjectIssues {
+                project_id: project(),
+            },
+        ),
+        (
+            "issue_list",
+            json!({"scope":{"kind":"deliverable","deliverableId":OTHER}}),
+            ListQuery::Issues {
+                deliverable_id: deliverable(),
+            },
+        ),
+        (
+            "role_list",
+            json!({"scope":{"kind":"project","projectId":ITEM},"includeEnded":true}),
+            ListQuery::ProjectRoles {
+                project_id: project(),
+                include_ended: true,
+            },
+        ),
+        (
+            "role_list",
+            json!({"scope":{"kind":"deliverable","deliverableId":OTHER}}),
+            ListQuery::DeliverableRoles {
+                deliverable_id: deliverable(),
+                include_ended: false,
+            },
+        ),
+        (
+            "reference_list",
+            json!({"item":item(),"direction":"to"}),
+            ListQuery::ReferencesTo { item: item() },
+        ),
+        (
+            "reference_list",
+            json!({"item":item(),"direction":"from"}),
+            ListQuery::ReferencesFrom { item: item() },
+        ),
+        (
+            "reference_list",
+            json!({"item":item(),"direction":"links"}),
+            ListQuery::Links { item: item() },
+        ),
+        (
+            "board_search",
+            json!({"text":"release","itemKind":"area","includeArchived":true}),
+            ListQuery::SearchItems {
+                text: SearchQuery::try_from("release".to_owned()).unwrap(),
+                item_kind: serde_json::from_value(json!("area")).unwrap(),
+                include_archived: true,
+            },
+        ),
+        ("initiative_list", json!({}), ListQuery::Initiatives),
+    ];
+    for (name, mut input, query) in cases {
+        input["callerSessionId"] = json!(READER);
+        input["workspaceId"] = json!(WORKSPACE);
+        input["cursor"] = json!({"order":"oldestFirst"});
+        input["limit"] = json!(20);
+        assert_success_only_for_done(
+            name,
+            input.clone(),
+            &done,
+            "Items on this page: 0\n\nNo more items",
+            list(query),
+        )
+        .await;
+        assert_refused_before_central(name, list_refusals(&input)).await;
+    }
+}
+
+#[tokio::test]
+async fn board_reads_refuse_ambiguous_scopes_before_submitting() {
+    let args = json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"cursor":{"order":"oldestFirst"},"limit":20});
+    for name in ["issue_list", "role_list"] {
+        let both = with(
+            &args,
+            "scope",
+            json!({"kind":"project","projectId":ITEM,"deliverableId":AREA}),
+        );
+        assert_refused_before_central(
+            name,
+            vec![
+                (args.clone(), json!({"kind":"invalidArguments"})),
+                (both, json!({"kind":"invalidArguments"})),
+            ],
+        )
+        .await;
+    }
 }

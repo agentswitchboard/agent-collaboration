@@ -87,7 +87,7 @@ fn post_item() -> Value {
         "body":"Ready","addressees":[]}})
 }
 
-const POST_TEXT: &str = "Post ID: 019a0000-0000-7000-8000-000000000075\nThread ID: 019a0000-0000-7000-8000-000000000073\nAuthor: 019a0000-0000-7000-8000-000000000074\nText: Ready";
+const POST_TEXT: &str = "Post ID: 019a0000-0000-7000-8000-000000000075\nThread ID: 019a0000-0000-7000-8000-000000000073\nAuthor: Unknown actor\nText: Ready";
 
 #[hegel::test(test_cases = 100)]
 fn thread_list_submits_one_list_of_threads_with_the_generated_scope_cursor_and_limit(
@@ -144,7 +144,7 @@ fn thread_list_submits_one_list_of_threads_with_the_generated_scope_cursor_and_l
         assert_eq!(
             output.text,
             paged(&format!(
-                "Thread: Release\nState: resolved\nThread ID: {ITEM}\nArea ID: {AREA}\nCreated by: {ACTOR}"
+                "Thread: Release\nState: resolved\nThread ID: {ITEM}\nArea ID: {AREA}\nCreated by: Unknown actor"
             ))
         );
     } else {

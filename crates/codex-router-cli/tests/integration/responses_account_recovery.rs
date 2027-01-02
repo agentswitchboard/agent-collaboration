@@ -25,7 +25,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
@@ -81,7 +81,8 @@ async fn seed_private_root(root: &Path) -> TestResult<u64> {
             .await?;
     let secret_root = root.join("secrets");
     let secrets = open_encrypted_credential_store(&secret_root)?;
-    let last_success = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    // Keep the healthy fixture inside the validity window of the bundle seeded below.
+    let last_success = 3_999_999_000_u64;
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(codex_router_state::provider_proxy_database_path(root));
     let mut seed_connection = sqlx::SqliteConnection::connect_with(&options).await?;
@@ -168,6 +169,14 @@ async fn start_compiled_serve(
     root: &Path,
     upstream: SocketAddr,
 ) -> TestResult<(Child, SocketAddr)> {
+    start_serve_with_limit(root, upstream, 1).await
+}
+
+async fn start_serve_with_limit(
+    root: &Path,
+    upstream: SocketAddr,
+    max_connections: usize,
+) -> TestResult<(Child, SocketAddr)> {
     // Match the existing CLI serve tests: profile-port validation rejects zero,
     // so reserve an available loopback port and pass the allocated value.
     let reservation = TcpListener::bind("127.0.0.1:0").await?;
@@ -195,7 +204,7 @@ async fn start_compiled_serve(
             "--require-local-token",
             "--disable-background-quota-refresh",
             "--max-connections",
-            "1",
+            &max_connections.to_string(),
             "--websocket-registry-report-file",
         ])
         .arg(root.join("registry.json"))
@@ -431,4 +440,77 @@ async fn compiled_serve_recovers_websocket_handshake_401_without_repeating_first
         let _released_listener = TcpListener::bind(address).await?;
         Ok::<_, Box<dyn std::error::Error>>(())
     }).await?
+}
+
+#[tokio::test]
+async fn sigterm_drains_pending_quota_write_before_compiled_serve_exits() -> TestResult<()> {
+    tokio::time::timeout(Duration::from_secs(20), exercise_quota_shutdown()).await?
+}
+
+async fn exercise_quota_shutdown() -> TestResult<()> {
+    let root = tempfile::tempdir()?;
+    seed_private_root(root.path()).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (mut child, address) =
+        start_serve_with_limit(root.path(), listener.local_addr()?, usize::MAX).await?;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(
+        codex_router_state::provider_proxy_database_path(root.path()),
+    );
+    let mut db = sqlx::SqliteConnection::connect_with(&options).await?;
+    let quota = r#"{"type":"error","status":429,"error":{"type":"usage_limit_reached","code":"usage_limit_reached"}}"#;
+    let persisted =
+        "SELECT COUNT(*) FROM route_band_account_states WHERE account_id='fixture-primary'
+        AND route_band='responses' AND reason_code='provider_quota_exhausted'";
+    let _idle_connection = TcpStream::connect(address).await?;
+    let mut client = TcpStream::connect(address).await?;
+    client.write_all(format!("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Codex-Router-Token: {LOCAL_TOKEN}\r\nContent-Length: {}\r\n\r\n", HTTP_BODY.len()).as_bytes()).await?;
+    client.write_all(HTTP_BODY).await?;
+    let (mut primary, _) = listener.accept().await?;
+    let (headers, _) = read_provider_http_request(&mut primary).await?;
+    require_observation(headers.contains(PRIMARY_TOKEN), "expected primary account")?;
+
+    // Keep SQLite busy across the 429 and the signal. The fallback request
+    // witnesses that the proxy has acted on the exhaustion.
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut db).await?;
+    primary.write_all(format!("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{quota}", quota.len()).as_bytes()).await?;
+    let (mut fallback, _) = listener.accept().await?;
+    let (headers, _) = read_provider_http_request(&mut fallback).await?;
+    require_observation(
+        headers.contains(FALLBACK_TOKEN),
+        "expected fallback account",
+    )?;
+    fallback
+        .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
+        .await?;
+    let mut response = String::new();
+    client.read_to_string(&mut response).await?;
+    require_observation(response.ends_with("ok"), "fallback response missing")?;
+    require_observation(
+        sqlx::query_scalar::<_, i64>(persisted)
+            .fetch_one(&mut db)
+            .await?
+            == 0,
+        "quota was already persisted before shutdown",
+    )?;
+    let pid = i32::try_from(child.id().ok_or("missing child pid")?)?;
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGTERM,
+    )?;
+    sqlx::query("COMMIT").execute(&mut db).await?;
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait()).await??;
+    require_observation(
+        status.code() == Some(0),
+        "serve did not exit cleanly after SIGTERM",
+    )?;
+    db.close().await?;
+    let mut reopened = sqlx::SqliteConnection::connect_with(&options.read_only(true)).await?;
+    require_observation(
+        sqlx::query_scalar::<_, i64>(persisted)
+            .fetch_one(&mut reopened)
+            .await?
+            == 1,
+        "pending quota record missing after reopening SQLite",
+    )?;
+    Ok(())
 }

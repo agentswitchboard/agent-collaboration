@@ -237,7 +237,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .into_iter()
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(advertised.len(), 124);
+    assert_eq!(advertised.len(), 155);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -427,6 +427,10 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
                 | "session_side_question"
                 | "session_side_question_cancel"
                 | "session_side_question_status"
+                | "session_side_fork"
+                | "session_side_keep"
+                | "session_side_dispose"
+                | "session_side_status"
                 | "session_start_options"
                 | "session_settings_change"
         ) {
@@ -495,7 +499,7 @@ fn advertised_load_input_accepts_established_human_or_session_identity_shapes() 
 
 /// Oracle: D1 V20, spec R1, R7 and R11 — the served create input takes fast
 /// off or auto and nothing else, the settings setter takes the fast setting,
-/// and the create descriptions say Claude and Cursor require a mode.
+/// and both create descriptions advertise the Auto default.
 #[test]
 fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
     let surface =
@@ -521,6 +525,12 @@ fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
             "endpoint":endpoint,"workingDirectory":"/project","access":"workspace-write",
             "createdBy":human,"mode":"auto","fast":fast})
     };
+    let mut implicit = create_input("off");
+    implicit
+        .as_object_mut()
+        .expect("create object")
+        .remove("mode");
+    assert!(validator.is_valid(&implicit), "mode is optional on create");
     for fast in ["off", "auto", "on", "true", "turbo"] {
         assert!(
             validator.is_valid(&create_input(fast)),
@@ -538,7 +548,7 @@ fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
     for name in ["conversation_create", "conversation_create_and_prompt"] {
         let description = tool(name).description.unwrap_or_default();
         assert!(
-            description.contains("Claude, Cursor, and Antigravity require mode"),
+            description.contains("Omitting mode defaults to auto on every endpoint"),
             "{name}: {description}"
         );
     }

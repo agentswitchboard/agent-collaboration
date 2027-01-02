@@ -94,6 +94,7 @@ async fn page(
         .page(
             &owner(),
             PageRequest {
+                side_lease_id: None,
                 address: session.address.clone(),
                 selector,
                 limit: limit(5000),

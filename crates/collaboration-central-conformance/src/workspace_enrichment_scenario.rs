@@ -262,6 +262,8 @@ pub async fn check_missing_creator(
     );
     assert_binding_state(&read_central, &reader.1, "confirmed").await?;
 
+    // The reader is not a participant and cannot replace a missing creator.
+    let reader_id = reader.1.central_session_id.as_str();
     // Resolve stores NotCreator before looking up the missing actor for the reply.
     const RESOLVE: u32 = 0xe907;
     let resolve = || Op::ResolveThread {
@@ -287,14 +289,14 @@ pub async fn check_missing_creator(
             .is_empty()
     );
     assert_eq!(
-        workspace_call(socket, RESOLVE, &creator, &workspace, resolve()).await?,
+        workspace_call(socket, RESOLVE, &reader, &workspace, resolve()).await?,
         refused
     );
     let logged = read_workspace(&workspace, retained()).await?;
     assert_eq!(
         logged.rows,
         vec![vec![
-            SqlValue::Text(original.into()),
+            SqlValue::Text(reader_id.into()),
             SqlValue::Text(serde_json::to_string(&WorkspaceResult::Refused(
                 RefusalReason::NotCreator {
                     creator: missing.clone()
@@ -305,11 +307,11 @@ pub async fn check_missing_creator(
 
     // A fresh evaluation would now succeed. Replay must still enrich the retained refusal.
     assert!(matches!(
-        apply_workspace(&workspace, replace_creator(missing.as_str(), original)).await?,
+        apply_workspace(&workspace, replace_creator(missing.as_str(), reader_id)).await?,
         BatchOutcome::Applied { .. }
     ));
     assert_eq!(
-        workspace_call(socket, RESOLVE, &creator, &workspace, resolve()).await?,
+        workspace_call(socket, RESOLVE, &reader, &workspace, resolve()).await?,
         refused
     );
     let correlation_id = mail_fixture_correlation(0xe914)?;
@@ -317,8 +319,8 @@ pub async fn check_missing_creator(
         socket,
         LinkFrame::Data(DataFrame::RequestStatus {
             correlation_id: correlation_id.clone(),
-            caller: Caller::Session(creator.0.clone()),
-            session_proof: Some(creator.1.clone()),
+            caller: Caller::Session(reader.0.clone()),
+            session_proof: Some(reader.1.clone()),
             query: RequestStatusQuery {
                 request_id: request_id.parse()?,
                 scope: RequestScope::Workspace(workspace.clone()),

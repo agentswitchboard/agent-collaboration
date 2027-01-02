@@ -1,13 +1,15 @@
 //! Retain Session proposals in Central and commit their one Person decision in Workspace.
 
+use crate::retained_owner_proposal::{RetainedProposal, decode_proposal};
+
 use central_link_protocol::owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest};
 use central_storage::{
-    AlarmUpdate, BatchOutcome, ReadOutcome, SqlValue, Statement, StatementBatch, StoreFailure,
+    AlarmUpdate, BatchOutcome, SqlValue, Statement, StatementBatch, StoreFailure,
 };
 use fleet_runtime_ports::{
     CentralStore, WorkspaceStores,
     guarded_statements::{exact, text},
-    stored_values::{json, string},
+    stored_values::string,
     workspace_decode_error::corrupt,
 };
 use fleet_workspace_access::workspace_row_codec::WorkspaceRows;
@@ -78,8 +80,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 args: vec![text(request_id)],
             })
             .await?;
-        if let Some((existing_proposer, existing_proposal)) = decode_proposal(&existing)? {
-            if existing_proposer != proposer
+        if let Some((existing_proposer, retained)) = decode_proposal(&existing)? {
+            let existing_proposal = retained.proposal;
+            if retained.text_deleted
+                || existing_proposer != proposer
                 || &existing_proposal.workspace_id != workspace
                 || &existing_proposal.draft != draft
             {
@@ -170,7 +174,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn read_owner_decision_proposal(
         &self,
         entry_id: &WorkLogEntryId,
-    ) -> Result<Option<(CentralSessionId, OwnerDecisionProposal)>, StoreFailure> {
+    ) -> Result<Option<(CentralSessionId, RetainedProposal)>, StoreFailure> {
         let rows = self
             .execution
             .statement_host()
@@ -207,10 +211,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn apply_owner_decision_held(
         &self,
         proposer: CentralSessionId,
-        proposal: OwnerDecisionProposal,
+        retained: RetainedProposal,
         request: &OwnerDecisionRequest,
         person: &PersonId,
     ) -> Result<OwnerDecisionReply, StoreFailure> {
+        let RetainedProposal {
+            proposal,
+            text_deleted,
+        } = retained;
         let OwnerDecisionProposal {
             entry_id,
             workspace_id,
@@ -253,8 +261,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 };
                 &person_id == person
             };
+            let deletion_matches =
+                self.work_log_text_deleted(workspace_id, entry_id).await? == Some(text_deleted);
             return Ok(
-                if matches_recorded_draft(&rows, entry, &proposal) && author_matches {
+                if deletion_matches
+                    && matches_recorded_draft(&rows, entry, &proposal)
+                    && author_matches
+                {
                     OwnerDecisionReply::Recorded {
                         entry_id: entry_id.clone(),
                     }
@@ -262,6 +275,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     OwnerDecisionReply::Conflict {}
                 },
             );
+        }
+        if text_deleted {
+            return Ok(OwnerDecisionReply::Conflict {});
         }
         if matches!(request, OwnerDecisionRequest::Read { .. }) {
             return Ok(OwnerDecisionReply::Pending { proposal });
@@ -432,33 +448,6 @@ fn matches_recorded_draft(
                         })
             })
         })
-}
-
-fn decode_proposal(
-    rows: &ReadOutcome,
-) -> Result<Option<(CentralSessionId, OwnerDecisionProposal)>, StoreFailure> {
-    let row = match rows.rows.as_slice() {
-        [] => return Ok(None),
-        [row] => row,
-        _ => return Err(corrupt("approval_owner_decision_proposals.uniqueness")),
-    };
-    Ok(Some((
-        string(rows, row, "proposer_session_id")?
-            .parse()
-            .map_err(|_| corrupt("approval_owner_decision_proposals.proposer_session_id"))?,
-        OwnerDecisionProposal {
-            entry_id: string(rows, row, "entry_id")?
-                .parse()
-                .map_err(|_| corrupt("approval_owner_decision_proposals.entry_id"))?,
-            workspace_id: string(rows, row, "workspace_id")?
-                .parse()
-                .map_err(|_| corrupt("approval_owner_decision_proposals.workspace_id"))?,
-            draft: json(
-                string(rows, row, "draft_json")?,
-                "approval_owner_decision_proposals.draft_json",
-            )?,
-        },
-    )))
 }
 
 fn proposal_refused(reason: RefusalReason) -> WorkspaceReply {

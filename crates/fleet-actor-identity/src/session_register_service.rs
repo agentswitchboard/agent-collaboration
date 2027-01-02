@@ -54,56 +54,8 @@ enum AdmittedCreator {
     AdmissionApproval(Box<UsableAdmissionApproval>),
 }
 
-impl AdmittedCreator {
-    fn identity(&self) -> RecordedSessionCreator {
-        match self {
-            Self::Operator => RecordedSessionCreator::Operator,
-            Self::CentralOwnerGrant(person, _) => RecordedSessionCreator::Person(person.clone()),
-            Self::AdmissionApproval(usable) => {
-                RecordedSessionCreator::Person(usable.approver.clone())
-            }
-            Self::Session(session) | Self::CentralParentGrant(session, ..) => {
-                RecordedSessionCreator::Session(session.launch.session_id.clone())
-            }
-        }
-    }
-
-    // Temporary rule (Owner, 2 Nov 2026, sessions/R49): for now, any proven live ordinary
-    // session may create an ordinary session in its own workspace on any enrolled machine
-    // allowed in that workspace without an approval step. Do not assume this policy is permanent.
-    fn allows(&self, proposed: &SessionKind) -> Result<(), RegisterSessionRefusal> {
-        if let Self::CentralParentGrant(_, _, kind) = self
-            && !kind.matches(proposed)
-        {
-            return Err(RegisterSessionRefusal::CreatorNotAllowed {});
-        }
-        match (self, proposed) {
-            (
-                Self::Session(creator) | Self::CentralParentGrant(creator, ..),
-                SessionKind::Ordinary {},
-            ) if matches!(creator.launch.kind, SessionKind::Ordinary {}) => Ok(()),
-            (Self::Session(_) | Self::CentralParentGrant(..), SessionKind::Ordinary {}) => {
-                Err(RegisterSessionRefusal::CreatorNotAllowed {})
-            }
-            (
-                Self::Operator | Self::CentralOwnerGrant(..) | Self::AdmissionApproval(_),
-                SessionKind::Ordinary {},
-            ) => Ok(()),
-            (
-                Self::Session(creator) | Self::CentralParentGrant(creator, ..),
-                SessionKind::Delegate { parent },
-            ) if parent == &creator.launch.session_id => Ok(()),
-            (
-                Self::Operator
-                | Self::Session(_)
-                | Self::CentralOwnerGrant(..)
-                | Self::CentralParentGrant(..)
-                | Self::AdmissionApproval(_),
-                SessionKind::Delegate { .. },
-            ) => Err(RegisterSessionRefusal::ParentNotValid {}),
-        }
-    }
-}
+#[path = "registration/registration_creator.rs"]
+mod registration_creator;
 
 struct GrantStart<'a> {
     grant: &'a fleet_identity_protocol::SessionCreateGrant,
@@ -228,6 +180,15 @@ where
         }
         let answer = |reply, commit| Ok((SessionCallOutcome::Answered(reply), commit, false));
         let refuse = |reason| answer(RegisterFleetSessionReply::Refused { reason }, None);
+        let ephemeral = matches!(request.mode, RegisterMode::Ephemeral { .. });
+        if ephemeral
+            && !matches!(
+                (&request.creator, &request.session_kind),
+                (SessionCreator::RouterOperator {}, SessionKind::Ordinary {})
+            )
+        {
+            return refuse(RegisterSessionRefusal::CreatorNotAllowed {});
+        }
         let creator = match self
             .admit_creator(connection, caller, &request, context.now, grants)
             .await?
@@ -269,10 +230,8 @@ where
             .by_claimed_address(&caller.machine_id, &request.agent_session_id)
             .await?;
         let enrollment_end = self.enrollment_end_of(&prior).await?;
-        // Only a register that writes a new session stores its title; a
-        // crash-recovery rotation leaves the stored title and its sequence.
+        // Never replace projected metadata during crash-recovery rotation.
         let writes_new_session = matches!(prior, SessionState::Missing);
-        let title = request.title;
         let launch = SessionLaunch {
             session_id: CentralSessionId::try_from(context.ids.next_id().to_string())
                 .map_err(|_| SessionServiceError::InvalidSessionId)?,
@@ -302,7 +261,12 @@ where
                     prior,
                     SessionEvent::Register {
                         launch,
-                        mode: request.mode,
+                        mode: match request.mode {
+                            RegisterMode::Ephemeral { recovery: true } => {
+                                RegisterMode::CrashRecovery {}
+                            }
+                            other => other,
+                        },
                         candidate_secret,
                     },
                     enrollment_end,
@@ -312,16 +276,24 @@ where
             let SessionReceipt::Register(reply) = receipt else {
                 return Err(corrupt("actor_machine_sessions.register_receipt").into());
             };
-            if let (
-                true,
-                Some(title),
-                RegisterFleetSessionReply::Registered {
+            if writes_new_session
+                && let RegisterFleetSessionReply::Registered {
                     central_session_id, ..
-                },
-            ) = (writes_new_session, &title, &reply)
+                } = &reply
             {
+                if ephemeral {
+                    self.repository
+                        .hide_side_session(central_session_id)
+                        .await?;
+                }
                 self.repository
-                    .record_registered_title(central_session_id, title, context.now)
+                    .record_registration_metadata(
+                        central_session_id,
+                        request.title,
+                        request.working_folder,
+                        request.summary,
+                        context.now,
+                    )
                     .await?;
             }
             // The creator's secret is used only by a register that wrote the new

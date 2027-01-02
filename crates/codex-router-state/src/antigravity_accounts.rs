@@ -97,6 +97,16 @@ impl AntigravityAccountLabel {
 pub struct AntigravityProfileHome(PathBuf);
 impl AntigravityProfileHome {
     pub fn parse(path: &Path) -> Result<Self> {
+        if path.starts_with("/private/tmp")
+            || (cfg!(target_os = "macos") && path.starts_with("/tmp"))
+        {
+            return Err(RegistryError::Invalid("profile_home"));
+        }
+        Self::from_stored(path)
+    }
+
+    // Older registrations must remain visible even when they cannot be enrolled again.
+    pub(crate) fn from_stored(path: &Path) -> Result<Self> {
         let normalized: PathBuf = path.components().collect();
         if !path.is_absolute()
             || path.parent().is_none()

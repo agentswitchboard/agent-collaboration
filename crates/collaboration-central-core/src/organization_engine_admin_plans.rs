@@ -78,6 +78,23 @@ fn retained_engine_result(encoded: &str) -> Result<EngineAdminResult, StoreFailu
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
     pub(crate) async fn engine_health_result(&self) -> Result<EngineAdminPlan, StoreFailure> {
+        let deliveries = self
+            .execution
+            .statement_host()
+            .read(central_storage::Statement {
+                sql: include_str!("retention/retired_wake_presence.sql"),
+                args: vec![],
+            })
+            .await?;
+        let has_retired_wake_deliveries = match deliveries.rows.as_slice() {
+            [row] => match row.as_slice() {
+                [central_storage::SqlValue::Integer(value)] if matches!(value.get(), 0 | 1) => {
+                    value.get() == 1
+                }
+                _ => return Err(corrupt("automation_wake_deliveries.state")),
+            },
+            _ => return Err(corrupt("automation_wake_deliveries.state")),
+        };
         let health = FleetEngine::new(self)
             .read_engine_attempt_health(&KIND_REGISTRY)
             .await?;
@@ -95,6 +112,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 .collect(),
             alarm: health.published_alarm_at,
             alarm_missing: health.alarm_missing,
+            has_retired_wake_deliveries,
         }))
     }
 
@@ -103,9 +121,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         after: Option<uuid::Uuid>,
         limit: u16,
     ) -> Result<EngineAdminPlan, StoreFailure> {
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
         let (items, next) = FleetEngine::new(self)
-            .read_retired_attempt_page(&KIND_REGISTRY, after, limit)
+            .read_retired_attempt_page(&KIND_REGISTRY, &mut skipped, after, limit)
             .await?;
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::RetiredAttempts,
+                    skipped,
+                });
+        }
         Ok(EngineAdminPlan::read(EngineAdminResult::EngineRetired {
             items: items
                 .into_iter()

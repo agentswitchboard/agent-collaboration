@@ -197,7 +197,10 @@ impl FaceHost {
     async fn redial(&self) {
         let calls = self.stack.mac.system.central_calls();
         let previous = self.stack.registered_link();
-        let mut seen = self.stack.clock.wait_checkpoint();
+        use router_clock::ClockNow as _;
+        use switchboard_message_system::test_support::DriverWait;
+        let mut waits = self.stack.mac.driver_waits.clone();
+        waits.borrow_and_update();
         calls.request_retirement(&previous);
         let next = calls.next_registered_link(Some(&previous));
         tokio::pin!(next);
@@ -208,11 +211,17 @@ impl FaceHost {
                     assert_ne!(connected.unwrap().unwrap(), previous);
                     break;
                 }
-                () = tokio::task::yield_now() => {
-                    let waits = self.stack.clock.wait_registrations_since(seen);
-                    if !waits.is_empty() {
-                        seen += waits.len();
-                        self.stack.clock.advance(std::time::Duration::from_secs(2)).unwrap();
+                changed = waits.changed() => {
+                    changed.unwrap();
+                    // Only advance a parked retry. Advancing on unrelated
+                    // timers can expire the welcome while it is in flight.
+                    let wait = *waits.borrow_and_update();
+                    match wait {
+                        DriverWait::SocketlessRetry { until } | DriverWait::RegistrationRetry { until } => {
+                            let delay = until.saturating_duration_since(self.stack.clock.monotonic_now());
+                            self.stack.clock.advance(delay).unwrap();
+                        }
+                        DriverWait::Busy | DriverWait::Idle => {}
                     }
                 }
             }

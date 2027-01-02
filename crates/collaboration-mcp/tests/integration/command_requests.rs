@@ -41,6 +41,7 @@ pub(crate) fn local_owner(rig: &CommandRig) -> (&'static str, String) {
 
 pub(crate) fn rename(rig: &CommandRig, request: u16, title: &str) -> Value {
     serde_json::to_value(CommandRequest {
+        side_lease_id: None,
         address: rig.session.address().clone(),
         read_version: ReadContractVersion::SERVED,
         request_id: v7(request).parse().expect("request id"),

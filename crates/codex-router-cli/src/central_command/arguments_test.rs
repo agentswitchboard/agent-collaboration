@@ -76,7 +76,12 @@ fn approval_decide_accepts_exactly_one_offered_option() {
     };
 
     // Assert
-    assert_eq!(parsed.option_id, OfferedOptionId::new(1).unwrap());
+    assert_eq!(
+        parsed.answer(),
+        Answer::Approval {
+            option_id: OfferedOptionId::new(1).unwrap()
+        }
+    );
     assert_eq!(parsed.operation_id, Some(OPERATION_ID.parse().unwrap()));
     assert!(parsed.output.json);
 
@@ -91,6 +96,15 @@ fn approval_decide_accepts_exactly_one_offered_option() {
         &["--option", "256"],
         &["--option", "1", "--operation", "not-a-request-id"],
         &["--question", "yes"],
+        &["--question-json", "{}"],
+        &["--question-json", "invalid"],
+        &["--decline-question", "--option", "1"],
+        &[
+            "--decline-question",
+            "--question-json",
+            r#"{"kind":"declined"}"#,
+        ],
+        &["--option", "2", "--question-json", r#"{"kind":"declined"}"#],
     ] {
         let mut args = base.to_vec();
         args.extend_from_slice(flags);

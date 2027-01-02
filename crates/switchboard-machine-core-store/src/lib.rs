@@ -34,8 +34,9 @@ pub mod workspace_default_store;
 pub use inbox_commit_pause::HeldInboxCommit;
 
 pub use inbox_store::{
-    BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
-    DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
+    BOARD_NOTICE_EXPIRY_MILLIS, BoardNoticeHandoff, BoardNoticeHandoffChange,
+    BoardNoticeHandoffRow, BoardNoticeSettlement, BoardNoticeTargetRow, DirectHandoff,
+    DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
     HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxReceiptRow,
     InboxRefusalReason, InboxStore, InboxStoreError, InvalidNoticeAttemptId,
     MAX_INBOX_DELIVERY_WINDOW_MS, NotSeenReason, NoticeAttemptId, NoticeRefusalReason,

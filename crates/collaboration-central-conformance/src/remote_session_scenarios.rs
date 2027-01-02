@@ -131,6 +131,8 @@ pub async fn remote_session_operations_on_one_link(
         },
         mode: RegisterMode::Initial {},
         title: None,
+        working_folder: None,
+        summary: None,
     };
     let wrong = call::<RegisterFleetSessionRpc>(socket, org, record.clone()).await?;
     assert_eq!(
@@ -472,6 +474,8 @@ pub async fn interrupt_control_on_another_link(
             },
             mode: RegisterMode::Initial {},
             title: None,
+            working_folder: None,
+            summary: None,
         },
     )
     .await?;

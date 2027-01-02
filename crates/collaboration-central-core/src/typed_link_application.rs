@@ -88,7 +88,13 @@ pub fn approval_holder_call_binds_socket(request: Option<&CentralCall>) -> bool 
 
 pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
     match request {
-        Some(CentralCall::RegisterRun(_) | CentralCall::Raise(_) | CentralCall::Stop(_)) => true,
+        Some(
+            CentralCall::RegisterRun(_)
+            | CentralCall::Raise(_)
+            | CentralCall::Stop(_)
+            | CentralCall::ActivateApprovalLeaseAck(_)
+            | CentralCall::ExpireApprovalLease(_),
+        ) => true,
         Some(
             CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::CreateOrganizationWorkspace(_)
@@ -99,6 +105,9 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RevokeOrganizationMachineEnrollment(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::GrantApprovalLease(_)
+            | CentralCall::RevokeApprovalLease(_)
+            | CentralCall::ListApprovalLeases(_)
             | CentralCall::ListPersonApprovals(_)
             | CentralCall::ReadPersonApproval(_)
             | CentralCall::DecidePersonApproval(_)
@@ -109,6 +118,14 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::PersonListSchedules(_)
+            | CentralCall::PersonDisableSchedule(_)
+            | CentralCall::PersonManageSchedule(_)
+            | CentralCall::PersonEnableSchedule(_)
+            | CentralCall::PersonListRetiredWakes(_)
+            | CentralCall::PersonRetryWakeDelivery(_)
+            | CentralCall::PersonDiscardWakeDelivery(_)
+            | CentralCall::PersonDeleteWorkLogText(_)
             | CentralCall::SessionActionApproval(_)
             | CentralCall::CheckSessionStartEligibility(_)
             | CentralCall::ReadMachineWorkspaces(_)
@@ -125,7 +142,10 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::PromoteEphemeralSession(_)
             | CentralCall::UpdateSessionTitle(_)
+            | CentralCall::PersonCloseSession(_)
+            | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::IssueMachineCapabilityTicket(_)
             | CentralCall::ListWorkspaceThreads(_)
@@ -174,6 +194,15 @@ pub struct OwnerCreateAuthority {
     pub organization_revision: i64,
     pub person_revision: i64,
     pub valid_until_ms: fleet_identity_protocol::UnixMillis,
+}
+
+/// Admission witnesses travel to the same transaction as the saved-state change.
+pub struct AdmittedPersonSessionControl {
+    pub connection: crate::PersonSocketAttachment,
+    pub floor_guards: Vec<central_storage::GuardedStatement>,
+    pub membership: workspace_model::workspace_membership::MembershipGeneration,
+    pub target: central_link_protocol::person_link_rpc::PersonSessionTarget,
+    pub action: central_link_protocol::session_remote_ops_rpc::RemoteSessionAction,
 }
 
 /// How Central answered a signed-in Owner's `CreateSession`.
@@ -352,6 +381,20 @@ pub trait CentralLinkDispatcher: Send + Sync {
         request: CentralCall,
         carrier: TypedCallCarrier,
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>>;
+
+    fn dispatch_person_automation(
+        &self,
+        _call: crate::AdmittedPersonAutomation,
+    ) -> Pin<Box<dyn Future<Output = CentralCallDispatch> + Send + '_>> {
+        Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
+
+    fn dispatch_person_session_control(
+        &self,
+        _call: AdmittedPersonSessionControl,
+    ) -> Pin<Box<dyn Future<Output = CentralCallDispatch> + Send + '_>> {
+        Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
 
     fn dispatch_person_create_session<'call>(
         &'call self,

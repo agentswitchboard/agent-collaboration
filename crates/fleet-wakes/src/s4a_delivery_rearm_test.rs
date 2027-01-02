@@ -1,4 +1,4 @@
-//! The owner re-arms a retired delivery only while its wake may still deliver it and has no
+//! A retired delivery can be re-armed only while its wake may still deliver it and has no
 //! other open delivery, so a wake never holds two open deliveries (R6).
 use super::{
     FinishReason, TrackedWake, TransitionError, WakeCaller, WakeDelivery, WakeRefusal, WakeState,
@@ -89,11 +89,27 @@ fn the_owner_re_arms_the_wake_s_latest_retired_delivery_and_the_wake_sees_it_wai
 }
 
 #[test]
-fn only_the_owner_may_re_arm() {
+fn only_owner_or_creator_may_re_arm() {
     let (wake, delivery) = retired_repeating();
-    for by in [as_session("creator"), as_session("target")] {
+    let (_, next) = rearm(
+        &wake,
+        &delivery,
+        &as_session("creator"),
+        "2026-12-02T10:08:00Z",
+    )
+    .unwrap();
+    assert_eq!(next.state, DeliveryState::Pending { next_attempt: 3 });
+    for by in [as_session("other"), as_session("target")] {
         assert_eq!(
             rearm(&wake, &delivery, &by, "2026-12-02T10:08:00Z"),
+            refused(WakeRefusal::NotAuthorized)
+        );
+    }
+    let mut mismatched = delivery;
+    mismatched.creator = as_session("other").as_creator();
+    for by in [as_session("creator"), as_session("other")] {
+        assert_eq!(
+            rearm(&wake, &mismatched, &by, "2026-12-02T10:08:00Z"),
             refused(WakeRefusal::NotAuthorized)
         );
     }

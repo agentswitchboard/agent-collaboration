@@ -48,9 +48,38 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 14] {
+#[path = "person/person_management_replies.rs"]
+mod management;
+
+fn person_calls() -> [PersonCall; 23] {
+    let target = super::PersonSessionTarget {
+        workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
+        address: workspace_ids::SessionRef {
+            machine_id: "019f0000-0000-7000-8000-00000000c818".parse().unwrap(),
+            session_id: "session".parse().unwrap(),
+        },
+        central_session_id: "019f0000-0000-7000-8000-00000000c81c".parse().unwrap(),
+        attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+    };
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
+        PersonCall::DeleteWorkLogText(super::PersonDeleteWorkLogText {
+            workspace_id: target.workspace_id.clone(),
+            entry_id: "019f0000-0000-7000-8000-00000000c820".parse().unwrap(),
+            confirm_permanent_delete: true,
+        }),
+        PersonCall::ListSchedules(super::PersonListSchedules {
+            limit: Default::default(),
+            after_schedule_id: None,
+        }),
+        PersonCall::DisableSchedule(management::schedule()),
+        PersonCall::EnableSchedule(management::schedule()),
+        PersonCall::ListRetiredWakes(super::PersonListRetiredWakes {
+            limit: Default::default(),
+            after_delivery_id: None,
+        }),
+        PersonCall::RetryWakeDelivery(management::wake()),
+        PersonCall::DiscardWakeDelivery(management::wake()),
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
             operation_id: "019f0000-0000-7000-8000-00000000c811".parse().unwrap(),
             after: Some("019f0000-0000-7000-8000-00000000c812".parse().unwrap()),
@@ -101,7 +130,10 @@ fn person_calls() -> [PersonCall; 14] {
             workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
             state: MachineAllowanceState::Active,
         }),
+        PersonCall::CloseSession(target.clone()),
+        PersonCall::ReopenSession(target),
         PersonCall::ListSessions(ListPersonSessions {
+            include_extended_metadata: true,
             title_contains: None,
             after: None,
             limit: PersonSessionPageLimit::default(),
@@ -137,6 +169,50 @@ fn person_call(body: PersonCall) -> AddressedPersonCall {
 
 fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
     let reply: CentralCallReply = match call {
+        PersonCall::DeleteWorkLogText(request) => {
+            super::PersonDeleteWorkLogTextRpc::reply(Envelope {
+                target,
+                body: super::PersonDeleteWorkLogTextReply::Deleted {
+                    entry_id: request.entry_id.clone(),
+                },
+            })
+        }
+        PersonCall::ListSchedules(request) => super::PersonListSchedulesRpc::reply(Envelope {
+            target,
+            body: management::schedules(request),
+        }),
+        PersonCall::ManageSchedule(request) => super::PersonManageScheduleRpc::reply(Envelope {
+            target,
+            body: management::absent_schedule(&request.operation()),
+        }),
+        PersonCall::EnableSchedule(request) => super::PersonEnableScheduleRpc::reply(Envelope {
+            target,
+            body: management::absent_schedule(&request.enable()),
+        }),
+        PersonCall::DisableSchedule(request) => super::PersonDisableScheduleRpc::reply(Envelope {
+            target,
+            body: management::absent_schedule(&request.disable()),
+        }),
+        PersonCall::ListRetiredWakes(_) => super::PersonListRetiredWakesRpc::reply(Envelope {
+            target,
+            body: super::PersonRetiredWakesPage {
+                deliveries: Vec::new(),
+                next_after_delivery_id: None,
+                unreadable_records: 0,
+            },
+        }),
+        PersonCall::RetryWakeDelivery(request) => {
+            super::PersonRetryWakeDeliveryRpc::reply(Envelope {
+                target,
+                body: management::retried(request),
+            })
+        }
+        PersonCall::DiscardWakeDelivery(request) => {
+            super::PersonDiscardWakeDeliveryRpc::reply(Envelope {
+                target,
+                body: management::discarded(request),
+            })
+        }
         PersonCall::ListWorkspaces(_) => ListOrganizationWorkspacesRpc::reply(Envelope {
             target,
             body: OrganizationWorkspacePage {
@@ -190,9 +266,22 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
                 },
             })
         }
+        PersonCall::CloseSession(_) => super::PersonCloseSessionRpc::reply(Envelope {
+            target,
+            body: super::PersonSessionControlReply::Saved {
+                target_notified: true,
+            },
+        }),
+        PersonCall::ReopenSession(_) => super::PersonReopenSessionRpc::reply(Envelope {
+            target,
+            body: super::PersonSessionControlReply::Saved {
+                target_notified: true,
+            },
+        }),
         PersonCall::ListSessions(_) => ListPersonSessionsRpc::reply(Envelope {
             target,
             body: PersonSessionPage {
+                unreadable_records: None,
                 sessions: Vec::new(),
                 next: None,
             },
@@ -369,6 +458,13 @@ fn check_call_history(
 #[test]
 fn decide_rejects_a_correlated_reply_of_another_call_type() {
     let [
+        work_log_delete,
+        schedules,
+        schedule_disable,
+        schedule_enable,
+        retired_wakes,
+        wake_retry,
+        wake_discard,
         workspace_list,
         workspace_create,
         approval_list,
@@ -378,6 +474,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_revocation,
         machine_list,
         machine_allowance,
+        session_close,
+        session_reopen,
         session_list,
         workspace_collaboration,
         owner_decision,
@@ -390,6 +488,13 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
     }));
 
     for call in [
+        work_log_delete,
+        schedules,
+        schedule_disable,
+        schedule_enable,
+        retired_wakes,
+        wake_retry,
+        wake_discard,
         workspace_list,
         workspace_create,
         approval_list,
@@ -398,6 +503,8 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         machine_revocation,
         machine_list,
         machine_allowance,
+        session_close,
+        session_reopen,
         session_list,
         workspace_collaboration,
         owner_decision,
@@ -412,4 +519,65 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
             [Effect::Finish(Err(PersonLinkError::Protocol))]
         ));
     }
+}
+
+#[test]
+fn deletion_receipt_must_match_the_confirmed_entry() {
+    let request = super::PersonDeleteWorkLogText {
+        workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
+        entry_id: "019f0000-0000-7000-8000-00000000c820".parse().unwrap(),
+        confirm_permanent_delete: true,
+    };
+    let confirmed = PersonCall::DeleteWorkLogText(request.clone());
+    let accepted = |call: &PersonCall, entry_id| {
+        call.answer(
+            &organization(),
+            super::PersonDeleteWorkLogTextRpc::reply(Envelope {
+                target: organization(),
+                body: super::PersonDeleteWorkLogTextReply::Deleted { entry_id },
+            }),
+        )
+    };
+    assert!(accepted(&confirmed, request.entry_id.clone()).is_ok());
+    let wrong = "019f0000-0000-7000-8000-00000000c821".parse().unwrap();
+    assert!(matches!(
+        accepted(&confirmed, wrong),
+        Err(PersonLinkError::Protocol)
+    ));
+    let id = request.entry_id.clone();
+    let unconfirmed = PersonCall::DeleteWorkLogText(super::PersonDeleteWorkLogText {
+        confirm_permanent_delete: false,
+        ..request
+    });
+    assert!(matches!(
+        accepted(&unconfirmed, id),
+        Err(PersonLinkError::Protocol)
+    ));
+}
+
+#[test]
+fn delivery_receipt_is_bound_to_the_named_delivery_even_when_the_operation_matches() {
+    let request = management::wake();
+    let retry = PersonCall::RetryWakeDelivery(request.clone());
+    let mut answer = management::retried(&request);
+    let workspace_model::s4a_wake_wire::WakeResult::Answered(
+        workspace_model::s4a_wake_wire::WakeAnswer::DeliveryRetryScheduled { delivery_id, .. },
+    ) = &mut answer.result
+    else {
+        panic!("expected retry")
+    };
+    *delivery_id = "019f0000-0000-7000-8000-00000000c822"
+        .to_owned()
+        .try_into()
+        .unwrap();
+    assert!(matches!(
+        retry.answer(
+            &organization(),
+            super::PersonRetryWakeDeliveryRpc::reply(Envelope {
+                target: organization(),
+                body: answer
+            })
+        ),
+        Err(PersonLinkError::Protocol)
+    ));
 }

@@ -112,6 +112,8 @@ pub async fn run_two_mac_tool_request_scenario(
                 },
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             0xf612,
         )

@@ -110,7 +110,10 @@ impl OpenBindingFailure {
 }
 
 pub(super) enum RegistrationAttempt<'run> {
-    Initial(&'run CancellationToken),
+    Initial(
+        &'run CancellationToken,
+        &'run collaboration_protocol::ProviderWorkingDirectory,
+    ),
     CrashRecovery,
 }
 

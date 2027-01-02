@@ -172,6 +172,18 @@ async fn relay(
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::RecordOwnerDecision(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::PersonDeleteWorkLogText(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::PersonListSchedules(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::PersonDisableSchedule(request)
+                    | CentralCall::PersonEnableSchedule(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::PersonListRetiredWakes(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
+                } else if let CentralCall::PersonRetryWakeDelivery(request)
+                    | CentralCall::PersonDiscardWakeDelivery(request) = &*request {
+                    assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::CreateSession(request) = &*request {
                     assert_eq!(request.target.as_str(), signin.person.organization);
                 } else if let CentralCall::ListPersonSessions(request) = &*request {

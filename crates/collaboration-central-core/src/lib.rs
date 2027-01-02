@@ -19,11 +19,9 @@ pub mod storage_conformance;
 #[cfg(feature = "test-support")]
 pub mod storage_secret_scanner;
 
-pub use fleet_machine_login::link_authority::{
-    ValidatedMachineConnection, recheck_lent_link_authority,
-};
-pub use fleet_machine_login::link_transitions::{
-    MachineTokenRenewalRefusal, RenewedMachineConnection,
+pub use fleet_machine_login::{
+    link_authority::{ValidatedMachineConnection, recheck_lent_link_authority},
+    link_transitions::{MachineTokenRenewalRefusal, RenewedMachineConnection},
 };
 mod machine_connection_admission;
 mod machine_login_plans;
@@ -34,12 +32,10 @@ pub use remote_create_transport::{
     NoRemoteCreateMacTransport, REMOTE_CREATE_CALL_TIMEOUT, RemoteCreateExecuteFuture,
     RemoteCreateLookupFuture, RemoteCreateMacTransport, RemoteCreateTransportError,
 };
-#[cfg(feature = "test-support")]
-pub use typed_link_application::FixtureApprovalDecision;
 pub use typed_link_application::{
-    AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
-    OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession,
+    AdmittedPersonSessionControl, AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork,
+    CentralLinkDispatcher, CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog,
+    OwnerCreateAuthority, OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession,
     SessionStandingsFuture, TypedCallCarrier, approval_holder_call_binds_socket,
     is_approval_holder_call,
 };
@@ -62,17 +58,13 @@ pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
 pub use workspace_caller::{CheckedRequestSession, SessionAdmissionFuture, WorkspaceCaller};
 mod governance_list_turn;
+mod organization_request_replay;
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
-#[cfg(feature = "test-support")]
-pub use governance_list_turn::GovernanceExpiryHold;
-mod organization_request_replay;
 mod workspace_governance;
 mod workspace_governance_store;
-pub use workspace_governance_store::GovernanceCaller;
-#[cfg(feature = "test-support")]
-pub use workspace_governance_store::workspace_access::read_active_workspace_roles;
+pub use workspace_governance_store::{GovernanceCaller, workspace_access::CentralApprovalGrantor};
 #[cfg(feature = "test-support")]
 pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
     workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_SQL;
@@ -82,8 +74,6 @@ pub const LIST_SHARED_THREADS_BY_INVITED_AFTER_SQL: &str =
 mod live_changes;
 pub use live_changes::{EventScope, LiveChangeNoticeSink, LiveChanges};
 mod workspace_runtime;
-#[cfg(feature = "test-support")]
-pub use machine_login_test_control::{MachineLoginControl, machine_login_control};
 pub use workspace_runtime::mcp_portal_entry::McpPortalEntryAnswer;
 mod machine_change_notice;
 pub use machine_change_notice::{CommittedMachineChangeNotice, MachineChangeTarget};
@@ -128,20 +118,17 @@ pub use s4a_wake_composition::{
     ExpiredWakeMail, RejectedS4aDue, S4aDueApplied, S4aDueKind, S4aDueRollback, S4aDueWork,
     S4aWakeTransactions, apply_receipt_batch_with_wakes,
 };
-#[cfg(feature = "test-support")]
-pub use s4a_wake_composition::{S4aWakeCommand, fail_receipt_batch_after_first_step};
 mod keep_warm_calls;
 mod s4a_wake_session_calls;
 pub use keep_warm_calls::{apply_keep_warm_command, apply_keep_warm_for_registered_session};
 mod s4b_schedule_composition;
-#[cfg(feature = "test-support")]
-pub use s4b_schedule_composition::S4bScheduleCommand;
+pub use fleet_schedules::{AdmittedScheduleRecipient, FreshLaunchFacts};
 pub use s4b_schedule_composition::{
-    FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueKind, S4bDueRollback, S4bDueWork,
-    S4bScheduleTransactions, ScheduleStartWriteCheck,
+    FailedScheduleStart, PendingScheduleLaunch, ReconnectSchedules, RejectedS4bDue, S4bDueApplied,
+    S4bDueKind, S4bDueRollback, S4bDueWork, S4bScheduleTransactions, ScheduleGrantIssuer,
+    ScheduleStartWriteCheck,
 };
 mod s4b_schedule_session_calls;
-pub use fleet_schedules::AdmittedScheduleRecipient;
 pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
 pub use s4b_schedule_session_calls::{apply_schedule_run_report, apply_session_schedule_command};
 mod workspace_drain;
@@ -165,10 +152,6 @@ mod engine_admin_types;
 mod organization_admin_contract;
 mod organization_authority_cache;
 mod organization_engine_admin_plans;
-#[cfg(feature = "test-support")]
-pub use engine_admin_fixture::{EngineAdminControl, fixture_engine_admin};
-#[cfg(feature = "test-support")]
-pub use engine_admin_types::EngineAttemptAction;
 mod organization_provisioning_plans;
 mod organization_signin_http;
 mod organization_signin_port;
@@ -186,8 +169,7 @@ pub use organization_signin_port::OrganizationSignInPort;
 mod mcp_portal_http;
 pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 
-#[cfg(test)]
-#[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
 mod signin_wire_export_test;
 
 pub mod central_link_gate;
@@ -198,7 +180,9 @@ pub use central_person_link::{
     PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonFrame, PersonRevision,
     PersonSocketAttachment, dispatch as dispatch_person_frame, granted_live_topics,
 };
-pub use person_link_admission::{PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration};
+pub use person_link_admission::{
+    AdmittedPersonAutomation, PersonLinkAdmission, PersonLinkReply, PersonSocketRegistration,
+};
 pub mod kek_ledger;
 pub mod organization_roster;
 pub mod organization_roster_http;
@@ -210,6 +194,8 @@ pub use organization_roster_http::{
 };
 pub mod org_kek_fence;
 mod owner_decision_application;
+#[path = "retention/retained_owner_proposal.rs"]
+mod retained_owner_proposal;
 pub mod ticket_authority_feed;
 mod ticket_authority_runtime;
 pub mod ticket_key_custody;
@@ -219,3 +205,15 @@ pub mod ticket_key_custody_owner_ops;
 mod ticket_key_custody_sql;
 mod ticket_key_custody_types;
 pub mod ticket_key_envelope;
+
+#[cfg(feature = "test-support")]
+pub use self::{
+    engine_admin_fixture::{EngineAdminControl, fixture_engine_admin},
+    engine_admin_types::EngineAttemptAction,
+    governance_list_turn::GovernanceExpiryHold,
+    machine_login_test_control::{MachineLoginControl, machine_login_control},
+    s4a_wake_composition::{S4aWakeCommand, fail_receipt_batch_after_first_step},
+    s4b_schedule_composition::S4bScheduleCommand,
+    typed_link_application::FixtureApprovalDecision,
+    workspace_governance_store::workspace_access::read_active_workspace_roles,
+};

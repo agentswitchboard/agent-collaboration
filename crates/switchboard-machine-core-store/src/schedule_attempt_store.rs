@@ -71,6 +71,7 @@ pub struct AcceptedTurnContext {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AcceptedAttemptRow {
+    pub run_session_id: Option<workspace_ids::SessionId>,
     pub run_id: ScheduleRunId,
     pub attempt: StartAttempt,
     pub accepted_at: Timestamp,
@@ -351,12 +352,19 @@ impl ScheduleAttemptStore {
 
 fn accepted_attempt(row: &sqlx::sqlite::SqliteRow) -> Option<AcceptedAttemptRow> {
     let (run_id, stored) = decode_row(extract_row(row)?).ok()?;
-    let [ScheduleRunOutcome::TurnAccepted { accepted_at }] = stored.outcomes.as_slice() else {
+    let [
+        ScheduleRunOutcome::TurnAccepted {
+            accepted_at,
+            run_session_id,
+        },
+    ] = stored.outcomes.as_slice()
+    else {
         return None;
     };
     Some(AcceptedAttemptRow {
         run_id,
         attempt: stored.attempt,
+        run_session_id: run_session_id.clone(),
         accepted_at: *accepted_at,
         acknowledged: stored.acknowledged_count == 1,
         session_id: row.try_get("session_id").ok()?,
@@ -469,7 +477,7 @@ fn ordered(outcomes: &[ScheduleRunOutcome]) -> bool {
             | [Outcome::TurnAccepted { .. }]
             | [
                 Outcome::TurnAccepted { .. },
-                Outcome::TurnFinished {} | Outcome::TurnFailed { .. }
+                Outcome::TurnFinished { .. } | Outcome::TurnFailed { .. }
             ]
     )
 }

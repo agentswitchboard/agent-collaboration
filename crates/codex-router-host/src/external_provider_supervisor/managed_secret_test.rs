@@ -133,6 +133,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
                 title: None,
+                working_folder: None,
+                summary: None,
             },
             deadline,
         )

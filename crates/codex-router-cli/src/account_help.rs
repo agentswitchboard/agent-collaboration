@@ -4,8 +4,9 @@ pub(super) const ACCOUNT_HELP_TEXT: &str = "\
 codex-router account
 
 commands:
-  antigravity add --label <name> [--profile-home <directory>]  Register a native account
-  antigravity login --label <name>  Sign in again with the original account
+  antigravity add --label <name> [--profile-home <directory>] [--browser | --no-browser]  Register a native account
+  antigravity login --label <name> [--browser | --no-browser]  Sign in again with the original account
+    SSH and Rex default to --no-browser (paste the sign-in code).
   antigravity list [--json]  Show native account status
   disable --account <name>  Stop routing to an account while retaining its credentials
   enable --account <name>   Resume routing to an account

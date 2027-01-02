@@ -13,7 +13,7 @@ use super::test_fixture::{
 
 const THREAD: &str = "019a0000-0000-7000-8000-000000000063";
 /// The text a shown thread reads as, one fact per line.
-const SHOWN_THREAD: &str = "Thread: A stored topic\nState: open\nThread ID: 019a0000-0000-7000-8000-000000000063\nArea ID: 019a0000-0000-7000-8000-000000000064\nCreated by: 019a0000-0000-7000-8000-000000000065";
+const SHOWN_THREAD: &str = "Thread: A stored topic\nState: open\nThread ID: 019a0000-0000-7000-8000-000000000063\nArea ID: 019a0000-0000-7000-8000-000000000064\nCreated by: Unknown actor";
 
 #[tokio::test]
 async fn thread_show_is_a_success_only_for_central_s_done_answer() {

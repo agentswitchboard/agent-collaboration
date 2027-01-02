@@ -19,6 +19,7 @@ impl AsyncSqliteStateStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let account = id.uuid().to_string();
+        AntigravityProfileHome::parse(profile.path())?;
         let path = profile
             .path()
             .to_str()
@@ -50,7 +51,9 @@ impl AsyncSqliteStateStore {
                 Ok(AntigravityAccount {
                     account_id: AntigravityAccountId::parse(&row.account_id)?,
                     label: AntigravityAccountLabel::parse(&row.label)?,
-                    profile_home: AntigravityProfileHome::parse(Path::new(&row.profile_home))?,
+                    profile_home: AntigravityProfileHome::from_stored(Path::new(
+                        &row.profile_home,
+                    ))?,
                     principal,
                     fence: AuthFence::decode(
                         &row.auth_state,

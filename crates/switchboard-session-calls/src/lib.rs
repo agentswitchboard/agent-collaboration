@@ -18,6 +18,8 @@ mod search_call;
 pub mod session_account;
 pub mod session_client;
 mod session_position;
+#[path = "side_sessions/side_fork.rs"]
+pub mod side_fork;
 pub mod side_question;
 mod staged_prompt_call;
 mod waiting_approvals_call;

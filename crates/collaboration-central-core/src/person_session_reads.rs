@@ -26,10 +26,10 @@ use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 macro_rules! readable_sessions_sql {
     ($index:literal,$machine:literal,$position:literal) => {
         concat!(
-            "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
+            "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.working_folder,s.summary,s.session_state,s.closed_at,s.registered_at,s.settled_at \
              FROM actor_machine_sessions AS s INDEXED BY ", $index, " \
              JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
-             WHERE s.workspace_id = ? \
+             WHERE s.is_ephemeral = 0 AND s.workspace_id = ? \
              AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
              AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
              AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
@@ -215,16 +215,25 @@ fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<PersonSessionSumma
     let time = |value: &str, name: &'static str| {
         SessionTime::try_from(value.to_owned()).map_err(|_| corrupt(name))
     };
-    let session_state = match field("session_state")? {
-        "active" => PersonSessionState::Active,
-        "detached" => PersonSessionState::Detached,
-        "ended" => PersonSessionState::Ended,
-        _ => return Err(corrupt("actor_machine_sessions.session_state")),
-    };
     let registered_at = time(
         field("registered_at")?,
         "actor_machine_sessions.registered_at",
     )?;
+    let closed_at = optional("closed_at")?
+        .map(|value| time(value, "actor_machine_sessions.closed_at"))
+        .transpose()?;
+    if closed_at
+        .as_ref()
+        .is_some_and(|at| at.as_str() < registered_at.as_str())
+    {
+        return Err(corrupt("actor_machine_sessions.closed_at"));
+    }
+    let session_state = match (field("session_state")?, closed_at.is_some()) {
+        ("active", false) | ("closed", true) => PersonSessionState::Active,
+        ("detached", _) => PersonSessionState::Detached,
+        ("ended", false) => PersonSessionState::Ended,
+        _ => return Err(corrupt("actor_machine_sessions.session_state")),
+    };
     let settled_at = optional("settled_at")?
         .map(|value| time(value, "actor_machine_sessions.settled_at"))
         .transpose()?;
@@ -271,6 +280,13 @@ fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<PersonSessionSumma
                     .map_err(|_| corrupt("actor_machine_sessions.title"))
             })
             .transpose()?,
+        working_folder: optional("working_folder")?
+            .map(|value| parse(value, "actor_machine_sessions.working_folder"))
+            .transpose()?,
+        summary: optional("summary")?
+            .map(|value| parse(value, "actor_machine_sessions.summary"))
+            .transpose()?,
+        closed_at,
         session_state,
         registered_at,
         settled_at,

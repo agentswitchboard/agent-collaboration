@@ -28,6 +28,8 @@ impl DriverScenario {
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     SideQuestion { transcript: Option<&'static str> },
+    SideKeep,
+    SideDispose,
     ForkFailure(super::fork_reasons::Failure),
     ManagedFork,
     ManagedCompact,

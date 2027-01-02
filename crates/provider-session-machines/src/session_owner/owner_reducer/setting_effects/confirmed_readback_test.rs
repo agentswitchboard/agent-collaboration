@@ -38,6 +38,12 @@ fn mode_readback_preserves_confirmed_selections_but_model_readback_reconciles_th
         );
         let catalogue = ProviderSettingsCatalogRecord {
             current_mode: Some(mode.into()),
+            // The mode answer echoes stale selections from before the model report.
+            reported_at: if kind == Mode {
+                [(Mode, number)].into()
+            } else {
+                [(Mode, number), (Model, number), (Effort, number)].into()
+            },
             config_options: [(Model, "model", model), (Effort, "effort", effort)]
                 .into_iter()
                 .map(|(category, id, selection)| ProviderConfigOption {
@@ -58,7 +64,7 @@ fn mode_readback_preserves_confirmed_selections_but_model_readback_reconciles_th
                 observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                     value,
                     catalogue: Arc::new(catalogue),
-                    fast: FastReadback::NotOffered,
+                    fast: None,
                     mode_reason: None,
                 })),
             }),

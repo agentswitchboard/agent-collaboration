@@ -57,7 +57,7 @@ use crate::{
 #[path = "person_board_history.rs"]
 mod person_board_history;
 
-const FIFTEEN_MINUTES: i64 = 15 * 60;
+const TEN_MINUTES: i64 = 10 * 60;
 
 pub trait BoardDrainFixture: PortableSessionFixture {
     fn hold_board_drain(&self) -> impl std::future::Future<Output = Result<()>>;
@@ -496,7 +496,7 @@ pub async fn run_person_boards_and_nudge(fixture: &mut impl BoardDrainFixture) -
     heartbeat(&mut sock_a).await?;
 
     // 7. The member's addressed post wakes the agent at its notice window.
-    let due = (fixture.now_seconds().div_euclid(FIFTEEN_MINUTES) + 1) * FIFTEEN_MINUTES;
+    let due = (fixture.now_seconds().div_euclid(TEN_MINUTES) + 1) * TEN_MINUTES;
     advance_keeping_links_alive(
         fixture,
         due,

@@ -4,7 +4,7 @@
 use crate::WorkspaceRuntime;
 use crate::workspace_request_reply::{reply, store_result};
 use crate::{ApplyingRequestFailure, WorkspaceCaller, applying_request_failure::applying_refusal};
-use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
+use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
@@ -342,6 +342,20 @@ async fn write<Host: CentralStore, Stores: WorkspaceStores>(
             alarm: AlarmUpdate::Unchanged,
         })
         .await;
+    if matches!(
+        outcome,
+        Ok(BatchOutcome::Applied { .. }) | Err(StoreFailure::AnswerLost)
+    ) && matches!(
+        answer,
+        m::WorkspaceResult::Done(
+            m::WorkspaceAnswer::WorkspaceCreated { .. }
+                | m::WorkspaceAnswer::WorkspaceUpdated { .. }
+        )
+    ) {
+        runtime
+            .live_changes
+            .mark_committed(central_link_protocol::LiveTopic::Workspaces);
+    }
     if let Some(result) = store_result(outcome)? {
         return Ok(reply(result));
     }

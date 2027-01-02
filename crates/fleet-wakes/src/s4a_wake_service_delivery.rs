@@ -1,4 +1,4 @@
-//! Reconcile and discard one delivery (R10, R15) through the delivery machine. A reconcile
+//! Recover retired or uncertain deliveries through the delivery machine. A reconcile
 //! settles an uncertain delivery only from evidence of the session's own hand-over in
 //! Central's mail store: the Router's completed hand-over (`seen`) or its refusal on the
 //! session's behalf (`failed`). Inbox custody (`delivered`), a queued offer, an offer Central
@@ -6,6 +6,7 @@
 //! can mark a delivery delivered.
 use super::{S4aWakeService, WriteResult, central_fault};
 use crate::s4a_delivery_machine::{DeliveryEvent, DeliveryState, WakeDeliveryMachine};
+use crate::s4a_delivery_rearm::rearm_retired_delivery;
 use crate::s4a_delivery_store_rows::DeliveryRecord;
 use crate::s4a_handoff::{HandoffOutcome, HandoffReceipt, PermanentFailure, TemporaryFailure};
 use crate::s4a_wake_errors::{Refusal, from_domain};
@@ -23,10 +24,12 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
+use workspace_model::automation_timing::DeliveryId;
 use workspace_model::central_mail::MessageRefusal;
 use workspace_model::s4a_wake_wire::{
-    DeliveryEvidence, DeliveryReconciliation, WakeAnswer, WakeDeliveryState, WakeErrorCode,
-    WakeFieldName, WakeOperation, WakeResult,
+    DeliveryEvidence, DeliveryReconciliation, WakeAnswer, WakeDeliveryState, WakeDeliveryView,
+    WakeErrorClass, WakeErrorCode, WakeErrorStage, WakeFieldName, WakeNextAction, WakeOperation,
+    WakePageLimit, WakeResult,
 };
 
 /// The reason the mail owner records when Central expires an unanswered offer.
@@ -76,6 +79,55 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
+    /// List the organization's retired deliveries only. Each page records display
+    /// damage without making another delivery unavailable for recovery.
+    pub async fn list_retired_deliveries(
+        &mut self,
+        caller: &WakeCaller,
+        limit: WakePageLimit,
+        after: Option<&DeliveryId>,
+    ) -> Result<(Vec<WakeDeliveryView>, Option<DeliveryId>, u32), StoreFailure> {
+        if !caller.is_owner() {
+            return Err(StoreFailure::Unavailable);
+        }
+        let limit = usize::from(limit.get());
+        let mut cursor = after.map_or("", DeliveryId::as_str).to_owned();
+        let mut unreadable = fleet_runtime_ports::SkippedStoredRows::default();
+        let mut page: Vec<WakeDeliveryView> = Vec::with_capacity(limit);
+        loop {
+            let fetch = limit + 1 - page.len();
+            let rows = self
+                .repository
+                .retired_deliveries(
+                    &cursor,
+                    i64::try_from(fetch).map_err(|_| StoreFailure::Unavailable)?,
+                )
+                .await?;
+            let exhausted = rows.len() < fetch;
+            for row in rows {
+                if page.len() == limit {
+                    let next = page.last().map(|item| item.delivery_id.clone());
+                    return Ok((
+                        page,
+                        next,
+                        u32::try_from(unreadable.count()).map_err(|_| StoreFailure::Unavailable)?,
+                    ));
+                }
+                if let Some(view) = unreadable.readable(&row.delivery_id, row.view)? {
+                    page.push(view);
+                }
+                cursor = row.delivery_id;
+            }
+            if exhausted {
+                return Ok((
+                    page,
+                    None,
+                    u32::try_from(unreadable.count()).map_err(|_| StoreFailure::Unavailable)?,
+                ));
+            }
+        }
+    }
+
     pub(super) async fn delivery_write(
         &mut self,
         caller: &WakeCaller,
@@ -84,6 +136,14 @@ where
     ) -> WriteResult {
         let (operation_id, delivery_id) = match operation {
             WakeOperation::DeliveryReconcile {
+                operation_id,
+                delivery_id,
+            }
+            | WakeOperation::RetryDelivery {
+                operation_id,
+                delivery_id,
+            }
+            | WakeOperation::DiscardDelivery {
                 operation_id,
                 delivery_id,
             }
@@ -109,6 +169,62 @@ where
             Ok(found) => found,
             Err(refusal) => return failed(refusal),
         };
+        if matches!(
+            operation,
+            WakeOperation::RetryDelivery { .. } | WakeOperation::DiscardDelivery { .. }
+        ) {
+            if !caller.is_owner_or_creator(&prior.delivery.creator) {
+                return failed(Refusal::not_authorized(WakeFieldName::DeliveryId));
+            }
+            // Failed, discarded and retired deliveries all display as NotDelivered.
+            // A lost race must not tell callers that any such delivery is eligible.
+            let DeliveryState::Retired { attempt, .. } = prior.delivery.state else {
+                return failed(Refusal {
+                    code: WakeErrorCode::InvalidState,
+                    stage: WakeErrorStage::Delivery,
+                    class: WakeErrorClass::OperationConflict {},
+                    next_action: WakeNextAction::RefreshThenDecide,
+                    other_wake: None,
+                });
+            };
+            if matches!(operation, WakeOperation::RetryDelivery { .. }) {
+                let (next_wake, mut delivery) =
+                    match rearm_retired_delivery(&wake.wake, &prior.delivery, caller, context) {
+                        Ok(rearmed) => rearmed,
+                        Err(TransitionError::Domain(refusal)) => {
+                            return failed(from_domain(&refusal));
+                        }
+                        Err(TransitionError::Stale | TransitionError::NotAllowed { .. }) => {
+                            return Err(corrupt("automation_wake_deliveries.state"));
+                        }
+                    };
+                // Pending is an in-transaction hand-off. At the command boundary
+                // publish an immediate retry so the engine performs that hand-off
+                // even after a restart, allocating a fresh message for this attempt.
+                delivery.state = DeliveryState::Retryable {
+                    attempt,
+                    next_retry_at: context.now,
+                };
+                let next = DeliveryRecord {
+                    delivery,
+                    updated_at: context.now.max(prior.updated_at),
+                    ..prior.clone()
+                };
+                self.repository.update_delivery(&prior, &next).await?;
+                self.record_change(
+                    &wake,
+                    next_wake,
+                    "delivery_retry_scheduled",
+                    context,
+                    json!({"operationId": operation_id, "deliveryId": delivery_id}),
+                )
+                .await?;
+                return Ok(WakeResult::Answered(WakeAnswer::DeliveryRetryScheduled {
+                    operation_id: operation_id.clone(),
+                    delivery_id: delivery_id.clone(),
+                }));
+            }
+        }
         let reconciling = matches!(operation, WakeOperation::DeliveryReconcile { .. });
         // An offer Central expired before the delivery heard of it, or one the Router holds
         // whose hand-over never came back, makes the delivery uncertain here, so a reconcile
@@ -216,6 +332,12 @@ where
                 })
                 .map_err(|_| corrupt("automation_wake_deliveries.state_json"))?,
             ),
+            None if matches!(operation, WakeOperation::DiscardDelivery { .. }) => {
+                WakeAnswer::RetiredDeliveryDiscarded {
+                    operation_id: operation_id.clone(),
+                    delivery_id: delivery_id.clone(),
+                }
+            }
             None => WakeAnswer::DeliveryDiscarded {
                 operation_id: operation_id.clone(),
                 delivery_id: delivery_id.clone(),

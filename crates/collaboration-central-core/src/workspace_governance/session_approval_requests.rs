@@ -13,12 +13,12 @@ use crate::workspace_governance_store::session_approval_store::{
     SessionApprovalRow, plan_insert, read_open_for, read_session_approval, stored_kind,
 };
 use crate::{ValidatedMachineConnection, WorkspaceRuntime};
-use central_link_protocol::LiveTopic;
 use central_link_protocol::person_link_rpc::{SessionApprovalKind, SessionApprovalSubject};
 use central_link_protocol::session_action_approval_rpc::{
     SESSION_APPROVAL_LIFETIME_SECONDS, SessionActionApprovalOp as Op,
     SessionActionApprovalRefusal as Refusal, SessionActionApprovalReply as Reply,
 };
+use central_link_protocol::{LiveTopic, LiveTopicSet};
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
@@ -88,8 +88,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 let row = match row.is_due(now) {
                     true => match self.expire_session_approval(&row, now)? {
                         Some((expired, statements)) => {
-                            self.run_governance_batch(statements, Some(LiveTopic::Approvals))
-                                .await?;
+                            self.run_governance_batch(
+                                statements,
+                                LiveTopicSet::from_iter([LiveTopic::Approvals]),
+                            )
+                            .await?;
                             self.notify_session_approval_change(&expired);
                             expired
                         }
@@ -218,11 +221,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             if row.status == SessionApprovalStatus::Pending && waiting_pending.is_none() {
                 waiting_pending = Some(row);
             } else if row.kind() == SessionApprovalKind::SessionAdmission
-                && matches!(
-                    row.status,
-                    SessionApprovalStatus::Approved { consumed: false }
-                )
-                && now < row.expires_at
+                && row.grant_is_usable_at(now)
                 && row.decided_by.as_ref() == Some(owner)
                 && reusable_approved.is_none()
             {
@@ -232,8 +231,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         // Finish the scan before answering so every due request expires in this turn.
         if let Some(row) = reusable_approved {
             if !statements.is_empty() {
-                self.run_governance_batch(statements, Some(LiveTopic::Approvals))
-                    .await?;
+                self.run_governance_batch(
+                    statements,
+                    LiveTopicSet::from_iter([LiveTopic::Approvals]),
+                )
+                .await?;
             }
             for expired in expired_rows {
                 self.notify_session_approval_change(&expired);
@@ -271,7 +273,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
         };
         if !statements.is_empty() {
-            self.run_governance_batch(statements, Some(LiveTopic::Approvals))
+            self.run_governance_batch(statements, LiveTopicSet::from_iter([LiveTopic::Approvals]))
                 .await?;
         }
         for expired in expired_rows {
@@ -292,8 +294,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<Reply, StoreFailure> {
         if row.is_due(now) {
             if let Some((_, statements)) = self.expire_session_approval(&row, now)? {
-                self.run_governance_batch(statements, Some(LiveTopic::Approvals))
-                    .await?;
+                self.run_governance_batch(
+                    statements,
+                    LiveTopicSet::from_iter([LiveTopic::Approvals]),
+                )
+                .await?;
                 self.notify_session_approval_change(&row);
             }
             return Ok(refused(Refusal::ApprovalExpired {}));
@@ -313,8 +318,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
             SessionApprovalStatus::Approved { consumed: false } => {}
         }
-        // An approval is usable only inside its one 24-hour window.
-        if now >= row.expires_at {
+        if !row.grant_is_usable_at(now) {
             return Ok(refused(Refusal::ApprovalExpired {}));
         }
         // The approval covers one operation in one workspace: the session must
@@ -353,8 +357,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             now,
         )? {
             Ok((used, statements)) => {
-                self.run_governance_batch(statements, Some(LiveTopic::Approvals))
-                    .await?;
+                self.run_governance_batch(
+                    statements,
+                    LiveTopicSet::from_iter([LiveTopic::Approvals]),
+                )
+                .await?;
                 Ok(Reply::Consumed {
                     approval_id: used.id,
                     approved_by_person_id: approver,

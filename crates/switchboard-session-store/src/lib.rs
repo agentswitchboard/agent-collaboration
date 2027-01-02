@@ -3,6 +3,10 @@
 mod account_profile_pin;
 pub mod account_switch;
 mod ephemeral_side_forks;
+#[path = "side_sessions/ephemeral_side_sessions.rs"]
+mod ephemeral_side_sessions;
+#[path = "side_sessions/side_session_records.rs"]
+pub mod side_session_records;
 pub use provider_session_record::{PendingRestartTurn, StoredDelegateParent};
 mod provider_operation_store;
 mod provider_session_record;

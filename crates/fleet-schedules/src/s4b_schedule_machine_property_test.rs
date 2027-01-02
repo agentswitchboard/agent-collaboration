@@ -285,7 +285,9 @@ impl ScheduleHistory {
                 expected.run_timeout = timeout;
                 Some("timeout updated")
             }
-            ScheduleEvent::Disable { .. } | ScheduleEvent::Enable { .. } => None,
+            ScheduleEvent::UpdateTiming { .. }
+            | ScheduleEvent::Disable { .. }
+            | ScheduleEvent::Enable { .. } => None,
         };
         if expected != *before {
             expected.updated_at = now;
@@ -346,6 +348,7 @@ impl ScheduleHistory {
             ScheduleEvent::Disable { by }
             | ScheduleEvent::Enable { by }
             | ScheduleEvent::UpdateInstruction { by, .. }
+            | ScheduleEvent::UpdateTiming { by, .. }
             | ScheduleEvent::UpdateTimeout { by, .. }
                 if *by == as_session("other") =>
             {
@@ -358,6 +361,7 @@ impl ScheduleHistory {
             | ScheduleEvent::Disable { .. }
             | ScheduleEvent::Enable { .. }
             | ScheduleEvent::UpdateInstruction { .. }
+            | ScheduleEvent::UpdateTiming { .. }
             | ScheduleEvent::UpdateTimeout { .. } => None,
         }
     }
@@ -395,6 +399,8 @@ impl ScheduleHistory {
         assert_eq!(
             *run,
             ScheduleRunRecord {
+                run_session_id: None,
+                run_summary: None,
                 run_id: run.run_id.clone(),
                 schedule_id: self.schedule.schedule_id.clone(),
                 target: self.schedule.target.clone(),

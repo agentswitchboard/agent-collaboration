@@ -6,3 +6,5 @@ the Router's tool servers, so nothing leaves the Mac and nobody is signed in. Ea
 ignored unless it is asked for, because it needs its program:
 
     cargo nextest run -p switchboard-harness-setup --test integration --run-ignored only
+
+The default integration run exercises standalone setup, conflicts, repeat application and undo in isolated homes.

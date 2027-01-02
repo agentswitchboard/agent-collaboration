@@ -41,6 +41,8 @@ export const targetSchema = z.strictObject({
    * runs in; a staging or preview Router has a chat of its own.
    */
   callerSessionId: z.string().min(1).optional(),
+  /** The caller's admitted endpoint, independent of the program under test. */
+  callerEndpointId: z.string().min(1).optional(),
   workspaceId: z.string().min(1),
   /** The board area for this run's one thread, which is resolved at the end. */
   areaId: z.string().min(1),

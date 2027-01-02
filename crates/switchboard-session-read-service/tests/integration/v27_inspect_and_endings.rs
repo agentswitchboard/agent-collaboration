@@ -27,6 +27,7 @@ use crate::support::{
 
 fn inspect_request(address: &SessionReadAddress) -> InspectRequest {
     InspectRequest {
+        side_lease_id: None,
         address: address.clone(),
         read_version: ReadContractVersion::SERVED,
     }
@@ -95,6 +96,7 @@ async fn refusals(
         .inspect(
             principal,
             InspectRequest {
+                side_lease_id: None,
                 address: address.clone(),
                 read_version: version,
             },
@@ -104,6 +106,7 @@ async fn refusals(
         .page(
             principal,
             PageRequest {
+                side_lease_id: None,
                 address: address.clone(),
                 selector: PageSelector::Newest,
                 limit: limit(10),
@@ -116,6 +119,7 @@ async fn refusals(
         .waiting_approvals(
             principal,
             WaitingApprovalsRequest {
+                side_lease_id: None,
                 address: address.clone(),
                 pin_id: "01a22cde-9655-7901-9dfd-3bd58f3b9999".parse().expect("pin"),
                 read_version: version,
@@ -126,6 +130,7 @@ async fn refusals(
         .follow(
             principal,
             FollowRequest {
+                side_lease_id: None,
                 address: address.clone(),
                 start: FollowStart::BaselineAsOf { as_of: None },
                 max_bytes: limit(1 << 20),
@@ -229,6 +234,7 @@ async fn a_nonexistent_an_unauthorized_a_local_only_and_an_unsupported_version_r
                     .search(
                         &principal,
                         SearchRequest {
+                            side_lease_id: None,
                             machine_id: machine,
                             selector: SearchSelector::Next {
                                 result_id: "01a22cde-9655-7901-9dfd-3bd58f3b9998"
@@ -268,6 +274,7 @@ async fn a_nonexistent_an_unauthorized_a_local_only_and_an_unsupported_version_r
 
 fn page_request(address: &SessionReadAddress, selector: PageSelector) -> PageRequest {
     PageRequest {
+        side_lease_id: None,
         address: address.clone(),
         selector,
         limit: limit(5),
@@ -278,6 +285,7 @@ fn page_request(address: &SessionReadAddress, selector: PageSelector) -> PageReq
 
 fn waits_request(address: &SessionReadAddress, pin_id: PinId) -> WaitingApprovalsRequest {
     WaitingApprovalsRequest {
+        side_lease_id: None,
         address: address.clone(),
         pin_id,
         read_version: ReadContractVersion::SERVED,
@@ -286,6 +294,7 @@ fn waits_request(address: &SessionReadAddress, pin_id: PinId) -> WaitingApproval
 
 fn follow_request(address: &SessionReadAddress) -> FollowRequest {
     FollowRequest {
+        side_lease_id: None,
         address: address.clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: limit(1 << 20),
@@ -295,6 +304,7 @@ fn follow_request(address: &SessionReadAddress) -> FollowRequest {
 
 fn search_request(machine_id: MachineId, words: &str) -> SearchRequest {
     SearchRequest {
+        side_lease_id: None,
         machine_id,
         selector: SearchSelector::Words {
             words: words.parse().expect("words"),

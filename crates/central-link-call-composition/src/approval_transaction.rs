@@ -192,6 +192,17 @@ where
     Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
+    async fn approval_grantor_standing(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        person: &workspace_ids::PersonId,
+    ) -> Result<Option<fleet_approvals::LeaseStanding>, StoreFailure> {
+        use fleet_approvals::ApprovalGrantorStanding;
+        collaboration_central_core::CentralApprovalGrantor
+            .standing(self, workspace, person)
+            .await
+    }
+
     async fn read_approval_statement(
         &mut self,
         statement: Statement,

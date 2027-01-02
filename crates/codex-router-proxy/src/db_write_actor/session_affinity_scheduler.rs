@@ -1,25 +1,21 @@
 use super::{
-    Arc, CancellationToken, DB_WRITE_SHUTDOWN_DRAIN_GRACE_MS, DbWriteCommand, DbWriteQueueItem,
-    DbWriteRepository, HashMap, Instant, JoinHandle, Mutex, QueueLagEvent, QueuedDbWriteCommand,
-    RouteBandQueueHealth, ScheduledSessionAffinity, SessionAffinityScheduleKey,
-    apply_db_write_command_result, emit_db_write_queue_lag_observed, handle_db_write_command, mpsc,
-    queue_lag_millis_since,
+    Arc, CancellationToken, DbWriteCommand, DbWriteQueueItem, DbWriteRepository, HashMap, Instant,
+    JoinHandle, Mutex, QueueLagEvent, QueuedDbWriteCommand, RouteBandQueueHealth,
+    ScheduledSessionAffinity, SessionAffinityScheduleKey, apply_db_write_command_result,
+    emit_db_write_queue_lag_observed, handle_db_write_command, mpsc, queue_lag_millis_since,
 };
 
-pub(super) async fn await_db_write_task_shutdown(task: Option<JoinHandle<()>>) {
+pub(super) async fn await_db_write_task_shutdown(
+    task: Option<JoinHandle<()>>,
+    grace_ms: u64,
+    join: &impl AsyncFn(std::time::Duration, &mut JoinHandle<()>) -> bool,
+) {
     let Some(mut task) = task else {
         return;
     };
-    let drain_grace = tokio::time::sleep(std::time::Duration::from_millis(
-        DB_WRITE_SHUTDOWN_DRAIN_GRACE_MS,
-    ));
-    tokio::pin!(drain_grace);
-    tokio::select! {
-        _join_result = &mut task => {}
-        () = &mut drain_grace => {
-            task.abort();
-            let _join_result = task.await;
-        }
+    if !join(std::time::Duration::from_millis(grace_ms), &mut task).await {
+        task.abort();
+        let _join_result = task.await;
     }
 }
 

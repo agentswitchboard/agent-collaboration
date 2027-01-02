@@ -34,6 +34,9 @@ impl Rpc for ListPersonSessionsRpc {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListPersonSessions {
+    /// Older person clients reject unknown fields in both the page and its sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_extended_metadata: bool,
     pub title_contains: Option<SessionTitle>,
     pub after: Option<PersonSessionCursor>,
     pub limit: PersonSessionPageLimit,
@@ -45,6 +48,8 @@ impl<'de> Deserialize<'de> for ListPersonSessions {
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Fields {
             #[serde(default)]
+            include_extended_metadata: bool,
+            #[serde(default)]
             title_contains: Option<SessionTitle>,
             #[serde(default)]
             after: Option<PersonSessionCursor>,
@@ -52,11 +57,13 @@ impl<'de> Deserialize<'de> for ListPersonSessions {
             limit: PersonSessionPageLimit,
         }
         let Fields {
+            include_extended_metadata,
             title_contains,
             after,
             limit,
         } = approval_request_protocol::decode_named_map(input)?;
         Ok(Self {
+            include_extended_metadata,
             title_contains,
             after,
             limit,
@@ -132,6 +139,8 @@ impl<'de> Deserialize<'de> for PersonSessionCursor {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_records: Option<u32>,
     pub sessions: Vec<PersonSessionSummary>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub next: Option<PersonSessionCursor>,
@@ -141,8 +150,8 @@ pub struct PersonSessionPage {
 /// session is attached now and `attachment_generation` is that attachment's
 /// generation, so together they name the session's current stream and tell a
 /// reattached session apart from its earlier attachment at the same address;
-/// `gw/DEL-08` introduces a reader to that machine. Central holds no session
-/// text.
+/// `gw/DEL-08` introduces a reader to that machine. Display metadata is
+/// independent of the transcript, which remains on the Mac.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionSummary {
@@ -153,6 +162,13 @@ pub struct PersonSessionSummary {
     pub agent_program: HarnessKind,
     #[serde(deserialize_with = "Option::deserialize")]
     pub title: Option<SessionTitle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_folder: Option<fleet_identity_protocol::SessionWorkingFolder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<fleet_identity_protocol::SessionSummaryText>,
+    /// A closed session can still be attached (Active) or Detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<SessionTime>,
     pub session_state: PersonSessionState,
     pub registered_at: SessionTime,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -225,7 +241,11 @@ impl PersonSessionPage {
         } else {
             None
         };
-        let page = Self { sessions, next };
+        let page = Self {
+            sessions,
+            next,
+            unreadable_records: None,
+        };
         if encoded_len(&page)? > budget_bytes {
             return Err(PersonSessionPageBudgetError::Unencodable);
         }

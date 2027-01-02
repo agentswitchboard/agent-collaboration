@@ -10,7 +10,7 @@ const DELIVERY: &str = "019a0000-0000-7000-8000-000000000003";
 const TARGET: &str = r#"{"machineId":"019a0000-0000-7000-8000-000000000004","sessionId":"agent"}"#;
 
 #[test]
-fn the_twelve_wake_commands_decode_with_global_options() {
+fn wake_commands_decode_with_global_options() {
     for args in [
         vec![
             "send",
@@ -63,6 +63,14 @@ fn the_twelve_wake_commands_decode_with_global_options() {
         vec!["delivery", "show", "--delivery-id", DELIVERY],
         vec!["delivery", "reconcile", "--delivery-id", DELIVERY],
         vec!["delivery", "discard", "--delivery-id", DELIVERY],
+        vec!["retry-delivery", "--delivery-id", DELIVERY],
+        vec![
+            "discard-delivery",
+            "--delivery-id",
+            DELIVERY,
+            "--operation-id",
+            OPERATION,
+        ],
         vec!["operation", "show", "--operation-id", OPERATION],
         vec![
             "wait-first-fire",

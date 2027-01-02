@@ -36,6 +36,7 @@ async fn forty_runs_that_end_at_the_stop_on_a_locked_disk_reach_central_before_t
             .report_until_applying(
                 offer,
                 ScheduleRunOutcome::TurnAccepted {
+                    run_session_id: None,
                     accepted_at: stack.clock.utc_now(),
                 },
             )
@@ -53,7 +54,7 @@ async fn forty_runs_that_end_at_the_stop_on_a_locked_disk_reach_central_before_t
 
     // Act: every turn ends and the Mac stops at once.
     for offer in &offers {
-        offer.report(ScheduleRunOutcome::TurnFinished {}).await;
+        offer.report(ScheduleRunOutcome::finished()).await;
     }
     let (central, still_running) = stack.stop_mac().await;
 

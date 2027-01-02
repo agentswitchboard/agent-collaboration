@@ -108,6 +108,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
@@ -195,6 +196,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(record.target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let working_directory = String::from(record.working_directory.clone());
         let requested_policy_json = encode_json(&record.requested_policy)?;
         let created_by_json = encode_json(&record.created_by)?;
@@ -268,6 +270,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(target.session_id.clone());
+        self.note_binding_write(&target_session_id);
         let updated = sqlx::query!(
             "UPDATE provider_session_records
              SET requested_mode=?, updated_at_ms=MAX(updated_at_ms,?)
@@ -364,6 +367,14 @@ impl ProviderOperationStore {
         &mut self,
         endpoint: &EndpointRef,
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
+        self.list_sessions_with_unreadable_count(endpoint)
+            .await
+            .map(|(records, _)| records)
+    }
+    pub(crate) async fn list_sessions_with_unreadable_count(
+        &mut self,
+        endpoint: &EndpointRef,
+    ) -> Result<(Vec<ProviderSessionRecord>, u32), ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
         use sqlx::{FromRow, Row};
@@ -374,7 +385,7 @@ impl ProviderOperationStore {
             .await?;
         let mut sessions = Vec::new();
         let mut skipped_ids = Vec::new();
-        let mut count = 0usize;
+        let mut count = 0u32;
         for row in rows {
             match ListedSessionRow::from_row(&row)
                 .map_err(ProviderOperationStoreError::from)
@@ -383,7 +394,7 @@ impl ProviderOperationStore {
                 Ok(Some(record)) => sessions.push(record),
                 Ok(None) => {}
                 Err(_) => {
-                    count += 1;
+                    count = count.saturating_add(1);
                     if skipped_ids.len() < 20 {
                         let stored_id = row
                             .try_get::<String, _>("target_session_id")
@@ -403,7 +414,7 @@ impl ProviderOperationStore {
                 "skipping unreadable provider sessions"
             );
         }
-        Ok(sessions)
+        Ok((sessions, count))
     }
 }
 

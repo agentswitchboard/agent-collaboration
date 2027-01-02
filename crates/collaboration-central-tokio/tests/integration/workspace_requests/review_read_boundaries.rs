@@ -134,6 +134,17 @@ async fn malformed_stored_json_is_field_named_corruption_on_views_and_rule_snaps
             m::WorkspaceResult::Done(m::WorkspaceAnswer::Item { .. })
         ));
     }
+    let healthy = created(
+        f.call(
+            1126,
+            m::WorkspaceOperation::ThreadPost {
+                thread_id: thread.clone(),
+                body: "Readable".to_owned().try_into().unwrap(),
+                addressees: vec![],
+            },
+        )
+        .await,
+    );
     let scenarios = [
         (
             "UPDATE workspace_posts SET addressees='[' WHERE post_id=?",
@@ -189,6 +200,7 @@ async fn malformed_stored_json_is_field_named_corruption_on_views_and_rule_snaps
     for (sql, key, restore, field, operations) in scenarios {
         f.workspace_batch(sql, vec![text(&key)]).await;
         for operation in operations {
+            let list = matches!(&operation, m::WorkspaceOperation::List { .. });
             let result = f
                 .host
                 .request(
@@ -200,6 +212,20 @@ async fn malformed_stored_json_is_field_named_corruption_on_views_and_rule_snaps
                     },
                 )
                 .await;
+            if list {
+                let m::WorkspaceResult::Done(m::WorkspaceAnswer::Page { items, .. }) =
+                    result.unwrap().result
+                else {
+                    panic!("post page")
+                };
+                assert!(matches!(items.as_slice(),
+                    [m::ItemView::Post(first), last]
+                        if first.body.as_str() == "First post"
+                            && first.post_id != *post_id
+                            && last.item_ref() == healthy
+                ));
+                continue;
+            }
             assert_eq!(
                 result,
                 Err(StoreFailure::Corrupt {

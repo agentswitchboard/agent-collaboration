@@ -4,9 +4,12 @@ use std::ffi::OsString;
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::switchboard_workspace_ports::thread_write_tools::{
     Addressee, AreaId, MemberRole, PostText, RequestId, ResourceName, ThreadCreateArguments,
-    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadResolveArguments,
+    ThreadJoinArguments, ThreadLeaveArguments, ThreadPostArguments, ThreadReopenArguments,
+    ThreadResolveArguments,
 };
-use collaboration_client::switchboard_workspace_ports::workspace_list_tools::ThreadListArguments;
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::{
+    ThreadListArguments, ThreadMembersListArguments,
+};
 use collaboration_client::switchboard_workspace_ports::workspace_tools::{
     ThreadId, ThreadShowArguments, WorkspaceId,
 };
@@ -20,12 +23,20 @@ use crate::list_page_arguments::ListPageArguments;
 /// The thread commands this build carries; every other `thread` subcommand stays retired.
 pub(crate) const THREAD_COMMANDS: &[LinkCommand] = &[
     LinkCommand {
+        verb: "members-list",
+        removed_inputs: ThreadMembersListArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
         verb: "show",
         removed_inputs: ThreadShowArguments::REMOVED_INPUTS,
     },
     LinkCommand {
         verb: "list",
         removed_inputs: ThreadListArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "reopen",
+        removed_inputs: ThreadReopenArguments::REMOVED_INPUTS,
     },
     LinkCommand {
         verb: "resolve",
@@ -64,6 +75,17 @@ struct ThreadArguments {
 
 #[derive(Subcommand)]
 enum ThreadCommand {
+    /// List thread members, optionally including former members.
+    MembersList {
+        #[arg(long)]
+        workspace_id: WorkspaceId,
+        #[arg(long)]
+        thread_id: ThreadId,
+        #[arg(long)]
+        include_left: bool,
+        #[command(flatten)]
+        page: ListPageArguments,
+    },
     /// Read one thread from Central.
     Show(ShowArguments),
     /// List one page of threads in an area, or in the whole workspace.
@@ -71,7 +93,9 @@ enum ThreadCommand {
     /// Resolve one thread; the reason becomes its closing post.
     Resolve(ResolveArguments),
     /// Leave one thread. Leaving neither resolves nor hands it over.
-    Leave(LeaveArguments),
+    Leave(ThreadWriteArguments),
+    /// Reopen a resolved thread.
+    Reopen(ThreadWriteArguments),
     /// Post to one thread; the post waits in this Mac's outbox for the next minute mark.
     Post(PostArguments),
     /// Create one thread in an area, with its first post; you become a participant.
@@ -115,7 +139,7 @@ struct ResolveArguments {
 }
 
 #[derive(Args)]
-struct LeaveArguments {
+struct ThreadWriteArguments {
     #[arg(long)]
     workspace_id: WorkspaceId,
     thread_id: ThreadId,
@@ -181,6 +205,23 @@ pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
             Err(exit) => return exit,
         };
     match args.operation {
+        ThreadCommand::MembersList {
+            workspace_id,
+            thread_id,
+            include_left,
+            page,
+        } => run_link_call(
+            args.options,
+            |caller_session_id| ThreadMembersListArguments {
+                caller_session_id,
+                workspace_id,
+                thread_id,
+                include_left,
+                cursor: page.cursor(),
+                limit: page.limit(),
+            },
+            |client, input| async move { client.thread_members_list(input).await },
+        ),
         ThreadCommand::Show(show) => run_link_call(
             args.options,
             |caller_session_id| ThreadShowArguments {
@@ -212,6 +253,16 @@ pub(crate) fn run_thread_command(arguments: Vec<OsString>) -> i32 {
                 request_id: resolve.request_id,
             },
             |client, input| async move { client.thread_resolve(input).await },
+        ),
+        ThreadCommand::Reopen(reopen) => run_link_call(
+            args.options,
+            |caller_session_id| ThreadReopenArguments {
+                caller_session_id,
+                workspace_id: reopen.workspace_id,
+                thread_id: reopen.thread_id,
+                request_id: reopen.request_id,
+            },
+            |client, input| async move { client.thread_reopen(input).await },
         ),
         ThreadCommand::Leave(leave) => run_link_call(
             args.options,

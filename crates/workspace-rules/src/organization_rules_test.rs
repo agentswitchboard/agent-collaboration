@@ -248,6 +248,14 @@ fn updates_rename_only_their_existing_row_and_file_project_changes_under_the_pro
             Some(id::<workspace_model::ProjectId>(5)),
         ),
         (
+            OrganizationCommand::UpdateDeliverable {
+                deliverable_id: id(10),
+                title: name("Renamed"),
+            },
+            "UPDATE workspace_deliverables SET title=?",
+            Some(id::<workspace_model::ProjectId>(5)),
+        ),
+        (
             OrganizationCommand::UpdateIssue {
                 issue_id: id(20),
                 title: workspace_model::IssueTitle::try_from("Renamed".to_owned()).unwrap(),

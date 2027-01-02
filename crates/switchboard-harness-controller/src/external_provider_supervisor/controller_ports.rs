@@ -108,6 +108,18 @@ impl ExternalProviderSupervisor {
     pub fn retirement_callback(
         &self,
     ) -> impl Fn(SessionRef) -> BoxFuture<'static, ()> + Send + Sync + use<> {
+        self.retire_binding(false)
+    }
+    /// Only use after the registration owner has committed the disposed marker.
+    pub fn disposed_side_callback(
+        &self,
+    ) -> impl Fn(SessionRef) -> BoxFuture<'static, ()> + Send + Sync + use<> {
+        self.retire_binding(true)
+    }
+    fn retire_binding(
+        &self,
+        delete: bool,
+    ) -> impl Fn(SessionRef) -> BoxFuture<'static, ()> + Send + Sync + use<> {
         let weak = Arc::downgrade(&self.inner);
         move |target| {
             let inner = weak.upgrade();
@@ -121,6 +133,12 @@ impl ExternalProviderSupervisor {
                             .notify_session_closed(&String::from(target.session_id.clone()));
                         binding.owners.retire_approval_binding(&target);
                         binding.owners.retire_centrally_settled(&target).await;
+                        if delete {
+                            let _deleted = binding
+                                .connection
+                                .delete_ephemeral_fork(String::from(target.session_id.clone()))
+                                .await;
+                        }
                     }
                     inner.on_session_closed(&target);
                 }

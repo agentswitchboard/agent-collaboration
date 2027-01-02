@@ -48,7 +48,10 @@ use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
 const FIRST_V6_DOWNGRADE_VARIANT: usize = 87;
-const TOTAL_VARIANTS: usize = 89;
+#[path = "mac_vocabulary_v7_samples_test.rs"]
+mod v7_samples;
+const FIRST_V7_VARIANT: usize = 110;
+const TOTAL_VARIANTS: usize = 124;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -136,7 +139,9 @@ fn call_reply_exception(label: &str, number: u16) -> Option<&'static CallReplySc
 }
 
 fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
-    if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
+    if variant >= FIRST_V7_VARIANT {
+        v7_samples::sample(ids, variant)
+    } else if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
         v3_samples::sample(ids, variant)
     } else if variant < FIRST_DOWNGRADE_VARIANT {
         baseline_sample(ids, variant)
@@ -295,8 +300,6 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         let ids = SampleIds::draw(&case);
         for variant in 0..TOTAL_VARIANTS {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
-
-
         let raw_original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
         let (person_text, person_oversized) = encode_central_egress(&frame, EgressReader::Person)
             .unwrap()
@@ -310,6 +313,10 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
+            if *number < 8 && matches!(variant, 90 | 91 | 94..=102 | 104) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 8, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
             if *number < 6 && label == "callMac:machineChangeNotice" {
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 6, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
@@ -318,7 +325,19 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
             }
+            if *number < 7 && (FIRST_V7_VARIANT..=119).contains(&variant) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 7, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
             let (text, oversized) = encoded.unwrap().into_parts();
+            if *number == 7 && variant >= FIRST_V7_VARIANT {
+                assert_eq!(text, raw_original, "V7 must preserve approval lease frame {label}");
+            }
+            if *number < 7 && variant >= 120 {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["correlationId"], ids.id);
+                assert_eq!(value["result"], json!({"kind":"refused","reason":{"kind":"centralFault"}}));
+            }
             if *number < 3 && label == "downgrade:update" {
                 let value: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(value["result"]["reply"]["envelope"]["body"]["reason"],json!({"kind":"executionFailed","message":"update the Router on target"}));
@@ -527,66 +546,8 @@ fn downgrade_step_below_one_translates_nested_applied_wake_operation_failure() {
     }
 }
 
-#[test]
-fn stored_schema_diffs_are_covered_by_samples() {
-    let ids = SampleIds::fixed();
-    let sample_values: Vec<(&'static str, Value)> = (0..TOTAL_VARIANTS)
-        .filter_map(|variant| {
-            let (label, frame) = sample_frame_with_ids(&ids, variant);
-            let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
-            if text == "pong" {
-                return None;
-            }
-            let value: Value = serde_json::from_str(&text).unwrap();
-            Some((label, value))
-        })
-        .collect();
-
-    for number in 1..=MacVocabulary::CURRENT.number() {
-        let prev = load_schema(number - 1);
-        let curr = load_schema(number);
-        let added = schema_diff::diff_added_entries(&prev, &curr);
-        if number == 1 {
-            let expected: Vec<String> = vec![
-                "CentralMailRefusal:const:recipientSessionClosed".to_owned(),
-                "MacCentralCallReply:const:closeSession".to_owned(),
-                "MacCentralCallReply:const:listClosedMachineSessions".to_owned(),
-                "MacCentralCallReply:const:reopenSession".to_owned(),
-                "MessageRefusal:enum:sessionClosed".to_owned(),
-                "MissedReason:enum:sessionClosed".to_owned(),
-                "ScheduleErrorCode:enum:recipientSessionClosed".to_owned(),
-                "WakeErrorCode:enum:recipientSessionClosed".to_owned(),
-            ];
-            let actual: Vec<String> = added.iter().map(schema_diff::AddedEntry::label).collect();
-            assert_eq!(
-                actual, expected,
-                "schema diff (0 -> 1) must find exactly the five words and three answers"
-            );
-        }
-
-        let mut missing = Vec::new();
-        for entry in &added {
-            let pruned = schema_diff::prune_entry(&curr, entry);
-            let validator = jsonschema::validator_for(&pruned).unwrap_or_else(|error| {
-                panic!(
-                    "failed to compile pruned schema for {}: {error}",
-                    entry.label()
-                )
-            });
-            let covered = sample_values
-                .iter()
-                .any(|(_, value)| !validator.is_valid(value));
-            if !covered {
-                missing.push(entry.label());
-            }
-        }
-        assert!(
-            missing.is_empty(),
-            "schema {number} added entries with no covering sample in mac_vocabulary_downgrade_samples_test.rs: {missing:?}"
-        );
-    }
-}
-
+#[path = "vocabulary/mac_vocabulary_coverage_test.rs"]
+mod coverage;
 #[test]
 fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
     let ids = SampleIds::fixed();
@@ -601,3 +562,6 @@ fn v5_reasons_are_preserved_only_for_readers_that_understand_them() {
         }
     }
 }
+
+#[path = "vocabulary/mac_vocabulary_schedule_samples_test.rs"]
+mod schedule_samples;

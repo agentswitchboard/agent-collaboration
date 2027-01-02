@@ -2,7 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Schedule persistence on a borrowed organization transaction.
 
-use central_engine_model::{EngineTime, StateTag};
+use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
@@ -14,7 +14,7 @@ use crate::s4b_due_entries::{
 };
 use crate::s4b_schedule_store_rows::{
     DispatchedRunAttachment, StoredRun, StoredRunEntry, StoredSchedule, StoredScheduleEntry,
-    creator_key, json, stored_expiry, token,
+    creator_key,
 };
 use crate::{
     ScheduleActor, ScheduleCreator, ScheduleLifecycleState, ScheduleRecord, ScheduleRunId,
@@ -487,157 +487,6 @@ where
         Ok(())
     }
 
-    pub(crate) async fn save_schedule(
-        &mut self,
-        prior: Option<&ScheduleRecord>,
-        next: &ScheduleRecord,
-        target_central_session_id: Option<&CentralSessionId>,
-    ) -> Result<(), StoreFailure> {
-        next.check().map_err(|_| corrupt("automation_schedules"))?;
-        let state = token(&next.state, "state")?;
-        let next_due = next.next_due_at.map(format_utc_millis);
-        let evaluated = next.evaluated_through_at.map(format_utc_millis);
-        let updated = format_utc_millis(next.updated_at);
-        let result = if let Some(prior) = prior {
-            query(
-                "UPDATE automation_schedules SET text = ?1, run_timeout_seconds = ?2, state = ?3,
-                 next_due_at = ?4, evaluated_through_at = ?5, updated_at = ?6
-                 WHERE automation_id = ?7 AND schedule_kind = 's4b' AND updated_at = ?8
-                 AND text = ?9 AND run_timeout_seconds = ?10 AND state = ?11
-                 AND next_due_at IS ?12 AND evaluated_through_at IS ?13",
-            )
-            .bind(next.instruction.as_str().to_owned())
-            .bind(i64::from(next.run_timeout.seconds()))
-            .bind(state)
-            .bind(next_due)
-            .bind(evaluated)
-            .bind(updated)
-            .bind(next.schedule_id.as_str().to_owned())
-            .bind(format_utc_millis(prior.updated_at))
-            .bind(prior.instruction.as_str().to_owned())
-            .bind(i64::from(prior.run_timeout.seconds()))
-            .bind(token(&prior.state, "state")?)
-            .bind(prior.next_due_at.map(format_utc_millis))
-            .bind(prior.evaluated_through_at.map(format_utc_millis))
-            .execute(self.tx.executor())
-            .await
-        } else {
-            query(
-                "INSERT INTO automation_schedules(
-                 automation_id, target, timing_rule, anchor_at, expires_at, evaluated_through_at,
-                 text, next_due_at, state, created_at, updated_at, schedule_kind, target_machine_id,
-                 target_session_id, target_central_session_id, ownership, run_timeout_seconds,
-                 created_by_json, created_by_key, ends_at_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 's4b', ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(next.schedule_id.as_str().to_owned())
-            .bind(json(&next.target, "target")?)
-            .bind(json(&next.timing, "timing_rule")?)
-            .bind(format_utc_millis(next.anchor_at))
-            .bind(stored_expiry(next.ends_at, next.anchor_at))
-            .bind(evaluated)
-            .bind(next.instruction.as_str().to_owned())
-            .bind(next_due)
-            .bind(state)
-            .bind(format_utc_millis(next.created_at))
-            .bind(updated)
-            .bind(next.target.machine_id.as_str().to_owned())
-            .bind(next.target.session_id.as_str().to_owned())
-            .bind(target_central_session_id.map(|id| id.as_str().to_owned()))
-            .bind(token(&next.ownership, "ownership")?)
-            .bind(i64::from(next.run_timeout.seconds()))
-            .bind(json(&next.creator, "created_by_json")?)
-            .bind(creator_key(&next.creator)?)
-            .bind(json(&next.ends_at, "ends_at_json")?)
-            .execute(self.tx.executor())
-            .await
-        };
-        require_one::<T>(result)?;
-        let prior_due = match prior {
-            Some(prior) => Some(self.schedule_due(prior).await?),
-            None => None,
-        };
-        let next_due = self.schedule_due(next).await?;
-        keep_due(
-            self.tx,
-            s4b_schedule_due_key(next.schedule_id.as_str()),
-            prior_due,
-            next_due,
-            next.updated_at,
-        )
-        .await
-    }
-
-    pub(crate) async fn save_run(
-        &mut self,
-        prior: Option<&ScheduleRunRecord>,
-        next: &ScheduleRunRecord,
-        target_central_session_id: Option<&CentralSessionId>,
-        dispatched_attachment: Option<&DispatchedRunAttachment>,
-    ) -> Result<(), StoreFailure> {
-        next.check()
-            .map_err(|_| corrupt("automation_schedule_runs"))?;
-        let state = next.state_tag().to_owned();
-        let detail = json(&next.state, "state_json")?;
-        let retries = i64::from(next.retry_count.get());
-        let updated = format_utc_millis(next.updated_at);
-        let (dispatched_machine, dispatched_session) =
-            session_bindings(dispatched_attachment.map(|d| &d.target));
-        let dispatched_enrollment = dispatched_attachment.and_then(|d| d.enrollment_id.clone());
-        let dispatched_generation = dispatched_attachment.and_then(|d| d.attachment_generation);
-        let result = if let Some(prior) = prior {
-            query(
-                "UPDATE automation_schedule_runs
-                 SET retry_count = ?, state = ?, state_json = ?,
-                     dispatched_machine_id = ?, dispatched_agent_session_id = ?,
-                     dispatched_enrollment_id = ?, dispatched_attachment_generation = ?,
-                     updated_at = ?
-                 WHERE run_id = ? AND state_json = ? AND updated_at = ?",
-            )
-            .bind(retries)
-            .bind(state)
-            .bind(detail)
-            .bind(dispatched_machine)
-            .bind(dispatched_session)
-            .bind(dispatched_enrollment)
-            .bind(dispatched_generation)
-            .bind(updated)
-            .bind(next.run_id.as_str().to_owned())
-            .bind(json(&prior.state, "state_json")?)
-            .bind(format_utc_millis(prior.updated_at))
-            .execute(self.tx.executor())
-            .await
-        } else {
-            query(
-                "INSERT INTO automation_schedule_runs(
-                 run_id, schedule_id, instruction_text, target_machine_id, target_session_id,
-                 target_central_session_id, dispatched_machine_id, dispatched_agent_session_id,
-                 dispatched_enrollment_id, dispatched_attachment_generation,
-                 effective_timeout_seconds, due_at, retry_count, state, state_json, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(next.run_id.as_str().to_owned()).bind(next.schedule_id.as_str().to_owned())
-            .bind(next.instruction_text.as_str().to_owned()).bind(next.target.machine_id.as_str().to_owned())
-            .bind(next.target.session_id.as_str().to_owned())
-            .bind(target_central_session_id.map(|id| id.as_str().to_owned()))
-            .bind(dispatched_machine).bind(dispatched_session)
-            .bind(dispatched_enrollment).bind(dispatched_generation)
-            .bind(i64::from(next.effective_timeout.seconds()))
-            .bind(format_utc_millis(next.due_at)).bind(retries).bind(state).bind(detail)
-            .bind(format_utc_millis(next.created_at)).bind(updated)
-            .execute(self.tx.executor()).await
-        };
-        require_one::<T>(result)?;
-        keep_due(
-            self.tx,
-            s4b_run_due_key(next.run_id.as_str()),
-            prior.map(projected_run_due).transpose()?,
-            projected_run_due(next)?,
-            next.updated_at,
-        )
-        .await
-    }
-
     pub(crate) async fn receipt(
         &mut self,
         operation: &str,
@@ -716,3 +565,6 @@ pub(crate) fn read_failure(error: sqlx::Error) -> StoreFailure {
         StoreFailure::Unavailable
     }
 }
+
+#[path = "schedules/s4b_schedule_persistence.rs"]
+mod persistence;
