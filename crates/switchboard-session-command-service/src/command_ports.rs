@@ -320,9 +320,6 @@ pub trait CommandAgentPort: Send + Sync {
                 .map(|v| v.attachments)
         })
     }
-    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
-        false
-    }
 
     fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {
         true

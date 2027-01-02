@@ -355,3 +355,83 @@ async fn owner_person_ws_creates_session_on_target_mac_b_and_enforces_refusals()
 
 #[path = "remote_delegate_cases.rs"]
 mod remote_delegate_cases;
+
+#[tokio::test]
+async fn person_codex_create_without_native_binding_invokes_only_the_adapter() {
+    use central_link_protocol::session_create_rpc::ExecuteCreateSessionReply;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    const ISSUED: &str = "019a0000-0000-7000-8000-000000001138";
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let mac = &stack.mac_b;
+    assert!(
+        mac.supervisor
+            .endpoint_for_provider(collaboration_protocol::ProviderKind::Codex)
+            .is_none()
+    );
+    let mut request = TwoMacRemoteCreateStack::owner_request(
+        ISSUED,
+        mac.machine_id.clone(),
+        Some(stack.workspace_a.clone()),
+        mac.root.path(),
+        "auto",
+        false,
+    );
+    request.agent_program = HarnessKind::Codex;
+    request.model = Some("gpt-5.6-sol".to_owned());
+    request.effort = Some("medium".to_owned());
+
+    // Hold the original call while exercising the same grant with the adapter installed.
+    let hold = &mac.kinds.create_hold;
+    hold.close();
+    {
+        let original = stack.owner_create(request);
+        tokio::pin!(original);
+        tokio::select! {
+            () = hold.until_arrived(1) => {}
+            reply = &mut original => panic!("no Codex call reached the target: {reply:?}"),
+        }
+        let (target, create) = mac
+            .wire
+            .until(|log| log.create_request(ISSUED).is_some())
+            .await
+            .create_request(ISSUED)
+            .unwrap();
+        let endpoint = EndpointRef {
+            service_id: mac.endpoint.service_id.clone(),
+            endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let executor = mac.supervisor.remote_create_with_adapter_for_test(
+            endpoint.clone(),
+            Arc::new(move |admitted| {
+                assert!(admitted.is_person_create());
+                assert_eq!(admitted.request().endpoint, endpoint);
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Err(CreateRemoteSessionRefusal::execution_failed(
+                        "adapter reached",
+                    ))
+                })
+            }),
+        );
+        assert_eq!(
+            executor.execute_create_session(target, create).await,
+            ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::execution_failed("adapter reached")
+            }
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        hold.release();
+        assert!(matches!(
+            original.await,
+            CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::UnsupportedProgram {}
+            }
+        ));
+    }
+    stack.close().await;
+}

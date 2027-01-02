@@ -39,6 +39,7 @@ fn restore_request(
         session: HarnessSessionId("reactive-session-1".into()),
         via: RestoreVia::Load,
         setup: OpenSetup {
+            requested_access: None,
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,
@@ -113,6 +114,7 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
         session: HarnessSessionId("other-session".into()),
         via: RestoreVia::Load,
         setup: OpenSetup {
+            requested_access: None,
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,

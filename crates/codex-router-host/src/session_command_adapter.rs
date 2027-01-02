@@ -264,11 +264,6 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             self.supervisor.side_question(target, id, action).await
         })
     }
-    fn is_codex_session(&self, session: &SessionLogKey) -> bool {
-        session
-            .hub_session()
-            .is_some_and(|(_, endpoint, _)| endpoint == "codex-local")
-    }
     fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
         mode_needs_approval(session, mode)
     }
@@ -356,12 +351,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     {
         Box::pin(async move {
             let target = provider_session(session)?;
-            let Some(record) = self.store.session_record(&target).await.ok()? else {
-                use switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor as Controller;
-                return self
-                    .is_codex_session(session)
-                    .then(|| Controller::native_codex_capabilities(driver, owner, open));
-            };
+            let record = self.store.session_record(&target).await.ok()??;
             self.supervisor
                 .client_capabilities(record, driver, owner, open)
                 .await

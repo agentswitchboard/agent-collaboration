@@ -21,7 +21,7 @@ pub(super) fn unavailable_endpoint(
     fix: NonEmptyText,
     clock: &dyn router_clock::RuntimeClock,
 ) -> io::Result<EndpointDescription> {
-    let profile = built_in_provider_profile(provider);
+    let profile = built_in_provider_profile(provider).map_err(io::Error::other)?;
     let (endpoint_id, label) = (provider.canonical_endpoint_id(), profile.label);
     Ok(EndpointDescription {
         endpoint: EndpointRef {
@@ -54,8 +54,12 @@ pub(super) fn text(value: &str) -> io::Result<NonEmptyText> {
 }
 
 pub(super) fn generation_number(provider: ProviderKind) -> io::Result<GenerationNumber> {
-    GenerationNumber::try_from(built_in_provider_profile(provider).generation_ordinal)
-        .map_err(io::Error::other)
+    GenerationNumber::try_from(
+        built_in_provider_profile(provider)
+            .map_err(io::Error::other)?
+            .generation_ordinal,
+    )
+    .map_err(io::Error::other)
 }
 
 /// How an agent's sessions reach the Router's MCP endpoints, if at all.

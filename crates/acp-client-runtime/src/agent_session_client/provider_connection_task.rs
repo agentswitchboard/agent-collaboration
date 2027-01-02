@@ -1,6 +1,8 @@
 //! Own the ACP connection task, provider process, and Session admission loop.
 #[cfg(any(test, feature = "test-observation"))]
 use super::{AtomicU64, ExternalProviderApprovalRefusalWarning};
+#[cfg(feature = "test-observation")]
+use crate::approval_turn_cancellation::AcpApprovalConnection;
 
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,

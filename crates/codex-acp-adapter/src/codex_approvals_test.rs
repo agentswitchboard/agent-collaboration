@@ -159,6 +159,30 @@ fn typed_ids_and_reverse_answers_stay_paired_across_replay_and_stop() {
 }
 
 #[test]
+fn supervisor_handoff_preserves_the_attached_turn_and_refuses_subsequent_turns() {
+    let (mut current, custody) = fixture();
+    let registry = current.registry.clone();
+    let generation = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":1})).unwrap();
+    let wait = waiting(&mut current, json!(1));
+    registry
+        .set_supervisor_owned_guard(Arc::new(|thread| thread == THREAD))
+        .unwrap();
+    assert!(registry.has_live_turn(THREAD, TURN));
+    assert!(!registry.has_live_turn(THREAD, "other"));
+    assert!(!registry.has_live_turn("other", TURN));
+    assert!(registry.accept_turn(&generation, THREAD, "next").is_none());
+    assert!(registry.accept_turn(&generation, "other", TURN).is_some());
+    assert_eq!(
+        custody.answer(&wait),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert_eq!(current.try_reply().unwrap().id, json!(1));
+    current.completed();
+    assert!(!registry.has_live_turn(THREAD, TURN));
+    assert!(registry.accept_turn(&generation, THREAD, TURN).is_none());
+}
+
+#[test]
 fn a_second_observer_recognizes_the_same_wait_without_gaining_a_writer() {
     let (mut reader, custody) = fixture();
     let wait = waiting(&mut reader, json!(74));

@@ -66,7 +66,9 @@ impl NativeAccountStarter {
         };
         let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
             launch,
-            built_in_provider_profile(ProviderKind::Antigravity).model_picker,
+            built_in_provider_profile(ProviderKind::Antigravity)
+                .map_err(|_| PoolError::Unavailable)?
+                .model_picker,
             self.servers.clone(),
             self.hub.clone(),
             self.endpoint.clone(),

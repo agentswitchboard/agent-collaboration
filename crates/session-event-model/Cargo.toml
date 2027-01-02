@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 message-board = { path = "../message-board", version = "0.1.39" }
 schemars.workspace = true
@@ -16,6 +19,9 @@ serde.workspace = true
 serde_json.workspace = true
 switchboard-harness-contracts.workspace = true
 switchboard-session-payloads.workspace = true
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 
 [[test]]
 name = "integration"

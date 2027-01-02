@@ -162,11 +162,7 @@ impl<Port: AcpRequestPayloads> HarnessBinding for OwnerAcpBinding<Port> {
         let Some(session) = session_slot(&self.provider_session).current.clone() else {
             return DispatchResult::DefinitelyUnsent(authorization);
         };
-        self.cancel_drains.take(
-            &self.wire,
-            session,
-            authorization,
-            wait == CancelDrainWait::Expired,
-        )
+        let drain = self.cancel_drains.take_report(&authorization, wait);
+        crate::approval_cancel_drain::send_after_drain(&self.wire, session, authorization, drain)
     }
 }

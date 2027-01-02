@@ -43,6 +43,8 @@ async fn replacement_clears_advertised_generation_before_new_readiness() {
         .unwrap_or_else(|e| panic!("ready: {e}"));
     let admitted = gate.acquire().unwrap_or_else(|e| panic!("admission: {e}"));
     assert_eq!(admitted.generation(), &first);
+    assert_eq!(admitted.epoch().get_version_num(), 7);
+    assert_eq!(admitted.epoch(), gate.acquire().unwrap().epoch());
     assert!(matches!(
         published().availability,
         EndpointAvailability::Available { .. }
@@ -71,6 +73,7 @@ async fn replacement_clears_advertised_generation_before_new_readiness() {
         .ready(time(), None, None)
         .unwrap_or_else(|e| panic!("successor: {e}"));
     assert_eq!(first.service_epoch, second.service_epoch);
+    assert_ne!(admitted.epoch(), gate.acquire().unwrap().epoch());
     assert_eq!(
         u64::from(second.generation),
         u64::from(first.generation) + 1

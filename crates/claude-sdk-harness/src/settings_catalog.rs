@@ -69,6 +69,10 @@ pub fn capabilities() -> CapabilityReport {
         close: true,
         fork: true,
         steer: true,
+        queue: Some(session_event_model::QueueSupport {
+            kind: session_event_model::QueueCapability::Router,
+            can_cancel: true,
+        }),
         modes: true,
         config_options: true,
         elicitation: true,

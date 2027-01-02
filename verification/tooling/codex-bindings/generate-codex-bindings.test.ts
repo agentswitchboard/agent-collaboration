@@ -36,10 +36,12 @@ test("two offline generations match the committed shared binding closure", (): v
   assert.deepEqual(renderCodexBindings(schema, pairing), generated);
   const source = [...generated.values()].join("\n");
   const definitions = source.match(/^\/\/ #\/definitions\/v2\/\w+$/gm);
-  assert.equal(definitions?.length, 143);
-  assert.equal(new Set(definitions).size, 143);
-  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 9);
-  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 8);
+  assert.equal(definitions?.length, 221);
+  assert.equal(new Set(definitions).size, 221);
+  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 20);
+  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 13);
+  assert.equal(source.match(/pub const METHOD: &'static str/g)?.length, 5);
+  assert.match(source, /r#type: Option<Option<String>>/);
   for (const [name, module] of generated) assert.ok(rustLineCount(module) < 1000, name);
   checkCodexBindings(committed, generated, `${committed}.rs`);
 });
@@ -214,8 +216,8 @@ test("changed schema and a pairing pointed at another existing type fail the pin
     '"responseDefinition": "#/definitions/v2/ModelListResponse"',
     '"responseDefinition": "#/definitions/v2/ModelProviderCapabilitiesReadResponse"',
   );
-  writeFileSync(join(scratch.path, "codex-app-server-0.166.0.experimental.json"), alteredSchema);
-  writeFileSync(join(scratch.path, "codex-app-server-0.166.0.pairing.json"), alteredPairing);
+  writeFileSync(join(scratch.path, "codex-app-server-0.179.0.experimental.json"), alteredSchema);
+  writeFileSync(join(scratch.path, "codex-app-server-0.179.0.pairing.json"), alteredPairing);
 
   assert.throws(() => readPinnedCodexInput(scratch.path, "codexAppServer"), /SHA-256 mismatch/);
   assert.throws(

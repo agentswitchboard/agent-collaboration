@@ -187,6 +187,9 @@ impl SessionRunLifecycleReports {
             SessionLifecycleFact::SkillView { run, view } if run == generation => {
                 Ok(OwnerEvent::SkillView { run, view })
             }
+            SessionLifecycleFact::ObservedTurnLeaseRequested { run, turn } if run == generation => {
+                Ok(OwnerEvent::ObservedTurnLeaseRequested { run, turn })
+            }
             SessionLifecycleFact::ObservedActivity { run, activity } if run == generation => {
                 Ok(OwnerEvent::ObservedActivity { run, activity })
             }

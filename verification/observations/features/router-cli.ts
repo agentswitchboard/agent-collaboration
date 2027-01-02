@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
-import type { Target } from "./target.ts";
+import type { CallerHarness, Target } from "./target.ts";
 
 const callerSchema = z.looseObject({
   dmAddress: z.looseObject({ machineId: z.string(), sessionId: z.string() }),
@@ -60,9 +60,34 @@ export function refusalFrom(stdout: string, stderr: string): RouterRefusal {
   return new RouterRefusal(text === "" ? "the command failed without a word" : text, answer);
 }
 
-function callerEnvironment(callerSessionId: string | undefined): NodeJS.ProcessEnv {
-  if (callerSessionId === undefined) return process.env;
-  return { ...process.env, SWITCHBOARD_SESSION_ID: callerSessionId };
+const callerHarnessEnvVars = {
+  claude: "CLAUDE_CODE_SESSION_ID",
+  codex: "CODEX_THREAD_ID",
+  cursor: "CURSOR_CONVERSATION_ID",
+  antigravity: "ANTIGRAVITY_CONVERSATION_ID",
+} as const satisfies Record<CallerHarness, string>;
+
+const ambientSessionEnvVars: readonly string[] = [
+  "SWITCHBOARD_SESSION_ID",
+  ...Object.values(callerHarnessEnvVars),
+];
+
+export function callerEnvironment(
+  callerSessionId: string | undefined,
+  callerHarness?: CallerHarness,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (callerSessionId === undefined) return baseEnv;
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const name of ambientSessionEnvVars) {
+    delete env[name];
+  }
+  if (callerHarness !== undefined) {
+    env[callerHarnessEnvVars[callerHarness]] = callerSessionId;
+  } else {
+    env["SWITCHBOARD_SESSION_ID"] = callerSessionId;
+  }
+  return env;
 }
 
 export class RouterCli {
@@ -89,7 +114,7 @@ export class RouterCli {
         {
           timeout: timeoutSeconds * 1000,
           maxBuffer: 64 * 1024 * 1024,
-          env: callerEnvironment(this.target.callerSessionId),
+          env: callerEnvironment(this.target.callerSessionId, this.target.callerHarness),
         },
         (error, stdout, stderr) => {
           if (error === null) resolve(stdout);

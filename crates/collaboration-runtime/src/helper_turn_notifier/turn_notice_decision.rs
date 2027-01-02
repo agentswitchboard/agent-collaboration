@@ -350,7 +350,10 @@ fn notice_follow_up(
         return HelperNoticeFollowUp::ContinueAfterRouterStop;
     }
     let endpoint_id = String::from(observe_target.endpoint.endpoint_id.clone());
-    if collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_some() {
+    if collaboration_protocol::ProviderKind::EXTERNAL_LAUNCHES
+        .iter()
+        .any(|provider| provider.canonical_endpoint_id() == endpoint_id)
+    {
         HelperNoticeFollowUp::ObserveWithTarget
     } else {
         HelperNoticeFollowUp::AskWithNextPrompt

@@ -1,5 +1,8 @@
 //! Route questions declared by this connection's provider to the exact tool owner.
 
+use crate::approval_turn_cancellation::{
+    AcpApprovalConnection, AcpPeerCancellation, AcpResponseTracking,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
@@ -387,7 +390,11 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderExtensionQuest
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 let response = context
-                    .decide_question(port.as_ref(), canonical, request_cancellation)
+                    .decide_question(
+                        port.as_ref(),
+                        canonical,
+                        std::sync::Arc::new(AcpPeerCancellation(request_cancellation)),
+                    )
                     .await;
                 let response = extension_answer(codec.as_ref(), response, &field_order);
                 let declined = codec.encode_cancelled();

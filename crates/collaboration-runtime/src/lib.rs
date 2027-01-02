@@ -5,6 +5,8 @@ mod native_channel_relay;
 pub use native_channel_relay::{
     MAX_NATIVE_MESSAGE_BYTES, connect_native_relay, relay_native_channels,
 };
+mod backend_publication;
+pub use backend_publication::BackendPublication;
 mod native_generation_gate;
 pub use native_generation_gate::{NativeAdmission, NativeGenerationGate};
 mod local_peer_gate;

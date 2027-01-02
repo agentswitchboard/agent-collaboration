@@ -214,7 +214,7 @@ impl MacNode {
         let mut endpoint_descriptions = Vec::new();
         let mut registered_endpoints = Vec::new();
         let providers: &[collaboration_protocol::ProviderKind] = if all_providers {
-            &collaboration_protocol::ProviderKind::ALL
+            &collaboration_protocol::ProviderKind::EXTERNAL_LAUNCHES
         } else {
             &[collaboration_protocol::ProviderKind::ClaudeCode]
         };

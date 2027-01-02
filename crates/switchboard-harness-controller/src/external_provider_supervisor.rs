@@ -3,6 +3,7 @@
 pub mod account_doors;
 mod binding_reconciliation;
 pub mod harness_connection;
+pub mod local_protocol_connection;
 mod managed_door_saves;
 pub use managed_door_saves::ManagedDoorSaves;
 #[cfg(any(test, feature = "test-support"))]

@@ -310,7 +310,7 @@ fn advertised_schema_violations(
                 keyword: "codexParts".to_owned(),
                 detail: String::new(),
                 expected: format!(
-                "the pinned Codex 0.166.0 definition {codex_name}, rebased, or an equivalent spelling"
+                "the pinned Codex 0.179.0 definition {codex_name}, rebased, or an equivalent spelling"
             ),
                 found: compact(definition),
             });

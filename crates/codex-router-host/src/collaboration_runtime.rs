@@ -92,6 +92,7 @@ pub struct ExternalProviderLaunchBinding {
     pub endpoint_id: EndpointId,
     pub label: NonEmptyText,
     pub provider: ProviderKind,
+    command_flags: (&'static str, Option<&'static str>),
     pub launch: crate::ExternalProviderLaunch,
     /// Claude only: the owner's cache-warm setting, carried from the settings
     /// file with the startup. Absent means this binding keeps no cache warm.
@@ -157,7 +158,7 @@ impl ExternalProviderLaunchBinding {
         executable: PathBuf,
         arguments: Vec<String>,
     ) -> Result<Self, &'static str> {
-        let profile = crate::built_in_provider_profile::built_in_provider_profile(provider);
+        let profile = crate::built_in_provider_profile::built_in_provider_profile(provider)?;
         if let Some(flag) = profile.full_access_flag
             && arguments
                 .iter()
@@ -170,6 +171,7 @@ impl ExternalProviderLaunchBinding {
             fixture_behavior: None,
             #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
             fixture_principal: None,
+            command_flags: profile.command_flags,
             antigravity_root: None,
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
@@ -197,12 +199,15 @@ impl ExternalProviderLaunchBinding {
     /// The executable a built-in agent's settings entry without one starts.
     #[must_use]
     pub const fn default_executable(provider: ProviderKind) -> &'static str {
-        crate::built_in_provider_profile::built_in_provider_profile(provider).default_executable
+        match crate::built_in_provider_profile::built_in_provider_profile(provider) {
+            Ok(profile) => profile.default_executable,
+            Err(_) => "codex",
+        }
     }
 
     #[must_use]
     pub const fn command_flags(&self) -> (&'static str, Option<&'static str>) {
-        crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
+        self.command_flags
     }
 }
 pub struct BackendSchemaEvidence<'a> {

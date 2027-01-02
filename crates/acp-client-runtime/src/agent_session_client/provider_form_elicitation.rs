@@ -1,5 +1,8 @@
 //! ACP form elicitation through the canonical Session Question port.
 
+use crate::approval_turn_cancellation::{
+    AcpApprovalConnection, AcpPeerCancellation, AcpResponseTracking,
+};
 use std::{collections::HashSet, sync::Arc};
 
 use agent_client_protocol::schema::v1::{
@@ -549,7 +552,11 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 let response = context
-                    .decide_question(port.as_ref(), canonical, request_cancellation)
+                    .decide_question(
+                        port.as_ref(),
+                        canonical,
+                        std::sync::Arc::new(AcpPeerCancellation(request_cancellation)),
+                    )
                     .await;
                 let response = elicitation_answer(response, &fields);
                 let declined = elicitation_answer(QuestionResponse::Cancelled, &fields);

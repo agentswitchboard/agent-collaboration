@@ -165,6 +165,7 @@ impl Host {
         .await
         .unwrap();
         let startup = compose_provider_startup(
+            None,
             providers,
             accounts,
             owner,
@@ -215,6 +216,7 @@ impl Host {
         supervisor.attach_approval_custody(
             HostApprovalAttachment {
                 acp: core.acp_attachment,
+                codex: Some(core.codex_harness),
                 claude_sdk: Some(sdk),
             },
             core.session_binding_port,

@@ -1,6 +1,7 @@
 //! Deterministic proofs for live-scope admission fencing under `admission_order` (REV-02)
 //! and zero retained cancellation tombstones across repeated cancelled turns (REV-05).
 
+use crate::approval_turn_cancellation::{AcpApprovalConnection, AcpResponseTracking};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

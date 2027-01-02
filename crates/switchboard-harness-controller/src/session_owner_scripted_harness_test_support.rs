@@ -511,6 +511,10 @@ fn setup_report() -> SetupReport<CapabilityReport, SessionSettings> {
             load: true,
             resume: true,
             close: true,
+            queue: Some(session_event_model::QueueSupport {
+                kind: session_event_model::QueueCapability::Router,
+                can_cancel: true,
+            }),
             ..Default::default()
         },
         settings: SessionSettings::default(),

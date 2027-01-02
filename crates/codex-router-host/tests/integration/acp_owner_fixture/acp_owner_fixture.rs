@@ -190,6 +190,7 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
             .create(
                 address.incarnation,
                 OwnerSessionOpenSetup {
+                    requested_access: None,
                     cwd,
                     scratch_folder,
                     work_roots,

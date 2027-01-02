@@ -47,6 +47,7 @@ switchboard-harness-controller.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
 codex-account-adapter.workspace = true
 claude-account-adapter.workspace = true
+codex-app-server-harness.workspace = true
 claude-sdk-harness = { path = "../claude-sdk-harness", version = "0.1.282" }
 antigravity-account-adapter.workspace = true
 grok-account-adapter.workspace = true
@@ -119,6 +120,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-message-custody = { workspace = true, features = ["test-support"] }
 jsonschema.workspace = true
 switchboard-harness-controller = { workspace = true, features = ["test-support"] }
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
