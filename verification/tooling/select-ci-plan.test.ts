@@ -5,12 +5,20 @@ import {
   deriveCiPlanFromInputs,
   evaluatePrecheck,
   isPureDocPath,
+  isPureReleaseVersionFileSet,
   isUbicloudTestBuilderRunner,
+  isVerifiedPureReleaseVersionBump,
   type WorkspaceMetadata,
 } from "./select-ci-plan.ts";
 import { isGlobalFullPath } from "./ci-path-obligations.ts";
 import { buildVerificationInputIndex } from "./verification-input-index.ts";
-import type { LockfileChange, WorkspaceManifestChange } from "./workspace-version-change.ts";
+import {
+  type LockfileChange,
+  type ObservationSchemaChange,
+  PROVIDER_OBSERVATION_SCHEMA_PATH,
+  RELEASE_VERSION_FILES,
+  type WorkspaceManifestChange,
+} from "./workspace-version-change.ts";
 
 const repositoryRoot = "/workspace";
 
@@ -173,6 +181,7 @@ function plan(
   manifests: {
     readonly workspaceManifest?: WorkspaceManifestChange;
     readonly lockfile?: LockfileChange;
+    readonly observationSchema?: ObservationSchemaChange;
     readonly eventName?: string;
     readonly mergeQueueActive?: boolean;
     readonly testBuilderUsesUbicloud?: boolean;
@@ -187,6 +196,7 @@ function plan(
     repositoryRoot,
     workspaceManifest: manifests.workspaceManifest ?? { kind: "unchanged" },
     lockfile: manifests.lockfile ?? { kind: "unchanged" },
+    observationSchema: manifests.observationSchema ?? { kind: "unchanged" },
     verificationInputs,
   });
 }
@@ -885,5 +895,97 @@ test("cache warming selects the separate wire writer only for x64 Ubicloud build
       ...standard,
       runWireContracts: expected,
     });
+  }
+});
+
+const inheritingPackageNames = packages
+  .filter((pkg) => !explicitVersionPackages.has(pkg.name))
+  .map((pkg) => pkg.name);
+
+function completeVersionBump(baseVersion = "0.1.296", headVersion = "0.1.297") {
+  return {
+    workspaceManifest: { kind: "version_only", baseVersion, headVersion } as const,
+    observationSchema: { kind: "version_only", baseVersion, headVersion } as const,
+    lockfile: {
+      kind: "local_versions_only",
+      changedMemberVersions: new Map(inheritingPackageNames.map((name) => [name, headVersion])),
+      changedMemberBaseVersions: new Map(inheritingPackageNames.map((name) => [name, baseVersion])),
+    } satisfies LockfileChange,
+  };
+}
+
+test("pure verified 3-file release version bumps select version_only on pull_request and merge_group", (): void => {
+  assert.equal(isPureReleaseVersionFileSet(RELEASE_VERSION_FILES), true);
+  assert.equal(isPureReleaseVersionFileSet(["Cargo.toml", "Cargo.lock"]), false);
+  assert.equal(isPureReleaseVersionFileSet([...RELEASE_VERSION_FILES, "README.md"]), false);
+  assert.equal(isGlobalFullPath("verification/tooling/check-release-version-pr.ts"), true);
+  assert.equal(isGlobalFullPath("verification/tooling/set-release-version.ts"), true);
+  const validBump = completeVersionBump();
+  const expected = { ...plan(["README.md"]), mode: "version_only", docsOnly: false };
+  for (const eventName of ["pull_request", "merge_group"] as const) {
+    for (const mergeQueueActive of [false, true]) {
+      assert.deepEqual(
+        evaluatePrecheck(eventName, RELEASE_VERSION_FILES, verificationInputs, mergeQueueActive),
+        { cacheWarm: false, needsCargo: true, docsOnly: false, tsOnly: false },
+      );
+      assert.deepEqual(
+        plan(RELEASE_VERSION_FILES, { ...validBump, eventName, mergeQueueActive }),
+        expected,
+      );
+    }
+  }
+});
+
+test("impure, incomplete, non-increasing, or mismatched version bumps never select version_only", (): void => {
+  const validBump = completeVersionBump();
+  const inheritingSet = new Set(inheritingPackageNames);
+  const rejectBump = (paths: readonly string[], overrides: Parameters<typeof plan>[1]): void => {
+    assert.notEqual(plan(paths, overrides).mode, "version_only");
+    assert.equal(plan(paths, { ...overrides, eventName: "merge_group" }).mode, "full");
+  };
+  for (const paths of [
+    ["Cargo.toml", "Cargo.lock"],
+    ["Cargo.toml", PROVIDER_OBSERVATION_SCHEMA_PATH],
+    ["Cargo.lock", PROVIDER_OBSERVATION_SCHEMA_PATH],
+    [...RELEASE_VERSION_FILES, "README.md"],
+    [...RELEASE_VERSION_FILES, "crates/agent-collaboration-tui/src/lib.rs"],
+  ]) {
+    rejectBump(paths, validBump);
+    assert.equal(evaluatePrecheck("merge_group", paths, verificationInputs).needsCargo, false);
+  }
+  for (const [base, head] of [
+    ["0.1.296", "0.1.296"],
+    ["0.1.296", "0.1.295"],
+    ["0.1.296", "0.1.0297"],
+    ["0.1.296", "0.1.297-rc.1"],
+  ] as const) {
+    const bump = completeVersionBump(base, head);
+    assert.equal(
+      isVerifiedPureReleaseVersionBump({
+        changedPaths: RELEASE_VERSION_FILES,
+        ...bump,
+        inheritingMemberNames: inheritingSet,
+      }),
+      false,
+    );
+    rejectBump(RELEASE_VERSION_FILES, bump);
+  }
+  const missingOne = new Map(validBump.lockfile.changedMemberVersions);
+  missingOne.delete("codex-router-cli");
+  const withExplicit = new Map(validBump.lockfile.changedMemberVersions);
+  withExplicit.set("sqlx-durable-object-core", "0.1.297");
+  for (const lockfile of [
+    { kind: "local_versions_only", changedMemberVersions: missingOne },
+    { kind: "local_versions_only", changedMemberVersions: withExplicit },
+  ] satisfies readonly LockfileChange[]) {
+    rejectBump(RELEASE_VERSION_FILES, { ...validBump, lockfile });
+  }
+  for (const observationSchema of [
+    { kind: "version_only", baseVersion: "0.1.296", headVersion: "0.1.298" },
+    { kind: "version_only", baseVersion: "0.1.295", headVersion: "0.1.297" },
+    { kind: "other" },
+    { kind: "unchanged" },
+  ] satisfies readonly ObservationSchemaChange[]) {
+    rejectBump(RELEASE_VERSION_FILES, { ...validBump, observationSchema });
   }
 });

@@ -15,10 +15,12 @@ import {
   evaluatePrecheck,
   isGlobalFullPath,
   isPureDocPath,
+  isPureReleaseVersionFileSet,
   isQuotaSupportPath,
   isWorkerToolingPath,
   wireContractPackages,
 } from "./ci-path-obligations.ts";
+import { compareSemver, parseStrictSemver } from "./validate-release-ref.ts";
 import {
   buildVerificationInputIndex,
   loadRepositorySnapshot,
@@ -26,8 +28,12 @@ import {
 } from "./verification-input-index.ts";
 import {
   classifyLockfileChange,
+  classifyObservationSchemaChange,
   classifyWorkspaceManifestChange,
   type LockfileChange,
+  type ObservationSchemaChange,
+  PROVIDER_OBSERVATION_SCHEMA_PATH,
+  resolvePullRequestDiffBase,
   type WorkspaceManifestChange,
 } from "./workspace-version-change.ts";
 
@@ -72,6 +78,7 @@ export {
   evaluatePrecheck,
   isGlobalFullPath,
   isPureDocPath,
+  isPureReleaseVersionFileSet,
   isQuotaSupportPath,
   isWorkerToolingPath,
 };
@@ -84,7 +91,7 @@ export type WorkerTrigger =
   | "native_central_host_parity";
 
 export interface CiPlan {
-  readonly mode: "docs" | "ts_only" | "scoped" | "cache_warm" | "full";
+  readonly mode: "docs" | "ts_only" | "version_only" | "scoped" | "cache_warm" | "full";
   readonly docsOnly: boolean;
   readonly runTs: boolean;
   readonly runVariants: boolean;
@@ -114,7 +121,7 @@ export function isUbicloudTestBuilderRunner(runner: string | undefined): boolean
 // Reverse dependency graph and plan assembly start here.
 
 function buildStaticPlan(
-  mode: "docs" | "ts_only" | "cache_warm" | "full",
+  mode: "docs" | "ts_only" | "version_only" | "cache_warm" | "full",
   testBuilderUsesUbicloud = false,
 ): CiPlan {
   if (mode === "full" || mode === "cache_warm") {
@@ -338,7 +345,54 @@ function collectForwardClosure(
   return closure;
 }
 
-export function deriveCiPlanFromInputs(input: {
+export interface PureReleaseVersionBumpInput {
+  readonly changedPaths: readonly string[];
+  readonly workspaceManifest: WorkspaceManifestChange;
+  readonly lockfile: LockfileChange;
+  readonly observationSchema: ObservationSchemaChange;
+  readonly inheritingMemberNames: ReadonlySet<string>;
+}
+
+/**
+ * Fail-closed predicate verifying that a diff is a pure, strictly increasing
+ * three-file release-version bump across `Cargo.toml`, `Cargo.lock` (every
+ * inheriting workspace member and no others), and `provider_observation.schema.json`.
+ */
+export function isVerifiedPureReleaseVersionBump(input: PureReleaseVersionBumpInput): boolean {
+  if (!isPureReleaseVersionFileSet(input.changedPaths)) return false;
+  if (input.workspaceManifest.kind !== "version_only") return false;
+  const { baseVersion, headVersion } = input.workspaceManifest;
+  let baseSemver: readonly [number, number, number];
+  let headSemver: readonly [number, number, number];
+  try {
+    baseSemver = parseStrictSemver(baseVersion);
+    headSemver = parseStrictSemver(headVersion);
+  } catch {
+    return false;
+  }
+  if (compareSemver(headSemver, baseSemver) <= 0) return false;
+  if (
+    input.observationSchema.kind !== "version_only" ||
+    input.observationSchema.baseVersion !== baseVersion ||
+    input.observationSchema.headVersion !== headVersion
+  ) {
+    return false;
+  }
+  if (input.lockfile.kind !== "local_versions_only") return false;
+  if (input.inheritingMemberNames.size === 0) return false;
+  if (input.lockfile.changedMemberVersions.size !== input.inheritingMemberNames.size) {
+    return false;
+  }
+  for (const [name, memberHeadVersion] of input.lockfile.changedMemberVersions) {
+    if (!input.inheritingMemberNames.has(name)) return false;
+    if (memberHeadVersion !== headVersion) return false;
+    const memberBaseVersion = input.lockfile.changedMemberBaseVersions?.get(name);
+    if (memberBaseVersion !== undefined && memberBaseVersion !== baseVersion) return false;
+  }
+  return true;
+}
+
+export interface DeriveCiPlanInput {
   readonly eventName: string;
   readonly mergeQueueActive?: boolean;
   readonly testBuilderUsesUbicloud?: boolean;
@@ -347,8 +401,34 @@ export function deriveCiPlanFromInputs(input: {
   readonly repositoryRoot: string;
   readonly workspaceManifest: WorkspaceManifestChange;
   readonly lockfile: LockfileChange;
+  readonly observationSchema?: ObservationSchemaChange;
   readonly verificationInputs: VerificationInputIndex;
-}): CiPlan {
+}
+
+function isVersionOnlyPlanInput(input: DeriveCiPlanInput): boolean {
+  if (
+    (input.eventName !== "pull_request" && input.eventName !== "merge_group") ||
+    input.changedPaths.length === 0 ||
+    !isPureReleaseVersionFileSet(input.changedPaths)
+  ) {
+    return false;
+  }
+  const graph = buildWorkspaceGraph(input.metadata, input.repositoryRoot);
+  const inheritingMemberNames = new Set(
+    graph.memberDirs
+      .filter((member) => input.verificationInputs.inheritsWorkspaceVersion(member.dir))
+      .map((member) => member.name),
+  );
+  return isVerifiedPureReleaseVersionBump({
+    changedPaths: input.changedPaths,
+    workspaceManifest: input.workspaceManifest,
+    lockfile: input.lockfile,
+    observationSchema: input.observationSchema ?? { kind: "unchanged" },
+    inheritingMemberNames,
+  });
+}
+
+export function deriveCiPlanFromInputs(input: DeriveCiPlanInput): CiPlan {
   const precheck = evaluatePrecheck(
     input.eventName,
     input.changedPaths,
@@ -358,6 +438,7 @@ export function deriveCiPlanFromInputs(input: {
   if (precheck.cacheWarm) return buildStaticPlan("cache_warm", input.testBuilderUsesUbicloud);
   if (precheck.docsOnly) return buildStaticPlan("docs");
   if (precheck.tsOnly) return buildStaticPlan("ts_only");
+  if (isVersionOnlyPlanInput(input)) return buildStaticPlan("version_only");
   if (input.eventName !== "pull_request" || input.changedPaths.length === 0) {
     return buildStaticPlan("full");
   }
@@ -479,7 +560,10 @@ function writePrecheckOutputs(outputPath: string, precheck: CiPrecheck): void {
 }
 
 function writePlanOutputs(outputPath: string, plan: CiPlan, nowMs: number): void {
-  const entries = plan.mode === "docs" ? [] : loadAndValidateFlakeQuarantine(nowMs);
+  const entries =
+    plan.mode === "docs" || plan.mode === "version_only"
+      ? []
+      : loadAndValidateFlakeQuarantine(nowMs);
   const testPackagesArgs =
     plan.mode === "full" || plan.mode === "cache_warm"
       ? `--workspace --exclude ${quotaHarnessPackage}`
@@ -511,7 +595,11 @@ function collectManifestChanges(input: {
   readonly repositoryRoot: string;
   readonly changedPaths: readonly string[];
   readonly memberNames: ReadonlySet<string>;
-}): { readonly workspaceManifest: WorkspaceManifestChange; readonly lockfile: LockfileChange } {
+}): {
+  readonly workspaceManifest: WorkspaceManifestChange;
+  readonly lockfile: LockfileChange;
+  readonly observationSchema: ObservationSchemaChange;
+} {
   const base = z.string().min(1).parse(input.base);
   const head = z.string().min(1).parse(input.head);
   const readPair = (filePath: string): [string, string] | undefined => {
@@ -531,7 +619,13 @@ function collectManifestChanges(input: {
     lockfile =
       pair === undefined ? { kind: "other" } : classifyLockfileChange(...pair, input.memberNames);
   }
-  return { workspaceManifest, lockfile };
+  let observationSchema: ObservationSchemaChange = { kind: "unchanged" };
+  if (input.changedPaths.includes(PROVIDER_OBSERVATION_SCHEMA_PATH)) {
+    const pair = readPair(PROVIDER_OBSERVATION_SCHEMA_PATH);
+    observationSchema =
+      pair === undefined ? { kind: "other" } : classifyObservationSchemaChange(...pair);
+  }
+  return { workspaceManifest, lockfile, observationSchema };
 }
 
 function runPlanSubcommand(input: {
@@ -552,7 +646,15 @@ function runPlanSubcommand(input: {
     input.verificationInputs,
     input.mergeQueueActive,
   );
-  if (precheck.docsOnly || precheck.tsOnly || input.eventName !== "pull_request") {
+  const isPureMergeGroupVersionCut =
+    input.eventName === "merge_group" &&
+    isPureReleaseVersionFileSet(input.changedPaths) &&
+    precheck.needsCargo;
+  if (
+    precheck.docsOnly ||
+    precheck.tsOnly ||
+    (input.eventName !== "pull_request" && !isPureMergeGroupVersionCut)
+  ) {
     const plan = buildStaticPlan(
       precheck.cacheWarm
         ? "cache_warm"
@@ -580,7 +682,7 @@ function runPlanSubcommand(input: {
   const memberNames = new Set(
     metadata.packages.filter((pkg) => memberIds.has(pkg.id)).map((pkg) => pkg.name),
   );
-  const { workspaceManifest, lockfile } = collectManifestChanges({
+  const { workspaceManifest, lockfile, observationSchema } = collectManifestChanges({
     base: input.base,
     head: input.head,
     repositoryRoot: input.repositoryRoot,
@@ -596,6 +698,7 @@ function runPlanSubcommand(input: {
     repositoryRoot: input.repositoryRoot,
     workspaceManifest,
     lockfile,
+    observationSchema,
     verificationInputs: input.verificationInputs,
   });
   console.log(JSON.stringify({ stage: "plan", changedPaths: input.changedPaths, plan }, null, 2));
@@ -676,10 +779,11 @@ export function main(nowMs: number, arguments_: readonly string[] = process.argv
     if (environment.CI_EVENT_NAME === "pull_request") {
       const base = z.string().min(1).parse(environment.CI_DIFF_BASE);
       const head = z.string().min(1).parse(environment.CI_DIFF_HEAD);
-      baseRevision = base;
+      const resolved = resolvePullRequestDiffBase(repositoryRoot, base, head);
+      baseRevision = resolved.effectiveBase;
       changedPaths = runTool(
         "git",
-        ["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`, "--"],
+        ["diff", "--name-only", "--no-renames", "-z", resolved.diffRange, "--"],
         repositoryRoot,
       )
         .split("\0")
@@ -719,7 +823,7 @@ export function main(nowMs: number, arguments_: readonly string[] = process.argv
       mergeQueueActive: environment.CI_MERGE_QUEUE_ACTIVE === "true",
       testBuilderUsesUbicloud: isUbicloudTestBuilderRunner(environment.TEST_BUILDER_RUNNER),
       eventName: environment.CI_EVENT_NAME,
-      base: environment.CI_DIFF_BASE,
+      base: baseRevision ?? environment.CI_DIFF_BASE,
       head: environment.CI_DIFF_HEAD,
       outputPath: environment.GITHUB_OUTPUT,
       repositoryRoot,

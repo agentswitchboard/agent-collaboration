@@ -181,11 +181,14 @@ live, on the Mac and in Central.
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
   and the standing promotion authorization in `RELEASE.md` §0.1).
 - A pull request is a chunk of a deliverable. Only an active P0/P1 hotfix goes
-  alone. The version, `Cargo.lock` and the schema snapshot advance once, when a
-  release is cut.
-- When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
-  checked-in MCP provider-observation schema snapshot so `x-router-version`
-  stays in sync:
+  alone. Ordinary feature PRs targeting `main` must not bump `[workspace.package] version`,
+  `Cargo.lock` inheriting member versions, or `x-router-version` in
+  `provider_observation.schema.json` (enforced by CI).
+- When cutting a release, branch from `origin/main` and run
+  `pnpm --dir verification run release:version -- <version>` in a dedicated
+  pure three-file release-cut PR (fast `version_only` CI on both `pull_request`
+  and `merge_group`). For schema-changing feature PRs or explicit verification,
+  bless the checked-in MCP provider-observation schema snapshot with
   `BLESS_PROVIDER_OBSERVATION_SCHEMA=1 cargo nextest run -p collaboration-mcp provider_observation_schema_test::published_schema_matches_the_rust_types`
   (updates `crates/collaboration-mcp/src/mcp_server/snapshots/provider_observation.schema.json`),
   then re-run `cargo nextest run -p collaboration-mcp provider_observation_schema_test`
