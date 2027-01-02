@@ -1,5 +1,7 @@
 # MCP control journeys
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 An ordinary MCP caller controls a Claude or Cursor Session through the existing typed tools over a declared Host: create, prompt with bounded observation, exact cancellation, caller loss, reattach and close. The caller never speaks ACP. This journey qualifies the first facade deliverable's V23 rows (plan `docs/specs/2026-11-02-acp-shared-control/plans/2026-11-05-mcp-facade-proof-boundaries.md`, VD F). It does not cover the bound-ACP or full-facade obligations.
 
 **Status: draft.** The driver, oracles and sensitivity tests exist and pass under `node --test`.
